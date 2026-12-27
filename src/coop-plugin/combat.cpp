@@ -27,6 +27,7 @@
 
 #include "combat.h"
 #include "hire.h"   /* recruit1: HireSafePointDrain */
+#include "freshserial.h"   /* FreshSerialSafePoint */
 #include "addresses.h"   /* P8h: kXxxRva below is filled from the address table, not hard-coded */
 #include "spawn.h"
 #include "ai_spike.h"
@@ -38,6 +39,8 @@
 #include "dlgsaid.h"   /* T-1516 design B: DlgSaidSafePoint */
 #include "peace.h"   /* T-546 (owner 512): the team pair and its counters, for the ffshow line */
 #include "store.h"   // K2: EngineWritesBlocked - no knock is applied while a world loads or tears down
+namespace coop { void CopyTownSafePoint(); }   /* items.h */
+namespace coop { void HolderSafePointDrain(); }   /* store.cpp: a dismissed person's copy leaves his old player's squad here */
 #include "speech.h"  // crimetest: CrimeTestDrain runs at this same safe point
 #include "build.h"   /* build1-a: BuildTestDrain runs at this same safe point */
 #include "crime.h"   // crime3: CrimeApplyDrain writes the owner's crimes onto copies at this same safe point
@@ -46,6 +49,7 @@
 #include "../common/squadevent.h"  /* T-1429 (F2378 step 2): MeleeHitNotes - a hit on a member of a squad this game writes marks its record */
 #include "../common/swinggate.h"   /* the swing credit: a copy of another player's character swings only after its owner did */
 #include "../common/shotgate.h"   /* a copy fires on its owner's word only; which game decides a bolt's hit */
+#include "../common/woundlist.h"   /* the open wounds: the one a look-only hit added is ended */
 #include "../common/handwire.h"   /* MSG_HAND: the owner's hand item, and the copy's draw / put-away decision */
 #include "../common/fightlog.h"   /* the [FIGHT] lines: the moves, blocks and stumbles each game's engine chose */
 #include "../common/fightready.h"   /* T-890: the getting-ready pause from a blow's real result */
@@ -56,6 +60,9 @@
 #include "../common/aimstamp.h"   /* T-330: the owner's aim word and the copy's raise / lower step */
 #include "effect.h"   /* T-327: InstallEffectHook, EffectSafePointDrain */
 #include "../common/windowbound.h"   /* T-986 fold 1: which close leaves combat mode (winbound::CloseKind) */
+#include "../common/fightwish.h"   /* a copy compared once a second with its owner's latest fight word */
+#include "../common/rangedshow.h"   /* whom a shooter's copy aims at, and what it shows of the attack */
+#include <ctime>
 #include "../common/physqueued.h"   /* T-1046 fix 1: is a physics piece already queued for delete (its first-ready setup skipped) */
 #include "../common/fightdetail.h"  /* T-1481: the fight detail phase's melee counters (the [DETAIL] REPORT line) */
 
@@ -63,6 +70,7 @@
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
 static swlogbudget::Gate s_rlCfLogged;   /* [SHOTGATE] COPY-FIRE DROPPED shooter */
+static swlogbudget::Gate s_rlTurretLogged;   /* [SHOTGATE] TURRET-FIRED / TURRET-FIRE DROPPED */
 static swlogbudget::Gate s_rlEmitLogged;   /* [EMIT] emit */
 static swlogbudget::Gate s_rlFcSentLogged;   /* [FIGHTCHOICE] */
 static swlogbudget::Gate s_rlFrCopyLines;   /* [FIGHT] ready copy uid */
@@ -74,6 +82,7 @@ static swlogbudget::Gate s_rlRmLoggedCopy;   /* [SHOTGATE] RANGED-MODE copy uid 
 static swlogbudget::Gate s_rlRmLoggedOwn;   /* [SHOTGATE] RANGED-MODE own uid */
 static swlogbudget::Gate s_rlRmLoggedStop;   /* [SHOTGATE] RANGED-MODE copy uid */
 static swlogbudget::Gate s_rlShotFiredLogged;   /* [SHOTGATE] FIRED-NOT-SENT shooter uid */
+static swlogbudget::Gate s_rlShotDecided;   /* [SHOTGATE] SHOT-DECIDED */
 static swlogbudget::Gate s_rlShotInLogged;   /* [SHOT] SHOT-IN REFUSED victim */
 static swlogbudget::Gate s_rlShotOutLogged;   /* [SHOT] SHOT-SENT */
 static swlogbudget::Gate s_rlShotReactLogged;   /* [SHOT] SHOT-IN REACT NOT */
@@ -84,6 +93,7 @@ namespace coop { void TraderSpawnDrain(); }   /* traderspawn: items.cpp - the `t
 namespace coop { void SquadLeaderSafePointDrain(); }   /* T-1 B1: handoff.cpp - the copy squad's leader set to the owner's at this safe point */
 namespace coop { void SquadCatsSafePointDrain(); }   /* T-1 B3 restructure: handoff.cpp - the squads' money (MSG_SQUAD_LEAD) into the pots */
 namespace coop { void LimbSafePointDrain(); }   /* LIMBS: clothing.cpp - the owner's limbs onto its copies, and the limbtest lever */
+namespace coop { int ItTradeWinRead(void** st, void** trader, int* facade, int* busy); }   /* items.cpp - the open trade window and its trader */
 namespace coop { int AiWorkerBusyNow(); }   /* T-1101 step 3: coop.cpp - the engine's own AI-worker busy test: 1 running, 0 idle, -1 cannot be told. MAIN THREAD */
 namespace coop { void BoxTakeDrain(); }      /* loot2c: items.cpp - the `boxtake` lever's move runs at this same safe point */
 namespace coop { void AdminSafePointDrain(); }   /* T-1205: admin.cpp - the admin toolbox's /medic, /heal and /additem on this game's own characters */
@@ -96,6 +106,7 @@ namespace { swlogbudget::Gate g_qM6State, g_qNcOpen, g_qNcClose, g_qM6Sent, g_qM
 #include "game/CombatClass.h"      // T-186 (mig5): these three replace this file's old stand-in declarations;
 #include "game/AnimationClass.h"   // CombatClassAI is a pointer type only (game/forward.h)
 #include "game/CharBody.h"
+#include "game/FactionRelations.h"
 #include <stdint.h>   /* mig3: what <core/Functions.h> also brought in */
 /* These hook targets are our own address-table rows (coop::AddrAbs gives image base + RVA, or 0 when the
    row is unbound, which each call site below guards). */
@@ -1829,19 +1840,20 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
 // had no hook, so a bolt from game X's character into game Y's character lands on X's COPY, whose damage C2-b skips,
 // and Y is never told (Confirmed T668: A's bolt, dmg 69.4, on B's copy; B's partSum 1414 / blood 75.8 unchanged on both games).
 //
-// P104 FIX (protocol 104) - THE SHOOTER'S OWNER DECIDES THE HIT, THE VICTIM'S OWNER PLAYS IT.
-//   * iShotYou on the shooter's game, OUR shooter, a COPY victim: the engine's hit still runs (C2-b skips its damage) and the
+// P104 FIX (protocol 104) - ONE GAME DECIDES THE HIT (shotgate.h: the shooter's owner, or the owner of the player character shot at),
+// THE VICTIM'S OWNER PLAYS IT.
+//   * iShotYou on the deciding game, a COPY victim: the engine's hit still runs (C2-b skips its damage) and the
 //     main thread sends MSG_SHOT 63 {victim, shooter, the bolt's record +0x40..+0x4C, onPurpose} to the victim's owner.
 //   * The victim's owner queues it and, at the K2 safe point (worker paused), calls MedicalSystem::addWound 0x64FE40 on its own
 //     character exactly as iShotYou does (decomp_4398f0.txt:34-35): (victim +0x458 = its MedicalSystem, 0, 6, &Damages
 //     {0,0,+0x4C,0,2.0,0}, &armour (-1 in), the shooter's copy, &side, harpoon 0). Harpoon 0 is the melee road: addWound then
 //     orients on the attacker's body instead of the projectile's node (decomp_64fe40.txt:425-458), so the victim and the
-//     shooter's copy must be orientable (T240 / C1-b, the same test as ApplyRemoteHit). applyDamage runs inside (our own
+//     shooter must be orientable (T240 / C1-b, the same test as ApplyRemoteHit). applyDamage runs inside (our own
 //     character: C2-b lets it through), so wounds, blood, knock-out and death are the engine's; the result reaches the
 //     shooter's game in our STATE.
 //   * A COPY fires only on its owner's MSG_SHOT_FIRED (ShotFireDrain); its own engine's fires are held. Which game decides a
-//     bolt's hit: src/common/shotgate.h HitDecide - a copy's bolt makes no hit here unless it was fired here at our own player
-//     character and struck it (then this game decides, as the owner of that character).
+//     bolt's hit: src/common/shotgate.h HitDecideBolt - a shot at a player character of another game is decided whole by that game,
+//     with the copy's bolt there, whoever it strikes; any other copy's bolt makes no hit.
 //   * T-311 (pvp1 'Being attacked keeps the standard automatic combat response'): after the wound the owner also plays
 //     iShotYou's victim-side reactions with the shooter's COPY as the attacker - rememberCharacter 0x673A10 (ST_TEMPORARY_ENEMY,
 //     onPurpose), AI::underRangedAttack 0x998E80 (onPurpose, combat +0x130 clear) and the hit reaction 0x438E50 - see ShotReactOne.
@@ -1861,9 +1873,46 @@ const size_t kRsRcGun        = 0x28;    /* RangedCombatClass::gun (items.cpp kCc
 const size_t kRsRcCombatMode = 0x36;    /* RangedCombatClass::combatMode - updateMT's first test */
 const size_t kRsGunLoaded    = 0x20;    /* GunClass: loaded bolts, shoot's decrement (items.cpp kCcGunLoaded) */
 const size_t kRsRcStat       = 0x30;    /* RangedCombatClass::currentStat - shoot's 4th argument (decomp_43ab40.txt:32) */
+const size_t kRsRcTarget     = 0x48;    /* RangedCombatClass: the target's hand (its setter 1.0.68 0x4371F0); its five numbers at +0x50 */
+const size_t kRsRcTargetNum  = 0x50;
+const size_t kRsCharHandNum  = 0x60;    /* Character: its own hand's (+0x58) five numbers, which that setter copies */
+const size_t kRsCharShown    = 0x1A0;   /* Character -> its shown state, what other characters read of it */
+const size_t kRsShownTarget  = 0x68;    /* shown state: the hand of whom it attacks; its five numbers at +0x70 */
+const size_t kRsShownAttack  = 0xA0;    /* shown state: the running action's shown attack (float) */
+const size_t kRsShownGoal    = 0xAC;    /* shown state: the running goal's value (float) */
+/* hand::getCharacter: the loaded character a hand names, 0 for any other thing and for nobody. Only called. */
+unsigned long long kRsHandCharRva = 0; static coop::AddrReg kRsHandCharRva_reg("Hand_asCharacter", &kRsHandCharRva, coop::kAddrUseCallOnly);   /* Steam_1.0.65 0x7974F0, 1.0.68 0x798090 */
+typedef void* (*RsHandCharFn)(const void* hand);
 const size_t kRsCharPos      = 0x48;    /* Character logical position (replicate.cpp P071ReadPos) */
 const size_t kRsHarpoonDmg   = 0x4C;    /* the projectile's damage, iShotYou's Damages third float */
+const size_t kRsBoltTargetNum = 0x08;   /* the projectile: its target's hand's five numbers, the null hand's for none */
+const size_t kRsGunAmmo      = 0x70;    /* GunClass: the bolt item loaded; 0 = shoot makes no projectile */
+const size_t kRsBoltShooterNum = 0x28;  /* the projectile: its shooter's hand's five numbers, copied from Character +0x60 at the fire */
+const size_t kRsCharHand     = 0x58;    /* Character: its own hand (its five numbers at kRsCharHandNum) */
+const size_t kRsGunModel     = 0x60;    /* GunClass: 1 while the gun's model is built (GunClass::createPhysical / destroyPhysical) */
+/* slots of the engine's own tables, the same on 1.0.65 and 1.0.68: GunClass vt+0x10 brings the gun's stored spot (+0xE4) and
+   turn (+0xF0) up to date from its model's place, or without a model from the position handed in + 10 up; vt+0x48 the spot
+   its bolt leaves from; vt+0xD0 whose gun it is, which vt+0x10 finds the model's place by. Character vt+0x40 its position. */
+const size_t kRsGunVtUpdate = 0x10, kRsGunVtMuzzle = 0x48, kRsGunVtOwner = 0xD0, kRsCharVtPos = 0x40;
 const int    kRsRangedAttackFocused = 263;   /* TaskType RANGED_ATTACK_FOCUSED (tasktype-classification.md) */
+
+/* a turret and its gun, the same on 1.0.65 and 1.0.68. The gun (GunClassTurret) has a GunClass's fields and table; its fire goes
+   where its stored turn (+0xF0) points, which vt+0x10 takes from the barrel's node. */
+const size_t kRsGunTurret   = 0x128;    /* the gun: the turret it is part of; a building's own hand lies where a character's does (kRsCharHandNum) */
+const size_t kRsGunSkill    = 0x2C;     /* the gun: its gunner's skill (float) and the five numbers of his hand, written by each fire */
+const size_t kRsGunUserNum  = 0x38;
+const size_t kRsGunTip      = 0x90;     /* the gun: its muzzle seen from the spot it turns round (Vector3).. */
+const size_t kRsGunSpot     = 0xE4;     /* ..that spot (Vector3).. */
+const size_t kRsGunTurn     = 0xF0;     /* ..and the barrel's turn (Quaternion w,x,y,z): muzzle = spot + turn * tip */
+const size_t kRsGunTurnBase = 0x14;     /* the gun: how fast its barrel turns, before its gunner */
+const size_t kRsGunVtAim    = 0x28;     /* vt: the point the barrel is to point at, stored in the turret for its own update */
+const size_t kRsGunRay      = 0x80;     /* the gun: its gunner's aim ray (0 until one aimed), its answer at +0x8 */
+const size_t kRsRayAnswer   = 0x8;
+const size_t kRsGunVtOnMount = 0x58;    /* vt: did that answer strike the thing the turret stands on? The fire asks it, and then starts the bolt ahead */
+const size_t kRsGunFullLook = 0x100, kRsGunFiredLook = 0x108;   /* the gun: its two looks, ready and fired; a fire shows the second, 0 = it has none */
+const size_t kRsTurretTurnSpeed = 0x464;   /* the turret: its barrel's turning speed; 0 until a gunner worked it here, then its update turns the barrel */
+const size_t kRsTurretVtRate = 0x368, kRsTurretVtBonus = 0x3C0;   /* the turret's vt: two plain readers its work step takes the speed from */
+const int    kRsStatTurrets  = 0xB;     /* the skill a turret is fired with */
 
 typedef void (*P104ShootFn)(void*, ::Character*, void*, int, const void*);
 typedef bool (*P104ShotYouFn)(::Character*, ::Character*, void*, bool);
@@ -1889,6 +1938,7 @@ volatile LONG64 g_rsShots = 0, g_rsShotsMine = 0, g_rsShotsCopy = 0, g_rsShotsNo
 volatile LONG64 g_rsHits = 0, g_rsHitVictimMine = 0, g_rsHitVictimCopy = 0, g_rsHitVictimNone = 0;
 volatile LONG64 g_rsHitCross = 0;      /* shooter ours, victim a copy: the engine's damage is skipped here and nothing is sent */
 volatile LONG64 g_rsHitFromCopy = 0;   /* shooter a copy: a bolt a copy fired on this game */
+volatile LONG64 g_rsHitPassedOn = 0;   /* bolts whose shooter is run by another game at the hit than at the fire, or is gone: judged by the fire */
 volatile LONG64 g_rsDropped = 0;       /* the event ring was full (the counters above still count) */
 volatile LONG64 g_rsHitCopyBlocked = 0;   /* P104 fix: a COPY's bolt struck something here - no hit (the shooter's owner decides) */
 volatile LONG64 g_rsHitDecidedHere = 0;   /* a copy's bolt struck our own player character: the engine's hit ran here (this game decides) */
@@ -1897,6 +1947,9 @@ volatile LONG64 g_rsHitKeptUnclassified = 0;   /* a copy's bolt struck our own c
 volatile LONG64 g_rsHitNotAimed = 0;   /* a copy's bolt struck our player character it was not fired at here: the look only (inside rhitCopyBlocked) */
 volatile LONG64 g_rsHitSentUnclassified = 0;   /* our bolt on a copy not classified here: MSG_SHOT sent; its game may decide otherwise */
 volatile LONG64 g_rsShotFiredLost = 0;   /* our own character's fire lost to a full event ring: no MSG_SHOT_FIRED (not in dropped) */
+/* the look-only hits (rhitLeftToOwner): the wound that hit opened on the copy taken off, no new wound, a new one that is not known to be
+   this hit's (left), a fault */
+volatile LONG64 g_rsWoundOff = 0, g_rsWoundNone = 0, g_rsWoundOther = 0, g_rsWoundFault = 0;
 /* P104 fix, MAIN THREAD only (the drain, the net pump, the K2 safe point) */
 long long g_shotSent = 0, g_shotSendFail = 0, g_shotSendBad = 0, g_shotOutLogged = 0, g_rsBlockLogged = 0;
 long long g_shotIn = 0, g_shotApplied = 0, g_shotRefusedNotMine = 0, g_shotRefusedShooter = 0, g_shotMalformed = 0, g_shotQDrop = 0;
@@ -1907,14 +1960,31 @@ long long g_shotStandInApplied = 0, g_shotStandInNoCopy = 0, g_shotStandInNotPos
 long long g_shotRefusedRule = 0;   /* MSG_SHOT for a victim this game classifies as a player character (its hits are decided here) */
 long long g_shotFiredSent = 0, g_shotFiredNotSent = 0, g_shotFiredRecv = 0, g_shotFiredRefused = 0, g_shotFiredLogged = 0;   /* MSG_SHOT_FIRED */
 long long g_shotFiredNoAim = 0;   /* our fire's aim point unreadable: not sent */
+/* MAIN THREAD, shots at another game's player character (shotgate.h): ours sent with that word / arrived here for a target this game
+   runs / decided here and nobody struck / MSG_SHOT taken from a game that decided one */
+long long g_wsSaid = 0, g_wsHeard = 0, g_wsNobody = 0, g_wsHitIn = 0;
 /* MAIN THREAD: the copy's fires on its owner's MSG_SHOT_FIRED (ApplyRemoteShotFired -> ShotFireDrain at the K2 safe point) */
 long long g_cfFired = 0, g_cfMoved = 0, g_cfLookOnly = 0, g_cfPrimed = 0, g_cfTargetAbsent = 0, g_cfTargetNoAI = 0;
 long long g_cfLapsedNoCopy = 0, g_cfLapsedNotReady = 0, g_cfNowOurs = 0, g_cfQDrop = 0, g_cfFault = 0, g_cfNoHook = 0, g_cfLogged = 0;
 long long g_cfLapsedModeOff = 0, g_cfLapsedNoGun = 0;   /* of lapsedNotReady: the copy's ranged mode was off / it was on with no gun */
+/* bolts that left the gun's muzzle / as a gun with no model; of the latter, the model was built but its place was far off; of
+   lapsedNotReady: no launch spot near the shooter; the gun's own refresh faulted; launch lines written */
+long long g_cfLaunchMuzzle = 0, g_cfLaunchBare = 0, g_cfLaunchFar = 0, g_cfLapsedNoSpot = 0, g_cfLaunchFault = 0, g_cfLaunchLogged = 0;
+/* MAIN THREAD, a turret's fires: ours sent with the turret's name / whose turret could not be named (sent without it); of firedRecv,
+   those that named one / whose name was cut or bad; fired here (inside copyFire fired), of these with this game's own gunner at it /
+   with the barrel turning after the aim / with the bolt started ahead of the joint; dropped, by shotgate::kTurret* */
+long long g_tfSent = 0, g_tfSentNoName = 0, g_tfRecv = 0, g_tfBadName = 0, g_tfFired = 0, g_tfManned = 0, g_tfTurned = 0, g_tfAhead = 0;
+long long g_tfDrop[shotgate::kTurretWhys] = { 0 };
 /* MAIN THREAD: the owner's ranged mode on its copy (RangedModeSample, RangedModeNote, RangedModeApplyDrain) */
 long long g_rmEdges = 0, g_rmPushQueued = 0, g_rmPushFull = 0, g_rmNoted = 0, g_rmWritten = 0, g_rmReverted = 0;
 long long g_rmNotTaken = 0, g_rmFault = 0, g_rmNoHook = 0, g_rmRevertStopped = 0, g_rmShotNoted = 0, g_rmGoneOff = 0, g_cfOnPassWait = 0;
 long long g_rmLoggedOwn = 0, g_rmLoggedCopy = 0, g_rmLoggedStop = 0;   /* separate line caps: own edges, writes on copies, stops */
+/* MAIN THREAD: whom a shooter aims at. Own characters: words said, said again, not queued (the push set full). Copies: words taken, targets
+   stored, targets taken away, words whose target is not here (once each), copies showing an attack now, not shown (the list full), faults */
+long long g_raSaid = 0, g_raAgain = 0, g_raFull = 0, g_raNoted = 0, g_raSet = 0, g_raCleared = 0, g_raAway = 0, g_raShowing = 0, g_raShowFull = 0, g_raFault = 0;
+/* the one a copy aims at, once per copy and target: marked as its enemy, not marked because he is a player's character, because it is not
+   known yet whether he is, because the engine's routine has no address, because the copy has no squad */
+long long g_raMarked = 0, g_raMarkPlayer = 0, g_raMarkUnknown = 0, g_raMarkNoRow = 0, g_raMarkNoSquad = 0;
 const long long kRmLogLimit = 40;
 /* T-330 aim (MAIN THREAD): own edges on / off; copy frames raised through the aim code, raises, lowerings; a wanted raise the aim
    code's own tests refused (each change of reason per copy): state 1, +0x1A9 clear, no gun, a turret; faults (a call, or the
@@ -1934,7 +2004,7 @@ long long g_hdSent = 0, g_hdRecv = 0, g_hdDrew = 0, g_hdPutAway = 0, g_hdNotFoun
 long long g_hdCapped = 0, g_hdSkippedAnimal = 0, g_hdNotSent = 0, g_hdRefused = 0, g_hdNoRender = 0, g_hdEngineRefused = 0;
 long long g_hdFault = 0;
 long long g_hdResent = 0, g_hdRearmed = 0, g_hdTableFull = 0, g_hdForgotten = 0;
-struct ShotFire { shotgate::Fired f; unsigned int at; };
+struct ShotFire { shotgate::Fired f; unsigned int at; shotgate::Turret turret; int whole; };   /* turret.key "": fired from the shooter's own gun; whole 1: the target's game decides the shot */
 std::vector<ShotFire> g_shotFireQ;      /* net pump -> K2 safe point, both MAIN THREAD */
 const size_t kShotFireMax = 64;
 /* T-311, MAIN THREAD: the victim-side reactions after a SHOT-IN wound (ShotReactOne) and the follow-up WATCH lines */
@@ -1943,7 +2013,20 @@ long long g_shotReactNoRow = 0, g_shotReactFault = 0, g_shotReactNoAI = 0, g_sho
 long long g_shotReactNotOnPurpose = 0, g_shotReactFlag130 = 0, g_shotReactEnemy = 0, g_shotReactLogged = 0;
 long long g_shotReactFlagUnread = 0, g_shotReactNotChar = 0;   /* T-311 fold 1: underRangedAttack skipped - combat +0x130 unread / attacker type != 1 */
 long long g_shotWatchLines = 0, g_shotWatchTurned = 0, g_shotWatchGone = 0, g_shotWatchBusy = 0;
-struct ShotIn { unsigned int victim; unsigned int shooter; float rec[4]; bool onPurpose; };
+#ifdef SW_DEV_BUILD
+/* `ffshow watch` (MAIN THREAD): a shooter watched, the one he aims at now and that one's samples; hits = the hits of this shooter that
+   landed on him since he was aimed at */
+struct FfWatch { unsigned int shooter; unsigned int victim; int running; int n; int hits; DWORD start; DWORD next; };
+const int kFfWatchers = 2;
+FfWatch g_ffWatch[kFfWatchers];
+int g_ffWatched = 0;   /* targets watched since the command */
+void FfWatchHit(unsigned int victim, unsigned int shooter)
+{
+    for (int i = 0; i < kFfWatchers; ++i)
+        if (g_ffWatch[i].running != 0 && g_ffWatch[i].victim == victim && g_ffWatch[i].shooter == shooter) ++g_ffWatch[i].hits;
+}
+#endif
+struct ShotIn { unsigned int victim; unsigned int shooter; float rec[4]; bool onPurpose; bool whole; };   /* whole: the game of the one shot at decided it */
 std::vector<ShotIn> g_shotInQ;          /* net pump -> K2 safe point, both MAIN THREAD */
 const size_t kShotInMax = 256;
 volatile LONG   g_rsShootThread = 0, g_rsHitThread = 0;
@@ -1951,7 +2034,7 @@ long long g_rsHooks = 0, g_rsLeverRuns = 0, g_rsShotLogged = 0, g_rsHitLogged = 
 const long long kRsLogLimit = 80;
 
 // Vyukov's bounded queue: many producers (whatever thread shoots or is hit), one consumer (the main thread).
-struct RsEvent { volatile LONG seq; int kind; unsigned int who; unsigned int other; int whoMine; int otherMine; float dmg; int flag; float rec[4]; int posOk; float pos[6]; };
+struct RsEvent { volatile LONG seq; int kind; unsigned int who; unsigned int other; int whoMine; int otherMine; float dmg; int flag; float rec[4]; int posOk; float pos[6]; int turretOk; int turret[shotgate::kHandNums]; int ahead; int whole; unsigned int target; int no; };
 const LONG kRsRing = 64;   /* power of two */
 RsEvent g_rsRing[kRsRing];
 volatile LONG g_rsEnq = 0;
@@ -1964,6 +2047,20 @@ bool RsPlaus(const void* p)
     return v >= ((uintptr_t)1 << 16) && v < ((uintptr_t)1 << 47) && (v & 7) == 0;
 }
 
+// Any thread, no C++ objects (SEH): the five numbers of a hand stored at obj + at. 1 read, 0 not.
+int RsHandRead(const void* obj, size_t at, int* five)
+{
+    for (int i = 0; i < shotgate::kHandNums; ++i) five[i] = 0;
+    if (!RsPlaus(obj)) return 0;
+    __try
+    {
+        const int* h = (const int*)((const char*)obj + at);
+        for (int i = 0; i < shotgate::kHandNums; ++i) five[i] = h[i];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 // 1 = ours, 0 = a copy (replicated, not ours), -1 = not replicated (uid 0). Address compares only - any thread.
 int RsOwn(const void* obj, unsigned int* uid)
 {
@@ -1973,9 +2070,11 @@ int RsOwn(const void* obj, unsigned int* uid)
     return net::IsUidMineAnyThread(u) ? 1 : 0;
 }
 
-// false: the ring is not ready or full (nothing stored). pos6: a fire's aim point and its target's position (kind 1), or 0.
+// false: the ring is not ready or full (nothing stored). pos6: a fire's aim point and its target's position (kind 1), or 0. turret5: the
+// hand numbers of the turret it was fired from, or 0; ahead: shotgate.h Turret::ahead. whole: a fire (kind 1): 1 the target's game
+// decides that shot; a bolt's hit or end: shotgate.h Bolt::whole, with that bolt's target and number.
 bool RsPushTry(int kind, unsigned int who, int whoMine, unsigned int other, int otherMine, float dmg, int flag, const float* rec,
-               const float* pos6)
+               const float* pos6, const int* turret5 = 0, int ahead = 0, int whole = 0, unsigned int target = 0, int no = 0)
 {
     if (g_rsRingReady == 0) return false;
     for (;;)
@@ -1991,6 +2090,10 @@ bool RsPushTry(int kind, unsigned int who, int whoMine, unsigned int other, int 
             for (int r = 0; r < 4; ++r) e->rec[r] = (rec != 0) ? rec[r] : -1.0f;   /* P104 fix: the bolt's record */
             e->posOk = (pos6 != 0) ? 1 : 0;
             for (int r = 0; r < 6; ++r) e->pos[r] = (pos6 != 0) ? pos6[r] : 0.0f;
+            e->turretOk = (turret5 != 0) ? 1 : 0;
+            for (int r = 0; r < shotgate::kHandNums; ++r) e->turret[r] = (turret5 != 0) ? turret5[r] : 0;
+            e->ahead = ahead;
+            e->whole = whole; e->target = target; e->no = no;
             InterlockedExchange(&e->seq, pos + 1);
             return true;
         }
@@ -1999,12 +2102,15 @@ bool RsPushTry(int kind, unsigned int who, int whoMine, unsigned int other, int 
     }
 }
 
-void RsPush(int kind, unsigned int who, int whoMine, unsigned int other, int otherMine, float dmg, int flag, const float* rec)
+void RsPush(int kind, unsigned int who, int whoMine, unsigned int other, int otherMine, float dmg, int flag, const float* rec,
+            int whole = 0, unsigned int target = 0, int no = 0)
 {
-    if (!RsPushTry(kind, who, whoMine, other, otherMine, dmg, flag, rec, 0)) InterlockedIncrement64(&g_rsDropped);
+    if (!RsPushTry(kind, who, whoMine, other, otherMine, dmg, flag, rec, 0, 0, 0, whole, target, no)) InterlockedIncrement64(&g_rsDropped);
 }
 
 // =====================================================================================================================
+// THE BOLT UPDATE HOOK IN THE PROBE BLOCKS BELOW IS NO PROBE ANY MORE: every build judges who a copy's bolt may wound with it (T-1597,
+// common/shotgate.h BoltBegins). Removing P112 keeps the hook (row Harpoon_update, its detour, its install) and that memory.
 // PROBE-START: P112 (T-310, 2026-09-30) - WHY A BOLT AT THE OTHER GAME'S CHARACTER'S COPY MISSES FROM A DISTANCE, AND WHY
 // THE SHOOTER HELD FIRE AT POINT-BLANK. READ ONLY: both hooks run the original unchanged; nothing is written.
 // (Read, Ghidra 1.0.65: build/decomp_4388d0 / 437730 / 4357a0 / 434330 / 436970 / 437d40 / 43ac40.)
@@ -2251,19 +2357,47 @@ int* detour_p112Aim(void* rc, int* out, void* target)
 }
 
 // ---- the shot (P104's GunClass::shoot detour) and each bolt's flight (main thread) ----
-struct P112Shot { unsigned int su, tu; int tm; const void* tgt; float aim[3]; float me[3]; LONG shotNo; DWORD tick; };
-P112Shot g_p112Shot;
-volatile LONG g_p112ShotPending = 0;   /* the number of OUR last shot still waiting for its bolt; 0 none */
+/* a fire waiting for its bolt: state 0 free, 1 being written or taken, 2 waiting. sm 1 our own shooter, 0 a copy fired here. */
+struct P112Shot { volatile LONG state; unsigned int su, tu; int sm, tm; const void* tgt; float aim[3]; float me[3]; int hand[5]; LONG shotNo; DWORD tick; };
+const int kP112Pend = 16;
+const long kP112PendMs = 1500;
+P112Shot g_p112Pend[kP112Pend];
 volatile LONG g_p112ShotNo = 0;
 struct P112Bolt
 {
-    const void* h; unsigned int su, tu; int tm; const void* tgt; LONG shotNo; int frames;
+    const void* h; unsigned int su, tu; int sm, tm; const void* tgt; LONG shotNo; int frames;
     float aim[3], me[3], from[3], prev[3];
     float minAim, minBody, bodyHoriz, bodyHeight;
     DWORD t0;
 };
 const int kP112Bolts = 16;
 P112Bolt g_p112Bolt[kP112Bolts];
+
+// Any thread: one fire kept until its bolt is first seen flying; the bolt is known by its shooter's hand (detour_p112Bolt).
+void P112Wait(::Character* me, unsigned int su, int sm, void* target, const void* aim, LONG no)
+{
+    const DWORD now = ::GetTickCount();
+    for (int i = 0; i < kP112Pend; ++i)
+    {
+        P112Shot* p = &g_p112Pend[i];
+        const LONG was = p->state;
+        if (was == 1 || (was == 2 && (long)(now - p->tick) <= kP112PendMs)) continue;
+        if (InterlockedCompareExchange(&p->state, 1, was) != was) continue;
+        p->su = su; p->sm = sm;
+        p->tm = RsOwn(target, &p->tu);
+        p->tgt = target;
+        P112V3(aim, p->aim);
+        P112CharPos(me, p->me);
+        RsHandRead(me, kRsCharHandNum, p->hand);
+        p->shotNo = no;
+        p->tick = now;
+        InterlockedExchange(&p->state, 2);
+        return;
+    }
+}
+
+// Called by ShotFireDrain before a copy's fire (main thread). no: the fire's number in its COPY-FIRED line.
+void P112OnCopyShot(::Character* me, unsigned int su, void* target, const void* aim, LONG no) { P112Wait(me, su, 0, target, aim, no); }
 
 // Called by detour_p104Shoot before the original (any thread): OUR shooter's aim point at the moment of the shot.
 void P112OnShoot(::Character* me, void* target, const void* aim)
@@ -2272,19 +2406,14 @@ void P112OnShoot(::Character* me, void* target, const void* aim)
     if (RsOwn(me, &su) != 1) return;
     const int tm = RsOwn(target, &tu);
     const LONG n = InterlockedIncrement(&g_p112ShotNo);
-    g_p112Shot.su = su; g_p112Shot.tu = tu; g_p112Shot.tm = tm; g_p112Shot.tgt = target;
-    P112V3(aim, g_p112Shot.aim);
-    P112CharPos(me, g_p112Shot.me);
-    g_p112Shot.shotNo = n;
-    g_p112Shot.tick = ::GetTickCount();
-    InterlockedExchange(&g_p112ShotPending, n);
+    P112Wait(me, su, 1, target, aim, n);
     P112Ev e;
     std::memset(&e, 0, sizeof(e));
     e.kind = 3; e.shotNo = (int)n; e.su = su; e.tu = tu; e.sm = 1; e.tm = tm;
-    e.me[0] = g_p112Shot.me[0]; e.me[1] = g_p112Shot.me[1]; e.me[2] = g_p112Shot.me[2];
-    e.aim[0] = g_p112Shot.aim[0]; e.aim[1] = g_p112Shot.aim[1]; e.aim[2] = g_p112Shot.aim[2];
+    P112CharPos(me, e.me);
+    P112V3(aim, e.aim);
     P112CharPos(target, e.tg);
-    e.tick = g_p112Shot.tick;
+    e.tick = ::GetTickCount();
     P112Push(e);
 }
 
@@ -2308,12 +2437,18 @@ void P112Track(P112Bolt* s, const float* q0, const float* q1)
 typedef void (*P112BoltFn)(void*);
 P112BoltFn orig_p112Bolt = 0;
 
-// DETOUR, the main thread (the projectile manager): no allocation, no lock, no log.
+// DETOUR, the main thread (the projectile manager): no allocation, no log; the copy-fire store's short spin lock only at a bolt's
+// first and last step. It is needed without the probe too: the hits are judged by whose bolt it is.
+void ShotBoltBegins(const void* h);              /* shotgate.h BoltBegins / BoltEnds, below */
+void ShotBoltEnds(const void* h, int struck);
 void detour_p112Bolt(void* h)
 {
     const int pre = P112ReadInt((const char*)h + kP112BoltState);
+    if (pre == 1 && P112ReadF((const char*)h + kP112BoltAge, 99.0f) == 0.0f) ShotBoltBegins(h);   /* the engine sets it to 0 for each new bolt */
     orig_p112Bolt(h);
     if (pre != 1) return;
+    const int ended = P112ReadInt((const char*)h + kP112BoltState);
+    if (ended != 1) ShotBoltEnds(h, (ended == 2) ? 1 : 0);   /* 2: the engine asks for that hit after every bolt's step */
     InterlockedIncrement64(&g_p112BoltFrames);
     P112Rec r;
     if (!P112ReadRec(P112ReadPtr((const char*)h + kP112BoltHolder), &r)) return;
@@ -2322,11 +2457,17 @@ void detour_p112Bolt(void* h)
     for (int i = 0; i < kP112Bolts; ++i) if (g_p112Bolt[i].h == h) { k = i; break; }
     if (k < 0)
     {
-        const LONG pend = g_p112ShotPending;
+        /* the oldest waiting fire of the character this bolt names as its shooter */
         const float age = P112ReadF((const char*)h + kP112BoltAge, 99.0f);
-        if (pend == 0 || age > 0.5f || (long)(now - g_p112Shot.tick) > 1500
-            || InterlockedCompareExchange(&g_p112ShotPending, 0, pend) != pend)
-        { InterlockedIncrement64(&g_p112BoltUntracked); return; }
+        int bh[5];
+        int w = -1;
+        if (age <= 0.5f && RsHandRead(h, kRsBoltShooterNum, bh) == 1)
+            for (int i = 0; i < kP112Pend; ++i)
+                if (g_p112Pend[i].state == 2 && (long)(now - g_p112Pend[i].tick) <= kP112PendMs
+                    && shotgate::HandSame(g_p112Pend[i].hand, bh) && (w < 0 || g_p112Pend[i].shotNo < g_p112Pend[w].shotNo)) w = i;
+        if (w < 0 || InterlockedCompareExchange(&g_p112Pend[w].state, 1, 2) != 2) { InterlockedIncrement64(&g_p112BoltUntracked); return; }
+        const P112Shot shot = g_p112Pend[w];
+        InterlockedExchange(&g_p112Pend[w].state, 0);
         for (int i = 0; i < kP112Bolts; ++i)
         {
             if (g_p112Bolt[i].h != 0 && (long)(now - g_p112Bolt[i].t0) > 15000) { g_p112Bolt[i].h = 0; InterlockedIncrement64(&g_p112BoltLeaked); }
@@ -2335,8 +2476,8 @@ void detour_p112Bolt(void* h)
         if (k < 0) { InterlockedIncrement64(&g_p112BoltUntracked); return; }
         P112Bolt* n = &g_p112Bolt[k];
         std::memset(n, 0, sizeof(*n));
-        n->h = h; n->su = g_p112Shot.su; n->tu = g_p112Shot.tu; n->tm = g_p112Shot.tm; n->tgt = g_p112Shot.tgt; n->shotNo = pend;
-        for (int j = 0; j < 3; ++j) { n->aim[j] = g_p112Shot.aim[j]; n->me[j] = g_p112Shot.me[j]; n->from[j] = r.origin[j]; n->prev[j] = r.origin[j]; }
+        n->h = h; n->su = shot.su; n->sm = shot.sm; n->tu = shot.tu; n->tm = shot.tm; n->tgt = shot.tgt; n->shotNo = shot.shotNo;
+        for (int j = 0; j < 3; ++j) { n->aim[j] = shot.aim[j]; n->me[j] = shot.me[j]; n->from[j] = r.origin[j]; n->prev[j] = r.origin[j]; }
         n->minAim = 1e9f; n->minBody = 1e9f; n->bodyHoriz = -1.0f; n->bodyHeight = -1.0f;
         n->t0 = now;
         InterlockedIncrement64(&g_p112BoltTracked);
@@ -2352,7 +2493,7 @@ void detour_p112Bolt(void* h)
     P112Ev e;
     std::memset(&e, 0, sizeof(e));
     e.kind = 2; e.verdict = post; e.shotNo = (int)s->shotNo; e.frames = s->frames;
-    e.su = s->su; e.sm = 1; e.tu = s->tu; e.tm = s->tm; e.r = r;
+    e.su = s->su; e.sm = s->sm; e.tu = s->tu; e.tm = s->tm; e.r = r;
     const void* struck = (post == 2) ? P112ReadPtr((const char*)h + kP112BoltVictim) : r.obj;
     e.hm = (struck != 0) ? RsOwn(struck, &e.hu) : -1;
     if (post == 2 && e.hm == 0) InterlockedIncrement64(&g_p112StruckCopy);
@@ -2370,11 +2511,12 @@ void detour_p112Bolt(void* h)
 
 // THE COPY'S FIRES (src/common/shotgate.h): a copy (a character another game runs) fires only on its owner's MSG_SHOT_FIRED,
 // fired here by ShotFireDrain through the engine's own fire routine; every fire of the copy's own engine is held. The held-fire
-// runs and the aimed-bolt records live in one POD store behind a short spin lock that no engine call is ever made under; safe on
+// runs and whose bolt each one in flight is live in two POD stores behind one short spin lock that no engine call is ever made under; safe on
 // any thread (the fire routine and the bolt hit have run on the main thread in every measured run - the shootThread / hitThread
 // fields of the [SHOT] REPORT line). No allocation, no log on the fire or hit path.
 shotgate::Store g_shg;                 /* zero before any constructor runs; read and written only under g_shgLock */
 volatile LONG   g_shgLock = 0;
+shotgate::Bolts g_shgBolts;            /* whose shooter fired each bolt in flight; the same lock */
 
 void ShgLock()
 {
@@ -2397,12 +2539,61 @@ int ShotGateLets(unsigned int su, int sm)
     return r;
 }
 
-// Any thread (iShotYou): which game decides this bolt's hit (shotgate.h HitDecideAimed); a copy's bolt on our player character
-// spends the record of the bolt fired here at it.
-int ShotHitDecide(int am, unsigned int au, int vm, unsigned int vu, int vPc)
+// Any thread, right before the engine's fire routine runs for our own shooter (copy 0) or a copy (copy 1): whose bolt comes next.
+// whole, no: shotgate.h BoltFire.
+void ShotBoltFired(const void* gun, ::Character* me, unsigned int su, int copy, const void* target, unsigned int tu, int whole, int no)
+{
+    int from[shotgate::kHandNums], at[shotgate::kHandNums];
+    if (P112ReadPtr((const char*)gun + kRsGunAmmo) == 0) return;   /* no projectile will be made */
+    if (RsHandRead(me, kRsCharHandNum, from) != 1) return;
+    const int hasAt = (target != 0) ? RsHandRead(target, kRsCharHandNum, at) : 0;
+    ShgLock();
+    shotgate::BoltFired(&g_shgBolts, su, copy, tu, from, hasAt ? at : 0, whole, no);
+    ShgUnlock();
+}
+
+// MAIN THREAD (the projectile's step): a bolt that has not flown yet, tied to its fire by its two hands.
+void ShotBoltBegins(const void* h)
+{
+    int from[shotgate::kHandNums], at[shotgate::kHandNums];
+    if (RsHandRead(h, kRsBoltShooterNum, from) != 1 || RsHandRead(h, kRsBoltTargetNum, at) != 1) return;
+    ShgLock();
+    shotgate::BoltBegins(&g_shgBolts, h, from, at);
+    ShgUnlock();
+}
+void ShotBoltEnds(const void* h, int struck)
+{
+    shotgate::Bolt b;
+    ShgLock();
+    const int spent = (struck == 0) ? shotgate::BoltAt(&g_shgBolts, h, &b) : 0;
+    shotgate::BoltEnds(&g_shgBolts, h, struck);
+    ShgUnlock();
+    if (spent && b.whole == shotgate::kWholeHere) RsPush(8, 0, -1, b.uid, 0, 0.0f, 0, 0, b.whole, b.target, b.no);   /* a shot decided here that struck nobody */
+}
+
+// MAIN THREAD (CombatWorldTeardown): the bolts of the world being destroyed.
+void ShotBoltsForget()
 {
     ShgLock();
-    const int how = shotgate::HitDecideAimed(&g_shg, am, au, vm, vu, vPc, (unsigned int)::GetTickCount());
+    shotgate::BoltsForget(&g_shgBolts);
+    ShgUnlock();
+}
+
+// Any thread (iShotYou): whose shooter fired this bolt. 1 known, 0 not.
+int ShotBoltOf(const void* h, shotgate::Bolt* out)
+{
+    ShgLock();
+    const int known = shotgate::BoltAt(&g_shgBolts, h, out);
+    ShgUnlock();
+    return known;
+}
+
+// Any thread (iShotYou): which game decides this bolt's hit (shotgate.h HitDecideBolt). bolt 0: whose it is is not known.
+// boltNames: the engine found the bolt's own target to be the one it struck.
+int ShotHitDecide(const shotgate::Bolt* bolt, int am, int vm, unsigned int vu, int vPc, int boltNames)
+{
+    ShgLock();
+    const int how = shotgate::HitDecideBolt(&g_shg, bolt, am, vm, vu, vPc, boltNames);
     ShgUnlock();
     return how;
 }
@@ -2449,28 +2640,58 @@ void ShotCreditLogDrain()
                  + N3((long long)shotgate::kLogPerCopy) + " such lines per copy)");
 }
 
+// MAIN THREAD: whom the shooters aim at, on both sides, and what the AI update wrote for the copies (ai_spike.h AiShowCounts).
+static std::string RangedAimToken()
+{
+    long long w = 0, o = 0, f = 0;
+    coop::AiShowCounts(&w, &o, &f);
+    return " rangedAim[ownSaid,ownAgain,ownFull,noted,targetSet,targetCleared,targetAway,showing,showFull,showWrites,showOther,fault,marked,markPlayer,markUnknown,markNoRow,markNoSquad]="
+         + N3(g_raSaid) + "," + N3(g_raAgain) + "," + N3(g_raFull) + "," + N3(g_raNoted) + "," + N3(g_raSet) + "," + N3(g_raCleared)
+         + "," + N3(g_raAway) + "," + N3(g_raShowing) + "," + N3(g_raShowFull) + "," + N3(w) + "," + N3(o) + "," + N3(g_raFault + f)
+         + "," + N3(g_raMarked) + "," + N3(g_raMarkPlayer) + "," + N3(g_raMarkUnknown) + "," + N3(g_raMarkNoRow) + "," + N3(g_raMarkNoSquad);
+}
+
+static const char* const kRsTurretWhy[shotgate::kTurretWhys] = { "ready", "noCopy", "areaAway", "notFound", "two", "other", "noGun", "noModel",
+                                                                 "noBolt", "noAim", "noSpot", "fault" };
+// MAIN THREAD: a turret's fires and the look-only hits' wounds, for the [SHOT] REPORT line.
+static std::string TurretFireToken()
+{
+    std::string s = " turretFire[sent=" + N3(g_tfSent) + ",sentNoName=" + N3(g_tfSentNoName) + ",recv=" + N3(g_tfRecv) + ",badName=" + N3(g_tfBadName)
+                  + ",fired=" + N3(g_tfFired) + ",manned=" + N3(g_tfManned) + ",turned=" + N3(g_tfTurned) + ",ahead=" + N3(g_tfAhead) + "] turretDrop[";
+    for (int i = shotgate::kTurretReadyNow + 1; i < shotgate::kTurretWhys; ++i)
+        s += std::string(i > shotgate::kTurretReadyNow + 1 ? "," : "") + kRsTurretWhy[i] + "=" + N3(g_tfDrop[i]);
+    return s + "] lookWound[off=" + N3(g_rsWoundOff) + ",none=" + N3(g_rsWoundNone) + ",other=" + N3(g_rsWoundOther) + ",fault=" + N3(g_rsWoundFault) + "]";
+}
+
 // MAIN THREAD: the gate's counters, appended to the [SHOT] REPORT line.
 std::string ShotGateToken()
 {
     ShgLock();
     const shotgate::Counts k = g_shg.c;
+    const long long bolts = g_shgBolts.begun, boltsLost = g_shgBolts.lost;
     ShgUnlock();
     return " shotGate[firedSent=" + N3(g_shotFiredSent) + ",firedNotSent=" + N3(g_shotFiredNotSent)
          + ",firedNoAim=" + N3(g_shotFiredNoAim) + ",firedLost=" + N3(g_rsShotFiredLost)
          + ",firedRecv=" + N3(g_shotFiredRecv) + ",firedRefused=" + N3(g_shotFiredRefused)
          + ",held=" + N3(k.held) + ",holds=" + N3(k.holds) + ",aimed=" + N3(k.aimed) + ",hitAimed=" + N3(k.hitAimed)
-         + ",notAimed=" + N3(k.notAimed) + ",lapsed=" + N3(k.lapsed) + ",capped=" + N3(k.capped) + ",noSlot=" + N3(k.noSlot)
+         + ",hitNamed=" + N3(k.hitNamed) + ",hitPassedOn=" + N3(g_rsHitPassedOn)
+         + ",bolts=" + N3(bolts) + ",boltsLost=" + N3(boltsLost)
+         + ",notAimed=" + N3(k.notAimed)
          + ",passOwn=" + N3(k.passOwn) + ",passNotCopy=" + N3(k.passNotCopy) + "]"
+         + " wholeShot[said=" + N3(g_wsSaid) + ",heard=" + N3(g_wsHeard) + ",other=" + N3(k.wholeOther) + ",sentOn=" + N3(k.wholeOn)
+         + ",nobody=" + N3(g_wsNobody) + ",ownBlocked=" + N3(k.wholeBlocked) + ",hitIn=" + N3(g_wsHitIn) + "]"
          + " copyFire[fired=" + N3(g_cfFired) + ",moved=" + N3(g_cfMoved) + ",lookOnly=" + N3(g_cfLookOnly)
          + ",primed=" + N3(g_cfPrimed) + ",targetAbsent=" + N3(g_cfTargetAbsent) + ",targetNoAI=" + N3(g_cfTargetNoAI)
          + ",lapsedNoCopy=" + N3(g_cfLapsedNoCopy) + ",lapsedNotReady=" + N3(g_cfLapsedNotReady) + ",nowOurs=" + N3(g_cfNowOurs)
          + ",waiting=" + N3((long long)g_shotFireQ.size()) + ",qDrop=" + N3(g_cfQDrop) + ",fault=" + N3(g_cfFault)
-         + ",noHook=" + N3(g_cfNoHook) + ",lapsedModeOff=" + N3(g_cfLapsedModeOff) + ",lapsedNoGun=" + N3(g_cfLapsedNoGun) + "]"
+         + ",noHook=" + N3(g_cfNoHook) + ",lapsedModeOff=" + N3(g_cfLapsedModeOff) + ",lapsedNoGun=" + N3(g_cfLapsedNoGun)
+         + ",launchMuzzle=" + N3(g_cfLaunchMuzzle) + ",launchBare=" + N3(g_cfLaunchBare) + ",launchFar=" + N3(g_cfLaunchFar)
+         + ",lapsedNoSpot=" + N3(g_cfLapsedNoSpot) + ",launchFault=" + N3(g_cfLaunchFault) + "]" + TurretFireToken()
          + " rangedMode[edges=" + N3(g_rmEdges) + ",pushQueued=" + N3(g_rmPushQueued) + ",pushFull=" + N3(g_rmPushFull)
          + ",noted=" + N3(g_rmNoted) + ",written=" + N3(g_rmWritten) + ",reverted=" + N3(g_rmReverted)
          + ",notTaken=" + N3(g_rmNotTaken) + ",fault=" + N3(g_rmFault) + ",noHook=" + N3(g_rmNoHook)
          + ",revertStopped=" + N3(g_rmRevertStopped) + ",shotNoted=" + N3(g_rmShotNoted) + ",goneOff=" + N3(g_rmGoneOff)
-         + ",onPassWait=" + N3(g_cfOnPassWait) + "]"
+         + ",onPassWait=" + N3(g_cfOnPassWait) + "]" + RangedAimToken()
          + " aim[ownOn,ownOff,copyCalls,copyRaised,copyLowered,refState1,refFlag1A9,refNoGun,refTurret,fault,reloadCalls,reloadStarted,reloadEnded,reloadFault,reloadOwnOn,reloadOwnOff]="
          + N3(g_aimOwnOn)
          + "," + N3(g_aimOwnOff) + "," + N3(g_aimCopyCalls) + "," + N3(g_aimCopyRaised) + "," + N3(g_aimCopyLowered)
@@ -2483,6 +2704,31 @@ std::string ShotGateToken()
          + " handMore[notSent,refused,noRender,engineRefused,fault,resent,rearmed,tableFull,forgotten]=" + N3(g_hdNotSent) + ","
          + N3(g_hdRefused) + "," + N3(g_hdNoRender) + "," + N3(g_hdEngineRefused) + "," + N3(g_hdFault) + "," + N3(g_hdResent)
          + "," + N3(g_hdRearmed) + "," + N3(g_hdTableFull) + "," + N3(g_hdForgotten);
+}
+
+// Any thread, no allocation: the hand numbers of the turret this gun is part of, when it is the one the shooter mans. 1 read, 0 not: a
+// gun in his hands, though he may still be on his way to a turret.
+static int RsTurretOfFire(const void* gun, const ::Character* me, int* five)
+{
+    int own[shotgate::kHandNums];
+    if (RsHandRead(P112ReadPtr((const char*)me + kRsCharRanged), kRsRcTurretType, five) != 1) return 0;
+    if (RsHandRead(P112ReadPtr((const char*)gun + kRsGunTurret), kRsCharHandNum, own) != 1) return 0;
+    return std::memcmp(five, own, sizeof(own)) == 0 ? 1 : 0;
+}
+
+// Any thread, no C++ objects (SEH), right before a turret's fire: the question the fire asks a moment later, in the same words - did the
+// gunner's aim ray strike what the turret stands on, so that the bolt starts ahead of the joint? 1 yes.
+static int RsTurretAhead(void* gun)
+{
+    typedef char (*OnMountFn)(void* gun, void* answer);
+    __try
+    {
+        const char* const ray = *(const char* const*)((const char*)gun + kRsGunRay);
+        if (ray == 0) return 0;
+        const OnMountFn f = (OnMountFn)(*(void* const* const*)gun)[kRsGunVtOnMount / sizeof(void*)];
+        return f(gun, *(void* const*)(ray + kRsRayAnswer)) != 0 ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
 // DETOUR, any thread: no allocation, no log; the copy-fire store's short spin lock only.
@@ -2502,7 +2748,9 @@ void detour_p104Shoot(void* gun, ::Character* me, void* target, int stat, const 
         const void* rc = *(void* const*)((const char*)me + kRsCharRanged);
         if (RsPlaus(rc)) turretType = *(const int*)((const char*)rc + kRsRcTurretType);
     }
-    if (turretType != -1 && turretType != 0 && turretType != 0xB) InterlockedIncrement64(&g_rsShotsTurret);   /* 0xB: a null hand's type (Hand_ctor) */
+    int turret[shotgate::kHandNums];
+    const int atTurret = (turretType == 0 && gun != 0) ? RsTurretOfFire(gun, me, turret) : 0;   /* type 0: a building; 0xB: a null hand's (Hand_ctor) */
+    if (turretType == 0) InterlockedIncrement64(&g_rsShotsTurret);
     /* a copy's own engine never fires: its bolts are fired by ShotFireDrain on its owner's MSG_SHOT_FIRED. Held, the fire
        routine does not run - no bolt, no sound, the gun keeps its bolt - and its one caller, the per-frame ranged update, goes on
        as after a fire (it uses nothing the fire routine returns or writes: decomp_43ab40.txt:30-35). */
@@ -2511,13 +2759,55 @@ void detour_p104Shoot(void* gun, ::Character* me, void* target, int stat, const 
        full event ring is counted on its own (shotFiredLost): the other games' copies never fire that bolt. */
     float fire[6];
     const int fireOk = (sm == 1) ? RsReadFire(aim, target, fire) : 0;
-    if (!RsPushTry(1, su, sm, tu, tm, 0.0f, turretType, 0, (fireOk != 0) ? fire : 0))
+    /* at another game's player character: that game decides the whole shot, and our bolt wounds nobody. A fire that game can not be told
+       of stays ours. */
+    int whole = (sm == 1 && fireOk != 0 && tu != 0) ? shotgate::WholeAsk(tm, IsUidPlayerCharAnyThread(tu)) : 0;
+    if (!RsPushTry(1, su, sm, tu, tm, 0.0f, turretType, 0, (fireOk != 0) ? fire : 0, (atTurret != 0) ? turret : 0, (sm == 1 && atTurret != 0) ? RsTurretAhead(gun) : 0, whole))
     {
         if (sm == 1) InterlockedIncrement64(&g_rsShotFiredLost);
         else InterlockedIncrement64(&g_rsDropped);
+        whole = 0;
     }
+    if (sm == 1) ShotBoltFired(gun, me, su, 0, target, tu, shotgate::WholeAt(whole, 0), 0);   /* our bolt to its end, whoever runs him then */
     P112OnShoot(me, target, aim);   /* PROBE P112: our shooter's aim point at this shot */
     orig_p104Shoot(gun, me, target, stat, aim);
+}
+
+#ifdef SW_DEV_BUILD
+// Any thread, read only: blood, flesh and stun of a character, the last two summed over his body parts. 1 read, 0 not.
+int RsWoundRead(const void* c, float* out3)
+{
+    out3[0] = P112ReadF((const char*)c + kRsCharMedical + 0x70, -1.0f);   /* MedicalSystem::blood */
+    return coop::FleshStunSumPod(c, &out3[1], &out3[2]);
+}
+#endif
+
+// Any thread, no C++ objects (SEH): how many open wounds the character has; -1 unread.
+static long long RsWoundCount(const void* c)
+{
+    __try { return woundlist::Count((const char*)c + kRsCharMedical); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// Any thread, no C++ objects (SEH), right after a look-only hit: the wound that hit added to the copy stops bleeding, and the engine's own
+// next medical step takes it off the list. The engine adds a wound at the list's end and stores its bolt in it, so only the one new entry
+// that names this bolt is touched. was: the count before the hit. 1 taken off, 0 none added, 2 not known to be this hit's, -1 unread.
+static int RsWoundOff(void* c, const void* bolt, long long was)
+{
+    __try
+    {
+        char* const med = (char*)c + kRsCharMedical;
+        const long long n = woundlist::Count(med);
+        if (was < 0) return -1;
+        if (n == was) return 0;
+        if (n != was + 1) return 2;
+        char* const wound = woundlist::At(med, was, RsPlaus);
+        if (wound == 0) return -1;
+        if (bolt == 0 || *(const void* const*)(wound + woundlist::kBolt) != bolt) return 2;
+        woundlist::Stop(wound);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
 // DETOUR, any thread: no allocation, no log; the copy-fire store's short spin lock only.
@@ -2527,7 +2817,18 @@ bool detour_p104ShotYou(::Character* self, ::Character* attacker, void* harpoon,
     if (g_rsHitThread == 0) InterlockedExchange(&g_rsHitThread, (LONG)::GetCurrentThreadId());
     unsigned int vu = 0, au = 0;
     const int vm = RsOwn(self, &vu);
-    const int am = RsOwn(attacker, &au);
+    int am = RsOwn(attacker, &au);
+    shotgate::Bolt bolt;   /* whose shooter fired it: he may have passed to another game since, or be gone */
+    const int known = ShotBoltOf(harpoon, &bolt);
+    if (known)
+    {
+        const int then = bolt.copy ? 0 : 1;
+        if (am != then) InterlockedIncrement64(&g_rsHitPassedOn);
+        am = then;
+        au = bolt.uid;
+    }
+    const int whole = known ? bolt.whole : shotgate::kWholeNo, no = known ? bolt.no : 0;
+    const unsigned int boltAt = known ? bolt.target : 0u;
     if (vm == 1) InterlockedIncrement64(&g_rsHitVictimMine);
     else if (vm == 0) InterlockedIncrement64(&g_rsHitVictimCopy);
     else InterlockedIncrement64(&g_rsHitVictimNone);
@@ -2540,33 +2841,50 @@ bool detour_p104ShotYou(::Character* self, ::Character* attacker, void* harpoon,
         std::memcpy(rec, (const char*)harpoon + kRsHarpoonRec, sizeof(rec));
         dmg = *(const float*)((const char*)harpoon + kRsHarpoonDmg);
     }
-    /* which game decides this hit (shotgate.h HitDecideAimed): a bolt on a player character is decided by that character's
-       owner's game, with the shooter's copy's bolt there - only a copy's bolt fired here at that character; a bolt on an NPC by
-       the shooter's game, whose MSG_SHOT reaches the NPC's game. Blocked, the engine's hit (wound, damage, reaction, sound) does
-       not run; 1 is iShotYou's answer on every path (decomp_4398f0.txt:92), so the projectile manager goes on as after a hit. */
+    /* which game decides this hit (shotgate.h HitDecideBolt): a shot at another game's player character is decided whole by that game,
+       with the shooter's copy's bolt there, whoever it strikes; any other bolt on an NPC by the shooter's game. The wound of somebody
+       another game runs reaches that game by MSG_SHOT. Blocked, the engine's hit (wound, damage, reaction, sound) does
+       not run; 1 is iShotYou's answer on every path (decomp_4398f0.txt:92), so the projectile manager goes on as after a hit.
+       onPurpose is the engine's own compare of the bolt's target with the one it struck (the harpoon's hand == his hand). */
     const int vPc = (vu != 0) ? IsUidPlayerCharAnyThread(vu) : -1;
-    const int how = ShotHitDecide(am, au, vm, vu, vPc);
+    const int how = ShotHitDecide(known ? &bolt : 0, am, vm, vu, vPc, onPurpose ? 1 : 0);
     if (!shotgate::HitRuns(how))
     {
-        InterlockedIncrement64(&g_rsHitCopyBlocked);
+        if (how != shotgate::kHitElsewhere) InterlockedIncrement64(&g_rsHitCopyBlocked);
         if (how == shotgate::kHitBlockUnclassified) InterlockedIncrement64(&g_rsHitKeptUnclassified);
         else if (how == shotgate::kHitBlockNotAimed) InterlockedIncrement64(&g_rsHitNotAimed);
-        RsPush((how == shotgate::kHitBlockNotAimed) ? 6 : 3, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec);
+        RsPush((how == shotgate::kHitBlockNotAimed) ? 6 : (how == shotgate::kHitElsewhere ? 7 : 3), vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec, whole, boltAt, no);
         return true;
     }
     if (shotgate::SentUnclassified(am, vm, vPc)) InterlockedIncrement64(&g_rsHitSentUnclassified);
-    if (how == shotgate::kHitHere)
-    {
-        InterlockedIncrement64(&g_rsHitDecidedHere);
-        RsPush(5, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec);
-    }
+    const bool here = (how == shotgate::kHitHere);
+    const float* wound = 0;   /* a developer build's line: blood, flesh and stun before and after this hit */
+#ifdef SW_DEV_BUILD
+    float seen[6];
+    const int seenBefore = here ? RsWoundRead(self, seen) : 0;
+#endif
+    if (here) InterlockedIncrement64(&g_rsHitDecidedHere);   /* its line is pushed after the hit */
     else if (how == shotgate::kHitLeave)
     {
         InterlockedIncrement64(&g_rsHitLeftToOwner);
-        RsPush(4, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec);
+        RsPush(4, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec, whole, boltAt, no);
     }
-    else RsPush(2, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec);   /* kHitSend (victim a COPY + shooter ours): the drain sends MSG_SHOT */
+    else RsPush(2, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec, whole, boltAt, no);   /* kHitSend / kHitSendOn (victim a COPY; the shooter ours / the shot decided here): the drain sends MSG_SHOT */
+    const long long wounds = shotgate::HitWoundOff(how) ? RsWoundCount(self) : 0;
     const bool r = orig_p104ShotYou(self, attacker, harpoon, onPurpose);
+    if (shotgate::HitWoundOff(how))
+    {
+        /* his owner's game opens the wound, if there is one, and its blood is what this copy is given; one bleeding here too would pull it down in between */
+        const int off = RsWoundOff(self, harpoon, wounds);
+        InterlockedIncrement64(off == 1 ? &g_rsWoundOff : (off == 0 ? &g_rsWoundNone : (off == 2 ? &g_rsWoundOther : &g_rsWoundFault)));
+    }
+    if (here)
+    {
+#ifdef SW_DEV_BUILD
+        if (seenBefore == 1 && RsWoundRead(self, seen + 3) == 1) wound = seen;
+#endif
+        if (!RsPushTry(5, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec, wound, 0, 0, whole, boltAt, no)) InterlockedIncrement64(&g_rsDropped);
+    }
     coop::StoreNoteHurt(self, coop::kHurtWhyRanged);   /* T-1429 (F2378 step 2): the engine's hit ran (its wound added) - the victim's squad, if this game writes it, is marked; any thread: queued off the main thread */
     return r;
 }
@@ -2853,8 +3171,9 @@ std::string RangedTestGiveAmmo(unsigned int uid, const std::string& sid, int rou
 int LeverNameUid(const std::string& w, unsigned int* uid, std::string* label);   /* items.cpp - TEST-ONLY: uid | name:<N> | spawned:<T> */
 std::string RangedHeldItems(unsigned int uid);   /* items.cpp - TEST-ONLY (rangedtest show): the items a character holds, read only */
 
-// P104 fix, MAIN THREAD (the drain): our bolt struck the other game's character's copy - tell its owner.
-static void ShotSendOne(unsigned int victim, unsigned int shooter, const float* rec, bool onPurpose)
+// P104 fix, MAIN THREAD (the drain): a bolt whose hit this game decides struck another game's character's copy - tell its owner. shooterMine:
+// our own shooter's bolt; else a copy's, of a shot this game decides whole. true: sent.
+static bool ShotSendOne(unsigned int victim, unsigned int shooter, bool shooterMine, const float* rec, bool onPurpose)
 {
     coopshot::ShotMsg m;
     m.victimUid = victim;
@@ -2870,17 +3189,33 @@ static void ShotSendOne(unsigned int victim, unsigned int shooter, const float* 
     {
         ++g_shotOutLogged;
         RateLogOut(sw_qd, std::string(sent ? "[SHOT] SHOT-SENT #" + N3(g_shotSent) : "[SHOT] SHOT-SEND FAILED")
-                 + " victim uid=" + N3(victim) + " (copy) shooter uid=" + N3(shooter) + " (mine) dmg=" + F1(rec[3])
+                 + " victim uid=" + N3(victim) + " (copy) shooter uid=" + N3(shooter) + (shooterMine ? " (mine)" : " (copy: a shot decided here)") + " dmg=" + F1(rec[3])
                  + " rec=" + F1(rec[0]) + "," + F1(rec[1]) + "," + F1(rec[2]) + " onPurpose=" + N3(onPurpose ? 1 : 0)
                  + (sent ? " -> MSG_SHOT to the victim's owner"
                          : (ok ? " - the link is down: this hit is LOST (counted shotSendFail)"
                                : " - not sendable (bad uid or damage): this hit is LOST (counted shotSendBad)")));
     }
+    return sent;
+}
+
+// MAIN THREAD (the drain): the one line of a shot this game decided whole: who was struck, and who opens the wound. kind: the event's
+// (5 wounded here, 2 another game's character, else nobody).
+static void ShotDecidedLine(int kind, unsigned int victim, int victimMine, unsigned int shooter, unsigned int target, int no, float dmg, int onPurpose, bool sent)
+{
+    if (kind != 2 && kind != 5) ++g_wsNobody;
+    SW_QUIETLOG(s_rlShotDecided, "[SHOTGATE] SHOT-DECIDED", 0, 0, "[SHOTGATE] SHOT-DECIDED COPY-FIRED #" + N3((long long)no) + " shooter uid=" + N3(shooter)
+              + " target uid=" + N3(target)
+              + (kind != 2 && kind != 5 ? std::string(" struck nobody -> nobody is wounded")
+                                        : " struck uid=" + N3(victim) + " (" + RsOwnWord(victimMine) + ") dmg=" + F1(dmg) + " onPurpose=" + N3((long long)onPurpose)
+                                              + (kind == 5 ? std::string(" -> wounded here")
+                                                           : (sent ? " -> sent to slot " + N3((long long)net::OwnerSlotOf(victim)) : std::string(" -> NOT SENT, this hit is lost")))));
 }
 
 // MAIN THREAD (the drain): our character's engine fired one bolt - every game in its area fires its copy's bolt at that target.
-// pos6: the aim point and the target's position (detour_p104Shoot), 0 when they were unreadable (nothing sent, counted).
-static void ShotFiredSendOne(unsigned int shooter, unsigned int target, const float* pos6)
+// pos6: the aim point and the target's position (detour_p104Shoot), 0 when they were unreadable (nothing sent, counted). turret5: the
+// hand numbers of the turret it was fired from, 0 for a gun in the shooter's hands; ahead: shotgate.h Turret::ahead. whole 1: the target's
+// game decides the whole shot.
+static void ShotFiredSendOne(unsigned int shooter, unsigned int target, const float* pos6, const int* turret5, int ahead, int whole)
 {
     if (pos6 == 0)
     {
@@ -2894,7 +3229,13 @@ static void ShotFiredSendOne(unsigned int shooter, unsigned int target, const fl
         return;
     }
     const float zero[3] = { 0.0f, 0.0f, 0.0f };
-    const bool sent = net::SendShotFired(shooter, target, pos6, (target != 0) ? pos6 + 3 : zero);
+    char turret[shotgate::kTurretKeyMax + 1], outer[shotgate::kTurretKeyMax + 1];
+    turret[0] = 0;
+    outer[0] = 0;
+    const int named = (turret5 != 0) ? TurretKeysOf(turret5, turret, outer, (int)sizeof(turret)) : 0;
+    const bool sent = net::SendShotFired(shooter, target, pos6, (target != 0) ? pos6 + 3 : zero, turret, outer, ahead, whole);
+    if (sent && whole != 0) { ++g_wsSaid; ShotWholeNote(shooter, target); }
+    if (sent && turret5 != 0) ++(named != 0 ? g_tfSent : g_tfSentNoName);
     if (sent) ++g_shotFiredSent;
     else ++g_shotFiredNotSent;
     if (const int sw_qd = QuietLogDecide(&s_rlShotFiredLogged, "[SHOTGATE] FIRED-SENT", 0, 0))
@@ -2903,6 +3244,8 @@ static void ShotFiredSendOne(unsigned int shooter, unsigned int target, const fl
         RateLogOut(sw_qd, std::string(sent ? "[SHOTGATE] FIRED-SENT #" + N3(g_shotFiredSent) : "[SHOTGATE] FIRED-NOT-SENT")
                  + " shooter uid=" + N3(shooter) + " (mine) target uid=" + N3(target)
                  + " aim=(" + F1(pos6[0]) + "," + F1(pos6[1]) + "," + F1(pos6[2]) + ")"
+                 + (turret5 == 0 ? std::string() : " turret=" + std::string(named != 0 ? turret : "(not named)") + " in=" + (outer[0] != 0 ? outer : "-") + " ahead=" + N3((long long)ahead))
+                 + " whole=" + N3((long long)whole)
                  + (sent ? " -> MSG_SHOT_FIRED to the shooter's area: its copies there fire this bolt at that target"
                          : " - no road to another game (or not encodable): no copy fires this bolt"));
     }
@@ -2923,10 +3266,20 @@ void RangedEventsDrain()
         const int posOk = e->posOk;
         float pos[6];
         for (int r = 0; r < 6; ++r) pos[r] = e->pos[r];
+        const int turretOk = e->turretOk;
+        int turret[shotgate::kHandNums];
+        for (int r = 0; r < shotgate::kHandNums; ++r) turret[r] = e->turret[r];
+        const int ahead = e->ahead, whole = e->whole, no = e->no;
+        const unsigned int target = e->target;
         InterlockedExchange(&e->seq, g_rsDeq + kRsRing);
         ++g_rsDeq;
-        if (kind == 2 && whoMine == 0 && otherMine == 1) ShotSendOne(who, other, rec, flag != 0);   /* P104 fix: every such hit, not only logged ones */
-        if (kind == 1 && whoMine == 1) ShotFiredSendOne(who, other, (posOk != 0) ? pos : 0);   /* every fire of our own character */
+#ifdef SW_DEV_BUILD
+        if ((kind == 2 || kind == 5) && whoMine == 1) FfWatchHit(who, other);
+#endif
+        const bool decided = (kind != 1 && whole == shotgate::kWholeHere);   /* a bolt of a shot this game decides whole */
+        const bool sent = (kind == 2 && whoMine == 0 && (otherMine == 1 || decided)) ? ShotSendOne(who, other, !decided, rec, flag != 0) : false;   /* P104 fix: every such hit, not only logged ones */
+        if (decided) ShotDecidedLine(kind, who, whoMine, other, target, no, dmg, flag, sent);
+        if (kind == 1 && whoMine == 1) ShotFiredSendOne(who, other, (posOk != 0) ? pos : 0, (turretOk != 0) ? turret : 0, ahead, whole);   /* every fire of our own character */
         if (kind == 1 && g_rsShotLogged < kRsLogLimit)
         {
             ++g_rsShotLogged;
@@ -2938,7 +3291,7 @@ void RangedEventsDrain()
         {
             ++g_rsHitLogged;
             const char* what = (whoMine == 1) ? "applied HERE (ours); its health reaches the other game in our STATE"
-                             : (whoMine == 0) ? (otherMine == 1 ? "a COPY: the engine's damage is SKIPPED here; MSG_SHOT carries the hit to its owner (fix)"
+                             : (whoMine == 0) ? (otherMine == 1 || decided ? "a COPY: the engine's damage is SKIPPED here; MSG_SHOT carries the hit to its owner (fix)"
                                                                 : "a COPY: the engine's damage is SKIPPED here; the shooter is not ours, its own game decides")
                              : "not replicated: this game only";
             SW_DEVLOG("[SHOT] RHIT #" + N3(g_rsHitLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
@@ -2950,7 +3303,7 @@ void RangedEventsDrain()
             ++g_rsBlockLogged;
             SW_DEVLOG("[SHOT] RHIT-BLOCKED #" + N3(g_rsBlockLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
                      + " shooter uid=" + N3(other) + " (copy) dmg=" + F1(dmg) + " onPurpose=" + N3(flag)
-                     + " - a COPY's bolt: NO hit on this game (the victim is no player character of ours: the shooter's game decides)");
+                     + " - a COPY's bolt: NO hit on this game (another game decides this shot)");
         }
         else if (kind == 6 && g_rsBlockLogged < kRsLogLimit)
         {
@@ -2960,14 +3313,24 @@ void RangedEventsDrain()
                      + " - a copy's bolt on our player character it was not fired at here (its owner aimed elsewhere or at no"
                        " replicated character): the look only, no hit");
         }
+        else if (kind == 7 && g_rsBlockLogged < kRsLogLimit)
+        {
+            ++g_rsBlockLogged;
+            SW_DEVLOG("[SHOTGATE] RHIT-NOT-OURS #" + N3(g_rsBlockLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
+                     + " shooter uid=" + N3(other) + " (" + RsOwnWord(otherMine) + ") target uid=" + N3(target) + " dmg=" + F1(dmg)
+                     + " - our bolt at another game's player character struck somebody here: NO hit, the target's game decides this shot");
+        }
         else if ((kind == 4 || kind == 5) && g_rsHitLogged < kRsLogLimit)
         {
             ++g_rsHitLogged;
             SW_DEVLOG("[SHOTGATE] RHIT-" + std::string(kind == 5 ? "DECIDED-HERE" : "LEFT-TO-OWNER") + " #" + N3(g_rsHitLogged)
                      + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ") shooter uid=" + N3(other) + " (" + RsOwnWord(otherMine) + ")"
                      + " dmg=" + F1(dmg) + " onPurpose=" + N3(flag)
-                     + (kind == 5 ? " - the shooter's copy's bolt on our player character: the engine's hit runs HERE (this game decides)"
-                                  : " - our bolt on another game's player character's copy: the look only here, its owner's game decides"));
+                     + (kind == 5 ? " - the shooter's copy's bolt on our character: the engine's hit runs HERE (this game decides)"
+                                  : " - our bolt on another game's character's copy: the look only here, another game decides")
+                     + (kind == 5 && posOk != 0 ? " blood " + F1(pos[0]) + " -> " + F1(pos[3]) + " flesh " + F1(pos[1]) + " -> " + F1(pos[4])
+                                                  + " stun " + F1(pos[2]) + " -> " + F1(pos[5])
+                                                : std::string()));
         }
     }
 }
@@ -3067,7 +3430,7 @@ static void P112Drain()
             ++g_p112BoltLogged;
             const char* ew = (e.verdict == 2) ? "STRUCK-A-CHARACTER" : (e.verdict == 3) ? "STUCK(terrain/building)"
                            : (e.verdict == 0) ? (e.rangeLeft <= 0.0f ? "SPENT(range out)" : "SPENT(glancing terrain)") : "?";
-            SW_DEVLOG("[AIMWHY] BOLT-END shot#" + N3(e.shotNo) + " " + ew + " struck " + P112Who(e.hu, e.hm, (e.verdict == 2 || e.verdict == 3) ? e.r.obj : 0)
+            SW_DEVLOG(std::string(e.sm == 0 ? "[AIMWHY] BOLT-END copy's bolt COPY-FIRED #" : "[AIMWHY] BOLT-END shot#") + N3(e.shotNo) + " " + ew + " struck " + P112Who(e.hu, e.hm, (e.verdict == 2 || e.verdict == 3) ? e.r.obj : 0)
                      + " " + P112RecWords(e.r) + " rangeLeft=" + F1(e.rangeLeft) + " age=" + F1(e.age) + " frames=" + N3(e.frames)
                      + " missToAimPt=" + (e.minAim > 1e8f ? std::string("-") : F1(e.minAim))
                      + " missToBody=" + (e.minBody > 1e8f ? std::string("unread") : F1(e.minBody)
@@ -3196,17 +3559,34 @@ void RangedReport()
     P112Drain(); DebugLog(P112ReportLine());   /* PROBE P112 */
 }
 
+// MAIN THREAD (session.cpp OnShotFired / OnShot). See combat.h.
+static shotgate::Firers g_shotFirers;
+void ShotFirerNote(unsigned int shooterUid, unsigned int peer) { shotgate::NoteFirer(&g_shotFirers, shooterUid, peer, (unsigned int)::GetTickCount()); }
+bool ShotFirerWas(unsigned int shooterUid, unsigned int peer) { return shotgate::FirerWas(&g_shotFirers, shooterUid, peer, (unsigned int)::GetTickCount()); }
+
+static shotgate::Shots g_shotWhole;
+void ShotWholeNote(unsigned int shooterUid, unsigned int targetUid)
+{
+    unsigned int key = 0;
+    if (net::UidOwnerPeer(targetUid, &key)) shotgate::NoteShot(&g_shotWhole, shooterUid, key, (unsigned int)::GetTickCount());
+}
+bool ShotWholeTake(unsigned int shooterUid, unsigned int peer)
+{
+    return shotgate::TakeShot(&g_shotWhole, shooterUid, peer, (unsigned int)::GetTickCount(), &net::OwnerKeyMatches);
+}
+
 // P104 fix, MAIN THREAD (session.cpp OnShot). See combat.h.
-void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec4, bool onPurpose, int refusal)
+void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec4, bool onPurpose, int refusal, bool whole)
 {
     ++g_shotIn;
-    /* a player character's bolt hits are decided on this game from the shooter's copy's bolt (shotgate.h): the message would
-       count the hit twice */
-    if (refusal == 0 && rec4 != 0 && !shotgate::ShotReceiverApplies(IsUidPlayerCharAnyThread(victimUid))) refusal = 4;
+    if (whole) ++g_wsHitIn;
+    /* a shot not decided whole by another game: a player character's bolt hits are decided on this game from the shooter's copy's bolt
+       (shotgate.h), the message would count the hit twice */
+    if (refusal == 0 && rec4 != 0 && !shotgate::ShotReceiverApplies(IsUidPlayerCharAnyThread(victimUid), whole)) refusal = 4;
     if (refusal != 0 || rec4 == 0)
     {
         const char* why = (refusal == 1) ? "the victim is not driven by this game"
-                        : (refusal == 2) ? "the sender does not drive the shooter"
+                        : (refusal == 2) ? "the sender does not drive the shooter, nor did at a fire of his, and decides no shot of his known here"
                         : (refusal == 4) ? "the victim is a player character: this game decides its bolt hits from the shooter's copy"
                         : "it did not decode";
         if (refusal == 1) ++g_shotRefusedNotMine;
@@ -3236,6 +3616,7 @@ void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec
     s.shooter = shooterUid;
     for (int r = 0; r < 4; ++r) s.rec[r] = rec4[r];
     s.onPurpose = onPurpose;
+    s.whole = whole;
     g_shotInQ.push_back(s);
 }
 
@@ -3364,11 +3745,33 @@ static void ShotReactWatchTick()
 // 0x666390 adds to: count +0x200, elements +0x208, 0x20 bytes each, the hand's five numbers at +8 compared with b's own handle
 // at b +0x60) and in its threats list (lektor<Character*> +0x220); a's combat target (+0x290) and combat mode (+0x130). One [FF]
 // line, with the team pair, peace.cpp's team counters and relations.cpp's skipped standing changes.
+// The steps isEnemyOf 0x79BDB0 takes before it asks the standing are printed too, because either can answer "not an enemy" at -100:
+//   dontAggravate  0x855AD0 (a, b); 1 = isEnemyOf answers 0 there.
+//   knownByOther   0x854A90 (b's SensoryData from b's vtable +0x68, a, 0); 1 = b's senses hold a. For an asker of a player's faction,
+//                  dontAggravate is 1 when this is 0, hand260 is 11, b's vtable +0x30 answers 0 and b is not fighting an ally of a.
+//   byteEA         the byte at stateBroadcast (character +0x1A0) +0xEA, a's / b's; a's set answers 0; b's set does too, unless a's faction
+//                  has its byte +0x1D0 set or its number at (+0x78) +0x60 is under the engine's limit.
+//   hand260        the int at a +0x260 (0xB = that hand names nothing).
+//   state          the first int of a's stateBroadcast; 1 is the other road to dontAggravate's 1 (a's handle +0x328 names an ally of b).
+//   shownAttack / goalValue   what a's shown state (character +0x1A0) says of its attack (+0xA0) and its goal (+0xAC); '-' unread.
+//   shownTarget    whom a's shown state names as its target (+0x68), rangedTarget whom its ranged combat object stores (+0x48).
+//   aggressors     whether b is on the list of attackers a's own choice of goals reads (its AI +0x80, filled by its senses), and its length.
+//   knowsOther     the other way round, a's own senses' entry for b: seen (+0x38), heard (+0x39), view score (+0x24), the same offsets in
+//                  1.0.65 and 1.0.68; 'none' = no entry, '-' unread. otherInSquad 1 = b has a squad (+0x658).
+// Neither function stores anything itself. Through what they call they can add a default standing row (F617), as isAllyOf / isEnemyOf
+// can. Their table rows are optional:ffshow: without one its answer is -1.
 namespace {
 unsigned long long kFfIsTagged = 0; static coop::AddrReg kFfIsTagged_reg("Character_isTagged", &kFfIsTagged);   /* Steam_1.0.65 0x677ED0 */
+unsigned long long kFfDontAggravate = 0; static coop::AddrReg kFfDontAggravate_reg("Character_dontAggravate", &kFfDontAggravate, coop::kAddrUseCallOnly);   /* Steam_1.0.65 0x855AD0 */
+unsigned long long kFfSensesHold = 0; static coop::AddrReg kFfSensesHold_reg("SensoryData_holds", &kFfSensesHold, coop::kAddrUseCallOnly);   /* Steam_1.0.65 0x854A90 */
 typedef char (*FfIsTaggedFn)(::Character*, ::Character*, int);
+typedef char (*FfDontAggravateFn)(::Character*, ::Character*);
+typedef char (*FfSensesHoldFn)(void*, ::Character*, char);
+typedef void* (*FfSensesOfFn)(::Character*);
+const size_t kFfVtSenses = 0x68, kFfStateBroadcast = 0x1A0, kFfByteEA = 0xEA, kFfHand260 = 0x260;
 typedef char (*FfAnswerFn)(::Character*, ::Character*, char);
 const size_t kFfVtIsAlly = 0x3F0, kFfVtIsEnemy = 0x3E8;
+const size_t kFfAggressors = 0x78;   /* AI: lektor<hand>, the senses' list of attackers as the goals read it (1.0.68 0x599D20: +0x80, +0x88) */
 const size_t kFfAttackers = 0x1F8, kFfThreats = 0x220, kFfLektorCount = 0x8, kFfLektorStuff = 0x10, kFfHandStride = 0x20, kFfHandNumbers = 0x8;
 const size_t kFfCharHandNumbers = 0x60;   /* the character's own hand (+0x58) past its vtable pointer: type, container, containerSerial, index, serial */
 const int kFfTagTemporaryEnemy = 4, kFfTagTemporaryAlly = 3, kFfListCap = 64;
@@ -3388,6 +3791,86 @@ int FfTagPod(FfIsTaggedFn f, ::Character* a, ::Character* b, int tag, int* out)
     *out = -1;
     if (f == 0) return 0;
     __try { *out = f(a, b, tag) != 0 ? 1 : 0; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int FfAggravatePod(FfDontAggravateFn f, ::Character* a, ::Character* b, int* out)
+{
+    *out = -1;
+    if (f == 0) return 0;
+    __try { *out = f(a, b) != 0 ? 1 : 0; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int FfSensedPod(FfSensesHoldFn f, ::Character* a, ::Character* b, int* out)
+{
+    *out = -1;
+    if (f == 0) return 0;
+    __try
+    {
+        void* const senses = (*(const FfSensesOfFn*)(*(const char* const*)b + kFfVtSenses))(b);
+        if (!RsPlaus(senses)) return 0;
+        *out = f(senses, a, 0) != 0 ? 1 : 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* a's own senses' entry for b. The engine's finder has no table row: SensoryData_holds calls it right after its test for a null
+   character, at the same place in 1.0.65 (0x854ACD) and 1.0.68 (0x85599D), and is followed there only when the bytes around the call
+   are those. read 1 an entry, 0 none, -1 unread. */
+typedef const char* (*FfSenseEntryFn)(void* senses, ::Character* who);
+struct FfKnown { int read, seen, heard; float score; };
+int FfKnownPod(const unsigned char* holds, ::Character* a, ::Character* b, FfKnown* k)
+{
+    k->read = k->seen = k->heard = -1; k->score = 0.0f;
+    if (holds == 0) return 0;
+    __try
+    {
+        static const unsigned char before[5] = { 0x48, 0x85, 0xD2, 0x0F, 0x84 }, after[3] = { 0x48, 0x85, 0xC0 };
+        if (std::memcmp(holds + 0x34, before, 5) != 0 || holds[0x3D] != 0xE8 || std::memcmp(holds + 0x42, after, 3) != 0) return 0;
+        const FfSenseEntryFn find = (FfSenseEntryFn)((size_t)(holds + 0x42) + (ptrdiff_t)*(const int*)(holds + 0x3E));
+        void* const senses = (*(const FfSensesOfFn*)(*(const char* const*)a + kFfVtSenses))(a);
+        if (!RsPlaus(senses)) return 0;
+        const char* const e = find(senses, b);
+        if (e != 0)
+        {
+            k->seen = *(const unsigned char*)(e + 0x38);
+            k->heard = *(const unsigned char*)(e + 0x39);
+            k->score = *(const float*)(e + 0x24);
+        }
+        k->read = e != 0 ? 1 : 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int FfSquadPod(::Character* c)
+{
+    __try { return *(const void* const*)((const char*)c + 0x658) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+std::string FfKnownText(::Character* a, ::Character* b)
+{
+    FfKnown k;
+    FfKnownPod(kFfSensesHold != 0 ? (const unsigned char*)(size_t)coop::AddrAbs(kFfSensesHold) : (const unsigned char*)0, a, b, &k);
+    return std::string(" knowsOther[seen,heard,viewScore]=")
+         + (k.read == 1 ? N3(k.seen) + "," + N3(k.heard) + "," + F6(k.score) : std::string(k.read == 0 ? "none" : "-"))
+         + " otherInSquad=" + N3(FfSquadPod(b));
+}
+int FfBroadcastPod(::Character* c, int* byteEA, int* state)
+{
+    *byteEA = *state = -1;
+    __try
+    {
+        const char* const sb = *(const char* const*)((const char*)c + kFfStateBroadcast);
+        if (!RsPlaus(sb)) return 0;
+        *byteEA = *(const unsigned char*)(sb + kFfByteEA);
+        *state = *(const int*)sb;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int FfHand260Pod(::Character* a, int* out)
+{
+    *out = -1;
+    __try { *out = *(const int*)((const char*)a + kFfHand260); return 1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 int FfCombatPod(::Character* a, ::Character* b, FfSide* s)
@@ -3417,6 +3900,74 @@ int FfCombatPod(::Character* a, ::Character* b, FfSide* s)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+/* what a shows of an attack, whom it aims at, and its list of attackers. Each group stays unread (-1 / read 0) on its own fault. */
+struct FfShown { int read, ranged, onList, list; float attack, goal; const void* shownTarget; const void* rangedTarget; };
+int FfShownPod(::Character* a, RsHandCharFn asChar, FfShown* s)
+{
+    s->read = 0; s->attack = s->goal = 0.0f; s->shownTarget = 0;
+    if (asChar == 0) return 0;
+    __try
+    {
+        const char* const sb = *(const char* const*)((const char*)a + kRsCharShown);
+        if (!RsPlaus(sb)) return 0;
+        s->attack = *(const float*)(sb + kRsShownAttack);
+        s->goal = *(const float*)(sb + kRsShownGoal);
+        s->shownTarget = asChar(sb + kRsShownTarget);
+        s->read = 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int FfRangedPod(::Character* a, RsHandCharFn asChar, FfShown* s)
+{
+    s->ranged = 0; s->rangedTarget = 0;
+    if (asChar == 0) return 0;
+    __try
+    {
+        const char* const rc = *(const char* const*)((const char*)a + kRsCharRanged);
+        if (!RsPlaus(rc)) return 0;
+        s->rangedTarget = asChar(rc + kRsRcTarget);
+        s->ranged = 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int FfAggressorsPod(::Character* a, ::Character* b, FfShown* s)
+{
+    s->onList = s->list = -1;
+    __try
+    {
+        const char* const brain = *(const char* const*)((const char*)a + kRsCharAI);
+        if (!RsPlaus(brain)) return 0;
+        const unsigned int n = *(const unsigned int*)(brain + kFfAggressors + kFfLektorCount);
+        const char* const e = *(const char* const*)(brain + kFfAggressors + kFfLektorStuff);
+        int on = 0;
+        for (unsigned int i = 0; i < n && i < (unsigned int)kFfListCap && RsPlaus(e); ++i)
+            if (std::memcmp(e + i * kFfHandStride + kFfHandNumbers, (const char*)b + kFfCharHandNumbers, 20) == 0) { on = 1; break; }
+        s->list = (int)n; s->onList = on;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+std::string FfWhom(int read, const void* t, ::Character* b, unsigned int ub)
+{
+    if (read != 1) return "-";
+    if (t == 0) return "NONE";
+    if (t == (const void*)b) return "THE OTHER (uid=" + N3(ub) + ")";
+    const unsigned int tu = UidOf((::Character*)t);
+    return "OTHER (" + (tu != 0 ? "uid=" + N3(tu) : Ptr(t)) + ")";
+}
+std::string FfShownText(::Character* a, ::Character* b, unsigned int ub)
+{
+    const RsHandCharFn asChar = kRsHandCharRva != 0 ? (RsHandCharFn)coop::AddrAbs(kRsHandCharRva) : (RsHandCharFn)0;
+    FfShown s;
+    FfShownPod(a, asChar, &s);
+    FfRangedPod(a, asChar, &s);
+    FfAggressorsPod(a, b, &s);
+    return " shownAttack=" + (s.read ? F1(s.attack) : std::string("-")) + " goalValue=" + (s.read ? F1(s.goal) : std::string("-"))
+         + " shownTarget=" + FfWhom(s.read, s.shownTarget, b, ub) + " rangedTarget=" + FfWhom(s.ranged, s.rangedTarget, b, ub)
+         + " aggressors=" + N3(s.onList) + "/" + N3(s.list);
+}
 std::string FfSideText(::Character* a, ::Character* b, unsigned int ua, unsigned int ub)
 {
     FfSide s;
@@ -3426,12 +3977,20 @@ std::string FfSideText(::Character* a, ::Character* b, unsigned int ua, unsigned
     FfTagPod(tf, a, b, kFfTagTemporaryEnemy, &s.tag4);
     FfTagPod(tf, a, b, kFfTagTemporaryAlly, &s.tag3);
     FfCombatPod(a, b, &s);
+    int aggr = -1, known = -1, eaA = -1, eaB = -1, stA = -1, stB = -1, h260 = -1;
+    FfAggravatePod(kFfDontAggravate != 0 ? (FfDontAggravateFn)coop::AddrAbs(kFfDontAggravate) : (FfDontAggravateFn)0, a, b, &aggr);
+    FfSensedPod(kFfSensesHold != 0 ? (FfSensesHoldFn)coop::AddrAbs(kFfSensesHold) : (FfSensesHoldFn)0, a, b, &known);
+    FfBroadcastPod(a, &eaA, &stA);
+    FfBroadcastPod(b, &eaB, &stB);
+    FfHand260Pod(a, &h260);
     std::string tgt = "NONE";
     if (s.target == (const void*)b) tgt = "THE OTHER (uid=" + N3(ub) + ")";
     else if (s.target != 0) { const unsigned int tu = UidOf((::Character*)s.target); tgt = "OTHER (" + (tu != 0 ? "uid=" + N3(tu) : Ptr(s.target)) + ")"; }
     return N3(ua) + "->" + N3(ub) + " ally=" + N3(s.ally) + " enemy=" + N3(s.enemy) + " tag4=" + N3(s.tag4) + " tag3=" + N3(s.tag3)
          + " inAttackers=" + N3(s.inAttackers) + "/" + N3(s.attackers) + " inThreats=" + N3(s.inThreats) + "/" + N3(s.threats)
-         + " combatMode=" + N3(s.mode) + " target=" + tgt;
+         + " combatMode=" + N3(s.mode) + " target=" + tgt
+         + " dontAggravate=" + N3(aggr) + " knownByOther=" + N3(known) + FfKnownText(a, b) + " byteEA=" + N3(eaA) + "/" + N3(eaB)
+         + " hand260=" + N3(h260) + " state=" + N3(stA) + FfShownText(a, b, ub);
 }
 void FfShowRun()
 {
@@ -3448,16 +4007,191 @@ void FfShowRun()
              + " | " + FfSideText(a, b, g_ffA, g_ffB) + " | " + FfSideText(b, a, g_ffB, g_ffA)
              + " |" + coop::PeaceTeamTokens() + " teamEventSkipped=" + N3(coop::RelationsTeamEventSkipped())
              + " isTaggedRow=" + N3(kFfIsTagged != 0 ? 1 : 0)
-             + " (ally/enemy through the hooked isAllyOf/isEnemyOf; tag4 = a temporary-enemy mark, tag3 = a temporary-ally mark; -1 unread)");
+             + " (ally/enemy through the hooked isAllyOf/isEnemyOf; tag4 = a temporary-enemy mark, tag3 = a temporary-ally mark; dontAggravate=1 = the engine says no enemy before it asks the standing; knownByOther = the other's senses hold this one; knowsOther = this one's senses' entry for the other; aggressors = the other is on this one's list of attackers / its length; -1 unread)");
 }
+#ifdef SW_DEV_BUILD
+const DWORD kFfWatchStepMs = 250, kFfWatchMs = 10000;
+const int kFfWatchTargets = 24;   /* targets one command watches */
+const int kFfGoalCap = 6;         /* candidates shown, the highest score first */
+/* A character's goal as its AI holds it (the same places in 1.0.65 and 1.0.68). The current goal carries no score; the list the last choice
+   was made from (task system +0x2C0, a tree ordered by score) stands until the next one, so the winner's score is read there. No entry =
+   that list is empty or the goal is an older one. Types are task numbers, -1 unread, 0 none. */
+struct FfGoal { int type, action, hasScore, n; float score; int cType[kFfGoalCap]; float cScore[kFfGoalCap]; };
+int FfGoalPod(::Character* c, FfGoal* g)
+{
+    g->type = g->action = -1; g->hasScore = g->n = 0; g->score = 0.0f;
+    __try
+    {
+        const char* const body = *(const char* const*)((const char*)c + kRsCharBody);
+        if (RsPlaus(body))
+        {
+            const char* const act = *(const char* const*)(body + 0x68);   /* CharBody::currentAction */
+            if (act == 0) g->action = 0;
+            else if (RsPlaus(act) && RsPlaus(*(const void* const*)(act + 0x70))) g->action = *(const int*)(*(const char* const*)(act + 0x70) + 0x44);
+        }
+        const char* const brain = *(const char* const*)((const char*)c + kRsCharAI);
+        if (!RsPlaus(brain)) return 0;
+        const char* const ts = *(const char* const*)(brain + 0x20);
+        if (!RsPlaus(ts)) return 0;
+        const char* const now = *(const char* const*)(ts + 0x1C0);
+        g->type = now == 0 ? 0 : (RsPlaus(now) ? *(const int*)(now + 0x44) : -1);
+        const char* const head = *(const char* const*)(ts + 0x2C0 + 0x8);
+        if (!RsPlaus(head)) return 1;
+        const char* node = *(const char* const*)(head + 0x10);   /* the greatest key; +0 left, +8 parent, +0x10 right, +0x18 score, +0x20 the candidate, +0x29 the end */
+        int steps = 0;
+        while (g->n < kFfGoalCap && ++steps < 256 && RsPlaus(node) && node[0x29] == 0)
+        {
+            const char* const cand = *(const char* const*)(node + 0x20);
+            const char* const task = RsPlaus(cand) ? *(const char* const*)(cand + 0x70) : (const char*)0;
+            g->cScore[g->n] = *(const float*)(node + 0x18);
+            g->cType[g->n] = RsPlaus(task) ? *(const int*)(task + 0x44) : -1;
+            if (g->hasScore == 0 && now != 0 && task == now) { g->hasScore = 1; g->score = g->cScore[g->n]; }
+            ++g->n;
+            const char* next = *(const char* const*)node;
+            if (RsPlaus(next) && next[0x29] == 0)
+            {
+                node = next;
+                while (++steps < 256 && RsPlaus(next = *(const char* const*)(node + 0x10)) && next[0x29] == 0) node = next;
+            }
+            else
+            {
+                next = *(const char* const*)(node + 0x8);
+                while (++steps < 256 && RsPlaus(next) && next[0x29] == 0 && *(const char* const*)next == node) { node = next; next = *(const char* const*)(node + 0x8); }
+                node = next;
+            }
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* a's faction's standing towards b's, as the planner's enemy test reads it. 1 read, 0 not. */
+int FfStandingPod(::Character* a, ::Character* b, float* out)
+{
+    *out = 0.0f;
+    __try
+    {
+        const char* const fa = *(const char* const*)((const char*)a + 0x10);
+        ::Faction* const fb = *(::Faction* const*)((const char*)b + 0x10);
+        if (!RsPlaus(fa) || !RsPlaus(fb)) return 0;
+        ::FactionRelations* const r = *(::FactionRelations* const*)(fa + 0x78);
+        if (!RsPlaus(r)) return 0;
+        *out = r->relationTo(fb);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+std::string FfWatchSide(::Character* a, ::Character* b)
+{
+    int enemy = -1, tag4 = -1;
+    float standing = 0.0f;
+    FfAnswerPod(a, b, kFfVtIsEnemy, &enemy);
+    FfTagPod(kFfIsTagged != 0 ? (FfIsTaggedFn)coop::AddrAbs(kFfIsTagged) : (FfIsTaggedFn)0, a, b, kFfTagTemporaryEnemy, &tag4);
+    const int read = FfStandingPod(a, b, &standing);
+    return " enemy=" + N3(enemy) + " tag4=" + N3(tag4) + " standing=" + (read == 1 ? F1(standing) : std::string("-"));
+}
+std::string FfTaskText(int type)
+{
+    return type > 0 ? P323TaskTypeName(type) + "(" + N3(type) + ")" : std::string(type == 0 ? "none" : "-");
+}
+std::string FfGoalText(::Character* c)
+{
+    FfGoal g;
+    const int read = FfGoalPod(c, &g);
+    std::string goal;
+    if (!TaskGoalOfChar(c, &goal, 0)) goal = "-";
+    std::string t = " goal='" + goal.substr(0, 60) + "' type=" + FfTaskText(g.type) + " score=" + (g.hasScore != 0 ? F6(g.score) : std::string("-"))
+                  + " action=" + FfTaskText(g.action) + " choices=[";
+    for (int i = 0; i < g.n; ++i) t += (i != 0 ? ", " : "") + FfTaskText(g.cType[i]) + ":" + F6(g.cScore[i]);
+    return t + "]" + (read == 1 ? "" : " (goal unread)");
+}
+/* MAIN THREAD (the K2 safe point, worker paused): for each watched shooter, own or a copy, from the moment his ranged combat object
+   stores somebody new: that one's goal and how the two stand, every kFfWatchStepMs for kFfWatchMs. */
+void FfWatchTick()
+{
+    const RsHandCharFn asChar = kRsHandCharRva != 0 ? (RsHandCharFn)coop::AddrAbs(kRsHandCharRva) : (RsHandCharFn)0;
+    for (int i = 0; i < kFfWatchers; ++i)
+    {
+        FfWatch& w = g_ffWatch[i];
+        if (w.shooter == 0) continue;
+        const DWORD now = ::GetTickCount();
+        ::Character* const s = FindSpawned(w.shooter);
+        FfShown r;
+        if (s != 0 && FfRangedPod(s, asChar, &r) == 1 && r.rangedTarget != 0)
+        {
+            const unsigned int at = UidOf((::Character*)r.rangedTarget);
+            if (at != 0 && at != w.victim && g_ffWatched < kFfWatchTargets)
+            {
+                ++g_ffWatched;
+                w.victim = at; w.running = 1; w.n = 0; w.hits = 0; w.start = now; w.next = now;
+            }
+        }
+        if (w.running == 0 || (long)(now - w.next) < 0) continue;
+        ::Character* const v = FindSpawned(w.victim);
+        const std::string head = "[FF] watch shooter=" + N3(w.shooter) + " victim=" + N3(w.victim) + " #" + N3(++w.n)
+                               + " t=" + N3((long long)(now - w.start)) + "ms hits=" + N3(w.hits);
+        if (s == 0 || v == 0) { w.running = 0; DebugLog(head + (v == 0 ? " - the victim is gone" : " - the shooter is gone")); continue; }
+        FfSide side;
+        FfCombatPod(v, s, &side);
+        FfShown shown;
+        FfAggressorsPod(v, s, &shown);
+        Ogre::Vector3 a, b;
+        const bool placed = SafeReadPosition(v, &a) && SafeReadPosition(s, &b);
+        DebugLog(head + " dist=" + (placed ? F1(sqrtf((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z))) : std::string("-"))
+                 + " | victim" + FfGoalText(v) + " combatMode=" + N3(side.mode) + " target=" + FfWhom(side.mode >= 0 ? 1 : 0, side.target, s, w.shooter)
+                 + " aggressors=" + N3(shown.onList) + "/" + N3(shown.list)
+                 + " | shooter->victim" + FfWatchSide(s, v) + " | victim->shooter" + FfWatchSide(v, s));
+        w.next = now + kFfWatchStepMs;
+        if (now - w.start >= kFfWatchMs) w.running = 0;
+    }
+}
+#endif
 } // namespace (T-546 ffshow)
 
-// MAIN THREAD (the command channel): `ffshow <uid1> <uid2>` - the [FF] line at the next K2 safe point. READ ONLY.
+#ifdef SW_DEV_BUILD
+// `ffshow watch <shooter> [<shooter>]`, dev build: the [FF] watch lines of everybody these shooters aim at from now on (FfWatchTick).
+static std::string FfWatchLever(std::istringstream& is)
+{
+    unsigned int who[kFfWatchers];
+    std::string word, why, said;
+    int n = 0;
+    while (n < kFfWatchers && (is >> word))
+    {
+        unsigned int uid = 0;
+        const int k = LeverNameUid(word, &uid, &why);
+        if (k < 0) return "error ffshow: " + why;
+        if (k == 0) uid = (unsigned int)strtoul(word.c_str(), 0, 10);
+        if (uid == 0 || FindSpawned(uid) == 0) return "error ffshow: no character " + word;
+        who[n++] = uid;
+        said += " " + N3(uid);
+    }
+    if (n == 0) return "error ffshow: usage ffshow watch <shooter> [<shooter>]";
+    std::memset(g_ffWatch, 0, sizeof(g_ffWatch));
+    for (int i = 0; i < n; ++i) g_ffWatch[i].shooter = who[i];
+    g_ffWatched = 0;
+    return "ok ffshow watch" + said;
+}
+#endif
+
+// MAIN THREAD (the command channel): `ffshow <who1> <who2>` - the [FF] line at the next K2 safe point. READ ONLY. Each word is a
+// uid or, TEST-ONLY, made:<label>[#k] / spawned:<Template>[#k] / name:<Name>[#k], turned into its uid by LeverNameUid as the
+// wound and health levers turn it (a word that does not resolve is refused with the resolver's reason).
 std::string FfShowLever(const std::string& args)
 {
     std::istringstream is(args);
+    std::string wa, wb, why;
     unsigned int a = 0, b = 0;
-    if (!(is >> a >> b) || a == 0 || b == 0 || a == b) return "error ffshow: usage ffshow <uid1> <uid2> (two different characters)";
+    is >> wa;
+#ifdef SW_DEV_BUILD
+    if (wa == "watch") return FfWatchLever(is);
+#endif
+    if (!(is >> wb)) return "error ffshow: usage ffshow <uid|made:<label>|spawned:<T>|name:<N>> <the same> (two different characters)";
+    const int na = LeverNameUid(wa, &a, &why);
+    if (na < 0) return "error ffshow: " + why;
+    if (na == 0) a = (unsigned int)strtoul(wa.c_str(), 0, 10);
+    const int nb = LeverNameUid(wb, &b, &why);
+    if (nb < 0) return "error ffshow: " + why;
+    if (nb == 0) b = (unsigned int)strtoul(wb.c_str(), 0, 10);
+    if (a == 0 || b == 0 || a == b) return "error ffshow: usage ffshow <uid|made:<label>|spawned:<T>|name:<N>> <the same> (two different characters)";
     if (FindSpawned(a) == 0) return "error ffshow: no character uid=" + N3(a);
     if (FindSpawned(b) == 0) return "error ffshow: no character uid=" + N3(b);
     g_ffA = a; g_ffB = b; g_ffDue = true;
@@ -3986,8 +4720,10 @@ static int RsWriteMode(void* c, int on)
 }
 
 /* the owner's word (1 on / 0 off); the byte last written here (-1 none, -2 ON held: no fire hook); the safe-point pass that wrote
-   ON (0 none); write-backs after the copy's byte changed back under this word; 1 = its owner left: written OFF once, then dropped */
-struct RmWant { int want; int wrote; unsigned int onPass; int reverts; int gone; };
+   ON (0 none); write-backs after the copy's byte changed back under this word; 1 = its owner left: written OFF once, then dropped;
+   whom the owner aims at and what it shows; 1 = the copy's stored target is hand[] and ours; 1 = the copy shows the attack; 1 = the
+   word's target was counted as not here */
+struct RmWant { int want; int wrote; unsigned int onPass; int reverts; int gone; coopstate::RangedAim aim; int handSet; int hand[5]; int showing; int away; unsigned int markOf; int markHow; };
 static std::map<unsigned int, RmWant> g_rmWant;   /* MAIN THREAD: uid of a copy -> its owner's ranged mode */
 static unsigned int g_rmPass = 0;   /* MAIN THREAD: the K2 safe-point pass count (RangedModeApplyDrain); 0 only before the first */
 
@@ -4018,6 +4754,7 @@ static int RangedModeNote(unsigned int uid, unsigned int latchBits)
     if (it == g_rmWant.end())
     {
         RmWant w; w.want = want; w.wrote = -1; w.onPass = 0u; w.reverts = 0; w.gone = 0;
+        coopstate::RangedAimClear(&w.aim); w.handSet = 0; rangedshow::HandNone(w.hand); w.showing = 0; w.away = 0; w.markOf = 0; w.markHow = 0;
         g_rmWant[uid] = w;
         ++g_rmNoted;
         return 1;
@@ -4408,22 +5145,216 @@ void AimCopyAfterUpdate(::Character* c)
     if ((mine || w.gone) && w.raised == 0 && w.rlOn == 0) g_aimCopy.erase(it);
 }
 
+// =====================================================================================================================
+// WHOM A SHOOTER'S COPY AIMS AT. A character turns on an attacker it senses when that one shows it as his target and shows an attack
+// (1.0.68: the sense pass 0x854370, the fight-back goal 0x599D20; guards and helpers 0x99BAA0 read the goal's value). The engine fills
+// both at each AI update: the target from the melee fight, else from the ranged combat object's stored target (0x436570), the two
+// numbers from the running action and goal. A copy runs no action, so its owner says all three while its ranged mode is on
+// (statewire.h RangedAim; RangedAimOwnPass reads them where the engine shows them), and here:
+//   the target is stored in the copy's ranged combat object as the engine's setter stores it (its five numbers from the target's own
+//   hand) - the setter itself also stops the movement and starts an aiming state, so it is not called;
+//   the two numbers are put into the copy's shown state right after each of its AI updates (ai_spike.cpp AiShowAfterUpdate).
+// The engine's shot is not started by a stored target: only the ranged action's step raises the flag its per-frame update fires on
+// (decomp_43ab40.txt:14, decomp_4388d0.txt), and every fire of a copy's own engine is held (ShotGateLets).
+// =====================================================================================================================
+// No C++ objects (SEH): the five numbers of the target character c's ranged combat object stores. 1 read, 0 no such object, -1 faulted.
+static int RsReadTargetPod(const void* c, int* n5)
+{
+    __try
+    {
+        const char* rc = *(const char* const*)((const char*)c + kRsCharRanged);
+        if (!RsPlaus(rc)) return 0;
+        std::memcpy(n5, rc + kRsRcTargetNum, 20);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// MAIN THREAD, no C++ objects (SEH): stores them. The type goes first when the target is taken away and last when one is stored, so
+// a reader in between sees no target rather than a mixed one. 1 written, 0 no such object, -1 faulted.
+static int RsWriteTargetPod(void* c, const int* n5)
+{
+    __try
+    {
+        char* rc = *(char* const*)((const char*)c + kRsCharRanged);
+        if (!RsPlaus(rc)) return 0;
+        volatile int* const to = (volatile int*)(rc + kRsRcTargetNum);
+        to[0] = rangedshow::kHandNoneType;
+        for (int i = 1; i < 5; ++i) to[i] = n5[i];
+        to[0] = n5[0];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// No C++ objects (SEH): character t's own hand's five numbers. 1 read, 0 it names nothing, -1 faulted.
+static int RsHandNumbersPod(const void* t, int* n5)
+{
+    __try { std::memcpy(n5, (const char*)t + kRsCharHandNum, 20); return rangedshow::HandIsNone(n5) ? 0 : 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// No C++ objects (SEH): copy c's row for the AI update. 1 filled, 0 a pointer implausible, -1 faulted.
+static int RsShowRowPod(const void* c, const coopstate::RangedAim* aim, coop::AiShowRow* row)
+{
+    __try
+    {
+        row->brain = *(void* const*)((const char*)c + kRsCharAI);
+        row->shown = *(void* const*)((const char*)c + kRsCharShown);
+        row->attack = aim->shown;
+        row->goal = aim->goal;
+        return (RsPlaus(row->brain) && RsPlaus(row->shown)) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// MAIN THREAD, no C++ objects (SEH): character c shows no attack and no target, as the engine's update leaves it before it fills it.
+// Its next AI update fills it again; a character that gets none any more would keep showing the last attack.
+static int RsShowNothingPod(void* c)
+{
+    __try
+    {
+        char* const sb = *(char* const*)((const char*)c + kRsCharShown);
+        if (!RsPlaus(sb)) return 0;
+        int none[5];
+        rangedshow::HandNone(none);
+        for (int i = 0; i < 5; ++i) *(int*)(sb + kRsShownTarget + 8 + i * 4) = none[i];
+        *(void**)(sb + 0x18) = 0;   /* the target's faction */
+        *(float*)(sb + kRsShownAttack) = 0.0f;
+        *(float*)(sb + kRsShownGoal) = 0.0f;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+static coop::AiShowRow g_raRows[coop::kAiShowCap];   /* MAIN THREAD: this pass's list for the AI update */
+static int g_raRowN = 0;
+
+static void RangedTargetLine(unsigned int uid, const std::string& what)
+{
+    static swlogbudget::Gate s_qRangedTarget;   /* each copy's lines: a few a minute */
+    SW_RATELOG(s_qRangedTarget, "[SHOTGATE] RANGED-TARGET copy", (unsigned long long)uid, SW_UIDKEY,
+               "[SHOTGATE] RANGED-TARGET copy uid=" + N3(uid) + " " + what);
+}
+
+// MAIN THREAD (the K2 safe point, worker paused): copy c marks t, whom it aims at, as its enemy (rangedshow.h MarkDue) through the engine's
+// own routine, which leaves out allies and so a team pair (peace.cpp's isAllyOf). Counted when the outcome for this target changes.
+static void RangedMarkStep(::Character* c, ::Character* t, RmWant& w, int step)
+{
+    enum { kMarked = 1, kPlayers = 2, kUnknown = 3, kNoRow = 4, kFault = 5, kNoSquad = 6 };
+    const int player = IsUidPlayerCharAnyThread(w.aim.target);
+    const int squad = FfSquadPod(c);
+    int how = player == 1 ? kPlayers : (player == 0 ? kNoSquad : kUnknown);
+    if (rangedshow::MarkDue(step, player, squad) != 0)
+    {
+        if (kP311Remember == 0) how = kNoRow;
+        else how = P311CallRemember((P311RememberFn)coop::AddrAbs(kP311Remember), c, t) == 1 ? kMarked : kFault;
+    }
+    if (w.markOf == w.aim.target && w.markHow == how) return;
+    w.markOf = w.aim.target;
+    w.markHow = how;
+    if (how == kMarked) ++g_raMarked;
+    else if (how == kPlayers) ++g_raMarkPlayer;
+    else if (how == kUnknown) ++g_raMarkUnknown;
+    else if (how == kNoRow) ++g_raMarkNoRow;
+    else if (how == kNoSquad) ++g_raMarkNoSquad;
+    else ++g_raFault;
+}
+
+// MAIN THREAD (the K2 safe point; RangedModeOwnerGone): copy c's stored target made its owner's word, or taken away - the ranged mode
+// off, the copy down, dead, carried or held by something, its owner left, the character handed to this game, the one aimed at not
+// here (rangedshow.h HandStep). While it is stored the copy is on this pass's list for the AI update.
+static void RangedTargetStep(unsigned int uid, ::Character* c, RmWant& w, bool mine)
+{
+    int here[5], aimAt[5];
+    if (RsReadTargetPod(c, here) != 1) { if (w.showing) RsShowNothingPod(c); w.handSet = 0; w.showing = 0; return; }
+    rangedshow::HandNone(aimAt);
+    rangedshow::Facts f;
+    f.mine = mine ? 1 : 0;
+    f.ours = (w.handSet != 0 && rangedshow::HandSame(here, w.hand)) ? 1 : 0;
+    f.gone = w.gone;
+    f.want = w.want;
+    f.mode = RsReadMode(c);
+    f.fit = 0;
+    f.target = 0;
+    ::Character* aimed = 0;
+    if (!mine && w.gone == 0 && w.want == 1 && f.mode == 1)
+    {
+        f.fit = (AimCopyFit(c) && !IsDownedCharacter(c) && CharInSomething(c) == 0) ? 1 : 0;
+        ::Character* const t = (w.aim.target != 0) ? FindSpawned(w.aim.target) : 0;
+        if (t != 0 && t != c && RsHandNumbersPod(t, aimAt) == 1) { f.target = 1; aimed = t; }
+        if (f.target == 0 && w.aim.target != 0 && w.away == 0) { w.away = 1; ++g_raAway; }
+    }
+    int step = rangedshow::HandStep(f);
+    if (step == rangedshow::kHandTarget)
+    {
+        RangedMarkStep(c, aimed, w, step);   /* at every pass, also with the target already stored, as the engine's own step does */
+        if (!rangedshow::HandSame(here, aimAt))
+        {
+            if (RsWriteTargetPod(c, aimAt) == 1)
+            {
+                ++g_raSet;
+                RangedTargetLine(uid, "aims at uid=" + N3(w.aim.target) + " (its owner's word) shownAttack=" + F1(w.aim.shown) + " goalValue=" + F1(w.aim.goal));
+            }
+            else { ++g_raFault; step = rangedshow::kHandLeave; }
+        }
+        if (step == rangedshow::kHandTarget) { w.handSet = 1; for (int i = 0; i < 5; ++i) w.hand[i] = aimAt[i]; }
+    }
+    else
+    {
+        if (step == rangedshow::kHandClear && !rangedshow::HandIsNone(here))
+        {
+            rangedshow::HandNone(aimAt);
+            if (RsWriteTargetPod(c, aimAt) == 1) { ++g_raCleared; RangedTargetLine(uid, std::string("aims at nobody - ") + rangedshow::ClearWhy(f)); }
+            else ++g_raFault;
+        }
+        w.handSet = 0;
+        w.markOf = 0;
+    }
+    int showing = 0;
+    if (step == rangedshow::kHandTarget)
+    {
+        if (g_raRowN >= coop::kAiShowCap) ++g_raShowFull;
+        else if (RsShowRowPod(c, &w.aim, &g_raRows[g_raRowN]) == 1) { ++g_raRowN; showing = 1; }
+        else ++g_raFault;
+    }
+    if (w.showing != 0 && showing == 0) RsShowNothingPod(c);
+    w.showing = showing;
+}
+
+// MAIN THREAD. See combat.h. A copy with no ranged word (RangedModeNote) has nothing to aim with.
+void ApplyRemoteRangedAim(unsigned int uid, int has, const coopstate::RangedAim& aim)
+{
+    std::map<unsigned int, RmWant>::iterator it = g_rmWant.find(uid);
+    if (it == g_rmWant.end() || it->second.gone != 0 || net::IsUidMine(uid)) return;
+    coopstate::RangedAim now;
+    coopstate::RangedAimClear(&now);
+    if (has != 0 && it->second.want == 1) now = aim;
+    if (now.target != it->second.aim.target) { it->second.away = 0; ++g_raNoted; }
+    it->second.aim = now;
+}
+
 // K2 safe point (MAIN THREAD, worker paused): each copy's ranged mode made its owner's. A copy gone, or handed to this game,
 // leaves the table unwritten: a copy handed here keeps the engine's own byte - the character is this game's now. An entry whose
 // owner left (RangedModeOwnerGone) is written OFF once if this game last wrote it ON, and leaves. A byte that changes back
 // kRangedModeRevertCap times under one owner word is not written again until the word changes (one line; rangedMode
-// revertStopped). Writing ON notes this pass: the copy fires from a later one (RangedModeSettledFor).
+// revertStopped). Writing ON notes this pass: the copy fires from a later one (RangedModeSettledFor). Whom the copy aims at is made
+// its owner's word first (RangedTargetStep), also for a copy handed to this game: the target stored for its owner goes.
 static void RangedModeApplyDrain()
 {
     g_rmPass = coopstate::RangedModePassNext(g_rmPass);
     AimCopySweep();   /* T-330: the aim words of copies no longer here */
-    if (g_rmWant.empty() || EngineWritesBlocked()) return;
+    g_raRowN = 0;
+    g_raShowing = 0;
+    if (g_rmWant.empty() || EngineWritesBlocked()) { coop::AiShowSet(0, 0); return; }
     std::map<unsigned int, RmWant>::iterator it = g_rmWant.begin();
     while (it != g_rmWant.end())
     {
         const unsigned int uid = it->first;
-        ::Character* c = net::IsUidMine(uid) ? 0 : FindSpawned(uid);
-        if (c == 0) { g_rmWant.erase(it++); continue; }
+        const bool mine = net::IsUidMine(uid);
+        ::Character* c = FindSpawned(uid);
+        if (c != 0) RangedTargetStep(uid, c, it->second, mine);
+        if (c == 0 || mine) { g_rmWant.erase(it++); continue; }
         RmWant& w = it->second;
         ++it;
         const int v = coopstate::RangedModeWrite(w.want, RsReadMode(c));
@@ -4477,6 +5408,8 @@ static void RangedModeApplyDrain()
         }
         if (rc < 0) g_rmWant.erase(uid);   /* a faulting copy is not written every frame; its next STATE notes it again */
     }
+    g_raShowing = g_raRowN;
+    coop::AiShowSet(g_raRows, g_raRowN);
 }
 
 static void HandOwnerGone(unsigned int uid);   /* below: the copy's wanted hand item dropped */
@@ -4490,6 +5423,17 @@ void RangedModeOwnerGone(unsigned int uid)
     it->second.want = 0;
     it->second.gone = 1;
     it->second.reverts = 0;
+    /* whom it aims at goes now: the copy may be out of the table before the next safe point, and its body stay in the world */
+    if (net::IsUidMine(uid) || EngineWritesBlocked()) return;
+    ::Character* const c = FindSpawned(uid);
+    if (c == 0) return;
+    /* the AI worker may be running: the copy leaves its list first, and stays marked as showing, so the next safe point takes away
+       what an update already under way put back */
+    const int showed = it->second.showing;
+    coop::AiShowRow row;
+    if (showed != 0 && RsShowRowPod(c, &it->second.aim, &row) >= 0) coop::AiShowDrop(row.brain);
+    RangedTargetStep(uid, c, it->second, false);
+    it->second.showing = showed;
 }
 
 // MAIN THREAD: why a copy's fire was dropped, for its COPY-FIRE DROPPED line.
@@ -4502,7 +5446,9 @@ static std::string RsNotReadyWhy(bool haveCopy, int ready, int why, int ownerWan
         return std::string("the copy's ranged mode (+0x36) is off - ")
              + (ownerWant < 0 ? "no STATE has carried its owner's ranged mode"
                               : (ownerWant ? "its owner's last STATE said ON" : "its owner's last STATE said OFF"));
-    if (why == 3) return "the copy's ranged mode is on but no gun is stored at +0x28 (its ranged update found no drawable crossbow)";
+    if (why == 3) return "the copy's ranged mode is on but no gun is stored at +0x28 (its ranged update found no drawable crossbow;"
+                         " a turret's gunner holds none, and his fire named no turret)";
+    if (why == 5) return "no launch spot near the shooter, neither at the gun's muzzle nor as for a gun with no model";
     if (why == 4) return "the copy's ranged mode was written ON in the same safe-point pass (its gun is the engine's next store)";
     return "the copy is not ready";
 }
@@ -4521,23 +5467,321 @@ static int RsTargetRead(const void* t, float* pos, int* hasAI)
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
-// MAIN THREAD, no C++ objects (SEH): the engine's own fire routine (the hook's original, so the held-fire gate is not asked)
-// for the copy. prime: the gun holds no loaded bolt - one is put in first, which the fire takes out again. 1 ran, 0 faulted.
-static int RsFireCall(void* gun, ::Character* me, void* target, int stat, const float* aim, int prime)
+/* a copy's gun just before its fire: where its bolt would have left, where it leaves now, the shooter's position, 1 the gun's model
+   is built (-1 unread) */
+struct RsLaunch { float before[3]; float after[3]; float at[3]; int model; };
+typedef const float* (*RsVec3OfFn)(void* self, float* out);
+typedef void (*RsGunUpdateFn)(void* gun, const float* shooterAt);
+typedef void (*RsGunOwnerFn)(void* gun, const void* hand);
+
+// MAIN THREAD, no C++ objects (SEH): the gun's model byte put back.
+static void RsGunModelPut(void* gun, unsigned char v)
 {
+    __try { *((unsigned char*)gun + kRsGunModel) = v; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+}
+
+// MAIN THREAD, no C++ objects (SEH): the copy's gun brought up to date as its own ranged update does before a fire
+// (decomp_43ab40.txt:16-20): whose gun it is, then where it is. A spot that is not near the shooter then - the model's node is
+// put right by the renderer only, so not for a body off screen - is asked for once more as for a gun with no model: the
+// engine's own answer for one is the shooter's position + 10 up, and the fire takes it as it is. shotgate::kLaunch*, -1 faulted.
+static int RsLaunchPrep(void* gun, ::Character* me, RsLaunch* l)
+{
+    volatile int cleared = 0;
+    volatile unsigned char model = 0;
+    int r = -1;
+    std::memset(l, 0, sizeof(*l));
+    l->model = -1;
+    __try
+    {
+        void* const* const gv = *(void* const* const*)gun;
+        void* const* const cv = *(void* const* const*)(void*)me;
+        const RsVec3OfFn muzzle = (RsVec3OfFn)gv[kRsGunVtMuzzle / sizeof(void*)];
+        const RsGunUpdateFn update = (RsGunUpdateFn)gv[kRsGunVtUpdate / sizeof(void*)];
+        float v[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        std::memcpy(l->before, muzzle(gun, v), sizeof(l->before));
+        std::memcpy(l->at, ((RsVec3OfFn)cv[kRsCharVtPos / sizeof(void*)])((void*)me, v), sizeof(l->at));
+        model = *((const unsigned char*)gun + kRsGunModel);
+        l->model = (model != 0) ? 1 : 0;
+        ((RsGunOwnerFn)gv[kRsGunVtOwner / sizeof(void*)])(gun, (const char*)me + kRsCharHand);
+        update(gun, l->at);
+        std::memcpy(l->after, muzzle(gun, v), sizeof(l->after));
+        if (shotgate::LaunchNear(l->after, l->at)) r = (model != 0) ? shotgate::kLaunchMuzzle : shotgate::kLaunchBare;
+        else if (model != 0)
+        {
+            cleared = 1;
+            *((unsigned char*)gun + kRsGunModel) = 0;
+            update(gun, l->at);
+            std::memcpy(l->after, muzzle(gun, v), sizeof(l->after));
+            r = shotgate::LaunchNear(l->after, l->at) ? shotgate::kLaunchBare : shotgate::kLaunchNone;
+        }
+        else r = shotgate::kLaunchNone;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { r = -1; }
+    if (cleared) RsGunModelPut(gun, model);
+    return r;
+}
+
+// MAIN THREAD, no C++ objects (SEH): the engine's own fire routine (the hook's original, so the held-fire gate is not asked)
+// for the copy. prime: the gun holds no loaded bolt - one is put in first, which the fire takes out again. bare: the bolt leaves
+// as from a gun with no model (RsLaunchPrep) - the model byte is off for this call only. 1 ran, 0 faulted.
+static int RsFireCall(void* gun, ::Character* me, void* target, int stat, const float* aim, int prime, int bare)
+{
+    volatile int cleared = 0;
+    volatile unsigned char model = 0;
+    int r = 0;
     __try
     {
         if (prime) *(int*)((char*)gun + kRsGunLoaded) = 1;
+        if (bare)
+        {
+            model = *((const unsigned char*)gun + kRsGunModel);
+            cleared = 1;
+            *((unsigned char*)gun + kRsGunModel) = 0;
+        }
         orig_p104Shoot(gun, me, target, stat, aim);
+        r = 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { r = 0; }
+    if (cleared) RsGunModelPut(gun, model);
+    return r;
+}
+
+// MAIN THREAD: a developer build's line for one copy's fire: where its bolt leaves, and why.
+static void RsLaunchLine(const RsLaunch& l, int road, unsigned int shooter, const std::string& what)
+{
+    if (g_cfLaunchLogged >= kRsLogLimit) return;
+    ++g_cfLaunchLogged;
+    SW_DEVLOG("[SHOTGATE] LAUNCH " + what + " shooter uid=" + N3(shooter) + " (copy) at=(" + F1(l.at[0]) + "," + F1(l.at[1]) + "," + F1(l.at[2])
+             + ") spotBefore=(" + F1(l.before[0]) + "," + F1(l.before[1]) + "," + F1(l.before[2])
+             + ") spot=(" + F1(l.after[0]) + "," + F1(l.after[1]) + "," + F1(l.after[2]) + ") gunModel=" + N3(l.model)
+             + " road=" + (road == shotgate::kLaunchMuzzle ? "muzzle" : (road == shotgate::kLaunchBare ? "bare" : "NONE"))
+             + " (line " + N3(g_cfLaunchLogged) + " of at most " + N3(kRsLogLimit) + ")");
+}
+
+/* a turret's gun made ready for another game's gunner: what it held before, and where its bolt leaves */
+struct RsTurretFire
+{
+    int loaded; float skill; int user[shotgate::kHandNums]; float joint[3]; float turn[4]; void* ray; void* full; void* fired;
+    float spot[3]; float at[3];
+};
+
+// MAIN THREAD, no C++ objects (SEH): what this turret still lacks for a fire, or kTurretReadyNow (shotgate.h TurretReady).
+static int RsTurretLacks(const void* gun)
+{
+    if (gun == 0) return shotgate::TurretReady(0, 0, 0);
+    __try
+    {
+        return shotgate::TurretReady(1, *((const unsigned char*)gun + kRsGunModel) != 0 ? 1 : 0,
+                                     *(void* const*)((const char*)gun + kRsGunAmmo) != 0 ? 1 : 0);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return shotgate::kTurretFault; }
+}
+
+// MAIN THREAD, no C++ objects (SEH): the gun as it was before RsTurretPrep.
+static int RsTurretPut(void* gun, const RsTurretFire* p)
+{
+    __try
+    {
+        char* const g = (char*)gun;
+        *(int*)(g + kRsGunLoaded) = p->loaded;
+        *(float*)(g + kRsGunSkill) = p->skill;
+        std::memcpy(g + kRsGunUserNum, p->user, sizeof(p->user));
+        std::memcpy(g + kRsGunSpot, p->joint, sizeof(p->joint));
+        std::memcpy(g + kRsGunTurn, p->turn, sizeof(p->turn));
+        *(void**)(g + kRsGunRay) = p->ray;
+        *(void**)(g + kRsGunFullLook) = p->full;
+        *(void**)(g + kRsGunFiredLook) = p->fired;
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// MAIN THREAD, no C++ objects (SEH): the turret's gun brought up to date and its stored turn set from the bolt's start to the aim point,
+// for one fire. ahead: the shooter's bolt started ahead of the joint (shotgate.h Turret::ahead), so the joint is moved until the muzzle
+// lies there. What a fire would change or ask here that is not this gunner's is out of its sight: the loaded count is 0 (it hides the mesh
+// of the bolt it counts down to), the two looks are none (a loaded turret goes on looking loaded), and so is the aim ray, which could only
+// be of somebody else's aim. kTurretReadyNow: the caller fires and then puts all back; else all is back already.
+static int RsTurretPrep(void* gun, const void* turret, const float* aim, int ahead, RsTurretFire* p)
+{
+    volatile int saved = 0;
+    int r = shotgate::kTurretFault;
+    std::memset(p, 0, sizeof(*p));
+    __try
+    {
+        char* const g = (char*)gun;
+        void* const* const gv = *(void* const* const*)gun;
+        const RsVec3OfFn muzzle = (RsVec3OfFn)gv[kRsGunVtMuzzle / sizeof(void*)];
+        const RsGunUpdateFn update = (RsGunUpdateFn)gv[kRsGunVtUpdate / sizeof(void*)];
+        p->loaded = *(const int*)(g + kRsGunLoaded);
+        p->skill = *(const float*)(g + kRsGunSkill);
+        std::memcpy(p->user, g + kRsGunUserNum, sizeof(p->user));
+        std::memcpy(p->joint, g + kRsGunSpot, sizeof(p->joint));
+        std::memcpy(p->turn, g + kRsGunTurn, sizeof(p->turn));
+        p->ray = *(void* const*)(g + kRsGunRay);
+        p->full = *(void* const*)(g + kRsGunFullLook);
+        p->fired = *(void* const*)(g + kRsGunFiredLook);
+        std::memcpy(p->at, (const char*)turret + kRsCharPos, sizeof(p->at));   /* a building's place lies where a character's does */
+        saved = 1;
+        update(gun, p->at);
+        float tip[3], start[3], turn[4], v[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        std::memcpy(tip, g + kRsGunTip, sizeof(tip));
+        std::memcpy(start, tip, sizeof(start));
+        if (ahead != 0 && !shotgate::TurretAhead(tip, start)) ahead = 0;
+        if (!shotgate::TurretTurn((const float*)(g + kRsGunSpot), start, aim, turn, p->spot)) r = shotgate::kTurretNoAim;
+        else
+        {
+            float mouth[3];
+            std::memcpy(g + kRsGunTurn, turn, sizeof(turn));
+            std::memcpy(mouth, muzzle(gun, v), sizeof(mouth));   /* the engine's own answer: where the fire starts its bolt */
+            r = shotgate::LaunchNear(mouth, p->at) ? shotgate::kTurretReadyNow : shotgate::kTurretNoSpot;   /* the muzzle's place, also when the bolt starts past it */
+            if (ahead != 0)
+            {
+                float* const joint = (float*)(g + kRsGunSpot);
+                for (int i = 0; i < 3; ++i) joint[i] += p->spot[i] - mouth[i];
+                std::memcpy(p->spot, muzzle(gun, v), sizeof(p->spot));
+            }
+            else std::memcpy(p->spot, mouth, sizeof(p->spot));
+        }
+        if (r == shotgate::kTurretReadyNow)
+        {
+            *(int*)(g + kRsGunLoaded) = 0;
+            *(void**)(g + kRsGunRay) = 0;
+            *(void**)(g + kRsGunFullLook) = 0;
+            *(void**)(g + kRsGunFiredLook) = 0;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { r = shotgate::kTurretFault; }
+    if (saved && r != shotgate::kTurretReadyNow) RsTurretPut(gun, p);
+    return r;
+}
+
+// MAIN THREAD, no C++ objects (SEH): the barrel sent after the aim by the engine's own road - its aim point told, and a turning speed when no
+// gunner has worked it here yet, as its work step takes it; the turret's own update turns it.
+// The barrel's turning speed then (0: it stands still), -1 faulted.
+static float RsTurretLook(void* gun, void* turret, const float* aim)
+{
+    typedef void (*AimFn)(void* gun, const float* aim);
+    typedef float (*RateFn)(void* turret);
+    __try
+    {
+        void* const* const gv = *(void* const* const*)gun;
+        void* const* const tv = *(void* const* const*)turret;
+        ((AimFn)gv[kRsGunVtAim / sizeof(void*)])(gun, aim);
+        float* const speed = (float*)((char*)turret + kRsTurretTurnSpeed);
+        if (!(*speed > 0.0f))
+            *speed = ((RateFn)tv[kRsTurretVtRate / sizeof(void*)])(turret) * *(const float*)((const char*)gun + kRsGunTurnBase)
+                   * (1.0f + 0.01f * ((RateFn)tv[kRsTurretVtBonus / sizeof(void*)])(turret));
+        return *speed;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1.0f; }
+}
+
+// MAIN THREAD: 1 when a character this game runs mans this turret.
+static int RsTurretMannedHere(const void* turret)
+{
+    int own[shotgate::kHandNums], his[shotgate::kHandNums];
+    if (RsHandRead(turret, kRsCharHandNum, own) != 1) return 0;
+    for (int i = 0; i < MirrorCapacity(); ++i)
+    {
+        unsigned int uid = 0;
+        ::Character* c = 0;
+        if (!MirrorSlot(i, &uid, &c) || uid == 0 || c == 0 || !net::IsUidMine(uid)) continue;
+        if (RsHandRead(P112ReadPtr((const char*)c + kRsCharRanged), kRsRcTurretType, his) == 1 && std::memcmp(own, his, sizeof(own)) == 0) return 1;
+    }
+    return 0;
+}
+
+// MAIN THREAD: whether this game decides the whole shot, another one does, or it is no such shot (shotgate.h kWhole*).
+static int ShotFireWhole(const ShotFire& s) { return shotgate::WholeAt(s.whole, net::IsUidMine(s.f.targetUid) ? 1 : 0); }
+
+// MAIN THREAD: a fire's target here (0 none, not here, or no AI) and the aim point moved with him; *moved as AimHere's answer.
+static ::Character* TurretFireTarget(const shotgate::Fired& f, float* aim, int* moved)
+{
+    float hereAt[3] = { 0.0f, 0.0f, 0.0f };
+    int hasAI = 0;
+    ::Character* const t = (f.targetUid != 0) ? FindSpawned(f.targetUid) : 0;
+    const int haveHere = (t != 0 && RsTargetRead(t, hereAt, &hasAI) == 1) ? 1 : 0;
+    *moved = shotgate::AimHere(f, haveHere, hereAt, aim);
+    return (haveHere && hasAI) ? t : 0;
+}
+
+// K2 safe point (MAIN THREAD, worker paused): one arrived fire of a turret's gunner, fired with this game's own turret of that name and the
+// gunner's copy as the shooter (shotgate.h, TURRETS). false: done with, fired or dropped; true: it waits for what is not ready yet.
+static bool TurretFireOne(const ShotFire& s, ::Character* c, unsigned int now)
+{
+    int why = shotgate::kTurretNoCopy, moved = 0;
+    void* const turret = (c != 0) ? TurretByKeys(s.turret.key, s.turret.outer, &why) : 0;
+    void* const gun = (turret != 0) ? TurretGunOf(turret) : 0;
+    if (turret != 0) why = RsTurretLacks(gun);
+    ::Character* t = 0;
+    float aim[3] = { 0.0f, 0.0f, 0.0f };
+    RsTurretFire p;
+    std::memset(&p, 0, sizeof(p));
+    if (why == shotgate::kTurretReadyNow)
+    {
+        t = TurretFireTarget(s.f, aim, &moved);
+        why = RsTurretPrep(gun, turret, aim, s.turret.ahead, &p);
+    }
+    if (why == shotgate::kTurretReadyNow)
+    {
+        ShotBoltFired(gun, c, s.f.shooterUid, 1, t, s.f.targetUid, ShotFireWhole(s), (int)(g_cfFired + 1));   /* a copy's bolt to its end, as one from a gun in his hands */
+        P112OnCopyShot(c, s.f.shooterUid, t, aim, (LONG)(g_cfFired + 1));
+        const int ran = RsFireCall(gun, c, t, kRsStatTurrets, aim, 0, 0);
+        const int back = RsTurretPut(gun, &p);
+        if (!ran)
+        {
+            ShgLock();
+            shotgate::BoltUnfired(&g_shgBolts, s.f.shooterUid);
+            ShgUnlock();
+        }
+        if (!ran || !back) why = shotgate::kTurretFault;
+    }
+    if (why != shotgate::kTurretReadyNow)
+    {
+        if (shotgate::TurretWaits(why) && !shotgate::FireWaitOver(s.at, now)) return true;
+        ++g_tfDrop[why];
+        if (why == shotgate::kTurretFault) ++g_cfFault;
+        const std::string l = "[SHOTGATE] TURRET-FIRE DROPPED why=" + std::string(kRsTurretWhy[why]) + " shooter uid=" + N3(s.f.shooterUid) + " target uid="
+                            + N3(s.f.targetUid) + " turret=" + s.turret.key + " in=" + (s.turret.outer[0] != 0 ? s.turret.outer : "-");
+        if (const int sw_qd = QuietLogDecide(&s_rlTurretLogged, "[SHOTGATE] TURRET-FIRE DROPPED", (unsigned long long)why, 0))   /* each reason on its own */
+        {
+            if (why == shotgate::kTurretFault) RateLogErr(sw_qd, l + " - caught, not retried");
+            else RateLogOut(sw_qd, l + " - this bolt is not fired here");
+        }
+        return false;
+    }
+    ++g_cfFired;
+    ++g_tfFired;
+    if (moved) ++g_cfMoved;
+    if (s.f.targetUid == 0) ++g_cfLookOnly;
+    else if (t == 0) ++g_cfTargetAbsent;
+    if (net::IsUidMineAnyThread(s.f.targetUid) && IsUidPlayerCharAnyThread(s.f.targetUid) == 1)
+    {
+        ShgLock();
+        shotgate::FiredHere(&g_shg, s.f.shooterUid);
+        ShgUnlock();
+    }
+    const int manned = RsTurretMannedHere(turret);
+    const float speed = manned ? 0.0f : RsTurretLook(gun, turret, aim);
+    if (manned) ++g_tfManned;
+    else if (speed > 0.0f) ++g_tfTurned;
+    if (s.turret.ahead) ++g_tfAhead;
+    if (const int sw_qd = QuietLogDecide(&s_rlTurretLogged, "[SHOTGATE] TURRET-FIRED", 0, 0))
+        RateLogOut(sw_qd, "[SHOTGATE] TURRET-FIRED #" + N3(g_tfFired) + " (COPY-FIRED #" + N3(g_cfFired) + ") shooter uid=" + N3(s.f.shooterUid)
+                 + " (copy) target uid=" + N3(s.f.targetUid) + (t != 0 ? " (here)" : " (none, not here, or no AI)") + " turret=" + s.turret.key
+                 + " at=(" + F1(p.at[0]) + "," + F1(p.at[1]) + "," + F1(p.at[2]) + ") spot=(" + F1(p.spot[0]) + "," + F1(p.spot[1]) + "," + F1(p.spot[2])
+                 + ") aim=(" + F1(aim[0]) + "," + F1(aim[1]) + "," + F1(aim[2]) + ") moved=" + N3((long long)moved) + " ahead=" + N3((long long)s.turret.ahead) + " mannedHere=" + N3((long long)manned)
+                 + " turnSpeed=" + F6(speed)
+                 + " waited=" + N3((long long)(unsigned int)(now - s.at)) + "ms");
+    return false;
+}
+
 // K2 safe point (MAIN THREAD, worker paused): each arrived owner fire is fired with its copy's own gun through the engine's fire
 // routine GunClass::shoot (decomp_43a390.txt). What shoot reads: the gun (its vtable, the loaded count +0x20 it decrements,
 // its bolt meshes +0xA8 / +0xB0, its projectile type +0x70), the shooter (its stats +0x450, its hand +0x58), the target (its
-// hand, its AI +0x650 for underRangedAttack; 0 = none) and the aim point - nothing from the aim step (updateT 0x4388D0). The
+// hand, its AI +0x650 for underRangedAttack; 0 = none), the aim point - nothing from the aim step (updateT 0x4388D0) - and the
+// spot the gun says its bolt leaves from, which a copy's gun is told here first (RsLaunchPrep). The
 // copy's gun is the one its own per-frame ranged update stores at +0x28 every frame while its ranged mode (+0x36) is on, and its
 // current stat is +0x30 (decomp_43ab40.txt:12-14, 32). The aim point is the owner's, moved with the target by how far it stands
 // here from where it stood there (shotgate.h AimHere). A fire whose copy is not ready - or whose copy's ranged mode was written ON
@@ -4554,10 +5798,30 @@ static void ShotFireDrain()
         if (net::IsUidMine(s.f.shooterUid)) { ++g_cfNowOurs; continue; }   /* handed to this game since: its own engine fires now */
         if (orig_p104Shoot == 0) { ++g_cfNoHook; continue; }
         ::Character* c = blocked ? 0 : FindSpawned(s.f.shooterUid);
+        if (s.turret.key[0] != 0)   /* fired from a turret: this game's own one of that name fires, not a gun in the copy's hands */
+        {
+            if (TurretFireOne(s, c, now)) keep.push_back(s);
+            continue;
+        }
         void* gun = 0;
         int stat = 0, loaded = 0, why = 0;
         int ready = (c != 0) ? RsCopyGun(c, &gun, &stat, &loaded, &why) : 0;
         if (ready >= 0 && c != 0 && !RangedModeSettledFor(s.f.shooterUid)) { ready = 0; why = 4; ++g_cfOnPassWait; }   /* ON written this pass */
+        RsLaunch launch;
+        std::memset(&launch, 0, sizeof(launch));
+        int road = shotgate::kLaunchNone;
+        if (ready == 1)
+        {
+            road = RsLaunchPrep(gun, c, &launch);
+            if (road < 0)
+            {
+                ++g_cfLaunchFault;
+                ErrorLog("[SHOTGATE] COPY-FIRE FAULTED asking the gun where it is shooter uid=" + N3(s.f.shooterUid) + " target uid="
+                         + N3(s.f.targetUid) + " - caught, not retried");
+                continue;
+            }
+            if (road == shotgate::kLaunchNone) { ready = 0; why = 5; }   /* a bolt from there cannot hit: it waits, then lapses */
+        }
         if (ready != 1)
         {
             if (!shotgate::FireWaitOver(s.at, now)) { keep.push_back(s); continue; }
@@ -4567,6 +5831,7 @@ static void ShotFireDrain()
                 ++g_cfLapsedNotReady;
                 if (ready == 0 && why == 2) ++g_cfLapsedModeOff;
                 else if (ready == 0 && why == 3) ++g_cfLapsedNoGun;
+                else if (ready == 0 && why == 5) { ++g_cfLapsedNoSpot; RsLaunchLine(launch, road, s.f.shooterUid, "NOT FIRED"); }
             }
             if (const int sw_qd = QuietLogDecide(&s_rlCfLogged, "[SHOTGATE] COPY-FIRE DROPPED shooter", 0, 0))
             {
@@ -4595,23 +5860,29 @@ static void ShotFireDrain()
         float aim[3];
         const int moved = shotgate::AimHere(s.f, haveHere, hereAt, aim);
         const int prime = (loaded <= 0) ? 1 : 0;
-        if (!RsFireCall(gun, c, t, stat, aim, prime))
+        ShotBoltFired(gun, c, s.f.shooterUid, 1, t, s.f.targetUid, ShotFireWhole(s), (int)(g_cfFired + 1));   /* a copy's bolt to its end, whoever runs the shooter then */
+        P112OnCopyShot(c, s.f.shooterUid, t, aim, (LONG)(g_cfFired + 1));   /* PROBE P112: this bolt's end is named as the copy's */
+        if (!RsFireCall(gun, c, t, stat, aim, prime, (road == shotgate::kLaunchBare) ? 1 : 0))
         {
             ++g_cfFault;
+            ShgLock();
+            shotgate::BoltUnfired(&g_shgBolts, s.f.shooterUid);
+            ShgUnlock();
             ErrorLog("[SHOTGATE] COPY-FIRE FAULTED inside GunClass::shoot shooter uid=" + N3(s.f.shooterUid) + " target uid="
                      + N3(s.f.targetUid) + " - caught, not retried");
             continue;
         }
         ++g_cfFired;
+        if (road == shotgate::kLaunchMuzzle) ++g_cfLaunchMuzzle;
+        else { ++g_cfLaunchBare; if (launch.model == 1) ++g_cfLaunchFar; }
+        RsLaunchLine(launch, road, s.f.shooterUid, "COPY-FIRED #" + N3(g_cfFired));
         AimReloadFired(s.f.shooterUid);   /* T-330: a reload shown on this copy is over */
         if (moved) ++g_cfMoved;
         if (prime) ++g_cfPrimed;
-        // Only a bolt aimed at a player character this game runs can need its record (HitDecideAimed); keeping one for every
-        // NPC target would fill the table in a large fight and block a later aimed bolt's hit.
         if (net::IsUidMineAnyThread(s.f.targetUid) && IsUidPlayerCharAnyThread(s.f.targetUid) == 1)
         {
             ShgLock();
-            shotgate::FiredHere(&g_shg, s.f.shooterUid, s.f.targetUid, now);
+            shotgate::FiredHere(&g_shg, s.f.shooterUid);
             ShgUnlock();
         }
         if (const int sw_qd = QuietLogDecide(&s_rlCfLogged, "[SHOTGATE] COPY-FIRED", 0, 0))
@@ -4620,6 +5891,7 @@ static void ShotFireDrain()
             RateLogOut(sw_qd, "[SHOTGATE] COPY-FIRED #" + N3(g_cfFired) + " shooter uid=" + N3(s.f.shooterUid) + " (copy) target uid="
                      + N3(s.f.targetUid) + (s.f.targetUid == 0 ? " (none: the look only)" : (t != 0 ? " (here)" : " (not here, or no AI)"))
                      + " aim=(" + F1(aim[0]) + "," + F1(aim[1]) + "," + F1(aim[2]) + ") moved=" + N3((long long)moved)
+                     + " launch=" + (road == shotgate::kLaunchMuzzle ? "muzzle" : "bare")
                      + " primed=" + N3((long long)prime) + " waited=" + N3((long long)(unsigned int)(now - s.at)) + "ms"
                      + " - the owner's fire, fired here through the engine's shoot");
         }
@@ -4628,6 +5900,7 @@ static void ShotFireDrain()
 }
 
 static void HandApplyDrain();   /* below: the owner's hand item on its copy (MSG_HAND) */
+static void RangedAimOwnPass();   /* below: whom our own shooters aim at, for their STATE */
 // P104 fix, K2 safe point (MAIN THREAD, worker paused). See combat.h.
 void ShotSafePointDrain()
 {
@@ -4637,7 +5910,11 @@ void ShotSafePointDrain()
     if (!EngineWritesBlocked()) ShotReactWatchTick();
     MeleeSafePointDrain();   /* MSG_MELEE_DECIDED: the attacker's game's blow on our NPC, through addWound, worker paused */
     HandApplyDrain();   /* the owner's hand item drawn / put away on its copy (MSG_HAND), worker paused, before its fires */
-    RangedModeApplyDrain();   /* the owner's ranged mode on its copy (STATE bits 15-16), worker paused, before its fires */
+    RangedAimOwnPass();   /* whom each of our own shooters aims at and shows, read while the worker is paused */
+    RangedModeApplyDrain();   /* the owner's ranged mode on its copy (STATE bits 15-16) and whom it aims at, worker paused, before its fires */
+#ifdef SW_DEV_BUILD
+    if (!EngineWritesBlocked()) FfWatchTick();   /* the `ffshow watch` lines, after this pass's targets and marks */
+#endif
     ShotFireDrain();   /* MSG_SHOT_FIRED: the owner's fire, fired here with its copy's gun, worker paused */
     if (g_shotInQ.empty()) return;
     std::vector<ShotIn> q;
@@ -4708,6 +5985,9 @@ void ShotSafePointDrain()
             continue;
         }
         ++g_shotApplied;
+#ifdef SW_DEV_BUILD
+        FfWatchHit(s.victim, s.shooter);
+#endif
         const int na = SnapshotHealth(s.victim, after, 32, &bloodAfter);
         if (g_shotInLogged < kRsLogLimit)
         {
@@ -4716,8 +5996,8 @@ void ShotSafePointDrain()
             for (int k = 0; k < nb * kPartFloats; ++k) sb += before[k];
             for (int k = 0; k < na * kPartFloats; ++k) sa += after[k];
             SW_DEVLOG("[SHOT] SHOT-IN #" + N3(g_shotApplied) + " victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
-                     + (standIn != 0 ? " (stand-in attacker: the victim)" : " (copy)") + " dmg=" + F1(s.rec[3]) + " onPurpose=" + N3(s.onPurpose ? 1 : 0)
-                     + " -> APPLIED through MedicalSystem::addWound (type 6): part=" + Ptr(part) + " armour=" + N3(armour[0])
+                     + (standIn != 0 ? " (stand-in attacker: the victim)" : (net::IsUidMine(s.shooter) ? " (mine)" : " (copy)")) + " dmg=" + F1(s.rec[3]) + " onPurpose=" + N3(s.onPurpose ? 1 : 0)
+                     + " whole=" + N3(s.whole ? 1 : 0) + " -> APPLIED through MedicalSystem::addWound (type 6): part=" + Ptr(part) + " armour=" + N3(armour[0])
                      + " side=" + N3(side[0]) + " partSum " + F1((float)sb) + " -> " + F1((float)sa)
                      + " blood " + F1(bloodBefore) + " -> " + F1(bloodAfter)
                      + ((nb <= 0 || na <= 0) ? std::string(" (health unread)") : std::string())
@@ -4784,6 +6064,9 @@ void InstallRangedProbe()
 //   rangedtest <shooterUid> <targetUid> [crossbowSid [boltSid [boltCount]]]   the shooter must be OURS
 //   rangedtest report | rangedtest health <uid>
 //   rangedtest skill <uid> <0..100>   P104s: crossbows and precision shooting of an OWNED character (the aim cone)
+//   rangedtest enemy <shooter|gunners> <target>   the shooter (OURS) remembers the target as his enemy for a time, by the engine's own
+//                                         call and with no order: a turret's gunner picks his targets from those, and an order takes him
+//                                         off it. gunners: everybody of OURS who mans a turret within 1500 of the target
 //   rangedtest show <uid|name:<Name>|spawned:<Template>>   READ ONLY, any character here (a copy too): its ranged mode, the gun
 //                                                          at +0x28, loaded bolts, its owner's last carried ranged mode, held items
 // P104f1: boltCount is ROUNDS (ammo items hold their rounds in chargesLeft; they do not stack).
@@ -4839,9 +6122,26 @@ static void RangedTestRecheckTick()
              + " -> " + verdict);
 }
 
+// rangedtest enemy, one shooter: marked, and what he is ready to do. *okOut 1: the engine's call came back.
+static std::string RtEnemyMark(unsigned int su, ::Character* c, unsigned int tu, ::Character* t, int* okOut)
+{
+    const int was = P311IsEnemy(c, t);
+    const int marked = P311CallRemember((P311RememberFn)coop::AddrAbs(kP311Remember), c, t);
+    *okOut = (marked == 1) ? 1 : 0;
+    int hasRc = 0, mode = -1, hasGun = 0, loaded = -1, tt = -1, state = -1, reloading = -1, ammoType = -1;
+    float timer = -1.0f, timerMax = -1.0f, dist = -1.0f, dy = 0.0f;
+    RsReadRanged(c, &hasRc, &mode, &hasGun, &loaded, &tt);
+    RtReadReload(c, &state, &reloading, &timer, &timerMax, &ammoType);
+    const int dOk = RtDistance(c, t, &dist, &dy);
+    return "[SHOT] rangedtest enemy (TEST) shooter uid=" + N3(su) + " target uid=" + N3(tu) + " marked=" + N3(marked)
+         + " enemy " + N3(was) + " -> " + N3(P311IsEnemy(c, t)) + " turretHandType=" + N3(tt) + " (0: he mans a turret)"
+         + " rcCombatMode=" + N3(mode) + " gun=" + N3(hasGun) + " loaded=" + N3(loaded) + " reloading=" + N3(reloading)
+         + " ammoType=" + N3(ammoType) + " dist=" + (dOk ? F1(dist) : std::string("-")) + "u dy=" + (dOk ? F1(dy) : std::string("-")) + "u";
+}
+
 std::string RangedTestLever(const std::string& args)
 {
-    const std::string usage = "error rangedtest: usage rangedtest <shooter> <target> (each a uid, name:<Name> or spawned:<Template>) [crossbowSid [boltSid [boltCount]]] | report | health <uid> | skill <uid> <0..100> | show <uid|name:<Name>|spawned:<Template>>";
+    const std::string usage = "error rangedtest: usage rangedtest <shooter> <target> (each a uid, name:<Name> or spawned:<Template>) [crossbowSid [boltSid [boltCount]]] | report | health <uid> | skill <uid> <0..100> | enemy <shooter|gunners> <target> | show <uid|name:<Name>|spawned:<Template>>";
     std::istringstream is(args);
     std::string first;
     if (!(is >> first)) return usage;
@@ -4869,11 +6169,16 @@ std::string RangedTestLever(const std::string& args)
         DebugLog(l);
         return "ok rangedtest " + l;
     }
-    if (first == "skill")   /* P104s TEST-ONLY: rangedtest skill <uid> <0..100> - an OWNED character only */
+    if (first == "skill")   /* P104s TEST-ONLY: rangedtest skill <uid | name:.. | made:..> <0..100> - an OWNED character only */
     {
         unsigned int uid = 0;
         float v = -1.0f;
-        if (!(is >> uid >> v) || uid == 0 || !(v >= 0.0f && v <= 100.0f))
+        std::string of, unnamed;
+        is >> of >> v;
+        const int named = LeverNameUid(of, &uid, &unnamed);
+        if (named < 0) return "error rangedtest skill: " + unnamed;
+        if (named == 0) uid = (unsigned int)strtoul(of.c_str(), 0, 10);
+        if (!is || uid == 0 || !(v >= 0.0f && v <= 100.0f))
             return "error rangedtest skill: usage rangedtest skill <uid> <0..100>";
         ::Character* c = FindSpawned(uid);
         if (c == 0) return "error rangedtest skill: no character for uid " + N3(uid);
@@ -4899,6 +6204,50 @@ std::string RangedTestLever(const std::string& args)
         DebugLog(l);
         if (r1 != 1) return "error rangedtest skill: the write faulted (" + N3(r1) + ") " + l;
         return "ok rangedtest " + l;
+    }
+    if (first == "enemy")   /* TEST-ONLY: the mark the engine leaves on one who hurt him, given to an OWNED character */
+    {
+        const char* const how = "error rangedtest enemy: usage rangedtest enemy <shooter|gunners> <target>";
+        unsigned int uid[2] = { 0, 0 };
+        bool gunners = false;
+        for (int i = 0; i < 2; ++i)
+        {
+            std::string who, unnamed;
+            if (!(is >> who)) return how;
+            if (i == 0 && who == "gunners") { gunners = true; continue; }
+            const int named = LeverNameUid(who, &uid[i], &unnamed);
+            if (named < 0) return "error rangedtest enemy: " + unnamed;
+            if (named == 0) uid[i] = (unsigned int)strtoul(who.c_str(), 0, 10);
+        }
+        ::Character* const t = FindSpawned(uid[1]);
+        if (t == 0) return "error rangedtest enemy: no character for target uid " + N3(uid[1]);
+        if (kP311Remember == 0) return "error rangedtest enemy: no address row for Character_remember";
+        if (!gunners)
+        {
+            ::Character* const c = FindSpawned(uid[0]);
+            if (c == 0 || c == t) return "error rangedtest enemy: no other character for shooter uid " + N3(uid[0]);
+            if (!net::IsUidMine(uid[0])) return "error rangedtest enemy: uid " + N3(uid[0]) + " is a copy here - send it to its own game";
+            int marked = 0;
+            const std::string l = RtEnemyMark(uid[0], c, uid[1], t, &marked);
+            DebugLog(l);
+            return (marked ? "ok rangedtest " : "error rangedtest enemy: the call faulted ") + l;
+        }
+        int n = 0, done = 0;
+        for (int i = 0; i < MirrorCapacity(); ++i)
+        {
+            ::Character* c = 0;
+            int marked = 0;
+            int five[shotgate::kHandNums];
+            float dist = -1.0f, dy = 0.0f;
+            if (!MirrorSlot(i, &uid[0], &c) || uid[0] == 0 || c == 0 || c == t || !net::IsUidMine(uid[0])) continue;
+            if (RsHandRead(P112ReadPtr((const char*)c + kRsCharRanged), kRsRcTurretType, five) != 1 || five[0] != 0 || (five[3] == 0 && five[4] == 0)) continue;
+            if (!RtDistance(c, t, &dist, &dy) || dist > 1500.0f) continue;
+            ++n;
+            DebugLog(RtEnemyMark(uid[0], c, uid[1], t, &marked));
+            done += marked;
+        }
+        if (n == 0) return "error rangedtest enemy: nobody of this game mans a turret within 1500 of uid " + N3(uid[1]);
+        return std::string(done == n ? "ok" : "error") + " rangedtest enemy gunners=" + N3(n) + " marked=" + N3(done);
     }
     if (first == "show")   /* TEST-ONLY, read only: any character here, a copy too - it gives, orders and writes nothing */
     {
@@ -6436,6 +7785,97 @@ static void StanceChangeDrain()
 }
 
 // ===========================================================================================
+// WHOM OUR OWN SHOOTERS AIM AT (rangedshow.h; the copy's side: RangedTargetStep). Every character this game runs whose ranged mode is on
+// is read at the K2 safe point - a player's character, a squad mate, an NPC with a crossbow, a turret's gunner (his task ends the same
+// ranged combat object, 1.0.68 0x347800 -> 0x437470): the target its ranged combat object stores, and the two numbers the engine shows
+// of the attack. The word rides every STATE of that character while the mode is on (net::SendState asks RangedAimOfOwned); a changed one,
+// and the attack's end, sends one STATE at once on the stance push's road and is said again rangedshow::kSays times.
+// ===========================================================================================
+static std::map<unsigned int, rangedshow::Say> g_raOwn;   /* MAIN THREAD: uid of our own shooter -> what it does and what was said */
+
+// MAIN THREAD at the K2 safe point, no C++ objects (SEH). 1 read, 0 a pointer implausible, -1 faulted.
+static int RsReadOwnAimPod(const void* c, RsHandCharFn asChar, const void** target, float* shown, float* goal)
+{
+    *target = 0; *shown = 0.0f; *goal = 0.0f;
+    __try
+    {
+        const char* const rc = *(const char* const*)((const char*)c + kRsCharRanged);
+        const char* const sb = *(const char* const*)((const char*)c + kRsCharShown);
+        if (!RsPlaus(rc) || !RsPlaus(sb)) return 0;
+        *shown = *(const float*)(sb + kRsShownAttack);
+        *goal = *(const float*)(sb + kRsShownGoal);
+        if (asChar != 0) *target = asChar(rc + kRsRcTarget);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *target = 0; *shown = 0.0f; *goal = 0.0f; return -1; }
+}
+
+static void RangedAimOwnPass()
+{
+    if (EngineWritesBlocked()) return;
+    const RsHandCharFn asChar = kRsHandCharRva != 0 ? (RsHandCharFn)coop::AddrAbs(kRsHandCharRva) : (RsHandCharFn)0;
+    for (int i = 0; i < MirrorCapacity(); ++i)
+    {
+        unsigned int uid = 0;
+        ::Character* c = 0;
+        if (!MirrorSlot(i, &uid, &c) || uid == 0 || c == 0) continue;
+        if (RsReadMode(c) != 1 || !net::IsUidMine(uid)) continue;
+        const void* t = 0;
+        rangedshow::Word w;
+        w.on = 1;
+        RsReadOwnAimPod(c, asChar, &t, &w.shown, &w.goal);
+        w.shown = coopstate::RangedAimSane(w.shown);
+        w.goal = coopstate::RangedAimSane(w.goal);
+        w.target = (t != 0) ? FindSpawnedUid(t) : 0u;
+        std::map<unsigned int, rangedshow::Say>::iterator it = g_raOwn.find(uid);
+        if (it == g_raOwn.end())
+        {
+            rangedshow::Say s;
+            rangedshow::SayClear(&s);
+            it = g_raOwn.insert(std::make_pair(uid, s)).first;
+        }
+        it->second.now = w;
+        it->second.seen = 1;
+    }
+    const unsigned int now = (unsigned int)::GetTickCount();
+    std::map<unsigned int, rangedshow::Say>::iterator it = g_raOwn.begin();
+    while (it != g_raOwn.end())
+    {
+        const unsigned int uid = it->first;
+        rangedshow::Say& s = it->second;
+        if (!net::IsUidMine(uid) || FindSpawned(uid) == 0) { g_raOwn.erase(it++); continue; }   /* handed over or gone: its new owner speaks for it */
+        if (s.seen == 0) s.now.on = 0;
+        s.seen = 0;
+        const int step = rangedshow::SayStep(s, now);
+        if (step != rangedshow::kSayNothing)
+        {
+            StanceDirtyLock();
+            const int added = coopstate::DirtyAdd(g_fpStanceDirty, &g_fpStanceDirtyN, kStanceDirtyCap, uid);
+            StanceDirtyUnlock();
+            if (added < 0) ++g_raFull;   /* tried again at the next safe point */
+            else
+            {
+                if (step == rangedshow::kSayChange) ++g_raSaid; else ++g_raAgain;
+                rangedshow::Said(&s, step, now);
+            }
+        }
+        if (rangedshow::SayOver(s)) g_raOwn.erase(it++);
+        else ++it;
+    }
+}
+
+// MAIN THREAD. See combat.h.
+bool RangedAimOfOwned(unsigned int uid, coopstate::RangedAim* out)
+{
+    std::map<unsigned int, rangedshow::Say>::const_iterator it = g_raOwn.find(uid);
+    if (it == g_raOwn.end() || it->second.now.on == 0) return false;
+    out->target = it->second.now.target;
+    out->shown = it->second.now.shown;
+    out->goal = it->second.now.goal;
+    return true;
+}
+
+// ===========================================================================================
 // FIGHT PARITY, the block pose (T-1101 step 5; src/common/blockpick.h). A defender's block pose is picked during the attacker's
 // swing by CombatTechnique_pickBlock (1.0.65 0x886AA0 / 1.0.68 0x887970), on every game for its own copy of the defender
 // (05-findings 'T-1101 BLOCK POSE DESIGN READ'). Its call in the block start 0x608800 (disassembly 0x6089F2-0x608A07, 1.0.65):
@@ -6551,7 +7991,8 @@ void ApplyRemoteBlockPick(unsigned int defenderUid, unsigned int attackerUid, co
 
 // MAIN THREAD (session.cpp OnShotFired). See combat.h. The fire is queued for ShotFireDrain (the K2 safe point, worker paused);
 // a full queue drops its oldest fire, counted. An accepted fire also notes its owner's ranged mode ON for the copy (RangedModeNote).
-void ApplyRemoteShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, int refusal)
+void ApplyRemoteShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, int refusal,
+                          const shotgate::Turret* turret, int tail, int whole)
 {
     if (refusal != 0 || shooterUid == 0 || aim3 == 0 || targetAt3 == 0) { ++g_shotFiredRefused; return; }
     ++g_shotFiredRecv;
@@ -6561,6 +8002,15 @@ void ApplyRemoteShotFired(unsigned int shooterUid, unsigned int targetUid, const
     s.f.targetUid = targetUid;
     for (int i = 0; i < 3; ++i) { s.f.aim[i] = aim3[i]; s.f.targetAt[i] = targetAt3[i]; }
     s.at = (unsigned int)::GetTickCount();
+    s.whole = whole;
+    if (whole != 0 && net::IsUidMine(targetUid)) ++g_wsHeard;
+    shotgate::TurretClear(&s.turret);
+    if (tail < 0) ++g_tfBadName;
+    if (tail == 1 && turret != 0)
+    {
+        ++g_tfRecv;
+        s.turret = *turret;
+    }
     if (g_shotFireQ.size() >= kShotFireMax) { g_shotFireQ.erase(g_shotFireQ.begin()); ++g_cfQDrop; }
     g_shotFireQ.push_back(s);
 }
@@ -7431,6 +8881,7 @@ struct CombatWatch
     int          lastState;    // P027/F223 - swordStateEnum at the previous frame
     int          lastPeerMode; // P030/F246 - combatModeActive as the PEER last saw it
     int          weWantOn;     // what the authority last told us: 1 = fight, 0 = stop
+    unsigned long fightCheckAt;  // COPY SIDE: GetTickCount of the last comparison with the owner's wish (fightwish.h)
     // H015 / P059
     int          nativeOn;         // 1 while this puppet's AI is released for the fight
     long long    nativeOpenTick;
@@ -7827,16 +9278,93 @@ int WatchRowsForUid(unsigned int uid)
     return n;
 }
 
-/* M7a (T-197 piece 7a): THE CATCH-UP'S COMBAT MODE (the row walk; coop::CombatModeResendOwned below this namespace calls it).
-   The tick sends COMBATMODE only on an edge, so a game that comes to have the area mid-fight would never hear it: the row's
-   last sampled edge (on, against a replicated target) is said again. MAIN THREAD. */
+/* A FIGHT IS A STATE (common/fightwish.h). g_fwOwn: what this game last said about each of its own characters, said again while the fight
+   lasts. g_fwCopy: each copy's wish, the owner's latest word, kept while the copy or its target is not here. A row of g_fwOwn whose
+   character went to another game keeps its number only (has 0). MAIN THREAD, both. */
+struct FwOwn
+{
+    int           has, on;
+    unsigned int  target, number;
+    int           sent;        /* this word went out once */
+    int           stopSays;    /* how often a stop is still said again */
+    unsigned long saidAt;      /* the last try */
+};
+struct FwCopy
+{
+    fightwish::Wish w;
+    const void*   body;        /* the copy the wish was last compared with; only compared, never read */
+    const void*   started;     /* the copy this mod started, until it is stopped */
+    unsigned long saidAt;      /* the owner's last word, a repeat too */
+    unsigned long seenAt;      /* the last comparison, or the last word while there is no copy */
+    unsigned long ownAt;       /* when the copy left the wish */
+    int           ownKind;     /* and how (fightwish::Differs), 0 = it has not */
+    unsigned int  acts, turns; /* corrections in this run (fightwish::WaitMs) */
+    unsigned long actAt;
+    int           reopened;    /* 1: its window was opened again after a distance close, under the change number reopenedFor */
+    unsigned int  reopenedFor;
+    int           lastAct;     /* the last decision, so that a wait is counted once and shown in the report */
+    unsigned int  nStarts, nStops, nTurns;   /* ours, since the copy came: starts and reopenings, stops, changes of target */
+    unsigned int  nOwnEnds, nOwnStarts;      /* its own engine's */
+};
+std::map<unsigned int, FwOwn>  g_fwOwn;
+std::map<unsigned int, FwCopy> g_fwCopy;
+std::map<unsigned int, unsigned long> g_fightTargetAt;   /* uid -> GetTickCount when a fighter here, own or copy, last had it as target; a row goes when read old (FightHoldsNow) */
+const unsigned long kFightTargetMs = 1000;
+std::map<unsigned int, double> g_ncDriftClosedAt;    /* uid -> when the distance bound last closed its window (CmNowSeconds); erased at reopen, OFF, take-over, world end */
+long long g_fwTimes[fightwish::kActCount] = { 0 };   /* decisions by kind; one that repeats at every check counts once */
+long long g_fwOlder = 0, g_fwForeign = 0, g_fwForgot = 0, g_fwRepeated = 0;
+
+/* This game's own character changed: a new number, past the ones the game that ran it before gave. A stop is said again only when a
+   fight was said before it, here or by that game. */
+void FwOwnNote(unsigned int uid, int on, unsigned int target)
+{
+    FwOwn& o = g_fwOwn[uid];
+    unsigned int known = o.number;
+    bool fought = o.has != 0 && o.on != 0;
+    std::map<unsigned int, FwCopy>::iterator c = g_fwCopy.find(uid);
+    if (c != g_fwCopy.end())
+    {
+        const int was = c->second.w.state;
+        if (was != fightwish::kWishNone && (known == 0 || fightwish::NumberLater(c->second.w.number, known))) known = c->second.w.number;
+        if (was == fightwish::kWishFight || was == fightwish::kWishUnknown) fought = true;
+        g_fwCopy.erase(c);   /* it is no copy any more */
+    }
+    g_ncDriftClosedAt.erase(uid);
+    o.has = 1; o.on = on; o.target = on != 0 ? target : 0;
+    o.number = fightwish::NextNumber(known, (unsigned int)std::time(0));
+    o.sent = 0; o.stopSays = (on == 0 && fought) ? fightwish::kStopSays : 0; o.saidAt = ::GetTickCount();
+}
+/* The word as it stands. A target no other game has is not said: a copy swinging at somebody only its own game has would hurt him there
+   alone. */
+bool FwOwnSend(unsigned int uid, bool reliable)
+{
+    std::map<unsigned int, FwOwn>::iterator it = g_fwOwn.find(uid);
+    if (it == g_fwOwn.end() || it->second.has == 0 || (it->second.on != 0 && it->second.target == 0)) return false;
+    if (!net::SendCombatMode(uid, it->second.on != 0, it->second.target, it->second.number, reliable)) return false;
+    it->second.sent = 1;
+    return true;
+}
+/* Once a frame for each own character: its word is said again when due. One that has not gone out yet (no road) goes reliable. */
+void FwOwnRepeat(unsigned int uid, unsigned long now)
+{
+    std::map<unsigned int, FwOwn>::iterator it = g_fwOwn.find(uid);
+    if (it == g_fwOwn.end() || it->second.has == 0) return;
+    FwOwn& o = it->second;
+    if (!fightwish::SayAgain(o.on, o.stopSays, (unsigned int)(now - o.saidAt))) return;
+    o.saidAt = now;
+    const bool first = o.sent == 0;
+    if (!FwOwnSend(uid, first)) return;
+    ++g_fwRepeated;
+    if (o.on == 0 && !first) --o.stopSays;
+}
+
+/* THE CATCH-UP'S COMBAT MODE (coop::CombatModeResendOwned below this namespace calls it). The tick sends COMBATMODE only on an edge, so
+   a game that comes to have the area mid-fight would never hear it: the last word is said again, a stop too, so that a fight that
+   ended in the gap ends on the asker. A character never sampled as this game's own is said by its first sample. MAIN THREAD. */
 bool CombatModeResendRow(unsigned int uid)
 {
     if (uid == 0 || !net::IsUidMine(uid)) return false;
-    for (int i = 0; i < kMaxCombatWatch; ++i)
-        if (g_cmWatch[i].uid == uid && g_cmWatch[i].lastOn == 1 && g_cmWatch[i].lastTarget != 0)
-            return net::SendCombatMode(uid, true, g_cmWatch[i].lastTarget);
-    return net::SendCombatMode(uid, false, 0);   /* M7a fold (review 2026-09-30 F2 a): not fighting - OFF, so a fight that ended in the gap ends on the asker too */
+    return FwOwnSend(uid, true);
 }
 
 // **ONE PREDICATE, ONE PLACE, BECAUSE TWO COPIES ALREADY DRIFTED ONCE.**
@@ -8145,7 +9673,6 @@ long long g_ncDriftNoRow         = 0;   // T-986: the drive said window, no watc
 long long g_ncClosedByOff        = 0;   // T-986 fold 1: the owner's OFF edge closed it
 long long g_ncDriftReopened      = 0;   // T-986 fold 1: a fresh ON reopened a window within kNcDriftReopenSec of a drift close of that uid
 const double kNcDriftReopenSec   = 30.0;
-std::map<unsigned int, double> g_ncDriftClosedAt;   // T-986 fold 1: uid -> when drift last closed its window (CmNowSeconds); erased at reopen / OFF
 long long g_ncCloseNoChar        = 0;   // an edge arrived for a uid with no local character
 long long g_ncSnapReason[9]      = {0, 0, 0, 0, 0, 0, 0, 0, 0};   // index = SnapPuppetToAuthority result; 7 = character unresolved; 8 = not needed (drift below kNcSnapOnlyAbove)
 const float kNcSnapOnlyAbove = 2.0f;
@@ -8342,6 +9869,7 @@ void ResetCombatWatchRow(CombatWatch* w, unsigned int uid)
     // would announce a blow that had already started. See the `lastState != -1` guard at the send.
     w->lastState  = -1;
     w->lastPeerMode = -1;
+    w->fightCheckAt = ::GetTickCount();   // a new copy gets a second to settle; a word that arrives acts at once
     // **P030/F246 GOES BLIND UNTIL THE NEXT INBOUND EDGE, AND ITS SILENCE LOOKS LIKE ABSENCE.**
     // `weWantOn` is only ever written by an inbound COMBATMODE message, and the probe requires it
     // to be 0 or 1 - at -1 neither arm can fire. The probe reports through an `ErrorLog` rather
@@ -9927,6 +11455,41 @@ void P323BlowTick()
 
 /* M7a: the catch-up's combat mode (worldsync.cpp WorldsyncCatchupAsk) - the rows live in the namespace above. */
 bool CombatModeResendOwned(unsigned int uid) { return CombatModeResendRow(uid); }
+/* ANY THREAD, for a log line (speech.cpp CopyLineDrain): 1 = the character's combat mode is on, 0 off, -1 unreadable. Plain guarded
+   reads. No C++ object. */
+int CombatModeNowAnyThread(const void* c)
+{
+    __try
+    {
+        const void* const cc = c != 0 ? FightCombatOf(c) : 0;
+        return cc != 0 ? (CombatModeOf((const CombatClass*)cc) != 0 ? 1 : 0) : -1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+int FightHoldsNow(unsigned int uid, ::Character* c)
+{
+    std::map<unsigned int, unsigned long>::iterator t = g_fightTargetAt.find(uid);
+    if (t != g_fightTargetAt.end())
+    {
+        if (::GetTickCount() - t->second <= kFightTargetMs) return 1;
+        g_fightTargetAt.erase(t);
+    }
+    const CombatClass* cc = CombatOf(c);
+    if (cc == 0) return -1;
+    if (CombatModeOf(cc) != 0) return 1;
+    int hasRc, ranged, hasGun, loaded, turret;   /* one who shoots stands still for long: his mode is the ranged one */
+    RsReadRanged(c, &hasRc, &ranged, &hasGun, &loaded, &turret);
+    if (ranged > 0) return 1;
+    const int st = *(const int*)((const char*)cc + kCombatStateOff);
+    return (st == 0 || st == 1 || st == 2 || st == 8) ? 1 : 0;   /* SWORD_SWING, BLOCK, SWORD_REACT_GUARD, STUMBLE (SwordState); one at peace reads 3 or 4 */
+}
+void FightSaySoon(unsigned int uid)
+{
+    std::map<unsigned int, FwOwn>::iterator o = g_fwOwn.find(uid);
+    if (o == g_fwOwn.end() || o->second.has == 0 || o->second.on == 0) return;
+    o->second.sent = 0;
+    o->second.saidAt = ::GetTickCount() - fightwish::kSayMs;
+}
 
 // P045 / T095 - THE COUNTER ON THE FUNCTION THAT DISPATCHES STARTUP.
 //
@@ -10136,12 +11699,28 @@ static void AimOwnSample(int i, unsigned int uid, const void* c)
 typedef char RlSeenCapIsMirrorCap[(kRlSeenCap == kMaxCombatWatch) ? 1 : -1];
 static unsigned int g_rlWordUid[kMaxCombatWatch];
 static signed char  g_rlWord[kMaxCombatWatch];
+int ItBoltsCarried(::Character* c, const void* bolt);   /* items.cpp: LOG ONLY */
+/* LOG ONLY: the bolt type the character's gun loads (GunClass::ammoType), 0 = none or not read. POD only, __try. */
+static const void* RtGunBoltPod(const void* c)
+{
+    __try
+    {
+        const char* rc = *(const char* const*)((const char*)c + kRsCharRanged);
+        if (!RsPlaus(rc)) return 0;
+        const char* gun = *(const char* const*)(rc + kRsRcGun);
+        if (!RsPlaus(gun)) return 0;
+        const void* const bolt = *(const void* const*)(gun + kRtGunAmmoType);
+        return RsPlaus((const char*)bolt) ? bolt : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 static void ReloadOwnSample(int i, unsigned int uid, const void* c)
 {
     if (i < 0 || i >= kMaxCombatWatch) return;
     int kind = 0, flag = 0, ammo = 0;
     float prog = 0.0f, left = 0.0f;
-    const int r = (RsReadMode(c) == 1) ? ReloadOwnFieldsPod(c, &kind, &flag, &ammo, &prog, &left) : -1;
+    const int mode = RsReadMode(c);
+    const int r = (mode == 1) ? ReloadOwnFieldsPod(c, &kind, &flag, &ammo, &prog, &left) : -1;
     float dt = 0.0f;
     const int stopped = (RlFrameDtPod(&dt) == 1 && !(dt > 0.0f)) ? 1 : 0;   /* paused: the word is kept as it was */
     coopaim::ReloadSeenNote(&g_rlSeen[i], uid, c, (r >= 0) ? 1 : 0, left, stopped, ::GetTickCount());
@@ -10159,7 +11738,19 @@ static void ReloadOwnSample(int i, unsigned int uid, const void* c)
     if (n > g_fpStanceDirtyMax) InterlockedExchange64(&g_fpStanceDirtyMax, n);
     {
         static swlogbudget::Gate s_qAimOwnReload;   /* each own character's reload lines: about 5 a minute */
-        SW_RATELOG(s_qAimOwnReload, "[AIM] own reload", (unsigned long long)uid, SW_UIDKEY, "[AIM] own uid=" + N3(uid) + " reload " + std::string(now ? "on" : "off")
+        const int said = QuietLogDecide(&s_qAimOwnReload, "[AIM] own reload", (unsigned long long)uid, SW_UIDKEY);
+        std::string bolts;
+        if (said == kLogGateWrite && now == 0)
+        {   /* the end of a reload: loaded 0 = it ended without a shot in the gun, and the bolts say whether there was one to load.
+               The engine takes the bolt out of the pack at the shot, not at the reload: a loaded one is still counted (T4155) */
+            const int carried = ItBoltsCarried((::Character*)c, RtGunBoltPod(c));
+            char t[96]; t[0] = 0;
+            _snprintf_s(t, sizeof(t), _TRUNCATE, ", shots loaded=%d", ammo);
+            bolts = (mode == 0) ? ", shooting mode ended first" : (r == 0) ? ", no gun in hand" : (r < 0) ? ", shots loaded=not read" : t;
+            bolts += ", bolts carried (with a loaded one)=";
+            if (carried < 0) bolts += "not read"; else { _snprintf_s(t, sizeof(t), _TRUNCATE, "%d", carried); bolts += t; }
+        }
+        if (said != 0) RateLogOut(said, "[AIM] own uid=" + N3(uid) + " reload " + std::string(now ? "on" : "off") + bolts
                  + (added < 0 ? std::string(" - the push set is full: the periodic STATE carries it") : std::string(" - one STATE carries it at once")));
     }
 }
@@ -10631,9 +12222,218 @@ static std::string M6NearPlayerCopyText(::Character* c)
     }
     return " nearPlayerCopy=" + N3((long long)best) + " dist=" + (best != 0 ? F1(std::sqrt(bestD2)) : std::string("-1"));
 }
+/* ---- A COPY AND ITS OWNER'S WISH (common/fightwish.h). MAIN THREAD. */
+static swlogbudget::Gate g_qFwAct;
+static void FightCarryOut(unsigned int uid, bool on, unsigned int targetUid);
+
+/* The frame in which the copy's own engine began or ended a fight against its wish: the wait counts from here, each time anew. */
+static void FwOwnEdge(unsigned int uid, int wish)
+{
+    std::map<unsigned int, FwCopy>::iterator it = g_fwCopy.find(uid);
+    if (it == g_fwCopy.end() || it->second.w.state != wish) return;
+    FwCopy& f = it->second;
+    if (wish == fightwish::kWishFight) ++f.nOwnEnds; else ++f.nOwnStarts;
+    f.ownKind = wish == fightwish::kWishFight ? fightwish::kDiffIdle : fightwish::kDiffFights;
+    f.ownAt = ::GetTickCount();
+}
+/* How often this copy was started, stopped and turned by this mod and by its own engine: a copy that flickers shows here. */
+static std::string FwCountText(unsigned int uid)
+{
+    std::map<unsigned int, FwCopy>::const_iterator it = g_fwCopy.find(uid);
+    if (it == g_fwCopy.end()) return "";
+    const FwCopy& f = it->second;
+    return " copyCounts[ourStarts,ourStops,ourTurns,ownEnds,ownStarts]=" + N3((long long)f.nStarts) + "," + N3((long long)f.nStops) + "," + N3((long long)f.nTurns)
+         + "," + N3((long long)f.nOwnEnds) + "," + N3((long long)f.nOwnStarts);
+}
+/* The end of a copy's own fight, for its log line: whom it fought (the owner's wish when its own target is gone), how far he is, his
+   body, and the copy's goal. */
+static std::string FwEndText(unsigned int uid, ::Character* c, CombatClass* cc)
+{
+    hand t = cc->currentTarget();
+    ::Character* tc = t.getCharacter();
+    unsigned int tu = PlausibleObject(tc) ? FindSpawnedUid(tc) : 0;
+    const char* from = "own";
+    if (tu == 0)
+    {
+        std::map<unsigned int, FwCopy>::const_iterator it = g_fwCopy.find(uid);
+        tu = it != g_fwCopy.end() ? it->second.w.target : 0;
+        tc = tu != 0 ? FindSpawned(tu) : 0;
+        from = "wish";
+    }
+    float d = -1.0f;
+    Ogre::Vector3 a, b;
+    if (PlausibleObject(tc) && SafeReadPosition(c, &a) && SafeReadPosition(tc, &b)) d = sqrtf((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z));
+    std::string goal;
+    if (!TaskGoalOfChar(c, &goal, 0)) goal = "(unreadable)";
+    return " target=" + N3((long long)tu) + "(" + from + ") targetDist=" + F1(d)
+         + " targetDown=" + N3(PlausibleObject(tc) ? (IsDownedCharacter(tc) ? 1 : 0) : -1) + " goal='" + goal.substr(0, 60) + "'";
+}
+
+/* 1 = the once-a-second check leaves this copy alone: this player talks or trades with it now, or it carries somebody (a fight would
+   close the window under the player's hands, or drop the body). */
+static int FwBusy(unsigned int uid, ::Character* c)
+{
+    if (CarryingUidOf(uid) != 0 || TalkWindowHolds((void*)c) != 0) return 1;
+    void* st = 0; void* trader = 0; int facade = -1, opening = 0;
+    return (ItTradeWinRead(&st, &trader, &facade, &opening) != 0 && trader == (void*)c) ? 1 : 0;
+}
+
+/* How far a fight's target stands here from the last reported spot of the copy's original; -1 = not read. */
+static float FwTargetFromOwner(unsigned int uid, ::Character* target)
+{
+    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+    Ogre::Vector3 t;
+    if (!PuppetAuthorityPos(uid, &ox, &oy, &oz) || !SafeReadPosition(target, &t)) return -1.0f;
+    return sqrtf((t.x - ox) * (t.x - ox) + (t.z - oz) * (t.z - oz));
+}
+
+/* One comparison of a copy that is here with its wish, and what follows from it. word: the owner's change arrived just now (a stop then
+   runs the whole undo, also for a copy that seems to have nothing to undo); false: the once-a-second check. */
+static void FwStep(unsigned int uid, ::Character* c, CombatClass* cc, CombatWatch* w, bool word)
+{
+    std::map<unsigned int, FwCopy>::iterator it = g_fwCopy.find(uid);
+    if (it == g_fwCopy.end()) return;
+    FwCopy& f = it->second;
+    const unsigned long now = ::GetTickCount();
+    f.seenAt = now;
+    if (f.body != (const void*)c)   /* another body under the same uid: nothing was carried out on it */
+    {
+        f.body = c; f.started = 0; f.w.fresh = 1; f.acts = 0; f.turns = 0; f.ownKind = fightwish::kDiffNone;
+        f.nStarts = 0; f.nStops = 0; f.nTurns = 0; f.nOwnEnds = 0; f.nOwnStarts = 0; f.reopened = 0;
+    }
+    if (w != 0 && f.w.state == fightwish::kWishStop) w->weWantOn = 0;
+    else if (w != 0 && f.w.state == fightwish::kWishFight) w->weWantOn = 1;
+
+    fightwish::Facts x;
+    x.wish = f.w.state; x.fresh = f.w.fresh; x.word = word ? 1 : 0; x.copy = 1;
+    x.mode = CombatModeOf(cc) != 0 ? 1 : 0;
+    x.same = 0; x.target = fightwish::kTargetMissing; x.body = fightwish::kBodyFree; x.tooFar = 0; x.spent = 0; x.busy = 0;
+    const bool shut = g_ncDriftClosedAt.find(uid) != g_ncDriftClosedAt.end();   /* the distance bound closed its window and nothing opened it since */
+    float targetFromOwner = -1.0f;   /* read for a shut window only */
+    x.held = (g_nativeCombat && w != 0 && w->nativeOn == 0) ? 1 : 0;
+    x.old = now - f.saidAt > fightwish::kWordOldMs ? 1 : 0;
+    x.player = IsUidPlayerCharAnyThread(uid) != 0 ? 1 : 0;
+    x.undo = (word || f.started == (const void*)c || (w != 0 && w->nativeOn != 0)) ? 1 : 0;
+    if (x.wish == fightwish::kWishFight)
+    {
+        ::Character* target = FindSpawned(f.w.target);
+        if (target != 0)
+        {
+            x.target = fightwish::TargetOf(1, StoreIsDeadPod(target), IsDownedCharacter(target) ? 1 : 0);
+            hand t = cc->currentTarget();
+            x.same = (x.mode != 0 && t.getCharacter() == target) ? 1 : 0;
+            if (shut) targetFromOwner = FwTargetFromOwner(uid, target);
+        }
+        x.body = fightwish::BodyOf(StoreIsDeadPod(c), IsDownedCharacter(c) ? 1 : 0, CharCarried(c), CharInSomething(c));
+        x.tooFar = winbound::TooFarToOpen(PuppetWindowDriftNow(uid), PuppetLostDistanceNow(), shut, targetFromOwner) ? 1 : 0;
+        x.spent = (shut && f.reopened != 0 && f.reopenedFor == f.w.number) ? 1 : 0;
+        x.busy = word ? 0 : FwBusy(uid, c);
+    }
+    const int diff = fightwish::Differs(x);
+    if (diff != f.ownKind) { f.ownKind = diff; f.ownAt = now; }   /* a change no frame showed: another target, a closed window, a start that did not take */
+    if (diff == fightwish::kDiffNone && now - f.actAt >= fightwish::kLastedMs && now - f.ownAt >= fightwish::kLastedMs) { f.acts = 0; f.turns = 0; }
+    x.acts = f.acts; x.turns = f.turns;
+    x.sinceOwnMs = (unsigned int)(now - f.ownAt);
+
+    const int act = fightwish::Decide(x);
+    const bool acted = act >= fightwish::kActStart && act <= fightwish::kActStop;
+    if (act != f.lastAct || acted) ++g_fwTimes[act];
+    f.lastAct = act;
+    if (act == fightwish::kActKeep && diff == fightwish::kDiffNone) f.w.fresh = 0;
+    if (!acted) return;
+    std::string goal;   /* what its own engine was doing instead */
+    if (!TaskGoalOfChar(c, &goal, 0)) goal = "(unreadable)";
+    if (act == fightwish::kActStop) ++f.nStops;
+    else if (act == fightwish::kActRetarget) { ++f.nTurns; if (x.fresh == 0) f.turns = fightwish::NextActs(f.turns); }
+    else { ++f.nStarts; if (x.fresh == 0) f.acts = fightwish::NextActs(f.acts); }
+    f.actAt = now;
+    f.w.fresh = 0;
+    f.ownKind = fightwish::kDiffNone;
+    f.started = act == fightwish::kActStop ? 0 : (const void*)c;
+    const unsigned int target = act == fightwish::kActStop ? 0 : f.w.target;
+    FightCarryOut(uid, act != fightwish::kActStop, target);
+    if (act != fightwish::kActStop && shut && g_ncDriftClosedAt.find(uid) == g_ncDriftClosedAt.end()) { f.reopened = 1; f.reopenedFor = f.w.number; }
+    SW_QUIETLOG(g_qFwAct, "[COMBAT] fight wish", (unsigned long long)act, fightwish::ActName(act),
+                std::string("[COMBAT] fight wish ") + fightwish::ActName(act) + " uid=" + N3((long long)uid) + " target=" + N3((long long)target)
+                + " by=" + (word ? "word" : "check") + " why=" + (x.fresh != 0 ? "wish" : "ownEngine") + " player=" + N3(x.player)
+                + " targetDown=" + N3(x.target == fightwish::kTargetDown ? 1 : 0) + " afterDriftClose=" + N3(shut ? 1 : 0)
+                + " targetFromOwner=" + F1(targetFromOwner) + " number=" + N3((long long)f.w.number) + " run=" + N3((long long)f.acts)
+                + "," + N3((long long)f.turns) + FwCountText(uid) + " goal='" + goal.substr(0, 60) + "' mode " + N3(x.mode) + " -> " + N3(CombatModeOf(cc) != 0 ? 1 : 0));
+}
+
+/* An owner's word about a copy: kept first, then carried out as far as it can be now. */
+static void FwWord(unsigned int uid, bool on, unsigned int target, unsigned int number, unsigned int from)
+{
+    FwCopy& f = g_fwCopy[uid];
+    const int take = fightwish::TakeWord(&f.w, from, number, on, target);
+    if (take == fightwish::kTakeOlder) { ++g_fwOlder; return; }
+    f.saidAt = ::GetTickCount();
+    if (f.body == 0) f.seenAt = f.saidAt;
+    if (take == fightwish::kTakeSame) return;   /* said again: what is still owed is the once-a-second check's */
+    // The owner's fight ended: its copy's unthrown swing credits go with it (swinggate.h DropAll), whether or not the copy
+    // can be found here - and its fight-choice row: one leg line, nothing left waiting.
+    if (!on) { SwingCreditDrop(uid); FightChoiceLegEnd(uid); }
+    f.acts = 0; f.turns = 0; f.ownKind = fightwish::kDiffNone;
+    ::Character* c = FindSpawned(uid);
+    if (c == 0)
+    {
+        f.body = 0; f.seenAt = f.saidAt;   /* the word is for the copy still to come: kept kNoCopyMs */
+        if (!on) FightCarryOut(uid, false, 0);   /* a window left open by a copy that is gone is closed */
+        else if (f.w.state == fightwish::kWishFight && f.lastAct != fightwish::kActOwedCopy) { ++g_fwTimes[fightwish::kActOwedCopy]; f.lastAct = fightwish::kActOwedCopy; }
+        return;
+    }
+    CombatClass* cc = CombatOf(c);
+    if (cc == 0) { ++g_cmRefused; return; }   /* asked again by the once-a-second check */
+    FwStep(uid, c, cc, CombatWatchFor(uid), true);
+}
+
+/* A wish goes with its copy; one whose copy never came goes after kNoCopyMs, so that no old fight is started much later. */
+static void FwSweep(unsigned long now)
+{
+    for (std::map<unsigned int, FwCopy>::iterator it = g_fwCopy.begin(); it != g_fwCopy.end(); )
+    {
+        const unsigned long keep = it->second.body != 0 ? fightwish::kLostCopyMs : fightwish::kNoCopyMs;
+        if (now - it->second.seenAt > keep) { g_fwCopy.erase(it++); ++g_fwForgot; }
+        else ++it;
+    }
+}
+
+/* fightWishNow: copies by their last decision. untoldFights: copies here that fight and whose owner has said nothing. fightWorstCopy: the
+   copy this mod started most often. */
+static std::string FwReportToken()
+{
+    long long now[fightwish::kActCount] = { 0 }, untold = 0;
+    unsigned int worst = 0, worstStarts = 0;
+    for (std::map<unsigned int, FwCopy>::const_iterator it = g_fwCopy.begin(); it != g_fwCopy.end(); ++it)
+    {
+        if (it->second.lastAct >= 0 && it->second.lastAct < fightwish::kActCount) ++now[it->second.lastAct];
+        if (it->second.nStarts > worstStarts) { worstStarts = it->second.nStarts; worst = it->first; }
+    }
+    for (int i = 0; i < MirrorCapacity(); ++i)
+    {
+        unsigned int u = 0; ::Character* o = 0;
+        if (!MirrorSlot(i, &u, &o) || u == 0 || o == 0 || net::IsUidMine(u) || g_fwCopy.find(u) != g_fwCopy.end()) continue;
+        CombatClass* cc = CombatOf(o);
+        if (cc != 0 && CombatModeOf(cc) != 0) ++untold;
+    }
+    std::string names, times, nows;
+    for (int a = fightwish::kActStart; a < fightwish::kActCount; ++a)
+    {
+        const std::string sep = a > fightwish::kActStart ? "," : "";
+        names += sep + fightwish::ActName(a);
+        times += sep + N3(g_fwTimes[a]);
+        nows += sep + N3(now[a]);
+    }
+    return " fightWish[" + names + "]=" + times + " fightWishNow=" + nows
+         + " fightWord[older,foreign,forgot,repeated,untoldFights]=" + N3(g_fwOlder) + "," + N3(g_fwForeign) + "," + N3(g_fwForgot)
+         + "," + N3(g_fwRepeated) + "," + N3(untold) + " fightWorstCopy=" + N3((long long)worst) + (worst != 0 ? FwCountText(worst) : std::string());
+}
+
 void CombatModeTick()
 {
     ++g_cmPulseTick;
+    const unsigned long fwNow = ::GetTickCount();
+    const bool fwChecks = !EngineWritesBlocked();
     if ((g_cmPulseTick % 60) == 0) SwingCreditLogDrain();   /* the swing gate's hold lines, at most a few per copy */
     FightLogDrain();   /* the [FIGHT] lines waiting from the swing and hit hooks */
 
@@ -10882,6 +12682,11 @@ void CombatModeTick()
         // suppressed and nothing about F152 changes.
         if (!mine)
         {
+            if (on != 0)   /* whom this copy fights, by its owner's word */
+            {
+                std::map<unsigned int, FwCopy>::const_iterator fc = g_fwCopy.find(uid);
+                if (fc != g_fwCopy.end() && fc->second.w.state == fightwish::kWishFight && fc->second.w.target != 0) g_fightTargetAt[fc->second.w.target] = fwNow;
+            }
             // P041 / F348 - THE SWING VERDICT. Resolved here rather than in ApplyRemoteSwing
             // because the answer only exists a frame or more LATER: the write sets an intention
             // and the engine's own `startupState` turns it into a swing, or silently does not.
@@ -11228,21 +13033,35 @@ void CombatModeTick()
                 // see looks like absence.
                 if (w->lastPeerMode == 1 && on == 0 && w->weWantOn == 1)
                 {
+                    FwOwnEdge(uid, fightwish::kWishFight);
                     ErrorLog("[COMBAT] peer combat ENDED BY ITS OWN ENGINE uid=" + N3(uid)
                              + " - the authority last told us ON and we never applied OFF."
                                " prone=" + N3(*(const int*)((const char*)c + 0xE0))
                              + (g_ncDriftClosedAt.find(uid) != g_ncDriftClosedAt.end()
                                     ? " - its window was closed by drift (we kept combat mode)" : "")
-);
+                             + FwEndText(uid, c, cc) + FwCountText(uid));
                 }
                 else if (w->lastPeerMode == 0 && on == 1 && w->weWantOn == 0)
                 {
+                    FwOwnEdge(uid, fightwish::kWishStop);
                     ErrorLog("[COMBAT] peer combat STARTED BY ITS OWN ENGINE uid=" + N3(uid)
                              + " - the authority last told us OFF and we never applied ON."
-                               " prone=" + N3(*(const int*)((const char*)c + 0xE0))
-);
+                               " prone=" + N3(*(const int*)((const char*)c + 0xE0)) + FwCountText(uid));
                 }
                 w->lastPeerMode = on;
+            }
+
+            /* Not this game's (any more): the next time it is, its first sample is a change, so that its new owner's word goes out. */
+            if (w->lastOn != -1)
+            {
+                w->lastOn = -1; w->lastTarget = 0;
+                std::map<unsigned int, FwOwn>::iterator was = g_fwOwn.find(uid);
+                if (was != g_fwOwn.end()) was->second.has = 0;
+            }
+            if (fwChecks && fwNow - w->fightCheckAt >= fightwish::kCheckMs)
+            {
+                w->fightCheckAt = fwNow;
+                FwStep(uid, c, cc, w, false);
             }
 
             if (g_combatPulse && on != 0 && (g_cmPulseTick % kPulseEveryTicks) == 0)
@@ -11265,13 +13084,14 @@ void CombatModeTick()
             hand t = cc->currentTarget();
             ::Character* tc = t.getCharacter();
             if (PlausibleObject(tc)) targetUid = FindSpawnedUid(tc);
+            if (targetUid != 0) g_fightTargetAt[targetUid] = fwNow;
         }
 
         // Send on any EDGE: the mode changed, or the target changed while still fighting. The
         // second matters - a character that switches opponents would otherwise keep swinging
         // at the wrong one on the peer.
         bool edge = (w->lastOn != on) || (on != 0 && targetUid != w->lastTarget);
-        if (!edge) continue;
+        if (!edge) { FwOwnRepeat(uid, fwNow); continue; }
         P323CombatEdge(uid, on, w->lastOn, targetUid);   // PROBE P323
         if (on != 0 && targetUid != w->lastTarget && IsUidPlayerCharAnyThread(uid) == 0)
         {   /* T-1488 (log only): this game's own NPC picked a new target - which, and the nearest copy of another player's character; the
@@ -11297,6 +13117,7 @@ void CombatModeTick()
 
         w->lastOn     = on;
         w->lastTarget = targetUid;
+        FwOwnNote(uid, on, targetUid);   /* the number goes up before anything is sent */
 
         // BOUNDED ON PURPOSE (v1): only replicate combat against a target we also replicate.
         //
@@ -11317,13 +13138,15 @@ void CombatModeTick()
             continue;
         }
 
-        if (net::SendCombatMode(uid, on != 0, targetUid))
+        if (FwOwnSend(uid, true))   /* no road: FwOwnRepeat tries again */
         {
             ++g_cmSent;
             SW_QUIETLOG(g_qM6Sent, "[COMBAT] combat mode sent", on ? 1 : 0, on ? "ON" : "OFF", "[COMBAT] combat mode " + std::string(on ? "ON" : "OFF") + " uid=" + N3(uid)
                      + " target=" + N3(targetUid) + " -> peer");
         }
     }
+    static unsigned long s_fwSweptAt = 0;
+    if (fwChecks && fwNow - s_fwSweptAt >= 5000) { s_fwSweptAt = fwNow; FwSweep(::GetTickCount()); }   /* after the checks above: every copy here was just seen */
 }
 
 // P059 - the tail every close shares: place the body, record the window, clear the row. The GATE
@@ -11530,8 +13353,9 @@ static void CloseNativeWindowSteps(::Character* c, CombatClass* cc, unsigned int
 }
 
 // T-986 (drift bound) - see combat.h. In T1425 the owners stood in attack mode and never sent OFF; their copies ran to the target
-// and stayed 5,000-6,700 units away. Past the far snap's distance the window ends here, combat mode KEPT (fold 1); a fresh ON
-// from the owner (a new fight, a new target, or the catch-up resend) is the only thing that opens one again.
+// and stayed 5,000-6,700 units away. Past the far snap's distance the window ends here, combat mode KEPT (fold 1); the once-a-second
+// check or a newer word opens it again, once per change number, when the copy is back within half of that distance and its target
+// stands near the owner's spot (winbound::TooFarToOpen, FwStep).
 void CloseNativeWindowForDrift(unsigned int uid, float drift, float bound)
 {
     CombatWatch* ncw = CombatWatchFor(uid);
@@ -11559,7 +13383,7 @@ void CloseNativeWindowForDrift(unsigned int uid, float drift, float bound)
     CloseNativeWindowSteps(c, CombatOf(c), uid, ncw, true, winbound::kCloseDrift);
 }
 
-void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
+void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid, unsigned int number, unsigned int from)
 {
     // **F385 - THE AUTHORITY CHECK ITS SIBLING HAS HAD SINCE F351, AND THIS DID NOT.**
     //
@@ -11579,11 +13403,14 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
     // is (the making game's seat << 22) | a counter the notebook grants in blocks that never repeat for the seat
     // (src/common/uidlayout.h, uidblock.h), so two games cannot mint one uid; this test stays as the ownership rule.
     if (net::IsUidMine(uid)) { ++g_cmNotOurs; return; }
+    FwWord(uid, on, targetUid, number, from);
+}
 
-    // The owner's fight ended: its copy's unthrown swing credits go with it (swinggate.h DropAll), whether or not the copy
-    // can be found here.
-    if (!on) { SwingCreditDrop(uid); FightChoiceLegEnd(uid); }   /* and its fight-choice row: one leg line, nothing left waiting */
+void NoteFightWordForeign() { ++g_fwForeign; }
 
+// The copy is put into, moved within or taken out of its fight. Called only by FwStep and FwWord, which decide that it is due.
+static void FightCarryOut(unsigned int uid, bool on, unsigned int targetUid)
+{
     ::Character* c = FindSpawned(uid);
     if (c == 0)
     {
@@ -12332,6 +14159,7 @@ void ReportCombatMode()
              + " refusedNoReplicatedTarget=" + N3(g_cmNoTarget)
              + " noCombatClass=" + N3(g_cmNoCombat)
              + " refused=" + N3(g_cmRefused)
+             + FwReportToken()
              + " ordersInjected=" + N3(g_cmOrders)
              + " orderFailed=" + N3(g_cmOrderFailed)
              + " ordersCleared=" + N3(g_cmOrdersCleared)
@@ -13493,7 +15321,10 @@ void ReportCombatMode()
 //     (Not in the review's H2 table; same class, found while reading this file.)
 void CombatWorldTeardown()
 {
+    ShotBoltsForget();   // the bolts' engine objects go with that world
+    memset(&g_shotFirers, 0, sizeof(g_shotFirers));
     g_knockPendingCount = 0;   // K2 (review-k2 LOW): pending knocks name uids of the world being destroyed
+    g_fwOwn.clear(); g_fwCopy.clear(); g_ncDriftClosedAt.clear(); g_fightTargetAt.clear();   // both sides' fight words name characters of that world; the clock keeps the numbers going up
     g_hdWant.clear();   // the copies' wanted hand items (MSG_HAND) name copies of the world being destroyed
     memset((void*)g_hdSeenUid, 0, sizeof(g_hdSeenUid));   // each slot's next hand sample starts afresh (its items are freed)
     int watched = 0, windows = 0;
@@ -14478,9 +16309,12 @@ void detour_tsRagdollUpdates(void* gameWorld)
     coop::HireSafePointDrain();     /* recruit1: owner check / take + recruit / setFaction + release, with the worker paused */
     coop::SplitSquadDrain();        /* splitsquad (test-only lever): a new player squad (spawnEmptySquad) and setFaction moves into it, with the worker paused */
     coop::JoinSquadDrain();         /* joinsquad (test-only lever): one member of a squad splitsquad made moved into the first player squad (setFaction, or the squad's own add) */
+    coop::DismissDrain();           /* hiretest dismiss (test-only lever): one own character dismissed into a new squad of a world faction (setFaction), with the worker paused */
+    coop::HolderSafePointDrain();   /* the copy of a person another player dismissed joins the world faction he went to (setFaction), with the worker paused */
     coop::TwinSquadDrain();         /* twinsquad (test-only lever, T-1575): two world characters moved by setFaction into the nearest squad holding their old indices, srand seeded before each, with the worker paused */
     coop::CopyApplyOwnerMoves();    /* T-1552 F2590: a copy follows its owner's split - its people moved into the owner's new squads (the squad's own add), with the worker paused */
     coop::SbStageMoveDrain();       /* sbstage move nearest (test-only lever): one person this game runs added to a new squad of his faction while still listed in his stored squad, with the worker paused */
+    coop::FreshSerialSafePoint();   /* one count line when a new handle's serial came out 0 and was drawn again */
     coop::WorldRelSafePointDrain(); /* par24: the notebook's world-vs-world rows written (and the once-a-world seed walk), with the worker paused */
     coop::DlgSaidSafePoint();       /* T-1516 design B: limited lines' said stamps into the world's said table, the after-load reset, the sweep */
     coop::DlgLockSafePoint();       /* T-1429 s14 (owner 1846): the world's dialogue lock rows written into the NPCs, the off-main lines compared, the after-load seed */
@@ -14490,6 +16324,8 @@ void detour_tsRagdollUpdates(void* gameWorld)
     coop::SquadCatsSafePointDrain();   /* T-1 B3 restructure: copy pots written, taken squads adopted, with the worker paused */
     coop::BoxTakeDrain();           /* loot2c (test-only lever): one shown research copy moved from the open box into this player's first character */
     coop::AdminSafePointDrain();    /* T-1205: the admin toolbox's /medic, /heal and /additem on this game's own characters, with the worker paused */
+    coop::CopyTownSafePoint();      /* T-1301: the current town of other players' characters, with the worker paused; after the faction and squad moves */
+    coop::KoTurnSafePoint();        /* a copy made knocked out takes the engine's next turn, with the worker paused; after the squad moves, which change a person's handle */
     {
         /* While the engine's ragdoll pass runs, no copy's body is rebuilt (appearance.cpp, the copy body-rebuild guard): the
            get-up blend's last update reaches AppearanceBase::update from inside the pass. The depth goes back to its saved value

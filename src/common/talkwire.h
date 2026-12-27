@@ -13,6 +13,7 @@
  *       T-478 step 3 (protocol 199) appends s16 lineSid to END after endsType, before T-858's optional unrun list (the line whose 43 BAIL
  *       the talker's game runs; empty otherwise)
  *     7 CURSOR_ASK, 8 CURSOR_ANSWER - T-737, the talk cursor (talkcursor.h), below REQUEST
+ *     9 PART - what one line of a talk with no window does to its listener (talkpart.h), below CURSOR_ANSWER
  *   T-898 (T898RANK): REQUEST, ANSWER, CURSOR_ASK and ACT_RESULT end with an optional TALKER BLOCK - the talker's own per-player
  *     values as its game reads them: u8 n (<= 16) | n x (u8 key | i32 value), keys kTalker* below (1 = its rank in the NPC's
  *     faction). Absent (an older sender) = no values, part of one = Trunc, a key this build does not know is skipped. No
@@ -100,6 +101,7 @@ const int kTalkActFault        = 7;   /* the engine's _doActions faulted there *
 const int kTalkActUnsupported  = 8;   /* every target-side part is one the router does not apply (kTalkSideRefuse) */
 const int kTalkActHireNotAsked = 9;   /* the hire road did not send its request (already pending, link down, not that game's) */
 const int kTalkActNoCarry      = 10;  /* a carried-person line: the addressed character does not carry the ACT's carriedUid there */
+const int kTalkActOwnRan       = 11;  /* PART only: that game's own copy of the speaker ran this talk whole while the games had no road */
 
 /* THE PER-ACTION TABLE (P26 stage 5). Who runs each DialogActionEnum type (0 DA_NONE .. 58 DA_KNOCKOUT)
    of a line of a forwarded conversation, read from _doActions 0x67FAD0 (build/decomp_67fad0.txt; param_1 +0x150 = the NPC 'me',
@@ -164,6 +166,42 @@ inline int TalkActSide(int type)
     default:
         return kTalkSideNpc;
     }
+}
+
+/* A COPY'S OWN LINE (coopsay::CopyLineDecide, saywire.h): 1 = this action of it still runs here. The speaker's own game runs the
+   whole line and sends what it does to the listener.
+     - 24 GIVE_TARGET_MY_SLAVES and 53 REMOVE_SLAVE_STATUS whoever the listener is: a change of a slave's owner or state made on a copy
+       is asked of the slave's game only by the game that runs the area (slavewire.h SlaveAskSenderDecide), which need not be the
+       speaker's; the same owner or state set twice changes nothing.
+     - NOT the rest of what the line does to its listener (TalkPartTakes): the speaker's own game sends that for every line it runs, the
+       first one too (PART below) - run here as well it would count twice.
+     - never a hire (3 / 18: the prisoner's own game hands it over, hire.cpp JoinHandOffLine), a carried-person action, a window, or
+       anything on the NPC's side. */
+inline int TalkCopyLineKeeps(int type)
+{
+    return (type == 24 || type == 53) ? 1 : 0;
+}
+
+/* THE LISTENER'S PART OF A LINE (kind 9 PART, talkpart.h). The speaker's own game alone picks and runs the lines of a talk; when another
+   game runs the listener, what a line does to the listener is not run there but sent, and the listener's game runs it once on its own
+   character: these actions, the line's givesItem and its factionRelationEffects (they move the relations of the game's own player).
+     - a standing (4 / 5 / 13 / 14) moved towards another player's stand-in is put back on the speaker's game (relside::PairRoad
+       kRoadPutBack), money (8 / 9) moves the stand-in's purse, a rank (35) is that game's own player's, a slave state (25) set on a copy
+       is refused there, and 23 / 47 act on the listener's own body and squad.
+     - 49 CLEAR_BOUNTY runs on both games (TalkPartAlsoHere): it also makes the speaker remember the listener; a second clear changes nothing.
+     - NOT 32 ASSIGN_BOUNTY: a bounty put on a copy is sent to the character's owner (crime.cpp, BOUNTY kind add).
+     - NOT 24 / 53 (above), and not 8 TAKE_MONEY in a line that hires (3 / 18): there it is the hire's price, which the hire's own road takes. */
+inline int TalkPartTakes(int type, int lineHires)
+{
+    if (type == 32 || type == 24 || type == 53) return 0;
+    if (type == 8 && lineHires) return 0;
+    return TalkActSide(type) == kTalkSideApply ? 1 : 0;
+}
+inline int TalkPartAlsoHere(int type) { return type == 49 ? 1 : 0; }
+inline int TalkLineHires(const int* types, int n)
+{
+    for (int i = 0; i < n; ++i) if (TalkActSide(types[i]) == kTalkSideHire) return 1;
+    return 0;
 }
 
 /* A CARRIED-PERSON ACTION BETWEEN GAMES. The NPC's owner (A) runs the conversation with its copy of the talker's character, which
@@ -293,6 +331,12 @@ const int kTalkCursorTalk    = 1;   /* a line was found: the talk cursor */
 const int kTalkCursorParked  = 2;   /* the NPC holds a parked interrupt line: the s_talk cursor */
 const int kTalkCursorUnknown = 3;   /* the NPC or the talker's copy is not there */
 const int kTalkCursorAnswerMax = 3;
+
+/* THE LISTENER'S PART (talkpart.h) of one line of a talk that opens no window, from the speaker's own game to the listener's:
+     9 PART  ACT's fields (carriedUid 0) | u32 run | u8 event | u8 late   (header: convId 0, npcUid = the speaker, targetUid = the listener)
+   seq numbers the lines the sender sent, run the sender's launch (TalkMsg::reqId), so a number is never met twice; late 1 = the part
+   could not go, or was not answered, when the line was said. Answered with ACT_RESULT convId 0 and the same seq. */
+const int kTalkPart = 9;
 
 /* Why a REQUEST did not start - END NOT_STARTED's why (A), and B's own refusals (link, busy, noAnswer). 0 = started. */
 const int kTalkWhyBusy = 1, kTalkWhyNotOurs = 2, kTalkWhyFar = 3, kTalkWhyGate = 4, kTalkWhyNoCopy = 5, kTalkWhyLink = 6,
@@ -850,11 +894,11 @@ const int kTalkAnyUnknown = 2;   /* the engine faulted part-way: some part may b
 
 const int kTalkDecodeOk       = 0;
 const int kTalkDecodeTooShort = 1;  /* fewer than the 13 fixed bytes */
-const int kTalkDecodeBadKind  = 2;  /* kind is not 1..6 (4 ACT / 5 ACT_RESULT: P26 stage 5; 6 REQUEST: P25) */
+const int kTalkDecodeBadKind  = 2;  /* kind is not 1..9 */
 const int kTalkDecodeTooLong  = 3;  /* a string's length field is over its cap */
 const int kTalkDecodeTrunc    = 4;  /* the payload ends inside a field */
 const int kTalkDecodeTooMany  = 5;  /* a PROMPT names more than 10 replies; an ACT more than 32 actions / 16 items / 16 relation effects */
-const int kTalkDecodeBadValue = 6;  /* T-737: a CURSOR_ASK / CURSOR_ANSWER with askId 0 or no NPC / talker uid, or an answer over 3 */
+const int kTalkDecodeBadValue = 6;  /* T-737: a CURSOR_ASK / CURSOR_ANSWER with askId 0 or no NPC / talker uid, or an answer over 3; a PART without its uids or numbers */
 
 /* T-898: THE TALKER BLOCK's keys - one per-player value the talker's game reads for itself, which the NPC's game answers a
    condition with (speech.cpp kTkS6Rows: one row per condition). A new value is a new key here and a row there. */
@@ -924,13 +968,14 @@ struct TalkMsg
     int why;                                    /* P25: END NOT_STARTED - kTalkWhy* */
     int endsType;                               /* P25: END - 1 TRADE / 11 CHARACTER_EDITOR: the talker's game opens that window */
     unsigned int carriedUid;                    /* ACT: the person the addressed character carries on the sender's game, 0 none */
+    int late;                                   /* PART: 1 = it did not go, or was not answered, when the line was said */
     int purse;                                  /* REQUEST / ANSWER: the talker's purse on its own game, -1 unknown - the NPC's game answers its money condition with it */
     int talker[kTalkerKeys];                    /* T-898 - REQUEST / ANSWER / CURSOR_ASK / ACT_RESULT: the talker block, by key (kTalkerAbsent = none) */
     std::vector<unsigned int> unrun;            /* END (game protocol 194, T-858 - talkrefund.h): the ACT seqs whose NPC-side part this end
                                                    leaves unrun; the talker's game refunds what it took for them. <= kTalkMaxUnrun */
     TalkMsg() : kind(0), convId(0), npcUid(0), targetUid(0), event(0), deadlineMs(0), result(0), index(-1), reason(0),
                 seq(0), detail(0), moneyBefore(-1), moneyAfter(-1), applied(0), unsupported(0), anyApplied(0),
-                reqId(0), why(0), endsType(0), carriedUid(0), purse(-1)
+                reqId(0), why(0), endsType(0), carriedUid(0), late(0), purse(-1)
     { for (int k = 0; k < kTalkerKeys; ++k) talker[k] = kTalkerAbsent; }
 };
 
@@ -938,7 +983,7 @@ inline const char* TalkKindName(int k)
 {
     return k == kTalkPrompt ? "PROMPT" : (k == kTalkAnswer ? "ANSWER" : (k == kTalkEnd ? "END"
          : (k == kTalkAct ? "ACT" : (k == kTalkActResult ? "ACT_RESULT" : (k == kTalkRequest ? "REQUEST"
-         : (k == kTalkCursorAsk ? "CURSOR_ASK" : (k == kTalkCursorAnswer ? "CURSOR_ANSWER" : "?")))))));   /* ACT / ACT_RESULT: P26 stage 5; REQUEST: P25; CURSOR_*: T-737 */
+         : (k == kTalkCursorAsk ? "CURSOR_ASK" : (k == kTalkCursorAnswer ? "CURSOR_ANSWER" : (k == kTalkPart ? "PART" : "?"))))))));   /* ACT / ACT_RESULT: P26 stage 5; REQUEST: P25; CURSOR_*: T-737 */
 }
 
 inline const char* TalkAnswerName(int r)
@@ -1027,6 +1072,7 @@ inline const char* TalkActResultName(int r)
     case kTalkActUnsupported:  return "UNSUPPORTED";
     case kTalkActHireNotAsked: return "HIRE_NOT_ASKED";
     case kTalkActNoCarry:      return "NO_CARRY";
+    case kTalkActOwnRan:       return "OWN_RAN";
     default:                   return "?";
     }
 }
@@ -1070,7 +1116,8 @@ inline void TalkPutTalker(std::vector<char>* b, const TalkMsg& m)
    id and text lists differ in length. */
 inline bool EncodeTalk(std::vector<char>* out, const TalkMsg& m)
 {
-    if (out == 0 || m.kind < kTalkPrompt || m.kind > kTalkCursorAnswer) return false;   /* 1..8 (4 / 5: P26 stage 5; 6 REQUEST: P25; 7 / 8: T-737) */
+    if (out == 0 || m.kind < kTalkPrompt || m.kind > kTalkPart) return false;   /* 1..9 */
+    if (m.kind == kTalkPart && (m.convId != 0 || m.npcUid == 0 || m.targetUid == 0 || m.seq == 0 || m.reqId == 0 || m.event < 0 || m.event > 255)) return false;
     std::vector<char> b;
     TalkPut8(&b, (unsigned int)m.kind);
     TalkPut32(&b, m.convId);
@@ -1095,7 +1142,7 @@ inline bool EncodeTalk(std::vector<char>* out, const TalkMsg& m)
         TalkPut32(&b, (unsigned int)m.purse);
         TalkPutTalker(&b, m);   /* T-898: the talker block, last */
     }
-    else if (m.kind == kTalkAct)   /* P26 stage 5 */
+    else if (m.kind == kTalkAct || m.kind == kTalkPart)   /* P26 stage 5 */
     {
         if (m.actTypes.size() != m.actValues.size() || m.actTypes.size() > (size_t)kTalkMaxActs
             || m.itemSids.size() != m.itemValues.size() || m.itemSids.size() > (size_t)kTalkMaxActItems
@@ -1122,6 +1169,7 @@ inline bool EncodeTalk(std::vector<char>* out, const TalkMsg& m)
             TalkPut32(&b, (unsigned int)m.relValues[i]);
         }
         TalkPut32(&b, m.carriedUid);
+        if (m.kind == kTalkPart) { TalkPut32(&b, m.reqId); TalkPut8(&b, (unsigned int)m.event); TalkPut8(&b, m.late ? 1u : 0u); }
     }
     else if (m.kind == kTalkActResult)   /* P26 stage 5 */
     {
@@ -1234,7 +1282,7 @@ inline int DecodeTalk(const char* p, size_t n, TalkMsg* m)
     TalkMsg t;
     unsigned int kind = 0, v = 0;
     TalkGet8(&r, &kind);
-    if (kind < (unsigned int)kTalkPrompt || kind > (unsigned int)kTalkCursorAnswer) return kTalkDecodeBadKind;   /* 1..8 (4 / 5: P26 stage 5; 6: P25; 7 / 8: T-737) */
+    if (kind < (unsigned int)kTalkPrompt || kind > (unsigned int)kTalkPart) return kTalkDecodeBadKind;   /* 1..9 */
     t.kind = (int)kind;
     TalkGet32(&r, &t.convId);
     TalkGet32(&r, &t.npcUid);
@@ -1268,7 +1316,7 @@ inline int DecodeTalk(const char* p, size_t n, TalkMsg* m)
         t.purse = (int)v;
         if (!TalkGetTalker(&r, &t)) return r.err;   /* T-898 */
     }
-    else if (t.kind == kTalkAct)   /* P26 stage 5 */
+    else if (t.kind == kTalkAct || t.kind == kTalkPart)   /* P26 stage 5 */
     {
         if (!TalkGet32(&r, &t.seq) || !TalkGetStr(&r, &t.lineSid, kTalkMaxId)) return r.err;
         unsigned int cnt = 0;
@@ -1302,6 +1350,13 @@ inline int DecodeTalk(const char* p, size_t n, TalkMsg* m)
             t.relValues.push_back((int)va);
         }
         if (!TalkGet32(&r, &t.carriedUid)) return r.err;
+        if (t.kind == kTalkPart)
+        {
+            unsigned int ev = 0, late = 0;
+            if (!TalkGet32(&r, &t.reqId) || !TalkGet8(&r, &ev) || !TalkGet8(&r, &late)) return r.err;
+            t.event = (int)ev; t.late = late != 0 ? 1 : 0;
+            if (t.convId != 0 || t.npcUid == 0 || t.targetUid == 0 || t.seq == 0 || t.reqId == 0) return kTalkDecodeBadValue;
+        }
     }
     else if (t.kind == kTalkActResult)   /* P26 stage 5 */
     {

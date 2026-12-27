@@ -54,7 +54,7 @@ int AdminRequest(unsigned verb, const std::string& target, unsigned flags, std::
 int AdminRequestAt(unsigned verb, const std::string& target, unsigned flags, std::string* extra, float x, float z);
 
 // THIS GAME IS THE OWNER'S OWN GAME NOW: the world server's last ADMIN_STANDING on this link says owner. Only then are the MULTIPLAYER
-// window's ADMIN PASSWORD part and the PLAYERS tab's admin row shown. MAIN THREAD.
+// window's ADMIN PASSWORD part and the PLAYERS tab's MAKE / REMOVE ADMIN shown. MAIN THREAD.
 bool AdminOwnerNow();
 
 // The MULTIPLAYER window's DONE with the ADMIN PASSWORD box's text (and the TEST-ONLY lever's sample, the same road): *pw is wiped
@@ -66,9 +66,27 @@ int AdminSetPassword(std::string* pw, const char* from);
 // chat (not linked: said here). 1 = sent. MAIN THREAD.
 int AdminListChange(int slot, bool make, const char* from);
 
+// The PLAYERS tab's KICK / BAN box, confirmed (verb = admincmd::kVerbKick or kVerbBan): the request the typed /kick or /ban sends,
+// naming the player by slot; the world server's answer is said in the chat (not linked: said here). 1 = sent. MAIN THREAD.
+int AdminKickBan(int verb, int slot);
+
 // T-247: GAME OPTIONS' MODS tab - USE MY MODS FOR THIS WORLD's YES (and the TEST-ONLY lever's same road): ADMIN_REQ verb 21, sent at
-// once; the world server writes this game's greeting list as the world's and every game is told (PLAYER_MODS). 1 = sent. MAIN THREAD.
-int AdminUseMyMods(const char* from);
+// once; the world server writes this game's greeting list as the world's and every game is told (PLAYER_MODS). `shown` = what the player
+// was shown of the world's list (StoreModsShown): the world server replaces only that. 1 = sent. MAIN THREAD.
+int AdminUseMyMods(const char* from, const std::string& shown);
+
+// A SAVE OF THE RUNNING WORLD, asked by the owner's own game (common/worldsave.h; the world server makes it). MAIN THREAD, both.
+// AdminWorldSaveAsk: 1 = sent, 0 = no link to the world server, -1 = this game is not the owner's, -2 = one is asked and not answered yet.
+// AdminWorldSaveState: -1 = none asked since this game started, -2 = asked and not answered, -3 = the link ended first, else the answer, a
+// worldsave::SaveCode; *folder (may be 0) = the made save's name.
+int AdminWorldSaveAsk();
+int AdminWorldSaveState(std::string* folder);
+
+// AN ADMIN'S 'Delete building' (the Level Editor window; common/admindelete.h). MAIN THREAD, both.
+// AdminDeleteAsk: the building's key and whether a town owns it, sent to the world server; its answer comes as one line on the screen.
+// 1 = sent. AdminDeleteAnswer: build.cpp ends job `job` it was handed with an admintool::DoneCode.
+int AdminDeleteAsk(const std::string& key, int town, const char* from);
+void AdminDeleteAnswer(unsigned job, int code);
 
 // TEST-ONLY `admintest` (command_channel.cpp; the forms are admincmd.h's TestParse): "ok admintest .." or "error admintest ..". MAIN THREAD.
 std::string AdminTestCommand(const std::string& args);

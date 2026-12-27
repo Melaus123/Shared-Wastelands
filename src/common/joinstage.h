@@ -11,7 +11,8 @@
        admitted (an empty world accepts the first) - manager decision 1(a);
      - LiveProtoJudge (T-1158 step 7b, owner 1378): every game is judged against the world server's own built-in number;
      - the wires: the STORE_HELLO's tail {u32 live protocol, u32 road, u32 len + name, f32 view distance, u32 mod major, u32 mod
-       minor, u32 mod patch} (after the profile u32; the mod version since world-server protocol 215, T-1578), PLAYERS (54, down) {u32 n, n x {u32 slot, u32 stage, u32 operator, u32 len + name, f32 view distance}} and
+       minor, u32 mod patch, and, when the game holds a launch file: u32 32 + launch id, u32 n (0-8), n x {u32 32 + ended launch id}} (after the
+       profile u32; the mod version since world-server protocol 215, T-1578), PLAYERS (54, down) {u32 n, n x {u32 slot, u32 stage, u32 operator, u32 len + name, f32 view distance}} and
        JOIN_STAGE (55, up) {u32 stage: LOADING or IN_WORLD}.
    OLD-ROAD COMPATIBILITY: a game that joined by the session link sends road 0 and counts as IN_WORLD from its first AREAS, so
    two-game runs are unchanged; a world-road game (road 1) sends JOIN_STAGE IN_WORLD on its first running tick after the load
@@ -187,10 +188,23 @@ inline bool JsGetStr(const char* p, size_t n, size_t* at, std::string* s)
 inline void JsPutF32(std::vector<char>* b, float f) { unsigned u = 0; std::memcpy(&u, &f, 4); JsPut32(b, u); }
 inline bool JsGetF32(const char* p, size_t n, size_t* at, float* f) { unsigned u = 0; if (!JsGet32(p, n, at, &u)) return false; std::memcpy(f, &u, 4); return true; }
 
+/* A LAUNCH ID names one start of the game on one computer: 32 lower-case hex characters (launchmark.h makes it and holds its file). */
+const size_t kLaunchIdLen = 32;
+const size_t kLaunchEndedMax = 8;   /* ended launches one greeting names at most */
+inline bool LaunchIdOk(const std::string& s)
+{
+    if (s.size() != kLaunchIdLen) return false;
+    for (size_t i = 0; i < s.size(); ++i) if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return false;
+    return true;
+}
+
 /* The STORE_HELLO's tail, after the profile u32. T-1578 (world-server protocol 215; owner decisions 2095 / 2099): it ends with this game's
    mod version (src/common/modversion.h), which the world server compares with its own - any difference is refused (storelink.h
    kRefuseModVersion). The version is part of the tail: a tail without it does not decode (a game of 214 is refused by the store
-   protocol before the tail is read). */
+   protocol before the tail is read). Behind the version stand this launch's id and the launches of this computer that have ended, which tell
+   the world server whether another connection of the same person still has a game behind it (areaclaim.h DuplicateGameDecide). They are
+   optional: a game that holds no launch file sends none, and a tail without them, or with damaged ones, reads as none and is never
+   refused for it. */
 struct HelloTail
 {
     unsigned liveProto;   /* the game-to-game protocol this build speaks (net/session.cpp kProtocolVersion) */
@@ -198,12 +212,39 @@ struct HelloTail
     std::string name;     /* the player's name (shared_wastelands.cfg playername=), "" = none */
     float viewDist;       /* this game's view distance, 0 = "I cannot tell you" */
     unsigned modMajor, modMinor, modPatch;   /* T-1578: this game's mod version (modversion::kMajor / kMinor / kPatch) */
+    std::string launch;                       /* this launch's id, "" = none */
+    std::vector<std::string> launchesEnded;   /* launches of this computer whose process has ended, newest first */
     HelloTail() : liveProto(0), road(0), viewDist(0.0f), modMajor(0), modMinor(0), modPatch(0) {}
 };
+inline void HelloLaunchEncode(const std::string& launch, const std::vector<std::string>& ended, std::vector<char>* b)
+{
+    if (!LaunchIdOk(launch)) return;
+    std::vector<std::string> e;
+    for (size_t i = 0; i < ended.size() && e.size() < kLaunchEndedMax; ++i) if (LaunchIdOk(ended[i])) e.push_back(ended[i]);
+    JsPutStr(b, launch); JsPut32(b, (unsigned)e.size());
+    for (size_t i = 0; i < e.size(); ++i) JsPutStr(b, e[i]);
+}
+/* all of it or nothing: anything short, too long or not an id leaves *launch and *ended as they were */
+inline void HelloLaunchDecode(const char* p, size_t n, size_t at, std::string* launch, std::vector<std::string>* ended)
+{
+    std::string own;
+    unsigned cnt = 0;
+    std::vector<std::string> e;
+    if (!JsGetStr(p, n, &at, &own) || !LaunchIdOk(own) || !JsGet32(p, n, &at, &cnt) || cnt > kLaunchEndedMax) return;
+    for (unsigned i = 0; i < cnt; ++i)
+    {
+        std::string s;
+        if (!JsGetStr(p, n, &at, &s) || !LaunchIdOk(s)) return;
+        e.push_back(s);
+    }
+    *launch = own;
+    ended->swap(e);
+}
 inline void HelloTailEncode(const HelloTail& t, std::vector<char>* b)
 {
     JsPut32(b, t.liveProto); JsPut32(b, t.road); JsPutStr(b, t.name); JsPutF32(b, t.viewDist);
     JsPut32(b, t.modMajor); JsPut32(b, t.modMinor); JsPut32(b, t.modPatch);
+    HelloLaunchEncode(t.launch, t.launchesEnded, b);
 }
 inline bool HelloTailDecode(const char* p, size_t n, size_t at, HelloTail* t)
 {
@@ -211,6 +252,7 @@ inline bool HelloTailDecode(const char* p, size_t n, size_t at, HelloTail* t)
     if (!JsGet32(p, n, &at, &r.liveProto) || !JsGet32(p, n, &at, &r.road) || !JsGetStr(p, n, &at, &r.name) || !JsGetF32(p, n, &at, &r.viewDist)) return false;
     if (!JsGet32(p, n, &at, &r.modMajor) || !JsGet32(p, n, &at, &r.modMinor) || !JsGet32(p, n, &at, &r.modPatch)) return false;
     if (r.road != (unsigned)kRoadSession && r.road != (unsigned)kRoadWorld) return false;
+    HelloLaunchDecode(p, n, at, &r.launch, &r.launchesEnded);
     *t = r;
     return true;
 }

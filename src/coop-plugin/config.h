@@ -29,6 +29,7 @@
 // their callers (the store HELLO, the WELCOME encoder, the title arming) are all main-thread.
 #pragma once
 #include <string>
+#include <vector>
 
 /* P8i (U1): the text layer of this very file format, PURE and shared with the offline suite.
    config.cpp parses through it, ConfigWrite below formats through it, and ui.cpp refuses what the player
@@ -91,6 +92,13 @@ std::string    ConfigStoreDir();
 /* PP3: the player's DATA FOLDER (coopdata::DataDirChoose): datadir= from the DLL-side TEST file, else
    %LOCALAPPDATA%\kenshi\Shared Wastelands. Named at the first ConfigLoad, never changed after. "" = none usable. */
 std::string    ConfigDataDir();
+/* one small file of the data folder, by its name in it. Read: its text, "" when it is not there or not readable. Write: the whole file
+   in one step (a reader sees the old one or the new one); false, with *err saying why, when it could not be. MAIN THREAD. */
+std::string    ConfigDataFileRead(const char* name);
+bool           ConfigDataFileWrite(const char* name, const std::string& body, std::string* err);
+/* what a greeting to the world server says about launches (common/launchmark.h): this launch's id ("" = it holds no file, nothing is
+   said) and the launches of this data folder whose process has ended, read from the folder now. MAIN THREAD. */
+void           ConfigLaunchMarks(std::string* own, std::vector<std::string>* ended);
 int            ConfigJoinViaWorld();   /* M11a S1 TEST ONLY: 1 = shared_wastelands.cfg says joinvia=world (a client joins through the world server alone) */
 int            ConfigRouterPort();   /* routerport= in shared_wastelands.cfg: 1 = the HOST press asks the router (absent = 1), 0 = it does not */
 int            ConfigOwnSave();   /* mmo1: ownsave= in shared_wastelands.cfg, 1 = on; absent = 1 (T-251: on by default; ownsave=off switches it off) */
@@ -195,6 +203,10 @@ long long ConfigArmGen();
 // JOIN press shows CAN'T JOIN when the count reaches the bound with no answer from the world server.
 long long ConfigDialCount();
 long long ConfigDialCap();
+// The JOIN's FIRST dial could not look up the address the player typed: Windows' error code (-1 = none given), 0 = it could, or
+// there was no such dial. Set by ConfigTitleTick's arming alone, never by a re-dial, and cleared by the next arming or leave:
+// the JOIN press ends at once on it (coopui::PressVerdictOf); with no press in progress nothing reads it. MAIN THREAD.
+int ConfigJoinLookupError();
 // How many times the host's session WELCOME named a different world from this install's (see
 // ConfigNoteRemoteWorldKey), and the last such name.
 long long   ConfigWorldKeyMismatches();

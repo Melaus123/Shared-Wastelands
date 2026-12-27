@@ -49,13 +49,26 @@ std::string PolicyRequesterSid(unsigned int requesterPeer, bool local);
 // P028's answer: 1 = the stand-in IS a player faction (so `locked` cannot lean on the engine and refuses at the
 // plugin level instead), 0 = it is not, -1 = never observed.
 int PolicyPeerIsPlayer();
-/* T-1199 (owner 1480; fold 1): 1 = under Owner only this door is another non-teammate player's and this game's player opens it - the
-   open is refused (cooptake1::DoorOpenRefuse). applying: this game's door applier / the purchase replay is opening it; openerMine: the
-   opener is this game's player (doors.cpp). ANY THREAD (pointer compares, guarded record-id reads, the team table's any-thread copy). */
-int PolicyDoorOpenRefused(void* door, int applying, int openerMine);
+/* T-1199 (owner 1480; fold 1): 1 = under Owner only this door is another non-teammate player's, it is locked and this game's player opens
+   it - the open is refused (cooptake1::DoorOpenRefuse). applying: this game's door applier / the purchase replay is opening it;
+   openerMine: the opener is this game's player (doors.cpp); locked: the door's lock at that moment (doors.cpp DoorsLockShuts).
+   ANY THREAD (pointer compares, guarded record-id reads, the team table's any-thread copy). */
+int PolicyDoorOpenRefused(void* door, int applying, int openerMine, int locked);
 /* T-1199 fold 1 (design B): 1 = under Owner only `obj` is another non-teammate player's box or machine with inventory (not a character,
-   not an ore rock) - its loot window is not opened (cooptake1::OpenRefuse); *slot = that player's slot (-1 unread). */
+   not an ore rock) - its loot window is not opened (cooptake1::OpenRefuse); *slot = that player's slot (-1 unread). ANY THREAD (as
+   PolicyDoorOpenRefused): the take gate (items.cpp) and the pick-lock order (build.cpp) ask it too. */
 int PolicyBoxOpenRefused(void* obj, int* slot);
+/* T-1704 (owner 2251): 1 = under Owner only `attacker` is a player's character outside the team of the player who owns `piece` (a wall,
+   door or gate; a door answers with its building's owner) - its blow does no damage (cooptake1::BlowRefuse); the two players' slots
+   (-1 unread). Judged by the setting at the call. ANY THREAD (as PolicyDoorOpenRefused). */
+int PolicyBlowRefused(void* attacker, void* piece, int* attackerSlot, int* ownerSlot);
+/* that refusal counted, and one line per attacker and piece. job: 0 a blow at a hit hook, 1 the bash job ended before its blow (taskEnd:
+   what the end-flag write found, cooptake1::kT1DoorTask*). ANY THREAD. */
+void PolicyBlowRefusedNote(void* attacker, void* piece, int attackerSlot, int ownerSlot, int job, int taskEnd);
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY: the right-click menu built on obj and closed again - the engine's list and the list shown. MAIN THREAD. */
+std::string PolicyTestMenuLists(void* obj);
+#endif
 /* T-1199 fold 2 TEST-ONLY: 1 = obj (not a character) is owned by another player's faction, whatever the policy and the team; *slot =
    that player's slot (-1 unread). MAIN THREAD. */
 int PolicyObjOtherPlayer(void* obj, int* slot);
@@ -104,6 +117,14 @@ long long PolicyNearTownHits(const char** why);
 // answer); and the factions its cells hold now (at most cap, the count returned). Any thread.
 long long PolicyHouseOwnerHits(const char** why);
 int PolicyHouseOwnerCells(void** out, int cap);
+// The wall mount stub's hits (the build cursor put this player's turret or lamp on a teammate's wall; one per look, not per piece), -1
+// while it is not patched; *why (may be 0) gets the install answer. Any thread.
+long long PolicyMountWallHits(const char** why);
+#ifdef SW_DEV_BUILD
+// TEST-ONLY: what the code standing at the cursor's wall owner test answers for a wall of `faction` now (the engine's bytes, or the stub
+// with its cells): 1 = the wall takes the piece, 0 = refused, -1 = it could not be asked. MAIN THREAD.
+int PolicyMountWallAsk(void* faction);
+#endif
 // T-968: MAIN THREAD - every other player's faction on this game (the stand-in table, an old save's coop-peer and each coop-p<n>
 // record the loaded world carries for another slot; 0 / n = 0 = none) for the foliage stub, which keeps near another player's
 // outpost copy the avoid-towns world objects the owner's game keeps. Called at each change; a faction keeps its cell while it
@@ -177,6 +198,11 @@ int PolicyStealSeen(long long* n, int* answer, int* engine, int* cls, int* slot)
 // T-1222 (owner 1444): 1 when the live building is a world resource node (an ore rock: coopown::WorldNodeOf on its own reads, no
 // build record), else 0. Defined in build.cpp (BdWorldNodeLive). Guarded reads only - ANY THREAD.
 int WorldNodeLiveAnyThread(void* b);
+// T-1571: 1 when an item moved between the character `mine` and `building` is no trade whatever shop is open (swaccess::MoneyPairFree:
+// `mine` is this game's own player's, `building` a current teammate's or a rock, and the pair hook is in), else 0. MAIN THREAD.
+int PolicyMoneyFreeMove(void* building, void* mine);
+long long PolicyMoneyTraderFound();   // times the open shop was found among all windows where the engine's one pair did not name it (the report's traderFound)
+int PolicyMoneyFreeBox(void* building, void** fac);   // the building's half of it alone: a current teammate's, or a rock; *fac = its owner's faction
 #ifdef SW_DEV_BUILD
 // T-1222 TEST-ONLY lever claimskip (DEV build): 0 = off (the claim skip does not act - the engine claims a mined rock for the
 // miner's faction, as single player), 1 = on (normal), -1 = show. One [MINE] claimskip line; returns 1 while the skip acts.

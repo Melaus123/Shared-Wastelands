@@ -35,6 +35,13 @@ void AdoptRemotePuppet(unsigned int uid);
 void DropPuppet(unsigned int uid, bool restoreSpeed = true);
 // mirror1 (crash T487): the puppet list asked directly, so removal does not depend on the uid table.
 bool HasPuppet(unsigned int uid);
+// The goal the game that runs this character named last (its INTENT), for the character panel's goal line: 1 = *type is its task type
+// (0 = it has no goal), 0 = a copy whose runner has named none yet, -1 = not a copy (this game runs it, or it is no shared character).
+// Reads only. MAIN THREAD.
+int CopyGoalReceived(const void* character, int* type);
+// The engine's own row of a task type (its text at +0x138), 0 for a number without one - never looked up then, because the engine's
+// lookup adds an empty row for it (src/common/goalshown.h). Reads only.
+void* TaskDataOfType(int type);
 // A stale copy (src/common/stalecopy.h rule 1) is kept, not retired, while one of the far branch's own checks holds: knocked
 // down, ragdolled, given up by the drive, carried or in a cage, bed or building slot (or that could not be read). Returns
 // stalecopy::kKeep* (kKeepNone = it may be retired). Reads only. MAIN THREAD.
@@ -57,6 +64,9 @@ void ApplyRemoteMoveStop(unsigned int uid, float x, float y, float z, unsigned i
 // One of this game's own characters was despawned or unloaded: it leaves the owner's stop watch and its sent stop point
 // (NotifyDespawn). MAIN THREAD.
 void FollowOwnForget(unsigned int uid);
+// One of this game's own characters has just been announced to a game (its SPAWN went out): if it stands still and is reported once a
+// second, it is back at the send pass's rate for followplay::kStandTailSec. MAIN THREAD.
+void ReplicateReportSoon(unsigned int uid);
 
 // H019 / M-C - the authority's CURRENT GOAL for a puppet (stored per puppet; refused for uids we do not puppet).
 void ApplyRemoteIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority, const aiplan::Plan* plan = 0, unsigned int giver = 0);   /* T-1482 (protocol 249): + the plan the INTENT carries (0: none) and the sender's owner key (net::LastHeardFromSec) */
@@ -206,6 +216,7 @@ float PuppetWindowDriftNow(unsigned int uid);        // live horizontal drift, -
 void  PuppetFightFarCounts(long long* farStale, long long* snapFar, long long* snapStale);
 bool  PuppetAuthorityPos(unsigned int uid, float* x, float* y, float* z);   // the owner's last streamed spot; false if none
 float PuppetLostDistance();                          // the drift past which a copy is LOST (teleported)
+float PuppetLostDistanceNow();                       // the same at the present game speed: the distance the fight window's close uses
 float PuppetCorrectDistance();                       // the drift past which the drive starts correcting a copy (the release build's [DRIFT] drift test)
 // The same spot (horizontal), only while it is a fresh owner sample: one the owner sent (not the copy's own spot a puppet is made
 // with) and younger than the far snap's stale limit (3 s, the test the far branch makes before it retires a copy). MAIN THREAD.
@@ -266,6 +277,8 @@ void ReplicateWorldTeardown();
 // the engine's own load-if-needed-and-keep-alive call on that building's inside (BuildingInteriorKeep) - the copies are never put
 // into the engine's player list, so nothing on this game's screen changes. MAIN THREAD, once per frame (GameWorld_gpuFrame).
 void InteriorKeepTick();
+// The building a copy's owner last said it is in, once InteriorKeepTick has found it here; 0 = outside, no fresh word, or not found. MAIN THREAD.
+void* CopyInsideBuilding(unsigned int uid);
 std::string InteriorKeepToken();   // the p25Interior[...] counters (on the talk REPORT line)
 // T-1610 a: the building this game last told the other games its own character uid is in (the interior word): the building's key,
 // "outside", "inside, no key" (its game built none), or "not said" (no word yet - not a player character, or not yet sent). MAIN THREAD.

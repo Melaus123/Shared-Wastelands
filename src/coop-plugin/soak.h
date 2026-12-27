@@ -79,7 +79,8 @@ int SimulationStopped();
    FRAME'S value. That is the same staleness review-p7f H-1 filed against the load gate, in a
    different place. This is called as the FIRST statement of CommandChannelTick and SoakTick reads
    the flag instead of computing it (lesson 11: when two things are kept in step by hand, remove the
-   hand). Nothing about what the flag MEASURES has changed. MAIN THREAD. */
+   hand). GameplayRunning() is false at the title another mod's return to the main menu shows too (StoreAtReturnTitle): the
+   emptied world's frames go on there. MAIN THREAD. */
 void SoakRefreshRunning();
 
 } // namespace coop

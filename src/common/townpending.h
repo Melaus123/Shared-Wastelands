@@ -126,6 +126,31 @@ inline int HoldsNear(int recSx, int recSy, int askSx, int askSy) { return Holds(
 // (GetTickCount) - the load's town wait's bound after a snapshot END not seen whole (store.cpp PreTownWaitAsk).
 inline int BoundPassed(unsigned int startTick, unsigned int nowTick, unsigned int boundMs) { return (unsigned int)(nowTick - startTick) >= boundMs ? 1 : 0; }
 
+// BuildWait: A SQUAD THIS GAME IS ABOUT TO BUILD FROM ITS RECORD, waiting for its people to be put together (store.cpp g_setOwedBuild).
+// The engine counts a squad for its home town or camp wherever it roams, but only once it is built: until then its home would make its
+// people a second time. So it holds its home wherever its own area is, unlike a note. sid = the home's template name - many camps share
+// one - and (sx, sy) the home's area square; sx -1: the home is known by its name alone. at = the tick the wait began (GetTickCount).
+// tried = the tick of the last build that found the squad's file still not written (0 none): the next one is that much later, the home's
+// hold still ends by `at`.
+struct BuildWait
+{
+    std::string sid; int sx, sy; unsigned int at, tried;
+    BuildWait() : sx(-1), sy(-1), at(0), tried(0) {}
+};
+// ... and never longer than this, whatever became of the squad: a wait that is never ended cannot keep a camp empty for good.
+const unsigned int kBuildWaitHoldMs = 600000;
+// The squad itself is built after this long even if its set still waits (its file cannot be written): before its home stops being held.
+const unsigned int kBuildWaitMostMs = 300000;
+// BuildWaitOver: is the squad built now? laid 1 = its set waits no more.
+inline int BuildWaitOver(const BuildWait& w, int laid, unsigned int nowTick) { return laid != 0 || BoundPassed(w.tried != 0 ? w.tried : w.at, nowTick, kBuildWaitMostMs) != 0 ? 1 : 0; }
+// BuildWaitHolds: does one waiting squad hold the creations of town townSid, asked for area (askSx, askSy) (-1 unread: it holds)? The
+// home's square or its ring 1, as the asked area can be a building's or a spawn position's beside it. No home known: it holds nothing.
+inline int BuildWaitHolds(const BuildWait& w, const std::string& townSid, int askSx, int askSy, unsigned int nowTick)
+{
+    if (w.sid.empty() || w.sid != townSid || BoundPassed(w.at, nowTick, kBuildWaitHoldMs) != 0) return 0;
+    return (w.sx < 0 || w.sy < 0) ? 1 : HoldsNear(w.sx, w.sy, askSx, askSy);
+}
+
 // Pending: the whole rule for one note, as the store and the gate apply it together. 1 = it holds the town's creation back.
 inline int Pending(int hasTown, int deleted, int placedHere, int hasPos, int recSx, int recSy, int recLoadedHere, int askSx, int askSy)
 {

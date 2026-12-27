@@ -86,6 +86,7 @@
 #include "../../common/p199livewait.h"
 // PROBE-END: P199
 #include "../../common/steamlisten.h"
+#include "../../common/squadwriterreg.h"   /* T-1342: OpeningReadEnds - the last of the world server's opening tables */
 #include "../../common/typetally.h"   /* what each link carried, by message type - the [NET] TRAFFIC REPORT line */
 #include "../config.h"   /* ConfigNetRateLog (TEST ONLY) */
 
@@ -1651,7 +1652,7 @@ private:
         box_.SetBudget(livefirst::BudgetOf((double)rate_, 0.0));
     }
     /* Send on a world-server link: the frame's line, barrier and latest-value class, then straight to Steam or into the waiting line
-       (sendbound.h Outbox). A bridge link marks the last piece of a barrier it hands on as the barrier (livefirst.h HandOn). */
+       (sendbound.h Outbox). A bridge link hands pieces on in the order their messages need (sendbound.h HandOnItem). */
     bool LfSend(MsgType type, const char* data, size_t len, Channel ch, std::vector<char>* frame)
     {
         const bool reliable = (ch == CH_RELIABLE);
@@ -1669,7 +1670,7 @@ private:
         it.listOnly = livefirst::ListOnly(it.type, data, len, lfDir_);
         if (lfHandOn_ && it.type == livefirst::kMsgChunk && reliable)
         {
-            it.barrier = lfHandOnOut_.LastOfBarrier(data, len, lfDir_);
+            coopsb::HandOnItem(&lfHandOnOut_, data, len, lfDir_, &it);   /* its line, its barrier, and what a big live message's last piece holds back */
             ++g_lf.handedOut;
         }
         /* a bridge link toward a joiner: a WHOLE AREAMAP or PLAYERSECTORS whose bytes equal the last one put on this link is no barrier,
@@ -1690,9 +1691,13 @@ private:
            waiting AREAMAP barrier, whole or its last piece - HandOn / MapRepeat above); a FRESH as a CANT (s2 fold 2; before it, always REST). Every
            frame goes through the gate (Direct ones too), so a record handed on in pieces is followed from its first piece. */
         int lfHold = coopsb::AnswerGate::kHoldNone;
+        bool openEnd = false;   /* T-1342: the last opening table; a new player list goes ahead of the tables that still wait here, by the world server's own rule (livefirst.h RosterLine) */
         if (lfHandOn_ && lfDir_ == livefirst::kDirDown && reliable && !frame->empty())
         {
             lfHold = lfGate_.HoldOf(&(*frame)[0], frame->size());
+            if (it.type == sqwreg::kMsgSquadWriter) openEnd = sqwreg::OpeningReadEnds(it.type, len > 0 ? std::vector<char>(data, data + len) : std::vector<char>()) != 0;
+            if (it.type == livefirst::kTypePlayers)
+                it.line = livefirst::RosterLine(box_.OpeningWaits(), box_.RestWaitingOf(livefirst::kTypePlayers) > 0, livefirst::CutsInto(frame->size()));
             areafresh::Msg am;
             if (it.type == livefirst::kTypeAreaFresh && areafresh::Decode(data, len, &am))
             {
@@ -1731,6 +1736,7 @@ private:
         it.p199At = it.line == livefirst::kLineLive ? p199t0 : 0.0;
         // PROBE-END: P199
         if (box_.Put(it)) ++sbCoalesced_;
+        if (openEnd) box_.OpeningEndsHere();   /* the area answers' records come here on REST too, behind the tables as the world server sent them (sendbound.h Outbox) */
         if (reliable) lfGate_.Waits(lfHold, box_);   /* T-1279 (T2290; review MEDIUM): a RECORD (or a piece) waits on REST - marked by its put order */
         ++sbWaited_;
         if (box_.Count() > sbWaitMax_) sbWaitMax_ = box_.Count();
@@ -1933,7 +1939,7 @@ private:
     bool         lfHandOn_;      /* a bridge link: CHUNKs are handed up and sent on as they came */
     coopsb::Outbox box_;         /* the LIVE / REST lines, the barriers, the cutting (sendbound.h) */
     livefirst::Joiner lfJoin_;   /* a joiner's link: the world server's pieces */
-    livefirst::HandOn lfHandOnOut_;   /* a bridge link: which world-server piece handed on is the last of a barrier */
+    livefirst::HandOn lfHandOnOut_;   /* a bridge link: the world server's message whose pieces it is handing on */
     livefirst::MapRepeat lfMapRep_;   /* a bridge link: the last whole AREAMAP and PLAYERSECTORS handed on toward the joiner */
     coopsb::AnswerGate lfGate_;       /* T-1279 (T2290; review MEDIUM) a bridge link: what an AREA_FRESH CANT toward the joiner may not pass */
     livefirst::Stats lfStats_;

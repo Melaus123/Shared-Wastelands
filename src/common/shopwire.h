@@ -21,6 +21,7 @@
  *   LateAnswer    - an ok after the requester settled the request with no answer (its lapse): the holder is asked to undo its halves (UndoOutcome counts it).
  *   Reserve       - the buyer's reservation answer (ItPursePay) in words.
  *   Settle        - what the requester does on the answer (a bit set).
+ *   ArriveRefund / SettledAsTrade - a bought item with no room on arrival, or not built: the money back, and the holder asked to undo the trade.
  *   TakePlan      - which stacks, in the pieces' chain order, the holder takes n units from (0x951BA0's first-holder rule).
  *   HolderBuy/HolderSell - the holder's verdicts; ShowResult maps them to the ENGINE's own TradeResult message (0x70EC10), 0 = none.
  *   Encode/Decode - the two tagged blocks ('SHR3' on the request - T-1 B5, 'SHR2' + the stock kind; 'SHR2' is still read as a
@@ -255,21 +256,103 @@ const int kDropBuy = 2;             /* a shop copy on a window of ours, a money 
 const int kDropSell = 3;            /* an item of ours dropped on a shop the other game holds, a money trade: back, sale request */
 const int kDropReturnGuarded = 4;   /* a shop copy anywhere else (or its shop's holder not / no longer the other game): back, guarded */
 const int kDropReturnPlain = 5;     /* anything else dropped on a shop not held here (holder unknown, not ours, not for money): back */
+const int kDropTakeFirst = 6;       /* an item out of a player's box another game writes: taken to the character first, sold at the writer's yes */
 /* copy: the cursor item was picked from a stand-in under the guard. sameShop: the drop window shows that stand-in. copyGate: that
    shop's gate at the drop. dstGate: the drop window's shop gate (kGateOriginal when it is no shop). dstMine / srcMine: the drop /
-   pick-up window is a character of ours. forMoney: isTradingForMoney 0x70F340 on (source window, drop window), 1 = yes. */
-inline int DropRoute(int copy, int sameShop, int copyGate, int dstGate, int dstMine, int srcMine, int forMoney)
+   pick-up window is a character of ours. forMoney: isTradingForMoney 0x70F340 on (source window, drop window), 1 = yes.
+   dstBox 1: the drop window is a player's box this game may ask a buy into (BoxBuyDo). srcBox: the pick-up window is a player's box -
+   1 sold straight out of it (BoxSaleDo kBoxTradeAsk), 2 taken to the character first (kBoxTradeTakeFirst), 0 neither. */
+inline int DropRoute(int copy, int sameShop, int copyGate, int dstGate, int dstMine, int srcMine, int forMoney, int dstBox = 0, int srcBox = 0)
 {
     if (copy != 0)
     {
         if (sameShop != 0) return kDropGuardedOriginal;
-        if (copyGate == kGateIntercept && dstGate == kGateOriginal && dstMine != 0 && forMoney == 1) return kDropBuy;
+        if (copyGate == kGateIntercept && dstGate == kGateOriginal && (dstMine != 0 || dstBox != 0) && forMoney == 1) return kDropBuy;
         return kDropReturnGuarded;
     }
     if (dstGate == kGateOriginal || dstGate == kGateHeldHere) return kDropOriginal;
-    if (dstGate == kGateIntercept && srcMine != 0 && forMoney == 1) return kDropSell;
+    if (dstGate == kGateIntercept && (srcMine != 0 || srcBox == 1) && forMoney == 1) return kDropSell;
+    if (dstGate == kGateIntercept && srcBox == 2 && forMoney == 1) return kDropTakeFirst;
     return kDropReturnPlain;
 }
+/* T-1571: AN ITEM MOVED FROM A TEAMMATE'S BOX, OR A ROCK, STRAIGHT INTO A SHOP is this player's own sale, as from its own box in single
+   player: the player's price and the player's purse. The engine takes both from the source window's owner - the price from its window
+   record's side flag, the purse from the building's faction, here a stand-in's or nobody's. freeBox: the source is a teammate's building
+   or a rock; gate: the shop's gate (the engine's own trade runs only on a shop held here); boxHeldHere: this game writes the box (another
+   game's box is settled by a request, which may still be refused after the engine paid); moneyItem: cats, which are never sold. */
+inline bool BoxSaleOurs(int freeBox, int gate, int boxHeldHere, int moneyItem)
+{
+    return freeBox == 1 && gate == kGateHeldHere && boxHeldHere == 1 && moneyItem == 0;
+}
+/* ... and when it is not the player's own although the shop is held here (another game writes the box, or it is cats), it is refused
+   before the engine runs: the engine would empty the shop's purse into the box owner's stand-in and the item would then be put back. A
+   shop held elsewhere is answered by the intercepts; no shop at all is no sale. */
+inline bool BoxSaleRefused(int freeBox, int gate, int boxHeldHere, int moneyItem)
+{
+    return freeBox == 1 && gate == kGateHeldHere && !BoxSaleOurs(freeBox, gate, boxHeldHere, moneyItem);
+}
+/* the payment of such a sale: the box owner's purse being given money. The shop's own payment and every other purse stay as they are */
+inline bool SalePayOurs(int saleOn, int sourcePot, int amount) { return saleOn == 1 && sourcePot == 1 && amount < 0; }
+/* ---------------- a player's box as one side of a shop trade ----------------
+   The player who buys pays and the player who sells is paid, whoever owns the box, writes it or runs the shop. ours: 1 this player's own
+   box, 2 a teammate's or an ore rock, 0 anybody else's (those trades stay the engine's). here / elsewhere: this game writes the box /
+   another game does; neither = its writer is not known. record: the writer's last record is known here, so a put can be asked of it.
+   allowed: this player may use the box now. buyer / seller: a character of this game has its window open beside the shop. */
+const int kBoxTradeEngine = 0;      /* the engine's own trade, unchanged */
+const int kBoxTradeNamed = 1;       /* the engine's own trade, with the buyer named as the one who pays */
+const int kBoxTradeAsk = 2;         /* the shop's game is asked, as for a trade with the character's own window */
+const int kBoxTradeTakeFirst = 3;   /* the ordinary take to the character, sold when the box's writer says yes */
+const int kBoxTradeRefuse = 4;      /* refused before anything is paid or moved */
+inline int BoxBuyDo(int gate, int ours, int here, int elsewhere, int record, int allowed, int buyer)
+{
+    if (gate == kGateOriginal) return kBoxTradeEngine;
+    if (gate == kGateRefuse) return kBoxTradeRefuse;
+    if (ours == 0) return (gate == kGateHeldHere) ? kBoxTradeEngine : kBoxTradeRefuse;
+    if (gate == kGateHeldHere && ours == 1 && here != 0 && buyer == 0) return kBoxTradeEngine;   /* the box owner's purse is the player's */
+    if (allowed == 0 || buyer == 0) return kBoxTradeRefuse;
+    if (here == 0 && (elsewhere == 0 || record == 0)) return kBoxTradeRefuse;
+    return (gate == kGateHeldHere) ? kBoxTradeNamed : kBoxTradeAsk;
+}
+/* A box and a shop both held here stay the engine's (BoxSaleOurs / BoxSaleRefused decide a teammate's). */
+inline int BoxSaleDo(int gate, int ours, int here, int elsewhere, int allowed, int seller, int moneyItem)
+{
+    if (gate == kGateOriginal) return kBoxTradeEngine;
+    if (gate == kGateRefuse) return kBoxTradeRefuse;
+    if (gate == kGateHeldHere && (ours == 0 || here != 0)) return kBoxTradeEngine;
+    if (ours == 0 || allowed == 0 || seller == 0 || moneyItem != 0) return kBoxTradeRefuse;
+    if (here != 0) return kBoxTradeAsk;
+    return (elsewhere != 0) ? kBoxTradeTakeFirst : kBoxTradeRefuse;
+}
+/* The buyer a box's item change is marked with while a paid item is being put into that box (0 = not such a change): an item laid (op 0)
+   or a stack's rise (op 2) of that box, made by the main thread. The drain never pairs a marked change with the shop's side - the trade is
+   settled - and writes the buyer into the box's origin ledger, so a put its writer refuses comes back to the buyer. */
+inline unsigned int BoughtBuyer(int on, int mainThread, int boxEntry, int op, int sameBox, unsigned int uid)
+{
+    return (on != 0 && mainThread != 0 && boxEntry != 0 && (op == 0 || op == 2) && sameBox != 0) ? uid : 0u;
+}
+/* A SALE THAT WAITS FOR THE BOX'S WRITER. asked: units taken with no answer yet; ready: units the writer said yes to, in the bag and not
+   sold yet. A no, or an end without a sale, leaves them where the take left them. */
+const int kErrandWait = 0, kErrandSell = 1, kErrandEnd = 2;
+const unsigned int kErrandQuietMs = 30000u;   /* three times the wait for one take's answer: a take asked again is still awaited */
+inline int ErrandDo(int sameWindow, int ready, int asked, unsigned int quietMs, int tradesFull)
+{
+    if (sameWindow == 0 || quietMs >= kErrandQuietMs) return kErrandEnd;
+    if (ready > 0) return (tradesFull != 0) ? kErrandWait : kErrandSell;
+    return (asked > 0) ? kErrandWait : kErrandEnd;
+}
+/* the writer's yes to a take of `units`: moved from asked to ready, never more than were asked; answers how many */
+inline int ErrandYes(int units, int* asked, int* ready)
+{
+    const int n = (units <= 0 || *asked <= 0) ? 0 : ((units < *asked) ? units : *asked);
+    *asked -= n; *ready += n;
+    return n;
+}
+/* Which item in the bag a sale after the writer's yes may take: the very unit that arrived, wherever it lies; else only one in a section
+   that takes any item (general) - never a worn or equipped one the player did not choose. */
+inline int ErrandMaySell(int arrived, int general) { return (arrived != 0 || general != 0) ? 1 : 0; }
+/* The side a drag's price and units are asked with (1 = the player's side, a sale): a box's window carries the player's flag only when the
+   box is the player's own, and what is sold out of any box is this player's sale. */
+inline int DragSide(int srcBox, int windowSide) { return (srcBox == 1) ? 1 : windowSide; }
 /* How many units a drop moves (decomp_714990 :452-460): the cursor stack, clamped to the engine's stack limit in the drop section
    (0x75D550's rule) and, on a buy, to what the purse affords (item slot 0x298). A limit that did not read (< 1) does not clamp; an
    affordable count that did not read (< 0) does not clamp (the reservation still refuses a short purse); 0 affordable = 0. */
@@ -535,6 +618,23 @@ inline int Settle(int dir, int ok, int held)
     else { if (ok != 0) a |= kActCredit | (held != 0 ? kActDestroyEscrow : 0); else if (held != 0) a |= kActReturnEscrow; }
     return a;
 }
+
+/* A BOUGHT ITEM ARRIVING (owner decision 1333): 1 = the buyer gets nothing - the reserved money goes back and the holder is asked to undo
+   the trade; 0 = the trade stands. made: the item was built (0: there is nothing to place, so only here and held count); here: the buyer's inventory is here; held: the price is
+   reserved; fit: the click's room test asked again for the whole amount before anything is placed; added / placed: the landing's answer
+   and the units it placed (0 when it was not tried); bought: the units bought; left: the units the built item holds now (below 0 =
+   unread). A landing that placed a unit, faulted, or left the item with other units than were bought is never refunded: the buyer
+   would keep goods whose money came back. */
+inline int ArriveRefund(int made, int here, int held, int fit, int added, int placed, int bought, int left)
+{
+    if (here == 0 || held == 0) return 0;
+    if (made == 0 || fit == kFitNoRoom) return 1;
+    return (added == 0 && placed == 0 && left == bought) ? 1 : 0;
+}
+/* ShopSettle's answer: 0 settled, 1 a give-back failed, kSettledNoRoom an ok settled as a refusal by ArriveRefund. SettledAsTrade: 1 =
+   the trade stands (the holder gets the ack), 0 = it was refused (an ok then needs the holder's undo). */
+const int kSettledNoRoom = 2;
+inline int SettledAsTrade(int ok, int settled) { return (ok != 0 && settled != kSettledNoRoom) ? 1 : 0; }
 
 /* ---------------- the holder ---------------- */
 const int kVOk = 0;
@@ -1083,11 +1183,14 @@ inline int RecordAdmit(size_t size, size_t cap) { return (size < cap) ? 1 : 0; }
 /* A record of this peer under an older epoch belongs to a requester process that has ended (its link went down and its world left):
    it can never be acked or revoked - dropped when that peer's request with the new epoch arrives. */
 inline int RecordStale(int samePeer, unsigned int recEpoch, unsigned int nowEpoch) { return (samePeer != 0 && recEpoch != nowEpoch) ? 1 : 0; }
-const int kRecAckDrop = 1, kRecUndo = 2, kRecAckMissed = 3, kRecRevokeMissed = 4;
-inline int RecordOnTail(int found, int kind)
+const int kRecAckDrop = 1, kRecUndo = 2, kRecAckMissed = 3, kRecRevokeMissed = 4, kRecRevokeAgain = 5;
+/* revokedBefore: a revoke of the same request was handled here already - the asker revokes once per ok, and a re-sent request can
+   bring it a second ok */
+inline int RecordOnTail(int found, int kind, int revokedBefore = 0)
 {
     if (kind == kTailAck) return (found != 0) ? kRecAckDrop : kRecAckMissed;
-    return (found != 0) ? kRecUndo : kRecRevokeMissed;
+    if (found != 0) return kRecUndo;
+    return (revokedBefore != 0) ? kRecRevokeAgain : kRecRevokeMissed;
 }
 /* The per-process epoch, mixed (FNV-1a) from three readings taken once at the first shop request; never 0 (0 = none on the wire). */
 inline unsigned int MakeEpoch(unsigned int a, unsigned int b, unsigned int c)
@@ -1136,7 +1239,7 @@ inline int ShiftBuyUnits(int n, int room, int purseRead, int purse, int unitPric
     return (afford < fit) ? afford : fit;
 }
 /* T-1618 review fold 1: THE ROOM LEFT once the units this buyer already asked for and has no answer to yet take theirs - a second
-   click before the answer never asks for the same room again (the confirmed extra would be paid and dropped at the buyer's feet).
+   click before the answer never asks for the same room again (the confirmed extra would find none on arrival).
    Every buy asks it: a plain one-unit click had the same hole. */
 inline int RoomLessAsked(int room, int asked)
 {
@@ -1258,9 +1361,9 @@ inline int UnderAtConfirm(int covered, int sectionFull, int oneLocked, int oneMa
    kLandExact - the remembered square itself; kLandMerge - onto the one matching stack there; kLandSwap - the one other item there
    onto the cursor and the bought item on its square (the drop's swap, decomp_714990 :604-611); kLandSection - the first free square
    of that section; kLandWindow - anywhere in the drop window's inventory (the engine's own add); kLandOwn -
-   anywhere in the character's own inventory (the engine's own add); kLandFeet - the ground at the character's feet; kLandKept -
-   kept alive and put into the inventory as soon as it fits. */
-const int kLandNone = 0, kLandExact = 1, kLandMerge = 2, kLandSwap = 3, kLandSection = 4, kLandWindow = 5, kLandOwn = 6, kLandFeet = 7, kLandKept = 8;
+   anywhere in the character's own inventory (the engine's own add); kLandKept - kept alive and put into the inventory as soon as it
+   fits. No step puts a bought item on the ground (owner decision 1333). */
+const int kLandNone = 0, kLandExact = 1, kLandMerge = 2, kLandSwap = 3, kLandSection = 4, kLandWindow = 5, kLandOwn = 6, kLandKept = 7;
 const int kLandRoadCap = 8;
 inline const char* LandName(int step)
 {
@@ -1272,7 +1375,6 @@ inline const char* LandName(int step)
     case kLandSection: return "section";
     case kLandWindow: return "window";
     case kLandOwn: return "own";
-    case kLandFeet: return "feet";
     case kLandKept: return "kept";
     default: return "none";
     }
@@ -1280,7 +1382,7 @@ inline const char* LandName(int step)
 /* The road for one confirmed buy. haveTarget - a square was remembered at the drop; leads - its inventory still belongs to the
    buyer (its own, or a pack the buyer carries); haveSection - its section was found again; under - kUnder*; targetIsOwn - the drop
    window is the character's own inventory (its own-inventory step is then the window step). `retry` 1 = the kept item's later try:
-   no feet and no kept step (it is already kept). Writes the steps into road[kLandRoadCap]; answers how many. */
+   no kept step (it is already kept). Writes the steps into road[kLandRoadCap]; answers how many. */
 inline int LandRoad(int haveTarget, int leads, int haveSection, int under, int targetIsOwn, int retry, int* road)
 {
     int k = 0;
@@ -1293,16 +1395,16 @@ inline int LandRoad(int haveTarget, int leads, int haveSection, int under, int t
             else if (under == kUnderOther) road[k++] = kLandSwap;
             /* whatever the square did not take - a merge or swap that cannot be made, a square the drop would refuse, a list that did
                not read - goes the road the engine's put-back 0x70CC90 takes for an item that cannot land where it was dropped: the
-               window inventory's own add, then the ground (decomp_70cc90). Never another square of that section. */
+               window inventory's own add (decomp_70cc90). Never another square of that section. */
         }
         road[k++] = kLandWindow;
     }
     if (!(haveTarget != 0 && leads != 0 && targetIsOwn != 0)) road[k++] = kLandOwn;
-    if (retry == 0) { road[k++] = kLandFeet; road[k++] = kLandKept; }
+    if (retry == 0) road[k++] = kLandKept;
     return k;
 }
 /* THE KEPT ITEM'S LATER TRY (no drop happens then): the put-back's road only - its square when nothing covers it (0x70CC90 places
-   there only with an empty cover list), else the window, own, ground. Never a merge or a swap: the game moves nothing onto the cursor
+   there only with an empty cover list), else the window, own. Never a merge or a swap: the game moves nothing onto the cursor
    without a drop. */
 inline int KeptRetryUnder(int under) { return (under == kUnderEmpty) ? kUnderEmpty : kUnderRefused; }
 /* THE ONE-ITEM SQUARE AT THE CONFIRMATION, as the drop does it (decomp_714990 :560-611; addQuantity's "this" is the BOUGHT item,

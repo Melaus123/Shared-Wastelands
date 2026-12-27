@@ -133,7 +133,7 @@ void LimbSafePointDrain();
 void LimbsForgetUid(unsigned int uid);
 // LIMBS. MAIN THREAD, world teardown: every recorded block, per-limb mark and the armed limbtest request go.
 void LimbsWorldTeardown();
-/* MAIN THREAD, every RestWatchTick: an owned character's limb change sends its STATE at once. */
+/* MAIN THREAD, once a second beside RestWatchTick: an owned character's limb change sends its STATE at once. */
 void LimbOwnWatchTick();
 /* T-1442 step 2: MAIN THREAD, every frame (CommandChannelTick): the uids the amputate hook noted - a changed one's STATE pushed at once,
    its fingerprint stored for the watch. */

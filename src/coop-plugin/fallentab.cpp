@@ -21,10 +21,14 @@
 // line says why until the selection or the squadmate changes. While the box is up, a word it shows that changes (the price, its
 // sum, the next price) or a squadmate who can no longer be picked closes it, and the caption line says so; money spent while
 // it is up is said only after its BRING BACK (the road refuses). The box is centred on the management window, inside it.
-// THE CAMERA ROAD: while this player has no living character (resurrect.cpp ResurrectCameraRoadOffered), the label reads "BRING
-// <NAME> BACK", there is no drop-down, the caption line reads "None of your characters is alive. <name> comes back where your
-// camera is looking." and BRING BACK takes ResurrectBringBackHere on the frame after the confirm, at the point the camera is
-// looking at then. The camera is never moved. A bring-back there shows no message line: the character appearing is the result.
+// THE CAMERA ROAD: while none of this player's characters is alive, or none is free (FallenTabRead camRoad, the rule
+// swtab::CameraRoadOffered), the label reads "BRING <NAME> BACK", there is no drop-down, the caption line reads "None of your
+// characters is alive." (or "is free.") "<name> comes back where your camera is looking." and BRING BACK takes
+// ResurrectBringBackHere on the frame after the confirm, at the point the camera is looking at then. The rule is read again at the
+// press, while the box is up (a character free by then closes it) and by the bring-back itself, which then refuses with nothing
+// made and nothing paid - it never changes to the squadmate road by itself. A price not asked (FallenTabRead waived) shows as a
+// free one on the button and in the box. The camera is never moved. A bring-back there shows no message line: the character
+// appearing is the result.
 // REMOVE (T-1492, decision 1920; build/pages/fallen-remove-mockup.html): in the middle of the bottom row, acting on the selected
 // row. It opens the same confirm box with REMOVE's words (swtab::RemoveBoxText; CANCEL left, REMOVE right); its REMOVE asks
 // resurrect.cpp ResurrectRemoveRow, which hides the row until the world server's table drops it. The answer (ResurrectRemoveAnswer,
@@ -112,7 +116,7 @@ unsigned long g_readMs = 0;
 std::vector<swtab::Row> g_rows;           /* the list's rows, newest first (the order they were added in = the list's index) */
 std::vector<swtab::Row> g_rowsEsc;        /* the same with their cells as the list holds them ('#' doubled) */
 std::vector<coop::FallenMate> g_mates;    /* the drop-down as shown */
-int g_camRoad = 0;                        /* the camera road: no living character of this player - no drop-down */
+int g_camRoad = 0;                        /* the camera road and why (swtab::kCam*): no free living character of this player - no drop-down */
 int g_boxCam = 0, g_busyCam = 0;          /* the confirm box / the waiting bring-back is the camera road's (0 the squadmate road's) */
 long long g_camBacks = 0;                 /* bring-backs on the camera road (no message line) */
 unsigned int g_selUid = 0;                /* the selected row (the dead character's uid), 0 none */
@@ -420,7 +424,7 @@ void ApplyView()
     in.atLimit = g_read.atLimit == 1 ? 1 : 0;
     in.removing = g_remUid != 0 ? 1 : 0; in.removeNote = g_remNote;
     const swtab::View v = swtab::ViewFor(in);
-    const swtab::PriceLines pl = swtab::PriceLinesFor(g_read.on, g_read.amount, g_read.growth, g_read.alive);
+    const swtab::PriceLines pl = swtab::PriceLinesFor(g_read.on, g_read.amount, g_read.growth, g_read.alive, g_read.waived);
     const std::string before = g_shownPrice[0] + " | " + g_shownPrice[1];
     for (int k = 0; k < swtab::kPriceLines; ++k)
     {
@@ -433,7 +437,7 @@ void ApplyView()
     std::string cap;
     if (v.caption == swtab::kCapSelect) cap = swtab::SelectLine();
     else if (v.caption == swtab::kCapBusy) cap = swtab::ProgressLine(g_busyName);
-    else if (v.caption == swtab::kCapCamera) cap = swtab::CameraRoadLine(selName);
+    else if (v.caption == swtab::kCapCamera) cap = swtab::CameraRoadLine(selName, g_camRoad);
     else if (v.caption == swtab::kCapRemoved) cap = swtab::RemovedLine(g_remNoteName);
     else if (v.caption == swtab::kCapRemoveFailed) cap = swtab::RemoveFailedLine(g_remNoteName);
     else if (v.caption == swtab::kCapRefusal)
@@ -508,7 +512,7 @@ void Refresh()
     coop::ResurrectTabRead(&g_read);
     std::vector<coop::FallenMate> mates;
     coop::ResurrectFreeMates(&mates);
-    const int camRoad = coop::ResurrectCameraRoadOffered();
+    const int camRoad = g_read.camRoad;
     if (!swtab::SameRows(g_read.rows, g_rows))
     {
         g_list->removeAllItems();
@@ -531,11 +535,11 @@ void Refresh()
     else if (g_list->getIndexSelected() != MyGUI::ITEM_NONE) g_list->clearIndexSelected();
     if (swtab::DropDownSwitched(g_camRoad, camRoad))
     {
-        g_camRoad = camRoad;
         g_mates.clear(); g_mateUid = 0;
         g_pick->removeAllItems(); g_pickSet = MyGUI::ITEM_NONE;
-        DebugLog(std::string("[FALLEN] tab drop-down: ") + (camRoad ? "none - this player has no living character: the camera road" : "squadmates"));
+        DebugLog(std::string("[FALLEN] tab drop-down: ") + (camRoad ? std::string("none - ") + swtab::CameraRoadWhy(camRoad) + ": the camera road" : std::string("squadmates")));
     }
+    g_camRoad = camRoad;   /* nobody alive and nobody free differ in the caption line only */
     if (camRoad) mates.clear();
     if (!SameMates(mates, g_mates))
     {
@@ -560,7 +564,7 @@ void Refresh()
     {
         const std::string now = !g_read.on ? std::string()
                               : !g_boxCam ? swtab::BoxText(g_boxName, g_boxMateName, g_read.amount, g_read.growth, (int)g_read.alive.size(), g_boxSeto)
-                              : swtab::BoxTextCamera(g_boxName, g_read.amount, g_read.growth, (int)g_read.alive.size(), g_boxSeto);
+                              : swtab::BoxTextCamera(g_boxName, swtab::BoxAmount(g_read.amount, g_read.waived), g_read.growth, (int)g_read.alive.size(), g_boxSeto);
         if (!g_read.on || now != g_boxText)
         {
             ++g_boxClosedByChange;
@@ -577,7 +581,7 @@ void Refresh()
             const int wasCam = g_boxCam;
             DropBox();
             if (!wasCam) SetNote(swtab::kRefMateGone, name, mate, g_read.price, g_read.money);   /* the camera road's box: the squadmate road's states show */
-            DebugLog("[FALLEN] tab confirm box closed: " + (wasCam ? std::string("a character of this player is alive again - the camera road is no longer offered")
+            DebugLog("[FALLEN] tab confirm box closed: " + (wasCam ? std::string("a character of this player is free now, or its state does not read - the camera road is no longer offered")
                                                                    : "'" + mate + "' can no longer be picked"));
         }
     }
@@ -721,13 +725,13 @@ void PressBody()
     const bool inCam = g_camRoad != 0;
     const unsigned int mateUid = inCam ? 0u : g_mates[(size_t)mi].uid;
     const std::string pickName = inCam ? std::string() : g_mates[(size_t)mi].name;
-    const std::string text = inCam ? swtab::BoxTextCamera(r.name, g_read.amount, g_read.growth, (int)g_read.alive.size(), r.setoOrBigBo)
+    const std::string text = inCam ? swtab::BoxTextCamera(r.name, swtab::BoxAmount(g_read.amount, g_read.waived), g_read.growth, (int)g_read.alive.size(), r.setoOrBigBo)
                                    : swtab::BoxText(r.name, pickName, g_read.amount, g_read.growth, (int)g_read.alive.size(), r.setoOrBigBo);
     if (!OpenBox(text)) { DebugLog("[FALLEN] tab confirm box could NOT be made - nothing done"); return; }
     g_boxDead = r.uid; g_boxMate = mateUid; g_boxPrice = g_read.price; g_boxName = r.name; g_boxMateName = pickName; g_boxText = text; g_boxSeto = r.setoOrBigBo;
     g_boxCam = inCam ? 1 : 0;
     ++g_boxOpened;
-    DebugLog("[FALLEN] tab confirm box up for uid " + S(r.uid) + (inCam ? std::string(" where the camera is looking") : " beside uid " + S(mateUid)) + " price " + S(g_read.price) + ": '" + text + "'");
+    DebugLog("[FALLEN] tab confirm box up for uid " + S(r.uid) + (inCam ? std::string(" where the camera is looking") : " beside uid " + S(mateUid)) + " price " + S(g_read.price) + (g_read.waived ? " (the rule's price not asked: every living character is captive and the money is short of it)" : "") + ": '" + text + "'");
 }
 /* T-1492: REMOVE pressed - the confirm box with REMOVE's words for the selected row */
 void RemovePressBody()
@@ -1028,7 +1032,7 @@ void ReportFallenTab()
              + " boxClosedByChange=" + S(g_boxClosedByChange) + " confirmed=" + S(g_confirmed) + " broughtBack=" + S(g_broughtBack)
              + " refused[" + ref + " messageLine[shown,not]=" + S(g_lineShown) + "," + S(g_lineNotShown)
              + " rebuilds=" + S(g_rebuilds) + "," + S(g_mateRebuilds) + " tabEvents=" + S(g_tabEvents) + " looks=" + S(g_looks)
-             + " camRoad=" + S(g_camRoad) + " camBacks=" + S(g_camBacks)
+             + " camRoad=" + S(g_camRoad) + " waived=" + S(g_read.waived) + " camBacks=" + S(g_camBacks)
              + " remove[presses,greyed,box,confirmed,notSent,done,failed,waiting]=" + S(g_remPresses) + "," + S(g_remPressGreyed) + "," + S(g_remBoxOpened)
              + "," + S(g_remConfirmed) + "," + S(g_remNotSent) + "," + S(g_remDone) + "," + S(g_remFailed) + "," + S(g_remUid)
              + " faults=" + S(g_faults) + " throws=" + S(g_throws));

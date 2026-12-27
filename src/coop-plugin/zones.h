@@ -11,6 +11,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "../common/growlist.h"   /* BuildingList: a building list without a fixed length */
+namespace townrefill { struct PlacedTown; }   /* common/townrefill.h */
 namespace coop {
 
 struct Sector { int x, y; };
@@ -29,6 +31,9 @@ std::string BuildingsCommand();     // piece 3b lever: buildings in the active z
 std::string TownsCommand();         // P4c lever: every town in the engine's TownList, nearest first (sid, sector, position, held-by-host)
 bool TownPlacedRead(void* town, std::string* key, std::string* repl, std::string* fac, float* x, float* y, float* z);   // MAIN THREAD: key / applied version / owner / position of a placed town
 void* TownFindByKey(const std::string& key);   // MAIN THREAD: the placed town with that key, or 0
+int TownOnList(const void* town);   // MAIN THREAD: 1 = the engine's list of towns holds this very object now (a camp, a nest or a freed town: 0); the object itself is not read
+// MAIN THREAD: every town of the engine's list (placed key, the name it shows now, position, area square); false = the list, or one town of it, did not read (*out empty)
+bool TownPlacedList(std::vector<townrefill::PlacedTown>* out);
 std::string TownParityCommand();    // TEST, read-only: one [TOWNPARITY] row per placed town (key, repl, fac) + a digest line
 std::string TownListCommand();      // towns1: every town, one [TOWNS] town line each (name, sid, sector, position)
 // The engine's TownList as (record name, distance on the ground from x,z) - the same guarded reads as `towns`; a town whose row
@@ -41,7 +46,7 @@ void* NearestBuildingWhere(int (*want)(void*), double* dist, std::string* err, u
 // buffer as plain pointers. Nothing is dereferenced by the caller on the strength of this list alone - the
 // point of it is that a pointer the engine no longer lists is a pointer nothing may touch, which is how the
 // item layer's box-key cache is invalidated at a zone unload without a hook for one. Returns the count
-// written, never more than `cap`. This is the walk `buildings` and `ownbuilding` already do, called rather
+// written; the list grows to hold every one. This is the walk `buildings` and `ownbuilding` already do, called rather
 // than copied, so the two cannot drift apart.
 /* P6w (review-p6n HIGH-1): `inactiveSkipped` IS GONE, and so is the test that fed it. P6n added it on the
    premise that getAllActiveZones can list a zone the engine has stopped keeping. The first half of that is
@@ -53,16 +58,24 @@ void* NearestBuildingWhere(int (*want)(void*), double* dist, std::string* err, u
    TEST. The one path that does leave the entry standing, ZoneManager::deactivateAll 0xA098E0, nulls the
    ZoneMap's content pointer, which PlausiblePod already skips. `zonesSeen` stays: it is the walk's own total
    and it may be 0. */
-/* P7a (review-p6t MEDIUM-3): `truncated` is set to 1 when any of the three internal limits bit - more than
-   64 active zones, a zone whose object array would not read, or the output cap - so a caller using membership
-   in the result as a LIVENESS test can tell "the engine has dropped it" from "the walk could not list it".
-   P7g (review-p7a M-2): the output-cap term means A THING WAS NEVER EXAMINED (the inner loop stopped early),
-   not that the zone was large - P7a compared the zone's raw thing count against the room left and so could
-   raise this on a walk that dropped nothing. P7g (review-p7a L-4): a zone whose CONTENT pointer will not read
-   is a fourth skip and is deliberately NOT flagged - it is the deactivateAll case, so nothing live is lost. */
-int LoadedBuildings(void** out, int cap, int* zonesSeen = 0, int* truncated = 0);
+/* `truncated` is set to 1 when something loaded may be missing from the list: a zone whose object array would not read, or no memory
+   for a longer list - so a caller using membership in the result as a LIVENESS test can tell "the engine has dropped it" from "the walk
+   could not list it". A zone whose CONTENT pointer will not read is skipped and deliberately not flagged: that is a zone that is going
+   (deactivateAll), so nothing live is lost. Neither the number of buildings nor the number of active zones is limited. */
+typedef growlist::GrowList<void*> BuildingList;   /* a static one starts empty; `list[i]` reads it as a plain array */
+int LoadedBuildings(BuildingList* out, int* zonesSeen = 0, int* truncated = 0);
+/* One number for what LoadedBuildings would walk right now: every active zone, its content, its object array and every pointer in it, read
+   without touching an object. The same number as before means no object was added, removed or replaced by another address since. 0 = it
+   could not be read (never equal to anything). MAIN THREAD. */
+unsigned long long LoadedBuildingsStamp();
+/* Whether the engine's own list of active zones holds the area (sx, sy) or one touching it: 1 yes (or a listed zone's area did not read),
+   0 no, -1 = the list could not be read or is empty. The engine's list and not this mod's copy of it: the engine takes a zone out in the
+   call that unloads it and puts it in when it loads, while the copy follows up to a second later. MAIN THREAD. */
+int ActiveZoneNear(int sx, int sy);
 /* T-274: LoadedBuildings restricted to the active zone of sector (sx, sy) (ZoneMap+0x18/+0x1C) - the same zone list, the same per-zone
-   walk and `truncated` flag. -1 = the zone list could not be read; else the count written (0 = no such active zone). MAIN THREAD. */
+   walk and `truncated` flag. -1 = the zone list could not be read; else the count written (0 = no such active zone). MAIN THREAD.
+   The second form is for a caller that wants no more than `cap`; there a full list also raises `truncated`. */
+int LoadedBuildingsInSector(int sx, int sy, BuildingList* out, int* truncated);
 int LoadedBuildingsInSector(int sx, int sy, void** out, int cap, int* truncated);
 /* PROBE-START: P085 - per active zone: sector, ZoneMapContent+0xA8 fresh (-1 no content), ZoneMap+0x24, ZoneMap+0xA8; returns the count. MAIN THREAD. */
 int LoadedZoneFreshness(int* sx, int* sy, int* fresh, int* hasFile, int* mapA8, int cap);
@@ -86,6 +99,8 @@ bool OtherHasSector(const Sector& s);
 bool RelayMapFresh();
 /* M7a3-owed: the count of applied (non-empty, freshness-stamping) area maps - "a new map arrived" for the owed hand-overs. ANY THREAD. */
 unsigned AreaMapApplySeqTS();
+/* the same number, and *fresh = 1 while that map still counts for who holds an area (HeldByOtherTS, AreaHolderSlotTS: 5 s), read under one lock. ANY THREAD. */
+unsigned AreaMapApplySeqFreshTS(int* fresh);
 /* M7a3-owed: the sector's holder set - the effective loaded mask (seat bits), up to n words. 1 read from a fresh map, -1 no fresh
    map, 0 out of range (all three zero what is not read). ANY THREAD. */
 int SectorHoldersTS(const Sector& s, unsigned* words, int n);
@@ -202,7 +217,7 @@ std::string P119ZoneText(int sx, int sy);
 float P119EdgeDist(float x, float z);
 // PROBE-END: P119
 int PeerPlayerSectorsTS(int* slots, int* xs, int* ys, int cap);   /* M7a A1 build 1 [a1b1-zh0]: this link's fresh player-sector rows (every slot), -1 = no fresh table. ANY THREAD */
-void ZonesAreasLeave(const char* why);   /* M6 fold 1: MAIN THREAD - one empty AREAS if the last one listed sectors (world teardown, no world) */
+void ZonesAreasLeave(const char* why);   /* M6 fold 1: MAIN THREAD - one empty AREAS if the last one listed sectors (world teardown, no world), or at the teardown of a world reported (coopdrop::AreasLeaveDue) */
 bool SectorInMyRing(const Sector& s, int ring);
 bool SectorLoadedHere(const Sector& s);   /* MAIN THREAD: is s in this game's actually-loaded set (the same set the relay is told about) */
 /* B10-b (review-b10 M-6): ANY THREAD. Fills xyz[3] with the world position of a sector's CENTRE, at the
@@ -237,5 +252,8 @@ int  AreaSquadViewFrozen(const Sector& s, int* holderOut, int* slots, int* bits,
 double MyMapLoadedSinceTS(const Sector& s);       /* inv4 fold: ANY THREAD - when my bit appeared in that cell (0 = clear) */
 int ZonesSendLoadingMark();   /* T-1547: MAIN THREAD - one AREAS with the loading mark now (the last report's list); 1 sent, 0 nothing to build on, -1 send failed */
 int ZonesLoadField();   /* T-1550: MAIN THREAD - the zone manager's loading field (0 not loading, 1..5 a load's steps; -1 unreadable) */
+#ifdef SW_DEV_BUILD
+int ZonesLoadedCount();   /* T-1522: MAIN THREAD - how many areas this game had loaded at its last list read (the [ZONES] REPORT's loaded=) */
+#endif
 
 } // namespace coop

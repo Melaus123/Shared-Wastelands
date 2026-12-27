@@ -74,7 +74,7 @@
 
 namespace coopbrec {
 
-const unsigned int kProtocol = 227;            /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries box records and BOX_REFUSE (a record may carry its undo
+const unsigned int kProtocol = 231;            /* 231: T-1724 (one base, one outpost for a faction) - an outpost row of the SHOW carries the outpost it stands in for (baseshow.h ShowRow into). 230 (unreleased): WORLD_SAVE (118, worldsave.h) and the WELCOME's word that the world went back (storelink.h kWelcomeWentBack). 229 (0.5.2; 228 = a copy of 0.5.2 taken back before its release, refused): the shell of a squad's set may carry the home camp's own list key (ownrec.h kRecHomeCampKey) - a world server or game of 227 refuses such a shell. 227 (0.5.0): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries box records and BOX_REFUSE (a record may carry its undo
                                                  list, kBrFlagUndos, and its ledger, kBrFlagLedger) */
 
 
@@ -98,8 +98,7 @@ const unsigned int kBrMaxBytes = 31u << 20;   /* 31 MiB per record (T-1533 O6 / 
                                                  cross the link whole as one RECORD - livefirst::kJoinMax (32 MiB, ENet's packet cap) less a MiB
                                                  for the RECORD envelope (the suite checks the sum). The largest general chest (18 x 18 = 324
                                                  cells, F728) of items with every field and mark at the plugin's bounds fits with room for about
-                                                 two hundred packs each full to the 256 rows a pack carries (bagwire.h kBagMaxRows; the suite
-                                                 measures it); a chest past even this is still written whole or not at all, and said */
+                                                 two hundred packs of 256 rows each (the suite measures it); a chest past even this is still written whole or not at all, and said */
 const unsigned int kBrFlagSeed = 1u;
 const unsigned int kBrFlagRetired = 2u;       /* set by games of protocol 116 and earlier on a write after the writer role moved: a
                                                  stored record carrying it still reads; no write carries it */
@@ -1736,6 +1735,16 @@ inline int BoxHeldRedecide(int latched, unsigned int latchGen, unsigned int latc
 {
     return (latched == 0 || heldNow == 0 || gen != latchGen || base != latchBase) ? 1 : 0;
 }
+/* A PLAYER'S BOX WHOSE KEPT RECORD IS HELD OUT OF DATE is written by its owner's game: his box is the one the record lacks, and another
+   game writes nothing over the record (BoxHeldNothingNew). What this game does with it now - marked: a change of it is owed already;
+   writerNow: this game's writer reading (1 this game, 0 another game, 2 cannot be told yet, -1 the box is not found).
+   kBhoWrite: mark it. kBhoAsk: ask again at the next scan. kBhoNo: nothing until this game becomes the box's writer, which is an event */
+const int kBhoNo = 0, kBhoWrite = 1, kBhoAsk = 2;
+inline int BoxHeldOwnerDoes(int playersBox, int ownerHere, int marked, int writerNow)
+{
+    if (playersBox == 0 || ownerHere == 0 || marked != 0) return kBhoNo;
+    return (writerNow == 1) ? kBhoWrite : (writerNow == 2) ? kBhoAsk : kBhoNo;
+}
 
 /* ---- THE GAME'S OWN READING OF A BOX, MADE WRITABLE (owner decision 2052 a: the record holds what the game's own save holds) ----
    As the game's own save and load do: a quantity below 1 becomes 1 (the load's "Item quantity error"), a quality or charges that is not
@@ -2392,6 +2401,15 @@ inline int BoxGoneAtDismantle(int haveNew, int sentNew, int haveLegacy)
     return ((haveNew != 0 || sentNew != 0) ? kBgNew : 0) | (haveLegacy != 0 ? kBgLegacy : 0);
 }
 
+/* a piece of a deleted town building: 1 = the record of its goods goes, 0 = it stays (a trader's counter). listSays: this game's shop list
+   names the piece a counter; keptKind, wroteKind: the label on the record kept here and on this game's last write of it (-1 = none).
+   The list fills some seconds after a load, so a label that says counter counts as well; with no label at all nothing says it is a chest */
+inline int BoxTownGoneGoes(int listSays, int keptKind, int wroteKind)
+{
+    if (listSays != 0 || keptKind == kBrKindShop || wroteKind == kBrKindShop) return 0;
+    return (keptKind >= 0 || wroteKind >= 0) ? 1 : 0;
+}
+
 /* ---- THE WRITER'S JOURNAL OF A PLAYER'S BOX ----
    While this game writes a player's box it keeps the newest record of the box known stored that its contents were built on (the BASE:
    the record put into the box, or this game's own write once BOX_TAKEN or BOX_ASKED says it is stored). Every change to the box -
@@ -2715,11 +2733,13 @@ const size_t kBjAskCap = 2u * kBrMaxRows;
    TAKE  yes: kept, and the writer is told to let its removed item go (PLACED ok); no / unsent: the units are removed from this game's
          characters that took part; timeout: removed, and the writer is told PLACED no (a writer that served it puts its removed item
          back at once; one that never did ignores it); a late yes: PLACED no again.
-   PUT   yes: kept (the item is in the writer's box); no / unsent: the item is made again on the character (first free cell); timeout:
+   PUT   yes: kept (the item is in the writer's box), and the writer is told 'give done' (no REVOKE can follow), so it ends its give
+         row and stores the box now, not after the row's 20 s - this game lays the stored record again before that, and the item would
+         go from sight; no / unsent: the item is made again on the character (first free cell); timeout:
          made again, and the writer is told to drop any copy it built (REVOKE); a late yes: that REVOKE again (its row exists now).
    A late no changes nothing. */
 const int kBjaAccept = 0, kBjaRefuse = 1, kBjaTimeout = 2, kBjaLateYes = 3, kBjaLateNo = 4, kBjaUnsent = 5;
-const int kBjDoNothing = 0, kBjDoRemoveChar = 1, kBjDoRemake = 2, kBjDoPlacedOk = 4, kBjDoPlacedNo = 8, kBjDoRevoke = 16;
+const int kBjDoNothing = 0, kBjDoRemoveChar = 1, kBjDoRemake = 2, kBjDoPlacedOk = 4, kBjDoPlacedNo = 8, kBjDoRevoke = 16, kBjDoGiveDone = 32;
 inline int BoxJrnEnding(int dir, int answer)
 {
     if (dir == kBjTake)
@@ -2731,6 +2751,7 @@ inline int BoxJrnEnding(int dir, int answer)
         return kBjDoNothing;
     }
     if (dir != kBjPut) return kBjDoNothing;
+    if (answer == kBjaAccept) return kBjDoGiveDone;
     if (answer == kBjaRefuse || answer == kBjaUnsent) return kBjDoRemake;
     if (answer == kBjaTimeout) return kBjDoRemake | kBjDoRevoke;
     if (answer == kBjaLateYes) return kBjDoRevoke;
@@ -3207,8 +3228,10 @@ inline std::string BoxJrnDeltaKind(const BoxJrnDelta& d)
 /* the row at its note in drain `drain` (latest: the box's newest reading, 0 none). A landing (units > 0, not a rise) is matched against
    latest when that reading is of this drain; else it waits for the box's next reading (tried 0: BoxJrnLedOnRead). A move out or a rise:
    read in this drain - against rd.before; not read in this drain - its newest reading is before the move, and an item held across drains
-   left the box before that drain's reading (rd.before): each by the cell first, then by the one identity of its record. 1 = matched;
-   0 = not matched - kept, matched by its kind at the split; -1 = waits for the next reading */
+   left the box before that drain's reading (rd.before): each by the cell first, then by the one identity of its record. With no reading
+   of the box at all (latest 0, rd empty: the box is the record laid here, or as read when its last change was asked) it waits too: the
+   next reading matches it against that. 1 = matched; 0 = not matched - kept, matched by its kind at the split; -1 = waits for the next
+   reading */
 inline int BoxJrnLedMatchAt(BoxJrnLedRow* r, const BoxJrnLedReads& rd, const std::vector<cooppar::ParityItem>* latest, unsigned int drain)
 {
     if (r == 0) return 0;
@@ -3220,8 +3243,9 @@ inline int BoxJrnLedMatchAt(BoxJrnLedRow* r, const BoxJrnLedReads& rd, const std
         r->tried = 1;
         return BoxJrnLedResolve(r, none, *latest);
     }
-    r->tried = 1;
     const std::vector<cooppar::ParityItem>* bf = (rd.beforeHave != 0) ? &rd.before : 0;
+    if (latest == 0 && bf == 0) { r->tried = 0; return -1; }
+    r->tried = 1;
     if (fresh != 0)
     {   /* a stack's rise keeps its stack: else the stack at its cell just after the drain */
         if (bf != 0 && BoxJrnLedResolve(r, *bf, none) != 0) return 1;
@@ -3250,7 +3274,8 @@ inline int BoxJrnLedHeldTake(BoxJrnLedRow* r, const BoxJrnLedRow& pick)
 }
 /* a reading of the box (items) in drain `drain`; prev the reading before it (0 none). The drain's first reading keeps prev as the box
    before the drain's moves (rd->before). Each row still waiting (tried 0) is matched now, once: a landing against items, a move out or a
-   rise against prev. The count left unmatched (their indexes in *unmatched) - kept, matched by their kind at the split */
+   rise against prev (a rise's stack may have landed since prev: then the stack at its cell in items, before the one identity of its
+   record in prev, which may be another item). The count left unmatched (their indexes in *unmatched) - kept, matched by their kind at the split */
 inline int BoxJrnLedOnRead(std::vector<BoxJrnLedRow>* led, BoxJrnLedReads* rd, const std::vector<cooppar::ParityItem>* prev,
                            const std::vector<cooppar::ParityItem>& items, unsigned int drain, std::vector<size_t>* unmatched)
 {
@@ -3270,7 +3295,12 @@ inline int BoxJrnLedOnRead(std::vector<BoxJrnLedRow>* led, BoxJrnLedReads* rd, c
         r.tried = 1;
         int ok = 0;
         if (r.op != 2 && r.units > 0) ok = BoxJrnLedResolve(&r, none, items);
-        else if (prev != 0) ok = BoxJrnLedResolve(&r, *prev, none);
+        else
+        {
+            if (prev != 0) ok = BoxJrnLedResolve(&r, *prev, none, 0, 1);
+            if (ok == 0 && r.op == 2 && r.units > 0) ok = BoxJrnLedResolve(&r, items, none, 0, 1);
+            if (ok == 0 && prev != 0) ok = BoxJrnLedResolve(&r, *prev, none, 1, 2);
+        }
         if (ok == 0) { ++n; if (unmatched != 0) unmatched->push_back(i); }
     }
     return n;
@@ -3498,20 +3528,22 @@ inline void BoxJrnClose(BoxJrnState* s)
    land, or an earlier lone change's asks - each ends by its answer or its 10 s lapse), so nothing of this game is in flight when it is
    planned. The box then still shows this game's paired takes answered yes since the last lay (shown gone, T-338, kept in loneKept): they
    come off a copy of the base exactly once (BoxLoneTakeOff), and once the change is asked the base is the box as read and loneKept is
-   emptied - every such take is then in the base's absence, once. A paired give never shows in the box before a record holds it. Puts are asked only for units this game's characters put in (BoxJrnOriginSplit) and takes only for units they took
+   emptied - every such take is then in the base's absence, once. A paired give does not show in the box before a record holds it, except
+   one that filled up a stack while the rest of that stack is on the cursor: its units, shown at the yes, stand in loneKept as units below
+   0 and go onto the copy. Puts are asked only for units this game's characters put in (BoxJrnOriginSplit) and takes only for units they took
    out (BoxLoneTakeSplit): a change of this copy by no character of this game (the engine's own, which the writer's copy makes too) is
    never asked. */
 struct BoxLoneUnits
 {
     std::string section, sid;   /* the cell's section and the item's record (inPack: the cell inside the pack) */
-    int x, y, units;
+    int x, y, units;            /* units: above 0 taken and shown gone, below 0 given and shown on the stack in that cell */
     int inPack;                 /* 1 = the units were in a pack in the box: packSection / packX / packY is the pack's cell in the box */
     std::string packSection;
     int packX, packY;
     BoxLoneUnits() : x(0), y(0), units(0), inPack(0), packX(0), packY(0) {}
 };
 /* T-1603 fold (review M3): a copy of the base with the shown-gone units of this game's own takes taken off, each at its cell (inside its
-   pack for a pack's units). 1 = done (*out); 0 = one cannot be taken off (the base holds no such units at that cell) - the change waits */
+   pack for a pack's units); units below 0 (a give shown) go onto the stack in their cell. 1 = done (*out); 0 = one cannot be taken off (the base holds no such units at that cell) - the change waits */
 inline int BoxLoneTakeOff(const std::vector<cooppar::ParityItem>& base, const std::vector<BoxLoneUnits>& held, std::vector<cooppar::ParityItem>* out)
 {
     if (out == 0) return 0;
@@ -3519,7 +3551,7 @@ inline int BoxLoneTakeOff(const std::vector<cooppar::ParityItem>& base, const st
     for (size_t h = 0; h < held.size(); ++h)
     {
         const BoxLoneUnits& u = held[h];
-        if (u.units <= 0) continue;
+        if (u.units == 0) continue;
         int done = 0;
         for (size_t i = 0; i < b.size() && done == 0; ++i)
         {
@@ -4317,5 +4349,201 @@ inline int BoxOwedArmTake(BoxOwedArm* a, long worldGen)
    steps run in the command channel's call, after that frame's drain); drainNow the number of the drain that has just ended. The cut
    waits for the first drain that started after the steps - the one that carries their moves - and fires at its end. */
 inline int BoxBurstCutDue(int armed, unsigned int armedAt, unsigned int drainNow) { return (armed != 0 && drainNow != armedAt) ? 1 : 0; }
+
+/* ---- A BOX WHOSE CONTENTS COULD NOT BE READ WHOLE ----
+   A read of a box fails whole when one item or section of it does not read. What the read was for stays owed: the box's record write (its
+   mark), its push to the other games, and on the asking game the contents it asked for.
+   THE WRITER reads it again at its next looks (the box scan and the zone poll, about one a second) up to kBuQuickTries failed reads in a row.
+   After those it is read on an event: its contents changed, its area is saved, or a read of it for something else went well (another
+   game's ask reads it in any case). Most of what makes a box unreadable ends with no event (memory that did not read for a moment, a
+   base record or a pack that reads again), so the waiting boxes also take turns: every kBuTurnPolls zone polls ONE of them is read once
+   more, in key order and round again (BoxUnreadTurn). A box alone in waiting is read within about kBuTurnPolls seconds of being readable,
+   and however many wait, the turns read one box each. The area's save tries the record and the push once more. All this is for a box no
+   player owns: a player's box keeps nothing owed after a failed read (BoxNobodys), only the writer's look waits for it too. */
+const int kBuQuickTries = 5;
+/* 1 = read it now. tries: failed reads in a row (0 = none); sameOwed 0: they belong to an earlier owed change; event: one of the events
+   above, or its turn, since the last failed read; areaSave: the area's save reads its owed boxes now */
+inline int BoxUnreadReads(int tries, int sameOwed, int event, int areaSave)
+{
+    if (tries <= 0 || sameOwed == 0 || event != 0 || areaSave != 0) return 1;
+    return tries < kBuQuickTries ? 1 : 0;
+}
+/* the failed reads in a row after one more failed */
+inline int BoxUnreadTriesAfter(int tries, int sameOwed)
+{
+    const int had = (sameOwed != 0 && tries > 0) ? tries : 0;
+    return had < kBuQuickTries ? had + 1 : kBuQuickTries;
+}
+/* THE WRITER'S LOOK. About once a second this game reads again each loaded box it wrote (BoxJrnReadAgain), so a hand-over names the box as
+   it is. 1 = this look does not read the box: it could not be read, and either its owed write (marked) does the reading, or, with nothing
+   owed, its quick tries are used up and it waits for an event or its turn like a write. sameOwed 0: the failed reads belong to an
+   earlier owed change */
+inline int BoxUnreadLookWaits(int tries, int marked, int sameOwed, int go)
+{
+    if (tries <= 0 || sameOwed == 0) return 0;
+    if (marked != 0) return 1;
+    return BoxUnreadReads(tries, 1, go, 0) == 0 ? 1 : 0;
+}
+/* 1 = a box no player owns. A PLAYER'S BOX KEEPS NOTHING OWED after a failed read (its write, a push, the write a notice owes): while its
+   owner is away another game writes it, with a copy that may be older, and a write made later on the game's own account would put that copy
+   above the owner's items. idPlayers: its record's id is a player's box's; recOwner: the owner's slot its kept record names (-1 none);
+   liveNone 1: the box itself reads as nobody's now (0: a player's, a shared one, or it could not be read) */
+inline int BoxNobodys(int idPlayers, int recOwner, int liveNone) { return (idPlayers == 0 && recOwner < 0 && liveNone != 0) ? 1 : 0; }
+/* WHAT A READ OF A BOX FOR ITS RECORD GOT. A crafting bench's record holds its contents and its work (progress, partly used input amounts).
+   A read that has the contents and not the work still stands: the items go out at once, with the work last known (BoxWorkLastKnown).
+   Held back, they would be known to no game but this one, and if it left then, the next writer would write the bench without them.
+   contentsRead: 1 read whole; workRead: 1 read, 0 not a crafting bench, -1 it could not be read. stepKept 0: a craft step began on the bench across the read (powerwire::CraftReadKept). A
+   step moves the contents and the work while they are read, so nothing is judged from that read, a failure neither */
+const int kBrgWhole = 0, kBrgNoContents = 1, kBrgNoWork = 2, kBrgStep = 3;
+inline int BoxReadGot(int contentsRead, int workRead, int stepKept)
+{
+    if (stepKept == 0) return kBrgStep;
+    return contentsRead == 0 ? kBrgNoContents : (workRead < 0 ? kBrgNoWork : kBrgWhole);
+}
+/* THE WORK A BENCH'S RECORD TAKES WHEN ITS WORK DOES NOT READ. seen: what this game last read of it, and seenCurrent 1: no newer record has
+   been stored since (powerwire::CraftDriftOwnCurrent); else the stored record's. have 0 = nothing is known of it. It can lag
+   behind the bench by the craft steps run since; the record is owed the bench's own work until that reads again (BoxRecW::workOwed) */
+inline BoxCraftWork BoxWorkLastKnown(const BoxCraftWork& seen, int seenCurrent, const BoxCraftWork& stored)
+{
+    return (seen.have != 0 && seenCurrent != 0) ? seen : stored;
+}
+/* 1 = the two lists hold the same items: the game's own test of a box against a record (count and digest) */
+inline int BoxSameItems(const std::vector<cooppar::ParityItem>& a, const std::vector<cooppar::ParityItem>& b)
+{
+    return (a.size() == b.size() && cooppar::ParityDigestOf(a) == cooppar::ParityDigestOf(b)) ? 1 : 0;
+}
+/* A PLAYER'S BOX WHOSE RECORD IS HELD OUT OF DATE, on the game that writes it now. The notice says the record lacks a change only the game
+   that sent it has seen. 1 = this game writes nothing above it: the owner's game did not get here (ownerHere 0), the notice is not this
+   game's own (toldHere 0), and its box is the held record itself (asRecord 1). Written, that older box would end the notice and be laid
+   over the owner's when he is back. A change made here is written as ever, so nobody waits for a player who stays away. A box no player
+   owns is changed on every game as it happens, so its next writer's copy has the change: not judged here */
+inline int BoxHeldNothingNew(int playersBox, int held, int toldHere, int ownerHere, int asRecord)
+{
+    return (playersBox != 0 && held != 0 && toldHere == 0 && ownerHere == 0 && asRecord != 0) ? 1 : 0;
+}
+/* 1 = after contents that did not read, the change stays owed and the copy kept from an earlier mark goes (BoxUnreadEnds' `keeps`): a box
+   no player owns */
+inline int BoxUnreadKeepsOwed(int nobodys, int got) { return (got == kBrgNoContents && nobodys != 0) ? 1 : 0; }
+/* 1 = a read of the box for its record failed and the world server is told the record is out of date: this game writes the box (mine 1) and
+   owes a change of it. With nothing owed the record still says what this game last wrote or laid, and nothing would write it again */
+inline int BoxUnreadTellsStale(int mine, int marked) { return (mine == 1 && marked != 0) ? 1 : 0; }
+/* THE WRITE A NOTICE OWES, for a box no player owns (BoxNobodys). A record the world server holds out of date is laid nowhere, so the box's
+   writer owes it a new write whether the box changes again or not - also the game that becomes its writer later, or after a restart. 1 = mark the box now. held: the notice stands
+   against the kept record; marked: a write is owed already; laid: the box's stored record was decided at this load, or it has none;
+   answerDue: an own write waits for its answer; writerNow 1: this game writes the box (2: cannot be told yet - asked again at the next
+   scan). Once per record and notice (had, hadGen, hadBase: the last one marked for): a write that cannot be made is not tried each scan;
+   had goes back to 0 when the box is read well after failed reads, and as its area leaves */
+inline int BoxStaleOwesWrite(int held, int marked, int laid, int answerDue, int writerNow, int had, unsigned int hadGen, unsigned int hadBase,
+                             unsigned int gen, unsigned int base)
+{
+    if (held == 0 || marked != 0 || laid == 0 || answerDue != 0 || writerNow != 1) return 0;
+    return (had == 0 || hadGen != gen || hadBase != base) ? 1 : 0;
+}
+/* THE TURNS. go: why a waiting box may be read once more - an event, or its turn */
+const int kBuGoEvent = 1, kBuGoTurn = 2;
+const unsigned int kBuTurnPolls = 5u;
+/* 1 = this zone poll (counted in polls) gives one waiting box its turn */
+inline int BoxUnreadTurnDue(unsigned int polls) { return polls % kBuTurnPolls == 0u ? 1 : 0; }
+/* which box: Offer every waiting box, in any order; Next is the first key after the box of the last turn, else the first of all ("" = none) */
+struct BoxUnreadTurn
+{
+    std::string after, next, first;
+    explicit BoxUnreadTurn(const std::string& last) : after(last) {}
+    void Offer(const std::string& key)
+    {
+        if (key.empty()) return;
+        if (first.empty() || key < first) first = key;
+        if (after < key && (next.empty() || key < next)) next = key;
+    }
+    const std::string& Next() const { return next.empty() ? first : next; }
+};
+/* 1 = the safety net leaves the box to its waiting push: while the quick tries run and after an event. Not for a turn: a turn changed
+   nothing in the box, and a change no hook saw must still be found between turns */
+inline int BoxUnreadPushBlocksNet(int tries, int go) { return BoxUnreadReads(tries, 1, go == kBuGoEvent ? 1 : 0, 0); }
+/* 1 = after this failed read of a push the safety net starts again from the box as it is: a fill's row, its quick tries used up. Not after
+   a turn's read: the net looks at a box less often than the turns do, and would never find a change */
+inline int BoxUnreadNetAfresh(int answerRow, int triesNow, int go) { return (answerRow == 0 && triesNow >= kBuQuickTries && go != kBuGoTurn) ? 1 : 0; }
+/* A read of the box for its record write failed. keeps (BoxUnreadKeepsOwed) 1: the copy read at an earlier mark goes (snapHave) - it is
+   not what is in the box now, and written when the area leaves or the world ends it would stand above the notice that the record is out
+   of date, what was put in since lost, what was taken out made again; the mark stays until a write goes out or the box is gone. Any other
+   box: the mark goes and nothing is owed (BoxNobodys); its next change marks it */
+inline void BoxUnreadEnds(int keeps, int* marked, int* snapHave)
+{
+    if (keeps != 0) *snapHave = 0; else *marked = 0;
+}
+/* WHAT FOLLOWS A READ OF A BOX FOR ITS RECORD, the write's (atWrite 1) and the copy's (0) alike: the mark, the copy kept from an earlier mark
+   and whether the world server is told that the record is out of date. got: BoxReadGot; nobodys: BoxNobodys; mine 1: this game writes the
+   box. kBraUse: the read stands (with the work or without: BoxReadGot); kBraDrop: it is dropped, nothing is said; kBraTell: dropped, and
+   the notice goes. A read a craft step
+   began across changes nothing: the mark stays and the box is read again at the next tick. The copy stays too: BoxWrittenEnds left none older
+   than the record, so it holds a change the record lacks, and only it can carry that change if the world ends first. A failed copy leaves
+   the mark to the write */
+const int kBraUse = 0, kBraDrop = 1, kBraTell = 2;
+inline int BoxReadAfter(int atWrite, int got, int nobodys, int mine, int* marked, int* snapHave)
+{
+    if (got == kBrgWhole || got == kBrgNoWork) return kBraUse;
+    if (got == kBrgStep) return kBraDrop;
+    const int keeps = BoxUnreadKeepsOwed(nobodys, got);
+    if (atWrite != 0) { BoxUnreadEnds(keeps, marked, snapHave); return kBraTell; }
+    if (keeps != 0) *snapHave = 0;
+    return BoxUnreadTellsStale(mine, *marked) != 0 ? kBraTell : kBraDrop;
+}
+/* The box as it is was written, or is what is stored already: nothing is owed. A player's box: the copy read at its mark goes too. It is no
+   newer than that record, and a later mark that takes no copy would have it written above the record when the world ends. (A box no player
+   owns reads its copy afresh at each mark, or drops it there) */
+inline void BoxWrittenEnds(int playersBox, int* marked, int* snapHave)
+{
+    *marked = 0;
+    if (playersBox != 0) *snapHave = 0;
+}
+/* THE ASKING GAME, a newer record of a box still owed to it arrived: ask its writer again, or forget the row (this game wrote the record -
+   it is the writer itself - or the box is not here) */
+const int kBuRecForget = 0, kBuRecAsk = 1;
+inline int BoxUnreadRecordIn(int mine, int boxHere) { return (mine == 0 && boxHere != 0) ? kBuRecAsk : kBuRecForget; }
+/* THE LINE a failed read writes, per box and field: at most kBuSayCap, and none while the same failure goes on (on: said, and the box has
+   not been read whole since). 1 = write it. */
+const int kBuSayCap = 3;
+inline int BoxUnreadSay(int on, int lines) { return (on == 0 && lines < kBuSayCap) ? 1 : 0; }
+/* what the read was for */
+const int kUrOther = 0, kUrAnswer = 1, kUrWrite = 2, kUrPush = 3, kUrWork = 4, kUrMax = 4;   /* kUrWork: a crafting bench's work, in the record's read */
+inline const char* BoxUnreadRoadName(int road)
+{
+    return road == kUrAnswer ? "answer" : road == kUrWrite ? "write" : road == kUrPush ? "push" : road == kUrWork ? "work" : "other";
+}
+/* the test lever's word for it; -1 = none of the four */
+inline int BoxUnreadRoadOf(const std::string& word)
+{
+    for (int r = kUrAnswer; r <= kUrMax; ++r) if (word == BoxUnreadRoadName(r)) return r;
+    return -1;
+}
+/* where it stopped */
+const int kUfNone = 0, kUfInventory = 1, kUfSections = 2, kUfSectionName = 3, kUfSectionItems = 4, kUfItem = 5, kUfRecord = 6, kUfBaseName = 7,
+          kUfQuality = 8, kUfCharges = 9, kUfFunction = 10, kUfUnique = 11, kUfLevel = 12, kUfQuantity = 13, kUfCell = 14, kUfItemCount = 15,
+          kUfPack = 16, kUfLever = 17, kUfBenchWork = 18, kUfMax = 18;
+inline const char* BoxUnreadFieldName(int f)
+{
+    switch (f)
+    {
+    case kUfInventory: return "inventory";
+    case kUfSections: return "sectionCount";
+    case kUfSectionName: return "sectionName";
+    case kUfSectionItems: return "sectionItemCount";
+    case kUfItem: return "itemPointer";
+    case kUfRecord: return "baseRecord";
+    case kUfBaseName: return "baseName";
+    case kUfQuality: return "quality";
+    case kUfCharges: return "charges";
+    case kUfFunction: return "function";
+    case kUfUnique: return "unique";
+    case kUfLevel: return "level";
+    case kUfQuantity: return "quantity";
+    case kUfCell: return "cell";
+    case kUfItemCount: return "itemsOverCap";
+    case kUfPack: return "packContents";
+    case kUfLever: return "testLever";
+    case kUfBenchWork: return "benchWork";
+    default: return "none";
+    }
+}
 
 }   /* namespace coopbrec */

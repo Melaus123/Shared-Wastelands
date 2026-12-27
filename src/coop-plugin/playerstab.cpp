@@ -31,7 +31,7 @@
 #include "money.h"   /* T-810: GIVE MONEY - money.cpp takes SEND from the box */
 #include "../common/moneywire.h"   /* T-810: GIVE MONEY's words */
 #include "../common/chatwire.h"   /* MESSAGE's word */
-#include "admin.h"   /* the owner's admin row: AdminOwnerNow, AdminListChange */
+#include "admin.h"   /* the admin row: AdminNow, AdminOwnerNow, AdminListChange, AdminKickBan */
 #include "hire.h"   /* T-1135 GIVE: GiveButtonRead, GiveOfferArm, the offer box's offer */
 #include "../common/givewire.h"   /* T-1135 GIVE: the button, the boxes' words */
 #include "../common/adminwords.h"   /* the admin row's words */
@@ -54,6 +54,7 @@
 #include <mygui/MyGUI_TabItem.h>
 #include <mygui/MyGUI_MultiListBox.h>
 #include <mygui/MyGUI_InputManager.h>
+#include <mygui/MyGUI_KeyCode.h>   /* Escape on a KICK / BAN box */
 #include <mygui/MyGUI_RenderManager.h>
 #include <mygui/MyGUI_WidgetManager.h>
 #include <mygui/MyGUI_IUnlinkWidget.h>
@@ -111,7 +112,12 @@ const char* const kGiveCharsLineName = "SWPlayersGiveCharsLine";   /* T-1135: th
 const char* const kGiveCharsBtnName = "SWPlayersGiveCharsBtn";     /* T-1135: GIVE <name> / GIVE <n> CHARACTERS */
 const int kBoxGiveChars = 1001;   /* T-1135: the giver's GIVE box (GIVE / CANCEL) */
 const int kBoxGiveOffer = 1002;   /* T-1135: the receiver's box (ACCEPT / REFUSE), not modal; it goes when its offer stops waiting */
-/* the one box this module shows at a time: SET HOSTILE, FACTION INVITATION, LEAVE / REMOVE FROM / DISBAND FACTION, FACTION */
+const char* const kKbName[2] = { "SWPlayersKickBtn", "SWPlayersBanBtn" };   /* an admin's KICK and BAN, in the admin row */
+const int kKbVerb[2] = { admincmd::kVerbKick, admincmd::kVerbBan };
+const int kBoxKick = 1003, kBoxBan = 1004;   /* their boxes: this module's own box kinds, as the ones above */
+bool KickBanKind(int kind) { return kind == kBoxKick || kind == kBoxBan; }
+int KickBanVerb(int kind) { return kind == kBoxBan ? admincmd::kVerbBan : admincmd::kVerbKick; }
+/* the one box this module shows at a time: KICK, BAN, SET HOSTILE, FACTION INVITATION, LEAVE / REMOVE FROM / DISBAND FACTION, FACTION */
 const char* const kBoxName    = "SWFactionBox";
 const char* const kBoxText    = "SWFactionBoxText";
 const char* const kBoxCancel  = "SWFactionBoxLeftBtn";
@@ -138,6 +144,7 @@ long long g_rowsEpoch = -1;          /* RelationsPlayerPairEpoch when the rows w
 unsigned long g_rowsMs = 0;
 std::vector<playerstab::RowView> g_rows;   /* the table as shown, row = the list's insertion index */
 int g_selSlot = -1;                  /* the selected player's slot */
+bool g_unpicked = false;             /* the player took the selection off while the tab is open: no row is selected by itself until it opens again */
 int g_boxSlot = -1;                  /* the slot the box asks about (SET HOSTILE, REMOVE FROM FACTION, the inviter) */
 int g_boxKind = 0;                   /* teamscreen::kBox* of the box up (kBoxNone = none) */
 unsigned g_boxSerial = 0;            /* the invitation the FACTION INVITATION box answers */
@@ -153,10 +160,14 @@ int g_giveShown = -1;
 MyGUI::EditBox* g_boxAmount = 0;     /* the GIVE MONEY box's amount and hint line, while that box is up */
 MyGUI::TextBox* g_boxHint = 0;
 long long g_givePressed = 0, g_giveSent = 0, g_giveRefused = 0;
-/* the owner's admin row under the bottom row: the picked player's words and MAKE ADMIN / REMOVE ADMIN */
+/* the admin row under the bottom row: the picked player's words and MAKE ADMIN / REMOVE ADMIN (the owner's), KICK and BAN (every admin's) */
 MyGUI::TextBox* g_adminLine = 0;
 MyGUI::Button* g_adminBtn = 0;
-bool g_adminRow = false;             /* the page was built with the admin row (this game was the owner's own game then) */
+bool g_adminRow = false;             /* the rows above leave room for the admin row (this game is an admin) */
+int g_adminStep = 0;                 /* the height of that room */
+MyGUI::Button* g_kb[2] = { 0, 0 };   /* KICK, BAN */
+std::string g_kbShown;               /* the two as last applied */
+std::string g_kbName;                /* the roster's name for the slot when the KICK / BAN box opened */
 std::string g_adminShown;            /* the admin row as last applied */
 int g_adminListed = -1;              /* the picked player's admin-list mark as the row shows it (-1 = the row hidden) */
 long long g_adminPressed = 0;
@@ -249,6 +260,7 @@ public:
         if (g_give != 0 && Inside(g_give, w)) g_give = 0;
         if (g_adminLine != 0 && Inside(g_adminLine, w)) g_adminLine = 0;
         if (g_adminBtn != 0 && Inside(g_adminBtn, w)) g_adminBtn = 0;
+        for (int k = 0; k < 2; ++k) if (g_kb[k] != 0 && Inside(g_kb[k], w)) g_kb[k] = 0;
         if (g_gcLine != 0 && Inside(g_gcLine, w)) g_gcLine = 0;
         if (g_gcBtn != 0 && Inside(g_gcBtn, w)) g_gcBtn = 0;
         if (g_boxAmount != 0 && Inside(g_boxAmount, w)) g_boxAmount = 0;
@@ -267,7 +279,7 @@ bool UnlinkerOn()
     return true;
 }
 bool PageWhole() { return g_list != 0 && g_line != 0 && g_select != 0 && g_btn[0] != 0 && g_btn[1] != 0 && g_btn[2] != 0 && g_act[0] != 0 && g_act[1] != 0 && g_note != 0
-                          && (!g_adminRow || (g_adminLine != 0 && g_adminBtn != 0)) && g_gcLine != 0 && g_gcBtn != 0; }
+                          && g_adminLine != 0 && g_adminBtn != 0 && g_kb[0] != 0 && g_kb[1] != 0 && g_gcLine != 0 && g_gcBtn != 0; }
 
 /* the management window's tab control, or 0 while the window has not been built (it is built the first time it opens) */
 MyGUI::TabControl* FindTabs()
@@ -353,7 +365,7 @@ std::vector<playerstab::RowView> BuildRows()
         if (it != g_names.end()) in.rememberedName = it->second;
         in.placeholder = coopslot::PlaceholderName(in.slot);
         in.faction = FactionWords(others[i].f);
-        coop::RelationsStanceLevels(mine, others[i].f, &in.you, &in.them);
+        coop::RelationsTabLevels(mine, others[i].f, &in.you, &in.them, &in.inEffect);
         in.online = Online(in.slot);
         in.teammate = coop::TeamSameAnyThread(coop::StoreMySlot(), in.slot);
         in.founderSets = coop::TeamStanceIsFounders(in.slot);
@@ -416,6 +428,7 @@ MyGUI::Widget* Mk(MyGUI::Widget* parent, const char* type, const char* skin, int
     return parent->createWidgetT(std::string(type), std::string(skin), MyGUI::IntCoord(l, t, w > 1 ? w : 1, h > 1 ? h : 1), align, std::string(name));
 }
 MyGUI::Colour Lit() { return MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f); }   /* Kenshi's light caption colour, as the mod's boxes */
+MyGUI::Colour Greyed() { return MyGUI::Colour(0.50f, 0.49f, 0.47f, 1.0f); }   /* a disabled Kenshi_Button2's caption (its skin draws both states alike), as the FALLEN tab's */
 /* the control can be reached by a mouse: it and every parent shown, and it enabled */
 bool Reachable(MyGUI::Widget* w) { return w != 0 && w->getEnabled() && Shown(w); }
 void ForgetTab()
@@ -426,8 +439,9 @@ void ForgetTab()
     g_msg = 0; g_msgShown = -1;
     g_give = 0; g_giveShown = -1;
     g_adminLine = 0; g_adminBtn = 0; g_adminRow = false; g_adminShown.clear(); g_adminListed = -1;
+    g_kb[0] = g_kb[1] = 0; g_kbShown.clear(); g_adminStep = 0;
     g_gcLine = 0; g_gcBtn = 0; g_gcShown.clear();
-    g_rows.clear(); g_selSlot = -1; g_shownLine.clear(); g_shownSelect.clear(); g_shownTicked = -2; g_shownSelected = -1; g_shownLocked = -1; g_rowsEpoch = -1;
+    g_rows.clear(); g_selSlot = -1; g_unpicked = false; g_shownLine.clear(); g_shownSelect.clear(); g_shownTicked = -2; g_shownSelected = -1; g_shownLocked = -1; g_rowsEpoch = -1;
 }
 
 void OnRowPicked(MyGUI::MultiListBox* list, size_t index);
@@ -439,6 +453,7 @@ void OnActClicked(MyGUI::Widget* w);
 void OnMessageClicked(MyGUI::Widget* w);
 void OnGiveClicked(MyGUI::Widget* w);
 void OnAdminClicked(MyGUI::Widget* w);
+void OnKickBanClicked(MyGUI::Widget* w);
 void OnGiveCharsClicked(MyGUI::Widget* w);
 
 /* THE PAGE (mock-up A4.2): the table (Kenshi's own Kenshi_MultiListBox, as the Load Game list) over the tab's height, the
@@ -454,8 +469,9 @@ bool BuildPage(MyGUI::TabItem* item)
     const int actW = Clamp(W * 26 / 100, 150, 300);
     const int btnW = Clamp((W - actW - 5 * gap) / 3, 60, Clamp(W * 16 / 100, 96, 200));
     const int lineH = Clamp(H * 32 / 1000, 18, 32);
-    /* on the owner's own game one more row under the bottom row, the same height (the admin row): the bottom row moves up by it */
-    const bool adminRow = coop::AdminOwnerNow();
+    /* on an admin's game one more row under the bottom row, the same height (the admin row): the rows above stand higher by it
+       (AdminRowTick moves them when this game becomes an admin or stops being one) */
+    const bool adminRow = coop::AdminNow();
     const int adminY = H - pad - btnH;
     /* T-1135: the GIVE row under the bottom row, above the admin row when there is one: the bottom row moves up by it */
     const int giveRowY = adminRow ? adminY - pad / 2 - btnH : adminY;
@@ -602,20 +618,18 @@ bool BuildPage(MyGUI::TabItem* item)
         DebugLog("[UI] rect playerstab give row y=" + S(giveRowY) + " h=" + S(btnH) + " words x=" + S(lc.left) + " w=" + S(textW) + " button x=" + S(gbX) + " w=" + S(actW)
                  + " (the bottom row moved up to y=" + S(btnY) + ")");
     }
-    /* the owner's admin row: the picked player's words from where the line's text starts, MAKE ADMIN / REMOVE ADMIN at the right edge
-       where INVITE TO FACTION is on the row above, the same size and style */
-    g_adminRow = false;
-    if (adminRow)
+    /* the admin row: the picked player's words from where the line's text starts and MAKE ADMIN / REMOVE ADMIN at the right edge where
+       INVITE TO FACTION is on the row above, the same size and style (both the owner's only); KICK and BAN left of that button (every
+       admin's). Made on every game, hidden until this game is an admin with a player picked */
     {
-        const int abX = W - actW - gap;
-        MyGUI::Widget* aw = Mk(item, "Button", "Kenshi_Button2", abX, adminY, actW, btnH, MyGUI::Align::Right | MyGUI::Align::Bottom, kAdminBtnName);
-        MyGUI::Button* a = aw != 0 ? aw->castType<MyGUI::Button>(false) : 0;
         const MyGUI::IntCoord lc = lt->getCoord();
-        const int textW = abX - gap - lc.left;
-        MyGUI::Widget* tw = Mk(item, "TextBox", "Kenshi_TextboxPaintedText", lc.left, adminY + (btnH - lineH) / 2, textW, lineH, MyGUI::Align::HStretch | MyGUI::Align::Bottom, kAdminLineName);
+        const adminwords::AdminRowSpots at = adminwords::AdminRowPlace(W, actW, gap, lc.left);
+        MyGUI::Widget* aw = Mk(item, "Button", "Kenshi_Button2", at.adminX, adminY, actW, btnH, MyGUI::Align::Right | MyGUI::Align::Bottom, kAdminBtnName);
+        MyGUI::Button* a = aw != 0 ? aw->castType<MyGUI::Button>(false) : 0;
+        MyGUI::Widget* tw = Mk(item, "TextBox", "Kenshi_TextboxPaintedText", lc.left, adminY + (btnH - lineH) / 2, at.textW, lineH, MyGUI::Align::HStretch | MyGUI::Align::Bottom, kAdminLineName);
         MyGUI::TextBox* t = tw != 0 ? tw->castType<MyGUI::TextBox>(false) : 0;
         if (a == 0 || t == 0) return false;
-        g_adminBtn = a; g_adminLine = t; g_adminRow = true; g_adminShown.clear(); g_adminListed = -1;
+        g_adminBtn = a; g_adminLine = t; g_adminRow = adminRow; g_adminStep = pad / 2 + btnH; g_adminShown.clear(); g_adminListed = -1;
         a->setTextColour(Lit());
         a->setCaption(MyGUI::UString(""));
         a->eventMouseButtonClick += MyGUI::newDelegate(OnAdminClicked);
@@ -623,8 +637,20 @@ bool BuildPage(MyGUI::TabItem* item)
         t->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
         t->setCaption(MyGUI::UString(""));
         t->setVisible(false);
-        DebugLog("[UI] rect playerstab admin row y=" + S(adminY) + " h=" + S(btnH) + " words x=" + S(lc.left) + " w=" + S(textW) + " button x=" + S(abX) + " w=" + S(actW)
-                 + " (the bottom row moved up to y=" + S(btnY) + ")");
+        for (int k = 0; k < 2; ++k)
+        {
+            MyGUI::Widget* kw = Mk(item, "Button", "Kenshi_Button2", k == 0 ? at.kickX : at.banX, adminY, at.w, btnH, MyGUI::Align::Right | MyGUI::Align::Bottom, kKbName[k]);
+            MyGUI::Button* kb = kw != 0 ? kw->castType<MyGUI::Button>(false) : 0;
+            if (kb == 0) return false;
+            g_kb[k] = kb;
+            kb->setTextColour(Lit());
+            kb->setCaption(MyGUI::UString(adminwords::KickBanWord(kKbVerb[k])));
+            kb->eventMouseButtonClick += MyGUI::newDelegate(OnKickBanClicked);
+            kb->setVisible(false);
+        }
+        g_kbShown.clear();
+        DebugLog("[UI] rect playerstab admin row y=" + S(adminY) + " h=" + S(btnH) + " words x=" + S(lc.left) + " w=" + S(at.textW) + " kick x=" + S(at.kickX) + " ban x=" + S(at.banX)
+                 + " w=" + S(at.w) + " button x=" + S(at.adminX) + " w=" + S(actW) + (adminRow ? " (this game is an admin: the bottom row stands at y=" + S(btnY) + ")" : std::string(" (not an admin: no room kept)")));
     }
     DebugLog("[UI] rect playerstab actions w=" + S(actW) + " h=" + S(btnH) + " left x=" + S(gap) + " right x=" + S(W - actW - gap) + " y=" + S(btnY)
              + " stance buttons x=" + S(gap) + ".." + S(gap + 3 * btnW + 2 * gap) + " (clear of the right-hand button: " + (gap + 3 * btnW + 2 * gap <= W - actW - gap ? "yes" : "NO") + ")");
@@ -730,12 +756,12 @@ void FitCaption(MyGUI::TextBox* t, const std::string& s)
     }
 }
 
-/* the owner's admin row for the picked player: "<name> is not an admin." + MAKE ADMIN, or "<name> is an admin." + REMOVE ADMIN, by
-   the admin-list mark of this link's PLAYERS roster (only the owner's own game's copy carries it); hidden with no player picked */
+/* the admin row's words and MAKE / REMOVE ADMIN for the picked player, on the owner's own game: "<name> is not an admin." + MAKE ADMIN,
+   or "<name> is an admin." + REMOVE ADMIN, by the admin-list mark of this link's PLAYERS roster (only the owner's own game's copy carries it); hidden with no player picked */
 void ApplyAdminRow(const std::vector<playerstab::RowView>& rows, bool selected)
 {
-    if (!g_adminRow || g_adminLine == 0 || g_adminBtn == 0) return;
-    const int i = (selected && g_selSlot >= 0 && coop::AdminOwnerNow()) ? playerstab::RowOfSlot(rows, g_selSlot) : -1;
+    if (g_adminLine == 0 || g_adminBtn == 0) return;
+    const int i = (g_adminRow && selected && g_selSlot >= 0 && coop::AdminOwnerNow()) ? playerstab::RowOfSlot(rows, g_selSlot) : -1;
     const int op = i >= 0 ? coop::StoreRosterOpOf(g_selSlot) : -1;
     const int listed = op < 0 ? -1 : ((op & (int)admincmd::kOpAdmin) != 0 ? 1 : 0);
     const std::string line = listed < 0 ? std::string() : adminwords::AdminRowLine(rows[(size_t)i].name, listed == 1);
@@ -753,8 +779,57 @@ void ApplyAdminRow(const std::vector<playerstab::RowView>& rows, bool selected)
     DebugLog("[PLAYERS] admin row: " + (listed < 0 ? std::string("hidden") : "'" + line + "' [" + adminwords::AdminRowButton(listed == 1) + "]") + " (selected slot " + S(g_selSlot) + ")");
 }
 
+/* KICK (k 0) or BAN (k 1) towards the picked player now: adminwords::kKb* */
+int KickBanLookNow(int k, const std::vector<playerstab::RowView>& rows)
+{
+    const int i = g_selSlot < 0 ? -1 : playerstab::RowOfSlot(rows, g_selSlot);
+    adminwords::KickBanAsk a;
+    a.admin = coop::AdminNow(); a.owner = coop::AdminOwnerNow();
+    a.picked = i >= 0; a.self = g_selSlot == coop::StoreMySlot();
+    a.online = i >= 0 && rows[(size_t)i].online;
+    a.op = i >= 0 ? coop::StoreRosterOpOf(g_selSlot) : -1;
+    return adminwords::KickBanLook(kKbVerb[k], a);
+}
+/* a disabled Kenshi_Button2's caption, as the FALLEN tab's: the skin draws both states alike */
+MyGUI::Colour KickBanGrey() { return MyGUI::Colour(0.50f, 0.49f, 0.47f, 1.0f); }
+void ApplyKickBan(const std::vector<playerstab::RowView>& rows)
+{
+    if (g_kb[0] == 0 || g_kb[1] == 0) return;
+    int look[2]; std::string sig;
+    for (int k = 0; k < 2; ++k)
+    {
+        look[k] = g_adminRow ? KickBanLookNow(k, rows) : (int)adminwords::kKbHidden;
+        sig += std::string(k ? ", " : "") + adminwords::KickBanWord(kKbVerb[k]) + " " + adminwords::KickBanLookWord(look[k]);
+    }
+    if (sig == g_kbShown) return;
+    g_kbShown = sig;
+    for (int k = 0; k < 2; ++k)
+    {
+        g_kb[k]->setVisible(look[k] != adminwords::kKbHidden);
+        g_kb[k]->setEnabled(look[k] == adminwords::kKbLit);
+        g_kb[k]->setTextColour(look[k] == adminwords::kKbLit ? Lit() : KickBanGrey());
+    }
+    DebugLog("[PLAYERS] admin buttons: " + sig + " (selected slot " + S(g_selSlot) + ")");
+}
+/* this game became an admin, or is one no longer (/login, /logout, the link): the rows above the admin row move up to leave it room, or
+   down again, and the table is shorter or taller by the same height - at once, the window open or not */
+void AdminRowTick()
+{
+    const bool on = coop::AdminNow();
+    if (on == g_adminRow || g_adminStep <= 0) return;
+    const int d = on ? -g_adminStep : g_adminStep;
+    if (g_list->getHeight() + d < 60) return;   /* no room: the page stays as it is, the buttons hidden */
+    MyGUI::Widget* const row[] = { g_speedLine, g_line, g_select, g_btn[0], g_btn[1], g_btn[2], g_act[0], g_act[1], g_note, g_msg, g_give, g_gcLine, g_gcBtn };
+    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); ++i) if (row[i] != 0) row[i]->setPosition(row[i]->getLeft(), row[i]->getTop() + d);
+    g_list->setSize(g_list->getWidth(), g_list->getHeight() + d);
+    g_adminRow = on;
+    DebugLog(std::string("[PLAYERS] admin row: ") + (on ? "this game is an admin now - room made for it" : "this game is not an admin any more - its room taken back") + " (" + S(g_adminStep) + " px)");
+    ApplyAdminRow(g_rows, g_selSlot >= 0);
+    ApplyKickBan(g_rows);
+}
+
 /* T-1135: the GIVE row for the picked player - hidden with no player picked or none of this player's own characters selected in the
-   world; greyed with the line naming who is blocking (src/common/givewire.h ButtonFor). Read at every refresh of the rows. */
+   world; greyed, with the line naming who is blocking where there is one (src/common/givewire.h ButtonFor). Read at every refresh of the rows. */
 void ApplyGiveRow(const std::vector<playerstab::RowView>& rows, bool selected)
 {
     if (g_gcLine == 0 || g_gcBtn == 0) return;
@@ -772,6 +847,7 @@ void ApplyGiveRow(const std::vector<playerstab::RowView>& rows, bool selected)
     {
         g_gcBtn->setCaption(MyGUI::UString(playerstab::EscapeHash(v.caption)));
         g_gcBtn->setEnabled(v.state == swgive::kButtonLit);
+        g_gcBtn->setTextColour(v.state == swgive::kButtonLit ? Lit() : Greyed());
         FitCaption(g_gcLine, playerstab::EscapeHash(v.line));
     }
     DebugLog("[PLAYERS] give row: " + (shown ? "[" + v.caption + "] " + (v.state == swgive::kButtonLit ? std::string("lit") : std::string("greyed"))
@@ -827,6 +903,7 @@ void ApplyBottom(const std::vector<playerstab::RowView>& rows)
         for (int k = 0; k < 3; ++k) if (g_btn[k] != 0) g_btn[k]->setEnabled(playerstab::ButtonEnabled(b, k));
     }
     ApplyAdminRow(rows, b.selected);
+    ApplyKickBan(rows);
     ApplyGiveRow(rows, b.selected);
 }
 /* the rows' inputs moved since they were built: a standing with this game's player faction (RelationsPlayerPairEpoch), or
@@ -847,6 +924,7 @@ void ApplySpeedLine()
     g_speedLine->setVisible(!line.empty());
     DebugLog("[PLAYERS] game speed line: '" + line + "'");
 }
+void RowBody(MyGUI::MultiListBox* list, size_t index);
 void Refresh()
 {
     MyGUI::MultiListBox* list = g_list;
@@ -881,7 +959,15 @@ void Refresh()
                 }
     }
     g_rows = rows;
-    ApplyBottom(g_rows);
+    /* nothing selected: the first player's row, through the handler a click on it runs (no keyboard focus moves, no box is touched) */
+    const int first = playerstab::FirstRowToSelect(g_rows, g_selSlot, g_unpicked);
+    if (first >= 0)
+    {
+        list->setIndexSelected((size_t)first);
+        RowBody(list, (size_t)first);
+        DebugLog("[UI] PLAYERS first player selected: slot " + S(g_selSlot));
+    }
+    else ApplyBottom(g_rows);
     ApplySpeedLine();
 }
 /* Each frame: other players' factions made known; with our tab in (its widgets kept; the destroy notice drops them with the
@@ -947,6 +1033,21 @@ void BoxesTick()
     if (OpenBox(teamscreen::kBoxInvite, from, team, who, serial)) ++g_inviteBoxes;
     else { g_boxTryMs = now | 1u; if (++g_boxRetrySaid <= 1) DebugLog("[PLAYERS] FACTION INVITATION box could not be shown - tried again every second"); }
 }
+/* a KICK / BAN box is taken down the moment it no longer asks about the player it was opened for, or this game may not ask at all */
+int KickBanEndsNow(int slot)
+{
+    std::string now;
+    coop::StoreRosterNameOf(slot, &now);
+    return adminwords::KickBanBoxEnds(coop::AdminNow(), slot, g_selSlot, Online(slot) && coop::StoreRosterOpOf(slot) >= 0, g_kbName, now);
+}
+void KickBanBoxTick()
+{
+    if (g_box == 0 || !KickBanKind(g_boxKind)) return;
+    const int e = KickBanEndsNow(g_boxSlot);
+    if (e == adminwords::kKbStays) return;
+    DebugLog(std::string("[PLAYERS] ") + adminwords::KickBanWord(KickBanVerb(g_boxKind)) + " box taken down for slot " + S(g_boxSlot) + ": " + adminwords::KickBanEndWhy(e));
+    DropBox();
+}
 void BoxCancelBody();
 void BoxConfirmBody();
 void GiveBoxPress(bool left);
@@ -998,6 +1099,7 @@ void TickBody()
     MakeOthersKnown();
     if (g_uiDead) { if (g_box != 0) DropBox(); return; }   /* off after a fault: a box of ours left up would block the game with dead buttons */
     BoxPressTick();
+    KickBanBoxTick();
     BoxesTick();
     NameBoxTick();
     if (g_item != 0)
@@ -1005,9 +1107,11 @@ void TickBody()
         if (!PageWhole()) { Remove(g_tabs, "a widget of its page was destroyed"); return; }
         const bool shown = Shown(g_tabs);
         if (!shown && !Wanted()) { Remove(g_tabs, "this world has no other players"); return; }
-        if (!shown && g_adminRow != coop::AdminOwnerNow()) { Remove(g_tabs, "this game's owner standing changed - the page is built again with or without the admin row"); return; }
+        AdminRowTick();
         coop::MgmtTabsFitTick(g_tabs);   /* the strip's captions measured once the window is open */
-        if (shown && g_tabs->getIndexSelected() == (size_t)playerstab::kTabIndex && RowsStale()) Refresh();
+        const bool open = shown && g_tabs->getIndexSelected() == (size_t)playerstab::kTabIndex;
+        if (!open) g_unpicked = false;   /* the next opening selects the first player again */
+        if (open && RowsStale()) Refresh();
         return;
     }
     if (!Wanted() || g_refusedThisWorld >= kGiveUpAfter) return;
@@ -1291,11 +1395,14 @@ void DropBox()
     gui->destroyWidget(w);
 }
 /* T-810: the GIVE MONEY box is this module's own kind beside teamscreen's; its words are src/common/moneywire.h's */
-std::string BoxTitleOf(int kind) { if (kind == kBoxGiveChars || kind == kBoxGiveOffer) return std::string();   /* T-1135: the mock-up gives these boxes no title */
+std::string BoxTitleOf(int kind) { if (KickBanKind(kind)) return adminwords::KickBanWord(KickBanVerb(kind));
+                                   if (kind == kBoxGiveChars || kind == kBoxGiveOffer) return std::string();   /* T-1135: the mock-up gives these boxes no title */
                                    return kind == kBoxGiveMoney ? std::string(moneyw::GiveWord()) : std::string(teamscreen::BoxTitle(kind)); }
-std::string BoxLeftOf(int kind)  { if (kind == kBoxGiveChars) return swgive::GiveWord(); if (kind == kBoxGiveOffer) return swgive::AcceptWord();   /* T-1135: the mock-up's order - the action LEFT */
+std::string BoxLeftOf(int kind)  { if (KickBanKind(kind)) return adminwords::KickBanCancel();
+                                   if (kind == kBoxGiveChars) return swgive::GiveWord(); if (kind == kBoxGiveOffer) return swgive::AcceptWord();   /* T-1135: the mock-up's order - the action LEFT */
                                    return kind == kBoxGiveMoney ? std::string(moneyw::CancelWord()) : std::string(teamscreen::BoxLeft(kind)); }
-std::string BoxRightOf(int kind) { if (kind == kBoxGiveChars) return swgive::CancelWord(); if (kind == kBoxGiveOffer) return swgive::RefuseWord();
+std::string BoxRightOf(int kind) { if (KickBanKind(kind)) return adminwords::KickBanWord(KickBanVerb(kind));
+                                   if (kind == kBoxGiveChars) return swgive::CancelWord(); if (kind == kBoxGiveOffer) return swgive::RefuseWord();
                                    return kind == kBoxGiveMoney ? std::string(moneyw::SendWord()) : std::string(teamscreen::BoxRight(kind)); }
 /* the GIVE MONEY box's words: the approved sentence with this player's money read now, then the amount row's word on a line of
    its own ("" = no name, or the money cannot be read: the box is not opened) */
@@ -1357,6 +1464,22 @@ bool GiveRow(MyGUI::Widget* cl, MyGUI::EditBox* e, int W, int lineH, int roomH, 
              + " (widest hint line " + (measured ? S(need) + " px" : std::string("not measured")) + ")");
     return true;
 }
+/* ESC on a KICK / BAN box: its CANCEL, recorded as a press and acted on by the next tick */
+void OnKickBanKey(MyGUI::Widget*, MyGUI::KeyCode key, MyGUI::Char) { if (key == MyGUI::KeyCode::Escape) OnBoxCancel(0); }
+void KickBanKeys(MyGUI::Widget* box, MyGUI::Widget* text, MyGUI::Widget* left, MyGUI::Widget* right)
+{
+    MyGUI::Widget* const w[4] = { box, text, left, right };   /* a click moves the keyboard focus to the part clicked */
+    for (int i = 0; i < 4; ++i) if (w[i] != 0) w[i]->eventKeyButtonPressed += MyGUI::newDelegate(OnKickBanKey);
+    box->setNeedKeyFocus(true);
+}
+/* a name with no space in it that is wider than the box is broken into rows, as few as fit */
+void KickBanFit(MyGUI::EditBox* e, const std::string& text)
+{
+    MyGUI::Widget* c = e->getClientWidget();
+    const int room = (c != 0 ? c : (MyGUI::Widget*)e)->getWidth();
+    for (size_t n = adminwords::kBreakFrom; n >= adminwords::kBreakTo && e->getTextSize().width > room; --n)
+        e->setCaption(MyGUI::UString(playerstab::EscapeHash(adminwords::BreakLongWords(text, n)).c_str()));
+}
 /* THE BOXES (mock-ups A4.3 and B7.3-B7.7), as bugreport.cpp BuildBox builds the mod's message boxes: Kenshi_WindowC on the Info
    layer, titled in capitals, the words left-aligned from the top and the box fitted to the text MyGUI laid out (as the FALLEN
    tab's box), the back / cancel button left and the action right (Kenshi_Button2, lit by hand; the FACTION box has OK alone,
@@ -1381,7 +1504,7 @@ bool OpenBox(int kind, int slot, const std::string& team, const std::string& who
         DropBox();
     }
     if (g_box != 0) { DebugLog("[PLAYERS] " + title + " box NOT opened: the " + BoxTitleOf(g_boxKind) + " box is up"); return false; }
-    const std::string text = kind == kBoxGiveMoney ? GiveBoxText(who) : (kind == kBoxGiveChars || kind == kBoxGiveOffer) ? g_giveText : teamscreen::BoxText(kind, team, who);   /* T-1135: the give boxes' words are made by the caller */
+    const std::string text = KickBanKind(kind) ? adminwords::KickBanText(KickBanVerb(kind), who) : kind == kBoxGiveMoney ? GiveBoxText(who) : (kind == kBoxGiveChars || kind == kBoxGiveOffer) ? g_giveText : teamscreen::BoxText(kind, team, who);   /* T-1135: the give boxes' words are made by the caller */
     if (text.empty()) { DebugLog("[PLAYERS] " + title + " box NOT opened: its words need a name this game does not know"); return false; }
     int vw = 1280, vh = 720;
     MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
@@ -1424,8 +1547,9 @@ bool OpenBox(int kind, int slot, const std::string& team, const std::string& who
     e->setTextColour(Lit());
     /* T-1135 review fold 7: the give boxes carry characters' names (the offer box's come from the giver's game) - a '#' in one is
        shown as itself, never read as a colour code, as the GIVE button's caption is */
-    const std::string shown = (kind == kBoxGiveChars || kind == kBoxGiveOffer) ? playerstab::EscapeHash(text) : text;
+    const std::string shown = (kind == kBoxGiveChars || kind == kBoxGiveOffer || KickBanKind(kind)) ? playerstab::EscapeHash(text) : text;
     e->setCaption(MyGUI::UString(shown.c_str()));
+    if (KickBanKind(kind)) { KickBanFit(e, text); KickBanKeys(raw, e, b0, b1); }
     if (b0 != 0) { b0->setCaption(MyGUI::UString(leftWord.c_str())); b0->setTextColour(Lit()); }
     b1->setCaption(MyGUI::UString(rightWord.c_str())); b1->setTextColour(Lit());
     /* the box fitted to the text MyGUI laid out (EditBox::getTextSize at the box's width, the line height from the text's
@@ -1544,9 +1668,11 @@ void BoxCancelBody()
     DebugLog("[PLAYERS] " + BoxTitleOf(kind) + " box: " + BoxLeftOf(kind) + (slot >= 0 ? " (slot " + S(slot) + ")" : std::string()) + " - nothing changed");
 }
 void HostileConfirm(int slot);
+void KickBanConfirm();
 /* the right button: the box's action, the state read live at the press */
 void BoxConfirmBody()
 {
+    if (KickBanKind(g_boxKind)) { KickBanConfirm(); return; }
     if (g_boxKind == kBoxGiveMoney) { GiveSendBody(); return; }   /* T-810: SEND - the box stays up when it is refused */
     const int kind = g_boxKind, slot = g_boxSlot;
     DropBox();
@@ -1616,6 +1742,7 @@ void RowBody(MyGUI::MultiListBox* list, size_t index)
 {
     (void)list;
     g_selSlot = (index != MyGUI::ITEM_NONE && index < g_rows.size()) ? g_rows[index].slot : -1;
+    g_unpicked = g_selSlot < 0;
     ApplyBottom(g_rows);
     if (g_selSlot >= 0) DebugLog("[PLAYERS] row selected: slot " + S(g_selSlot) + " '" + g_rows[index].faction + "' -> the line '" + g_view.line + "'");
 }
@@ -1737,6 +1864,37 @@ void AdminBody()
 }
 void AdminCatching() { try { AdminBody(); } catch (...) { ++g_throws; } }
 void OnAdminClicked(MyGUI::Widget*) { __try { AdminCatching(); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
+/* an admin's KICK / BAN: its box for the picked player, everything read live at the press */
+void KickBanBody(MyGUI::Widget* w)
+{
+    const int k = (w != 0 && w == g_kb[0]) ? 0 : (w != 0 && w == g_kb[1]) ? 1 : -1;
+    if (k < 0 || g_selSlot < 0 || coop::EngineWritesBlocked()) return;
+    const std::string word = adminwords::KickBanWord(kKbVerb[k]);
+    const int slot = g_selSlot;
+    const std::vector<playerstab::RowView> rows = BuildRows();
+    const int look = KickBanLookNow(k, rows);
+    if (look != adminwords::kKbLit) { DebugLog("[PLAYERS] " + word + " pressed for slot " + S(slot) + ", but it is " + adminwords::KickBanLookWord(look) + " now - nothing asked"); return; }
+    DebugLog("[PLAYERS] " + word + " asked for slot " + S(slot));
+    std::string name = rows[(size_t)playerstab::RowOfSlot(rows, slot)].name, fac, roster;
+    if (name.empty()) coop::PlayersTabPlayerWords(slot, &name, &fac);
+    coop::StoreRosterNameOf(slot, &roster);
+    if (OpenBox(k == 0 ? kBoxKick : kBoxBan, slot, std::string(), name, 0)) g_kbName = roster;
+}
+void KickBanCatching(MyGUI::Widget* w) { try { KickBanBody(w); } catch (...) { ++g_throws; } }
+void OnKickBanClicked(MyGUI::Widget* w) { __try { KickBanCatching(w); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
+/* the box's KICK / BAN: sent by slot, only while the box still asks about the player it was opened for; the world server's answer comes
+   as this player's chat line, as the typed command's does */
+void KickBanConfirm()
+{
+    const int slot = g_boxSlot, verb = KickBanVerb(g_boxKind);
+    const std::string word = adminwords::KickBanWord(verb);
+    DropBox();
+    if (coop::EngineWritesBlocked()) { DebugLog("[PLAYERS] " + word + " box: " + word + " pressed with no world - nothing sent"); return; }
+    const int e = KickBanEndsNow(slot);
+    if (e != adminwords::kKbStays) { DebugLog("[PLAYERS] " + word + " box: " + word + " pressed for slot " + S(slot) + ", but " + adminwords::KickBanEndWhy(e) + " - nothing sent"); return; }
+    const int sent = coop::AdminKickBan(verb, slot);
+    DebugLog("[PLAYERS] " + word + " confirmed for slot " + S(slot) + (sent == 1 ? " - sent" : " - not sent"));
+}
 void OnBoxConfirm(MyGUI::Widget*) { g_boxPressedOn = g_box; ::InterlockedExchange(&g_boxPress, 2); }
 void RowCatching(MyGUI::MultiListBox* list, size_t index) { try { RowBody(list, index); } catch (...) { ++g_throws; } }
 void OnRowPicked(MyGUI::MultiListBox* list, size_t index) { __try { RowCatching(list, index); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
@@ -1772,6 +1930,7 @@ void ShownReport()
              + " | give row " + (g_gcBtn != 0 && Shown(g_gcBtn) ? "[" + g_gcBtn->getCaption().asUTF8() + "]" + (g_gcBtn->getEnabled() ? std::string() : std::string(" greyed"))
                                  + " '" + (g_gcLine != 0 && Shown(g_gcLine) ? g_gcLine->getCaption().asUTF8() : std::string()) + "'" : std::string("hidden"))   /* T-1135 */
              + " | admin row " + (g_adminLine != 0 && Shown(g_adminLine) ? "'" + g_adminLine->getCaption().asUTF8() + "' [" + (g_adminBtn != 0 ? g_adminBtn->getCaption().asUTF8() : std::string()) + "]" : std::string(g_adminRow ? "hidden" : "none"))
+             + " | admin buttons " + (g_kb[0] != 0 && Shown(g_kb[0]) ? g_kbShown : std::string("hidden"))
              + " | rows: " + (rows.empty() ? std::string("none") : rows)
              + " | box: " + (g_box != 0 ? "'" + BoxTitleOf(g_boxKind) + "' text=" + (g_boxKind == kBoxGiveMoney ? S((int)g_boxText.size()) + " chars" : "'" + g_boxText + "'")   /* GIVE MONEY: counts only - its text names a player */
                             + " left='" + BoxLeftOf(g_boxKind) + "' right='" + BoxRightOf(g_boxKind) + "'"
@@ -1881,7 +2040,7 @@ void PlayersTabTitleTick()
 void PlayersTabForgetWorld()
 {
     g_carriedWalked = false; g_carried.clear(); g_known.clear(); g_refusedThisWorld = 0;
-    g_rows.clear(); g_selSlot = -1; g_shownLine.clear(); g_shownSelect.clear(); g_shownTicked = -2; g_shownSelected = -1; g_shownLocked = -1; g_rowsEpoch = -1;
+    g_rows.clear(); g_selSlot = -1; g_unpicked = false; g_shownLine.clear(); g_shownSelect.clear(); g_shownTicked = -2; g_shownSelected = -1; g_shownLocked = -1; g_rowsEpoch = -1;
     g_shownView.clear(); g_nameLookMs = 0;
     if (g_box != 0) DropBoxSeh();   /* a box asks about a player or a faction of the world being left */
     g_boxSlot = -1;
@@ -1907,7 +2066,7 @@ int PlayersTabInvites(int slot)
     catch (...) { ++g_throws; return 0; }
 }
 /* T-1406 (T2524 L4): the stance the PLAYERS tab shows for player `slot`, read live from the same rows: *you this player's level
-   towards them (the ticked button; the tab's own hostile test, HostileConfirm), *them theirs towards this player (the THEM cell),
+   towards them (the ticked button; the tab's own hostile test, HostileConfirm), *them theirs towards this player (the THEIR STANCE cell),
    *teammate that player shares this player's faction. Unread levels are neutral, as the tab shows them. 0 = no row (nothing read).
    MAIN THREAD. */
 int PlayersTabStance(int slot, int* you, int* them, int* teammate)

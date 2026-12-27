@@ -36,6 +36,7 @@
      kVerbJail        target = a player's name (kFlagPickPlayer when typed as @name); extra = the jail spot's word ("" = at random)
      kVerbRevive      target = a fallen character's name; kFlagPickChar for #name (extra = the player of #name@player)
      kVerbGod         target, flags and extra as /bring (no kFlagAll); kFlagGodOn = /god <name> on, without it = off
+     kVerbUseMyMods   no target; extra = what the asker was shown of the world's mod list (modlist.h ModsShownOf)
    WHO MAY (Decide): kick, ban, unban, stop and the toolbox's verbs need an admin now - the owner (a connection logged in with the owner password,
    owner 1369 b) or a logged-in admin. MAKE ADMIN, REMOVE ADMIN and the password: the owner alone, so admins cannot remove each
    other. Nobody kicks or bans themself or the owner; an admin kicks or bans another admin only when the asker is the owner. A
@@ -63,13 +64,15 @@ enum Verb { kVerbNone = 0, kVerbKick = 1, kVerbBan = 2, kVerbUnban = 3, kVerbSto
             kVerbSetPassword = 7, kVerbWhere = 8, kVerbMedic = 9, kVerbHeal = 10, kVerbAddItem = 11, kVerbBring = 12, kVerbTp = 13,
             kVerbGoto = 14, kVerbSetHome = 15, kVerbHome = 16, kVerbJail = 17, kVerbRevive = 18, kVerbRestore = 19, kVerbGod = 20,
             kVerbUseMyMods = 21,   /* T-247: USE MY MODS FOR THIS WORLD (GAME OPTIONS' MODS tab) - the asker's greeting list becomes the world's */
-            kVerbCount = 22 };
+            kVerbDeleteBuilding = 22,   /* the Level Editor window's 'Delete building': target = the building's key (kFlagTownBuilding: a town's) */
+            kVerbCount = 23 };
 const unsigned kFlagSlot = 1u;          /* target is a slot number in decimal */
 const unsigned kFlagPickPlayer = 2u;    /* target was typed as @name: a player only (admintool.h kPickPlayer) */
 const unsigned kFlagPickChar = 4u;      /* target was typed as #name: a character only; extra = the player of #name@player */
 const unsigned kFlagAll = 8u;           /* /medic all <player>, /heal all <player>, /restore all <player>: every character of that player's squad */
 const unsigned kFlagGodOn = 16u;        /* /god <name> on (without it: /god <name> off) */
-const unsigned kFlagsKnown = kFlagSlot | kFlagPickPlayer | kFlagPickChar | kFlagAll | kFlagGodOn;
+const unsigned kFlagTownBuilding = 32u; /* kVerbDeleteBuilding: a town building nobody bought (without it: a player's piece) */
+const unsigned kFlagsKnown = kFlagSlot | kFlagPickPlayer | kFlagPickChar | kFlagAll | kFlagGodOn | kFlagTownBuilding;
 const size_t kTargetMax = 128, kExtraMax = 128;   /* a name of 32 characters is at most 128 bytes */
 const size_t kOthersMax = 8;            /* a name's owners in ADMIN_REPLY's further names */
 const size_t kNamesMax = 64;            /* ADMIN_REPLY's further names on the wire (a squad move's characters: kSquadNamesMax each list) */
@@ -87,7 +90,7 @@ enum Rep { kRepOk = 0,              /* done: kick / ban / unban (name = who), st
            kRepProtected = 6,       /* the owner cannot be kicked or banned; another admin only by the owner */
            kRepNotBanned = 7,       /* /unban: nobody by that name or id is in bans.txt */
            kRepWriteFailed = 8,     /* the world folder's file could not be written: nothing changed */
-           kRepUnreadable = 9,      /* the world folder's file is there but could not be read: nothing changed */
+           kRepUnreadable = 9,      /* the world folder's file is there but could not be read, or (USE MY MODS) says something else than the asker was shown: nothing changed */
            kRepAlready = 10,        /* already so: already an admin, already banned (still kicked) */
            kRepPasswordBad = 11,    /* the admin password is not adminauth::PasswordOk (empty, too long, or a control byte - the game's box makes none) */
            kRepBadRequest = 12,     /* the request could not be read, or names no verb this server knows */
@@ -114,7 +117,8 @@ enum Rep { kRepOk = 0,              /* done: kick / ban / unban (name = who), st
            kRepJailed = 32,         /* /jail: name = the player, place = the spot's word, others as kRepWentHome */
            kRepJailNotice = 33,     /* /jail, to every game in the world (req 0): name = the player, place = the spot's word */
            kRepStillDown = 34,      /* a move: name = the character, knocked out - not moved */
-           kRepRevived = 35,        /* /revive: name = the character brought back, others[0] = the character it came back beside (free) */
+           kRepRevived = 35,        /* /revive: name = the character brought back, others[0] = the character it came back beside (free);
+                                       no others when it came back where the player's camera is looking */
            kRepNoFallen = 36,       /* /revive: no fallen character by that name */
            kRepReviveNoMate = 37,   /* /revive: name = the player, others[0] = the fallen character - the player has no living character
                                        for it to come back beside; nothing done */
@@ -133,7 +137,11 @@ enum Rep { kRepOk = 0,              /* done: kick / ban / unban (name = who), st
            kRepAskerNotInWorld = 49,/* a move or /additem: the admin's OWN game is not in the world now (name = the admin) (section 15) */
            kRepWhereNobody = 50,    /* /where for everyone: no player is in the world now (section 15) */
            kRepModsUnreadable = 51, /* USE MY MODS: the asker's game could not read its own mod list - the world's list is unchanged */
-           kRepCount = 52 };
+           kRepBuildingDeleted = 52,    /* kVerbDeleteBuilding: the building is gone */
+           kRepBuildingInside = 53,     /* ... someone is inside it - nothing done */
+           kRepBuildingWall = 54,       /* ... a wall whose joined pieces are not all loaded - nothing done */
+           kRepBuildingNotDeleted = 55, /* ... anything else, no answer included */
+           kRepCount = 56 };
 /* kRepOk for a toolbox verb: /medic, /heal and /restore name = the character healed (/restore: num = the lost limbs grown back,
    num2 = the robotic limbs left on); /additem name = the admin's lead character and num = the
    items that went in (the admin's game knows the item and the count it asked) */
@@ -183,6 +191,7 @@ inline const char* VerbName(int v)
     case kVerbRestore: return "/restore";
     case kVerbGod: return "/god";
     case kVerbUseMyMods: return "use-my-mods";
+    case kVerbDeleteBuilding: return "delete-building";
     default: return "unknown";
     }
 }
@@ -198,7 +207,9 @@ inline std::string CleanText(const std::string& raw, size_t cap)
 enum { kParseOk = 0, kParseNotCommand = 1, kParseUnknown = 2, kParseNeedsName = 3, kParseExtra = 4 };
 struct Cmd { int verb; std::string target, extra; Cmd() : verb(kVerbNone) {} };
 /* a typed slash line: kParseOk with *out filled; kParseUnknown = '/' and another word; kParseNeedsName = /kick, /ban or /unban with
-   no name; kParseExtra = /stop or /unban with words after it. A name with spaces may be quoted: /ban "Big Al" griefing. */
+   no name; kParseExtra = words after /stop, or after a quoted name on /kick or /unban. Without quotes /kick and /unban take every word
+   as the name (they have no ending of their own - admintool.h kNameEndNone); /ban takes the first word, and the rest is its reason, so
+   there a name with spaces is quoted: /ban "Big Al" griefing. */
 inline int Parse(const std::string& typed, Cmd* out)
 {
     *out = Cmd();
@@ -220,7 +231,8 @@ inline int Parse(const std::string& typed, Cmd* out)
     }
     else
     {
-        size_t b = 0; while (b < rest.size() && !IsSpace(rest[b])) ++b;
+        size_t b = rest.size();
+        if (v == kVerbBan) { b = 0; while (b < rest.size() && !IsSpace(rest[b])) ++b; }
         name = rest.substr(0, b); after = rest.substr(b);
     }
     out->target = CleanText(name, kTargetMax);

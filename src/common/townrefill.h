@@ -2,23 +2,32 @@
 // AN EMPTY TOWN THAT NOTHING ACCOUNTS FOR IS REFILLED ONCE; A TOWN WITH A RECORDED LOSS STAYS WIPED.
 // The pure half, ONE header compiled into the plugin (store.cpp, towngen.cpp), the world server (store_main.cpp) and the
 // offline suite, so the three cannot hold different ideas of one row:
-//  - the per-town row the world server keeps in town_losses.txt, its merge, its wire form and its file line;
+//  - the per-town row the world server keeps in town_losses.txt, its key, its merge, its wire form and its file line;
+//  - which town a row, a group's record or a delete belongs to (TownIs, RowOf, GroupTown);
 //  - the optional town field a RECORD_GONE carries after its stamp (the deleting game names the group's town);
 //  - the world stamp a REFILLED or a RECORD_GONE this game has not sent yet waits with (WorldStamp, SameWorld);
 //  - the tally of a town's world records, the refill decision, and the building-by-building refill's rules (FillStart,
 //    FillBuilding, FillAfterRun, FillWaitStep, TownFillDone, FillStopDone, FillSkipFilled).
 //
-// A ROW, keyed by the town's FCS stringID:
+// A ROW, keyed by the town's placed key "<record>@<x>,<z>" (townverwire.h TvKey: its own record and its place, the same on every
+// game and the same after the town changed to another version) - one record is placed many times (eight Hive Villages), so the
+// record's name alone does not name a town:
 //   losses    groups of the town the world server deleted - it only grows
 //   refilled  1 once the game holding the town refilled its buildings (each building's residents made as Kenshi first made
 //             them) - it is never cleared
+// A ROW KEYED BY A NAME ALONE (a record id with no place: a row an older version wrote, or the loss of a group whose home town's
+// place was not known) stands for EVERY town of that name, for good: nothing stored says which of them it was, and a town that was
+// wiped out must never be refilled. A name placed once is that one town either way. Such a row never gets a place later.
 // WIRE (TOWN_LOSS), little-endian as every world-server message:
 //   down ROWS     {u32 op 1, u32 count 1..256, count x [u32 sidLen 1..128, sid bytes, u32 losses, u32 refilled]}
 //                 every row at WELCOME (inside the opening push), each changed row to every connected game after
 //   up   REFILLED {u32 op 2, u32 sidLen 1..128, sid bytes} - this game refilled the town's buildings
-// RECORD_GONE: {str worldId, u32 stamp lo, u32 stamp hi} then, optionally, {u32 townLen 1..128, town bytes}. A reader that
+//   sid = the row's key: a placed key, or a name alone
+// RECORD_GONE: {str worldId, u32 stamp lo, u32 stamp hi} then, optionally, {u32 townLen 1..128, town bytes} - the group's home
+//   town by its placed key, or by its own record's name alone when its place is not known to the deleting game. A reader that
 //   stops after the stamp reads exactly what it read before.
-// FILE LINE: v1<TAB>sid<TAB>losses<TAB>refilled
+// FILE LINE: v1<TAB>sid<TAB>losses<TAB>refilled   (sid = the row's key)
+#include "townverwire.h"   /* TvKeyPos - the placed-town key */
 #include <string>
 #include <vector>
 #include <map>
@@ -29,7 +38,7 @@
 namespace townrefill {
 
 const unsigned kMsgTownLoss = 64;
-const unsigned kProtocol = 227;   /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries TOWN_LOSS and RECORD_GONE's town */
+const unsigned kProtocol = 231;   /* 231: T-1724 (one base, one outpost for a faction) - an outpost row of the SHOW carries the outpost it stands in for (baseshow.h ShowRow into). 230 (unreleased): WORLD_SAVE (118, worldsave.h) and the WELCOME's word that the world went back (storelink.h kWelcomeWentBack). 229 (0.5.2; 228 = a copy of 0.5.2 taken back before its release, refused): the shell of a squad's set may carry the home camp's own list key (ownrec.h kRecHomeCampKey) - a world server or game of 227 refuses such a shell. 227 (0.5.0): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries TOWN_LOSS and RECORD_GONE's town */
 
 
 
@@ -83,6 +92,148 @@ inline int MarkRefilled(Table* t, const std::string& sid)
     if (r.refilled != 0) return 0;
     r.refilled = 1;
     return 1;
+}
+
+/* ---- WHICH TOWN A KEY NAMES ---- */
+// 1 = a placed key; 0 = a name alone
+inline int KeyPlaced(const std::string& key) { float x = 0.0f, z = 0.0f; return cooptv::TvKeyPos(key, &x, &z); }
+inline std::string KeyName(const std::string& key) { return KeyPlaced(key) != 0 ? key.substr(0, key.rfind('@')) : key; }
+// ONE TOWN AS A GAME SEES IT NOW: its placed key (the name alone when its place did not read), and the name the engine reads for it now -
+// the record of the version it changed to, else its own record's
+struct TownId { std::string key, shown; };
+inline int TownNamed(const TownId& t, const std::string& name) { return (!name.empty() && (name == t.shown || name == KeyName(t.key))) ? 1 : 0; }
+// 1 = `key` (a row's, a delete's, a group's) stands for the town: the same placed key; a name alone (or a town whose place did not
+// read): the town's own name or the one it shows now
+inline int TownIs(const TownId& t, const std::string& key)
+{
+    if (KeyPlaced(key) != 0 && KeyPlaced(t.key) != 0) return key == t.key ? 1 : 0;
+    return TownNamed(t, KeyName(key));
+}
+// WHAT THE TABLE SAYS OF A TOWN: its own row and every row by name alone that stands for it
+inline Row RowOf(const Table& t, const TownId& town)
+{
+    Row r;
+    for (Table::const_iterator it = t.begin(); it != t.end(); ++it)
+    {
+        if (TownIs(town, it->first) == 0) continue;
+        r.losses = it->second.losses > kMaxLosses - r.losses ? kMaxLosses : r.losses + it->second.losses;
+        if (it->second.refilled != 0) r.refilled = 1;
+    }
+    return r;
+}
+// 1 = the table has a row of the town's name at another place: which town it is needs the game's town list (RowOfListed)
+inline int RowsElsewhere(const Table& t, const TownId& town)
+{
+    for (Table::const_iterator it = t.begin(); it != t.end(); ++it)
+        if (KeyPlaced(it->first) != 0 && it->first != town.key && TownNamed(town, KeyName(it->first)) != 0) return 1;
+    return 0;
+}
+
+/* ---- WHICH TOWN A GROUP'S HOME IS ---- */
+// A group's record names its home town by name; its place comes from what else is held of the group. PlacedTown: every town of the game's
+// town list - its placed key, the name it shows now, its position and area square.
+struct PlacedTown { std::string key, shown; float x, z; int sx, sy; PlacedTown() : x(0.0f), z(0.0f), sx(-1), sy(-1) {} };
+// 2 = `name` is the town's own record's, 1 = only the one of the version it shows now, 0 = neither
+inline int PlacedNamed(const PlacedTown& p, const std::string& name)
+{
+    if (name.empty()) return 0;
+    if (name == KeyName(p.key)) return 2;
+    return name == p.shown ? 1 : 0;
+}
+// THE TOWNS OF ONE NAME: each once by its key. only = the one town's key when no other has the name and it is its own record's ("" else:
+// a name one town only shows now may have been written for another that showed it before)
+struct NamedTowns { std::vector<PlacedTown> of; std::string only; };
+inline void TownsNamed(const std::vector<PlacedTown>& towns, const std::string& name, NamedTowns* out)
+{
+    out->of.clear(); out->only.clear();
+    int own = 0;
+    for (size_t i = 0; i < towns.size(); ++i)
+    {
+        const int how = PlacedNamed(towns[i], name);
+        if (how == 0) continue;
+        size_t j = 0;
+        while (j < out->of.size() && out->of[j].key != towns[i].key) ++j;
+        if (j < out->of.size()) continue;
+        out->of.push_back(towns[i]);
+        if (how == 2) ++own;
+    }
+    if (out->of.size() == 1 && own == 1) out->only = out->of[0].key;
+}
+// The town of the name that a building at (x, z) is of: the nearest to it of all towns, when every other one of the name is more than
+// twice as far. "" = not told.
+inline std::string SpotTown(const std::vector<PlacedTown>& towns, const NamedTowns& named, float x, float z)
+{
+    std::string key;
+    float best = -1.0f, next = -1.0f;   /* squared distances */
+    for (size_t i = 0; i < named.of.size(); ++i)
+    {
+        const float dx = named.of[i].x - x, dz = named.of[i].z - z, d = dx * dx + dz * dz;
+        if (best < 0.0f || d < best) { next = best; best = d; key = named.of[i].key; }
+        else if (next < 0.0f || d < next) next = d;
+    }
+    if (best < 0.0f || (next >= 0.0f && next <= best * 4.0f)) return std::string();
+    for (size_t i = 0; i < towns.size(); ++i)
+    {
+        const float dx = towns[i].x - x, dz = towns[i].z - z;
+        if (dx * dx + dz * dz < best) return std::string();
+    }
+    return key;
+}
+// 1 = what stands at (x, z) under the town name `name` (an owed row, a building set aside) is the town's: by its place when it is told,
+// else by the name alone. `named` = TownsNamed(towns, name).
+inline int SpotIsTown(const std::vector<PlacedTown>& towns, const NamedTowns& named, const TownId& town, const std::string& name, float x, float z)
+{
+    if (TownNamed(town, name) == 0) return 0;
+    const std::string k = named.only.empty() ? SpotTown(towns, named, x, z) : named.only;
+    return TownIs(town, k.empty() ? name : k);
+}
+// RowOf on a game, which knows its towns: a row whose place no town of the list has (a mod update moved the town) counts by its name, for
+// every town of it. listRead 0 = the list could not be read: every row of the name counts.
+inline Row RowOfListed(const Table& t, const TownId& town, int listRead, const std::vector<PlacedTown>& towns)
+{
+    Row r = RowOf(t, town);
+    for (Table::const_iterator it = t.begin(); it != t.end(); ++it)
+    {
+        if (TownIs(town, it->first) != 0 || TownNamed(town, KeyName(it->first)) == 0) continue;   /* counted by RowOf, or another name's */
+        int listed = 0;
+        for (size_t i = 0; i < towns.size() && listRead != 0 && listed == 0; ++i) if (towns[i].key == it->first) listed = 1;
+        if (listed != 0) continue;
+        r.losses = it->second.losses > kMaxLosses - r.losses ? kMaxLosses : r.losses + it->second.losses;
+        if (it->second.refilled != 0) r.refilled = 1;
+    }
+    return r;
+}
+// areaRead: the group's record file carries its home town's population id (ownrec.h kRecHomeTownKey, townpop.h: name and area square);
+// spotRead: the position its home building's key carries
+struct GroupHome { int areaRead, sx, sy, spotRead; std::string sid; float x, z; GroupHome() : areaRead(0), sx(-1), sy(-1), spotRead(0), x(0.0f), z(0.0f) {} };
+// The placed key of the group's home town; `named` = TownsNamed(towns, the name its record gives it); "" = not known (the name rule
+// stands). The only town of the name, else the one its home building is of (SpotTown). The file's area never decides: an older record can
+// hold the first town of the name, written by a game that knew the town by name alone. So the area alone tells nothing, and an area or name in the file that is not the building's town leaves the place unknown.
+inline std::string GroupTown(const std::vector<PlacedTown>& towns, const NamedTowns& named, const GroupHome& h)
+{
+    if (!named.only.empty()) return named.only;
+    if (h.spotRead == 0) return std::string();
+    const std::string k = SpotTown(towns, named, h.x, h.z);
+    if (h.areaRead == 0 || k.empty()) return k;
+    for (size_t i = 0; i < named.of.size(); ++i)
+        if (named.of[i].key == k) return (named.of[i].sx == h.sx && named.of[i].sy == h.sy && PlacedNamed(named.of[i], h.sid) != 0) ? k : std::string();
+    return std::string();
+}
+
+// The own record name an unsure loss goes by (GroupTown gave ""): the towns of the name share it, or it is that of the one nearest to the
+// home building; `name` itself when neither tells (no town has the name now, or its towns are of several records and no building is known).
+inline std::string UnsureTown(const NamedTowns& named, const std::string& name, const GroupHome& h)
+{
+    std::string own; int several = 0; float best = -1.0f;
+    for (size_t i = 0; i < named.of.size(); ++i)
+    {
+        const std::string k = KeyName(named.of[i].key);
+        const float dx = named.of[i].x - h.x, dz = named.of[i].z - h.z, d = dx * dx + dz * dz;
+        if (i != 0 && k != KeyName(named.of[0].key)) several = 1;
+        if (best < 0.0f || d < best) { best = d; own = k; }
+    }
+    if (own.empty() || (several != 0 && h.spotRead == 0)) return name;
+    return own;
 }
 
 inline void PutU32(std::vector<char>* b, unsigned v) { char c[4]; std::memcpy(c, &v, 4); b->insert(b->end(), c, c + 4); }
@@ -314,13 +465,18 @@ inline int ParseLine(const std::string& line0, Table* t)
     return 1;
 }
 
-// THE TOWN A RECORD_GONE IS COUNTED AGAINST, on the world server. A game names a town after the stamp only when the group died
-// (a group emptied by a hire, a merge or a stray delete names none), so no usable sent town = no loss. When a town is named, the
-// town the record held there wins over the sender's (the world server's own copy); "" = nothing is counted.
-inline std::string GoneLossTown(const std::string& heldTown, const std::string& sentTown)
+// THE TOWNS A RECORD_GONE IS COUNTED AGAINST, on the world server. A game names a town after the stamp only when the group died
+// (a group emptied by a hire, a merge or a stray delete names none), so no usable sent town = no loss ("" = nothing is counted). It
+// sends the placed key, or, when the place is not sure, the town's OWN record name (UnsureTown): a town changes the version it shows,
+// never its own record, so the loss goes on standing for it.
+inline std::string GoneLossTown(const std::string& sentTown) { return SidOk(sentTown) ? sentTown : std::string(); }
+// The second row of an unsure loss: the name the record held there gives, when it is another than the one sent. It can be a version's name,
+// and the game may not have known whose; both names then stand for their towns, which only keeps more towns from being refilled. "" = none
+// (a placed key needs no second row; "-" is a group with no home town).
+inline std::string GoneLossAlso(const std::string& heldTown, const std::string& sentTown)
 {
-    if (!SidOk(sentTown)) return std::string();
-    return SidOk(heldTown) ? heldTown : sentTown;
+    if (!SidOk(sentTown) || KeyPlaced(sentTown) != 0 || !SidOk(heldTown) || heldTown == "-" || heldTown == sentTown) return std::string();
+    return heldTown;
 }
 
 // THE WORLD AN UNSENT MESSAGE BELONGS TO. A REFILLED or a RECORD_GONE this game could not send waits for a later link; town ids and
@@ -355,8 +511,8 @@ struct RefillIn
     int playerTown;   // 1 = the town's owner is a player's faction (or could not be read)
     int residents;    // groups on the town's residents list now; -1 = not read
     Tally tally;
-    unsigned losses;  // the world server's recorded losses for the town
-    unsigned refilled;// the world server's refilled flag
+    unsigned losses;  // the world server's recorded losses for the town (RowOf)
+    unsigned refilled;// the world server's refilled flag (RowOf)
     int goneHere;     // groups of the town this game deleted on a death road since it started, plus its gones naming the town not sent yet
     RefillIn() : held(0), settled(0), ready(0), playerTown(0), residents(-1), losses(0), refilled(0), goneHere(0) {}
 };

@@ -17,6 +17,7 @@ std::string SettingsAdvSetCommand(const std::string& key, const std::string& val
 std::string SettingsGtSetCommand(const std::string& key, const std::string& value);    // settings4 S4: the TEST-ONLY `gtset` verb (gt.* twin of advset)
 // settings5 S5 (design section 4): this game's mod list, the S1 fingerprint's rows, for the store HELLO. MAIN THREAD. Returns out->known.
 int SettingsModList(coopmods::ModList* out);
+int SettingsModListRead(coopmods::ModList* out);   /* the same list, read without sending it: the mods question on HOST GAME */
 /* T-247 (owner 1699): which part of the list SettingsModList last handed out could not be read (a refused USE MY MODS logs it) */
 coopmods::ModsReadFacts SettingsModsReadFacts();
 /* T-1375 (owner 1654 / 1692): PUT MY MODS IN THE WORLD'S ORDER - data\mods.cfg and data\__mods.list rewritten in `world`'s order (the

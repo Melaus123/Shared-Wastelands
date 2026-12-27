@@ -95,6 +95,31 @@ inline int ServeQueueStep(int found, size_t queued, size_t cap)
     if (found != 0) return kSqReplace;
     return (queued >= cap) ? kSqFull : kSqAdd;
 }
+/* THE ASKED GAME'S STEP FOR ONE BOX ROW, before it answers. "Not holder" is final for the asker (nothing asks again while its map names the
+   same holder), so it is said only by a game that knows who writes the box. mine 1 = this game writes it; mapFresh 1 = this game's area map
+   is fresh; settled = ParityVerdictSettled of its writer verdict. kPswDecide: the row is answered now. kPswWait: the writer cannot be told
+   yet - the row keeps its place and is looked at again when an area map arrives. kPswEnd: nobody waits for the answer any more, so none is
+   sent: away >= kServeWaitAwayMaps, or gone 1 (the asker's own limit for a pull has passed: a late answer would settle its next pull). */
+const int kPswDecide = 0, kPswWait = 1, kPswEnd = 2;
+const int kServeWaitAwayMaps = 5;
+inline int ParityServeWriterStep(int mapFresh, int mine, int settled, int away, int gone)
+{
+    if (gone != 0) return kPswEnd;
+    if (mine != 0 || (mapFresh != 0 && settled != 0)) return kPswDecide;
+    return (away >= kServeWaitAwayMaps) ? kPswEnd : kPswWait;
+}
+/* the fresh area maps in a row that show the asker without the box's area (loaded: 1 / 0 / -1 not known). More than one, as this game's
+   map can be older than the one the asker asked by */
+inline int ParityServeAwayNext(int away, int mapFresh, int loaded)
+{
+    if (mapFresh == 0 || loaded < 0) return away;
+    return (loaded != 0) ? 0 : away + 1;
+}
+/* 1 = a waiting row is looked at now: a new area map was applied, or this game's picture of the areas changed, since its last look */
+inline int ParityServeLookNow(int waiting, unsigned int seqThen, unsigned int seqNow, int picThen, int picNow)
+{
+    return (waiting == 0 || seqThen != seqNow || picThen != picNow) ? 1 : 0;
+}
 /* THE HOLDER'S ANSWER TO A GROUND LISTING, one look at a waiting request. The asker asks once per load of the area, so an answer read from a
    ground the stored record is not laid on yet would leave it without those items for that whole load. mine / heldByOther: who holds the area
    by this game's map (both 0 = nobody named, or no map now); loaded / settled: the area and its ground on this game; recordOpen 1 = the stored record is still to be applied here (not given up);
@@ -267,8 +292,8 @@ inline int ParitySectorMark(int wasMarked, int ownedBefore, int held)
     if (ownedBefore != 0) return 0;
     return (held != 0) ? 1 : 0;
 }
-/* T-1268 (F1053 (2)): ONE DRAIN OF A SECTOR'S ARRIVAL. settled = the verdict is mine or another game's (not loading, no answer or
-   nobody named yet). An unsettled arrival waits for the naming, however long; the drain its wait first passes `limit` is said
+/* T-1268 (F1053 (2)): ONE DRAIN OF A SECTOR'S ARRIVAL. settled = the verdict is mine or another game's (not loading, no answer,
+   no notebook or nobody named yet). An unsettled arrival waits for the naming, however long; the drain its wait first passes `limit` is said
    once (longSaid: already said) - only a line and a counter, never a mark and never an end of the wait. */
 const int kParityArrWait     = 0;   /* keep waiting */
 const int kParityArrWaitLong = 1;   /* keep waiting; the wait passed the limit now (count, say it once) */
@@ -389,8 +414,8 @@ inline int ParityPullRetryAction(int loading, int resolved, int settled, int min
     return (mine != 0 && neverRecv != 0) ? kParityPullRetryPull : kParityPullRetryEnd;
 }
 /* T-1268 fold (review LOW 8): IS AN AREA VERDICT SETTLED - a game named (this one or another), or the area going? 0 while the area
-   picture is loading, and for 'nobody named yet', 'no answer' (no fresh map) and, where the caller counts it, 'no notebook'. The
-   arrival wait passes noNotebook 0 (it waits only on the first three). */
+   picture is loading, and for 'nobody named yet', 'no answer' (no fresh map) and 'no notebook' (the last map is an old one, or the
+   link is down). */
 inline int ParityVerdictSettled(int loading, int unowned, int noAnswer, int noNotebook)
 {
     return (loading != 0 || unowned != 0 || noAnswer != 0 || noNotebook != 0) ? 0 : 1;

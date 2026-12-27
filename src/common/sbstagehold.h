@@ -9,6 +9,8 @@
  * AFTER the next PLAYER_GONE: the first PLAYER_GONE starts the timer (a later one does not restart it); the hold then lets go
  * as `gone` does.  The 180 s cap still counts from the arm and comes first; the world's teardown ends either form (store.cpp).
  *
+ * `sbstage move worker`: how many people the new squad needs (WorkerMoveCount) and which old squad can spare them (WorkerFits).
+ *
  * C++03 (VS2010 v100): no auto, no nullptr, no range-for, no lambdas.
  */
 #ifndef SBSTAGEHOLD_H_INCLUDED
@@ -61,6 +63,21 @@ inline int AtTick(int on, unsigned int sinceArmMs, int afterS, int timerOn, unsi
     if (sinceArmMs >= kCapMs) return kTickCap;
     if (afterS > 0 && timerOn != 0 && sinceGoneMs >= (unsigned int)afterS * 1000u) return kTickAfter;
     return kTickKeep;
+}
+
+/* The engine counts a squad as wiped out below a fifth of its original size, under size 4 only without a standing leader: the people
+   a new squad of that original size needs to be a whole one, one to spare from size 4 on. */
+inline int WorkerMoveCount(int original)
+{
+    if (original < 4) return 1;
+    return (original + 4) / 5 + 1;
+}
+/* 1 = a roaming squad (the engine's squad type 2) with no home building, made from a template, that keeps at least as many people as leave
+   it and one more. living: its living people here; home: 0 none, 1 has one, -1 unread */
+inline int WorkerFits(int squadType, int home, int haveTemplate, int original, int living)
+{
+    if (squadType != 2 || home != 0 || haveTemplate == 0 || original < 0) return 0;
+    return living > 2 * WorkerMoveCount(original) ? 1 : 0;
 }
 
 } // namespace sbshold

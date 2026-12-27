@@ -14,11 +14,13 @@
 // call switches it off for the process (counted, logged once). Loading from records is mmo2 - not here.
 #pragma once
 
+#include <set>
 #include <string>
 #include <vector>
 #include "../common/restoreguard.h"
 
 namespace coopown { struct LedgerEntry; }   /* mmo6: ownrec.h */
+namespace swfallen { struct PendWire; struct LiveChar; }   /* fallenwire.h */
 
 namespace coop {
 
@@ -44,10 +46,10 @@ void OwnStoreEnqueue(const std::string& key, const std::vector<char>& bytes, uns
 void OwnStoreStats(OwnStoreStat* out);
 std::string OwnStoreDir();
 /* mmo1b (review-mmo1 item 4). MAIN THREAD. What a fresh record is compared against: the job still queued for this key if
-   there is one (it is what lands next), else the last COMMITTED record (the index at open, then each successful commit,
-   set by the writer thread under the queue lock). false = nothing to compare against. */
+   there is one (it is what lands next), else the job the writer has in hand, else the last COMMITTED record (the index at open, then each
+   successful commit, set by the writer thread under the queue lock) - coopown::LastHanded. false = nothing to compare against. */
 bool OwnStoreLastFor(const std::string& key, long long* len, unsigned int* crc);
-bool OwnStoreLastSeqFor(const std::string& key, unsigned long long* seq);   /* T-889 fold 5, MAIN THREAD: OwnStoreLastFor's record's seq (the queued job's, else the last committed) */
+bool OwnStoreLastSeqFor(const std::string& key, unsigned long long* seq);   /* T-889 fold 5, MAIN THREAD: OwnStoreLastFor's record's seq */
 void OwnStoreKeys(std::vector<std::string>* out);   /* T-1303, MAIN THREAD: every key the store holds (committed or queued) */
 bool OwnStoreCommittedSeqFor(const std::string& key, unsigned long long* seq);   /* T-1303 fold 2, MAIN THREAD: the last COMMITTED record's seq only */
 bool OwnStoreLastWithSeq(const std::string& key, long long* len, unsigned int* crc, unsigned long long* seq);   /* T-1303 fold 2, MAIN THREAD: OwnStoreLastFor plus its seq, one locked read */
@@ -71,7 +73,7 @@ int  OwnSkipSameSince(const std::string& key, unsigned long long* atSeq, unsigne
 unsigned long long OwnOverlayMarkSeq();            /* T-889 step 2, MAIN THREAD: this load's save mark (g_ownSeq at the save request); 0 none */
 int  OwnSqServerWinsIs(void* character);        /* MAIN THREAD: OwnSqServerWinsFor's answer, not counted (a task's check before any item moves) */
 int  OwnSqServerWinsFor(void* character);       /* F2578 fold, MAIN THREAD: 1 = the character's squad is held this load (the world server's copy wins) - its hand-overs are refused */
-int  OwnPersonFromSave(int serial, int type);       /* T-1578 re-check 2, MAIN THREAD: 1 = this load copied that person back from the SAVE's file (his items are the save's) */
+int  OwnPersonFromSave(int serial, int type, const int* index, const std::string& squadKey);   /* MAIN THREAD: 1 = this load copied that person back from the SAVE's file (his items are the save's); index: his handle's, 0 = no handle of his is known here - then squadKey, the squad the asked line names, tells him from another of his serial and type */
 int  OwnOverlayMarkRule();                         /* T-889 fold 1, MAIN THREAD: 1 = this load's overlay ran under the MARK rule (a save mark was known) */
 int  OwnSquadKeyOfCharPeek(void* character, std::string* key);   /* T-889 fold 1, MAIN THREAD: OwnSquadKeyOfCharNow without the write-now mark */
 long OwnLoadGen();                                 /* T-889 step 2, MAIN THREAD: +1 at every load's overlay prepare */
@@ -114,6 +116,13 @@ int OwnLaidNewestWith(int handSerial, int handType, int handIndex, unsigned long
    OwnLaidNewestWith); coopown::kLaidWait* = cannot be told (coopown::LaidServerAfterJudge) */
 int OwnLaidServerAfterWith(int handSerial, int handType, int handIndex, unsigned long long diedUnix, unsigned long long* at);
 long long OwnLoadRuleEvents();   /* store.cpp, MAIN THREAD (T-1578 review fold 6): changes when the overlay settles, this load's records become known or a take finishes */
+/* store.cpp, MAIN THREAD (resurrect.cpp, the pending bring-backs after a load): what this load's records and its save say about the brought-back
+   character of that pending row (dead: swfallen::PendEarlierDead; live: this player's living characters) - a swfallen::kPendRec* answer, *key the record that makes him wait, *close the squads whose record must be
+   closed first; OwnBackClose closes one: 1 closed on disk, 0 being written, -1 not possible now; OwnBackEvents changes when either answer can */
+int OwnBackRecordOf(const swfallen::PendWire& p, const std::set<unsigned int>& dead, const std::vector<swfallen::LiveChar>& live, std::string* key, std::vector<std::string>* close);
+int OwnBackClose(const std::string& sid);
+int OwnBackSaveLists(unsigned int serial);   /* 1 = a squad file of the loaded save lists that hand serial */
+long long OwnBackEvents();
 int OwnLeftNoteHoldsDeath(unsigned int handSerial, unsigned int uid);   /* T-1575 F2495 review fold 5: uid - the row's uid (a pl3 note counts by it) */
 void OwnResetImportRestoreArm(const std::string& carriedFolder, const std::string& oldStore);   /* T-36, MAIN THREAD: the load gate let the reset world's import through - money, research, map and faction armed as at a load */
 /* ANY THREAD (detour_loadFromDisk): 0..n = this container's file was swapped to its own record (put it back with
@@ -198,16 +207,43 @@ bool OwnStoreCheckpointSettled();                 /* fold 2: ANY THREAD - no che
 long long OwnStoreCheckpointNotesDropped();       /* fold 2: results lost because 32 were already waiting */
 void OwnStoreCheckpointResults(std::vector<OwnCpResult>* out);   /* MAIN THREAD: the finished jobs' results since the last call (appended) */
 
-bool OwnStoreIdleNow();                           /* ANY THREAD: no record or checkpoint job waiting and the writer idle */
+bool OwnStoreIdleNow();                           /* ANY THREAD: no record, checkpoint job or plain file waiting and the writer idle */
+/* PLAIN FILES WRITTEN BEHIND THE GAME by the same one thread, after its records: a temp file, then renamed over the old one, not flushed.
+   A path queued again before it is written keeps only its newest bytes. Whoever queues a file keeps its bytes at hand for its own reads
+   until it is written. A closing game waits for them as for its records (OwnStoreIdleNow). */
+bool OwnFileQueue(const std::string& path, const std::vector<char>& bytes, unsigned long long tell = 0, const std::vector<std::string>* needs = 0);   /* MAIN THREAD: false = no writer thread, write it yourself. tell: not 0 = OwnFileLanded says when this version is on the disk. needs: files that go to the disk before it */
+int  OwnFilesStillWaiting(std::vector<std::string>* paths);   /* ANY THREAD: *paths keeps those not on the disk yet as they were queued last; how many */
+int  OwnFileLanded(const std::string& path, unsigned long long tell, unsigned long long* fileStamp);   /* MAIN THREAD: 1 = it is there now (said once), *fileStamp = filequeue::FileStamp of the file */
+double OwnFileStopMs();   /* MAIN THREAD: the time spent in OwnFileStop since the program began - what the main thread waited for the writer thread */
+int  OwnFileStop(const std::string& path, unsigned long long tell, unsigned long long* fileStamp);     /* MAIN THREAD, before path is written or deleted by another road: nothing waits for it afterwards; a write under way is waited for. 1 = version tell got to the disk; -1 = that write did not end in 5 s: nothing is changed, and path may not be touched now */
+bool OwnFilePeek(const std::string& path, std::vector<char>* bytes);   /* ANY THREAD: the bytes that wait to be written to path; false = none, read the file */
+/* PLAIN FILES READ AHEAD by the same thread, when it has nothing to write: every file of folder dir whose name begins with head and ends with
+   tail. Started again: what was under way is let go */
+void OwnFilesAhead(const std::string& dir, const std::string& head, const std::string& tail);          /* MAIN THREAD; dir empty = stop */
+bool OwnFileAheadAsk(const std::string& path);    /* MAIN THREAD: this one next; false = no thread, read it yourself */
+int  OwnFilesAheadNames(std::vector<std::string>* names);   /* MAIN THREAD: 1 = the folder is listed, *names its files (said once a start) */
+void OwnFilesAheadTake(size_t most, std::vector<std::pair<std::string, std::vector<char> > >* files);   /* MAIN THREAD: files read since, path and bytes (no bytes = it does not read) */
+int  OwnFilesWaiting();                           /* ANY THREAD: files queued, being written, or not written yet after a failed try (tried again every few seconds) */
+bool OwnFilesDrain(unsigned int ms);              /* MAIN THREAD: the failed ones are tried at once, and it waits at most ms for all; true = none left */
+void OwnFilesStat(long long* written, long long* failed, long long* lastErr);   /* ANY THREAD: since the start; lastErr: the last Windows error */
 /* ---- T-885 piece 1 (docs/design-ownrec.md): every record goes to the world server (ownupload.cpp) ---- */
 void OwnStoreUpNotes(std::vector<std::string>* out);   /* MAIN THREAD: the keys committed / text files written since the last call (appended) */
 void OwnStoreUpNoteText(const std::string& name);      /* MAIN THREAD: a travelling text file (pp.left.notes, pp.ledger, pp.handover) was written */
 bool OwnStoreCommittedLine(const std::string& key, unsigned long long* seq, long long* len, unsigned int* crc, int* chars, long long* writtenAt = 0);   /* MAIN THREAD: key's last COMMITTED index line */
 void OwnUpTick();                                 /* MAIN THREAD, every frame from OwnTick: the outbox - send what is unconfirmed */
 void OwnUpOnWelcome();                            /* MAIN THREAD, every WELCOME: every unconfirmed record is sent again */
+bool OwnUpConfirmedW(const std::string& key, unsigned long long* w);   /* MAIN THREAD: the write number of key's record the world server last confirmed; false = none */
 void OwnUpOnOk(const std::vector<char>& payload);  /* MAIN THREAD, an OWNREC OK from the world server */
+bool OwnUpIdleNow();                              /* MAIN THREAD: nothing of this store waits to go up and no copy sent is unanswered */
 std::string OwnUpReportToken();                   /* MAIN THREAD: ownrec[...] on the REPORT line */
 int  OwnUpCommand(const std::string& arg, std::string* status);   /* MAIN THREAD, the TEST-ONLY `ownrec compare | hold on|off | droplist on|off` lever */
+/* THE WORLD WENT BACK (wentback.h; store.cpp): until the people here are checked against the world server's list no record of this player is
+   written or sent. The writers' own ticks wait; these two are the last door. */
+bool WentBackHeld();                              /* any thread: 1 = nothing of this player is written, sent or saved now */
+int  WentBackEnqueueHeld(const std::string& key); /* MAIN THREAD, OwnStoreEnqueue: 1 = held - this game's own record is dropped, counted (expected never) */
+void WentBackSentNote(const std::string& key);    /* MAIN THREAD, the outbox: a record went up - counted when it was to be held (expected never) */
+/* while one of these stands, what is queued is the world server's own copy (the take, the fetch): never held */
+struct OwnFilingWorldCopy { OwnFilingWorldCopy(); ~OwnFilingWorldCopy(); };
 /* store.cpp */
 std::string OwnAutoStoreWant();                                          /* T-490: MAIN THREAD - the player's records store name for this link's world */
 void OwnAutoStoreBeforeLoad();                                           /* T-251 fold 2: MAIN THREAD, the load gate and loadGame - the player's store opened before the load */
@@ -224,6 +260,8 @@ bool OwnTakeCleanFor(const std::string& store, long linkGen);   /* ownupload.cpp
 /* ownupload.cpp, MAIN THREAD (T-1578, a fallen row with no write number): the clean take of this store on this link had an index row for key -
    true with *w its write number and *at its stored write time (0 = the world server holds none) */
 bool OwnTakeServerRow(const std::string& store, long linkGen, const std::string& key, unsigned long long* w, unsigned long long* at);
+int  OwnTakeSquadRows(const std::string& store, long linkGen);   /* ownupload.cpp, MAIN THREAD: how many squad records the clean take's list names; -1 = no clean take */
+long long OwnTakeGotCount();                      /* ownupload.cpp, MAIN THREAD: records the last take brought from the world server */
 bool OwnTakeDoneFor(const std::string& store, long linkGen);   /* ownupload.cpp, MAIN THREAD: the take of this store finished on this link */
 bool OwnTakeUnfinished(std::string* store);       /* ownupload.cpp, MAIN THREAD: T-1575 F2440 review fold - the last take ended without the world server's index (*store its store) */
 int  OwnTakeStoreReady(std::string* want);        /* store.cpp, MAIN THREAD: 1 = the player's own store is open (opened here if not), 0 = nothing to take (records off, no profile folder, a test's store), -1 = it did not open */

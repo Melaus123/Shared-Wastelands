@@ -102,6 +102,7 @@
 #include "../common/tradecharge.h"   /* T-164 B4-1: the charge arithmetic and the keeper lever's affordable pick - shared with the offline suite */
 #include "../common/shopsale.h"   /* T-965: the held sales of an away owner's counter */
 #include "../common/shopstock.h"   /* T-164 B4-4: shop recognition by the trader's home pieces, the piece by item record, the keeper's pot */
+#include "../common/copytown.h"   /* the current town of a copy of another player's character */
 #include "../common/townprices.h"   /* the world's town price records (townprice.<sx>.<sy>.<sid>) and the holder's price-leg test */
 #include "../common/liveenvelope.h"   /* cooplive::IsRelayPeer / RelayPeerId / PlayerKeyOf - which road a message came by and its player key */
 #include "../common/keeperaim.h"   /* lev343-include (owner 343 b): where `buytest keeper` aims - shared with the offline suite */
@@ -130,6 +131,8 @@
 #include "../common/statedump.h"   /* T-1429 step 2: the TEST-ONLY statedump lever's line format */
 #include "zones.h"          // E22c: SectorOf / AreaViewTS - WHICH GAME holds a box's patch of map; LoadedBuildings - the key resolver's walk
 #include "../common/writerladder.h"   /* B9: WHICH GAME WRITES THIS BOX - the pure rule, shared with the offline suite */
+#include "../common/growlist.h"   /* the building list, the furniture registry and the box list hold everything loaded */
+#include "../common/arealook.h"   /* a key looked up in its own map area only */
 #include "../common/walkdrop.h"   /* T-609 part 2 (H4): a building the mod dismantles leaves the memoised building list at once */
 #include "../common/cagerec.h"   /* T-860: a cage record's refusal is routed to spawn.cpp */
 #include "../common/towntime.h"   /* T-4: a town clock record's refusal is routed to towngen.cpp */
@@ -168,6 +171,7 @@
 #include "../common/endorder.h"     /* the end order: where an item that must go back into a container goes */
 #include "../common/joblever.h"   /* P17 / P43 TEST-ONLY levers: jobtest and `boxdigest ... players` argument shapes, the cage name test */
 #include "../common/setupstock.h"   /* a shop's set-up restock and a keeper's unknown money when the counters hold the world server's stock */
+#include "../common/lostwrite.h"   /* a write whose answer can no longer come: who sends it again, whose record wins */
 #include "../common/shoprec.h"      /* one shop building's restock state as one world-server record, and the restock gate's rules */
 #include "../common/doorrec.h"      /* a world door's record id: its BOX_REFUSE goes to the door table (doors.cpp) */
 #include "../common/shopcancel.h"   /* the holder's steps on a home shop trade's cancel and settle-only request, over a copy of the record */
@@ -192,6 +196,8 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/liverelay.h"   /* cooplive::AreaKeyX / AreaKeyY */
+#include "../common/blindlines.h"   /* which events get a line (log only) */
 #include "../common/gameid.h"      /* T-1579: kSidCap, the over-long id's release line */
 #include "../common/deadcarrier.h"   /* T-1604: a pack whose carrier is dead - the search order, the copy-out, the first hits logged */
 static swlogbudget::Gate s_rlArriveLines;   /* [BOXOWN] ownerArrive applied key */
@@ -289,6 +295,8 @@ static swlogbudget::Gate s_rlShopDrainRefused;   /* [SHOP] drain refused a */
 static swlogbudget::Gate s_rlShopLapseShownLines;   /* [SHOP] settle */
 static swlogbudget::Gate s_rlShopOutLines;   /* [SHOP] seq outside in */
 static swlogbudget::Gate s_rlShopOtherWriter;   /* [SHOP] money moved by no trade */
+static swlogbudget::Gate s_rlShopFarDate;   /* [SHOP] refill date */
+static swlogbudget::Gate s_rlShopFarUnread;   /* [SHOP] refill period unread */
 static swlogbudget::Gate s_rlShopCarFollow;   /* [SHOP] caravan window */
 static swlogbudget::Gate s_rlShopRecAnswerNamed;   /* [SHOP] holder answer id */
 static swlogbudget::Gate s_rlShopRepeatHeld;   /* [SHOP] holder repeat id */
@@ -302,6 +310,9 @@ static swlogbudget::Gate s_rlShopSeqRebasedN;   /* [SHOP] seq rebased key */
 static swlogbudget::Gate s_rlShopSeqRefillCleared;   /* [SHOP] seq refill by */
 static swlogbudget::Gate s_rlShopSeqSettledLines;   /* [SHOP] seq settled key */
 static swlogbudget::Gate s_rlShopShadowMismatch;   /* [SHOP] shadow MISMATCH */
+static swlogbudget::Gate s_rlBoxSale;   /* [SHOP] box sale */
+static swlogbudget::Gate s_rlBoxSaleNo;   /* [SHOP] box sale refused */
+static swlogbudget::Gate s_rlBoxTrade;   /* [SHOP] box trade */
 static swlogbudget::Gate s_rlShopWinInPlaceLines;   /* [SHOP] window in place */
 static swlogbudget::Gate s_rlShopWinReopened;   /* [SHOP] window reopened since */
 static swlogbudget::Gate s_rlSoSendFailed;   /* [SHOP] */
@@ -316,6 +327,8 @@ static swlogbudget::Gate s_rlMarkSayLines;   /* [OWN] mark */
 static swlogbudget::Gate s_rlIlRbLines;   /* [ITEMLOOK] rebuild */
 
 namespace coop {
+unsigned int CaptureOwnerUidOf(const void* c);   /* below: the uid a slave's owner hand is named by */
+bool SlaveToldSquadAnyThread(unsigned int uid);   /* spawn.cpp: the slave's own game said his owner is a squad */
 /* inv2a (user decision 2026-09-26): THE INVENTORY SAFETY NET - defined just above ItemsTick. EVERY ITEM_MOVE this file
    publishes goes through ItNetSendMove, so the net's baseline (the last-announced contents) follows every normal publish. */
 bool ItNetSendMove(const ItemMoveMsg& m);
@@ -343,6 +356,8 @@ int BoxApplyHolds(const char* key);
 std::string BoxRecOriginSay(const char* key);
 /* 1 = the same, asked by the writer decision for a box this game writes: the answer is also published for the engine's take hooks */
 int BoxApplyHoldsMine(const char* key);
+/* MAIN THREAD: this game just became the writer of its own player's box `key`: a stored record decided held out of date is looked at again */
+void BoxHeldOwnerTurn(const char* key);
 /* ANY THREAD: 1 = `inv` is a box this game writes whose moves wait for its stored record (an engine task's take from it is refused) */
 int ItTakeHeldBox(void* inv);
 /* MAIN THREAD: 1 = a put of a whole item into the box `key` is refused on this game - its world copy holds items this game cannot make
@@ -354,6 +369,9 @@ int BoxPutRefusedObj(void* obj, const char* road, int player);
 /* MAIN THREAD: a write of box record `id`: the kept record's rows this game cannot make appended unchanged; returns how many */
 size_t BoxAsideAppend(const std::string& id, std::vector<cooppar::ParityItem>* items);
 std::string BoxRecIdForKey(const std::string& key, void* b);
+/* MAIN THREAD: the box was read whole just now - its record write and its push that wait after a failed read are tried again (defined
+   beside ItParityContents) */
+void ItBoxReadWell(const std::string& key);
 /* T-965: the sales this game makes for an away player's counter, held until the counter's record decides (defined beside BoxRecTick) */
 struct BoxRecW;
 int ShopHeldTake(void* box, ::Inventory* inv, void* item, int qty, int price, const ItemRequestMsg& r, const ItemConfirmMsg& cf, unsigned int fromPeer, int local);
@@ -715,6 +733,7 @@ const size_t kApSquadLeader   = 0xA0;   // ActivePlatoon::squadleader (Character
 // 0x54DAD0; when it does not resolve, the SECOND arm takes the building's own faction's Ownerships instead,
 // which is the hazard MEDIUM-3 names.
 const size_t kUsCallbackOwner = 0x380;
+unsigned long long kUseableTakeMoneyRva = 0; static coop::AddrReg kUseableTakeMoneyRva_reg("UseableTakeMoney", &kUseableTakeMoneyRva);   // UseableStuff::takeMoney(int): asks callbackOwner first - only a building whose slot runs this function has that field
 const size_t kShopTraderChar  = 0xC0;   // ShopTrader::trader (Character*) - read-shops 1
 const size_t kFactionIsPlayer = 0x250;  // Faction::isPlayer (PlayerInterface*) - a CLASS marker, not a relation
 const size_t kApPlatoon       = 0x78;   // ActivePlatoon -> Platoon* (decomp_4feb50: MOV RAX,[RDI+0x78])
@@ -1965,6 +1984,51 @@ long long g_leverPutBack = 0;
 int g_itLeverScope = 0;
 
 std::string N(long long v) { char b[32]; _snprintf(b, 31, "%lld", v); b[31] = 0; return b; }
+/* LOG ONLY, MAIN THREAD (this block): an ITEM_MOVE that did not go out, and the changes to a body another player has put items into. */
+static const char* ItMoveKindWord(int op)
+{
+    return op == 0 ? "item added" : op == 1 ? "item removed" : op == 2 ? "item count" : op == 4 ? "item uses left" : "item change";
+}
+static std::string ItMoveWhat(const ItemMoveMsg& m)
+{
+    return std::string("'") + ItMoveKindWord(m.op) + "' " + (m.baseSid.empty() ? std::string("") : "'" + m.baseSid + "' ") + "x" + N((long long)m.quantity) + " at " + m.section + " "
+           + N((long long)m.x) + "," + N((long long)m.y);
+}
+/* place: the step that sent it; noType 1 = not tried, the item names no type. One key per box or character; no road = one for all. */
+static void ItSendFailedSay(const char* place, const ItemMoveMsg& m, int noType = 0)
+{
+    const char* why = 0; int area = -1;
+    const int roadDown = net::ItemMoveFail(&why, &area);
+    if (noType != 0) { why = "the item names no type, so nothing was sent"; area = -1; }
+    const bool noRoad = noType == 0 && roadDown != 0;
+    static swlogbudget::Gate s_qSendFailed;
+    const int d = noRoad ? QuietLogDecide(&s_qSendFailed, "[ITEMS] message not sent", 1ull << 40, "no road to another game")
+                : m.uid != 0 ? QuietLogDecide(&s_qSendFailed, "[ITEMS] message not sent", (unsigned long long)m.uid, SW_UIDKEY)
+                : QuietLogDecide(&s_qSendFailed, "[ITEMS] message not sent", LogKeyOf(m.boxKey), m.boxKey.c_str());
+    if (d == 0) return;
+    RateLogOut(d, "[ITEMS] message NOT SENT (" + std::string(place) + "): " + ItMoveWhat(m) + " of " + (m.uid != 0 ? "character uid=" + N((long long)m.uid) : "box '" + m.boxKey + "'")
+               + ", to " + (area >= 0 ? "the games near area " + N((long long)cooplive::AreaKeyX(area)) + "," + N((long long)cooplive::AreaKeyY(area)) : std::string("every other game"))
+               + ": " + why + " (sendFailed=" + N(g_sendFailed) + ")");
+}
+static std::set<unsigned int> g_putBodies;   /* the characters another player has put items into, on the putter's game (the owner said yes) and on the owner's */
+static long long g_bodyAddsNotLanded = 0, g_putBodyLanded = 0, g_putBodyNotLanded = 0, g_putBodyOwn = 0;
+static void PutBodyNote(unsigned int uid) { if (uid != 0 && g_putBodies.size() < 1024) g_putBodies.insert(uid); }
+static bool PutBodyIs(unsigned int uid) { return uid != 0 && !g_putBodies.empty() && g_putBodies.count(uid) != 0; }
+static void PutBodyOwnSay(const ItemMoveMsg& m, bool sent)
+{
+    ++g_putBodyOwn;
+    static swlogbudget::Gate s_qPutOwn;
+    SW_RATELOG(s_qPutOwn, "[ITEMS] own change to a put body", (unsigned long long)m.uid, SW_UIDKEY, "[ITEMS] uid=" + N((long long)m.uid) + ", into whom another player put items: this game's own change "
+               + ItMoveWhat(m) + (sent ? " - sent" : " - NOT sent"));
+}
+static void PutBodyCopySay(const ItemMoveMsg& m, int slot, int landed, const char* why)
+{
+    if (landed != 0) ++g_putBodyLanded; else ++g_putBodyNotLanded;
+    static swlogbudget::Gate s_qPutCopy;
+    SW_RATELOG(s_qPutCopy, "[ITEMS] owner's change to a put body", (unsigned long long)m.uid, SW_UIDKEY, "[ITEMS] uid=" + N((long long)m.uid) + ", into whom this game's player put items: the change of its owner (slot "
+               + N((long long)slot) + ") " + ItMoveWhat(m) + (landed != 0 ? std::string(" - LANDED on this copy") : std::string(" - did NOT land: ") + why)
+               + " (bodyAddsNotLanded=" + N(g_bodyAddsNotLanded) + ")");
+}
 /* PROBE P029: an RVA is unreadable in decimal, and every address in this project's notes is written in hex. */
 std::string ItH(unsigned int v) { char b[24]; _snprintf(b, 23, "0x%X", v); b[23] = 0; return b; }
 /* PROBE P029: the vtable RVA and the RTTI class name as one field pair, so the two log sites cannot drift
@@ -3141,6 +3205,12 @@ struct ItEntry
        parent, with `bagPath` the verified location. has 0 on every other entry. */
     void* bag;
     ItBagPath bagPath;
+    /* the character that bought this item, on a change of the box a paid item is being put into (coopshop::BoughtBuyer); 0 on every other
+       entry. Set in ItQueue. */
+    unsigned int buyer;
+    /* op 2, a stack that took units in: its item's record id, read in the detour ("" = not read). Only the box journal reads it (ItNameOf):
+       baseSid stays empty on such an entry, as every other reader of it expects. */
+    char riseSid[kSidCap];
     volatile LONG ready;
 };
 /* par23 fold (review-par23 #1): HOW DEEP INTO A TRADE-WINDOW OPEN OR CLOSE THE MAIN THREAD IS. Raised by the showTraderInventory,
@@ -3291,6 +3361,9 @@ void ItFillLeave()
     ::InterlockedDecrement(&g_fillsActive);
 }
 
+/* A PAID ITEM BEING PUT INTO A BOX: the box and the character that paid, for the length of that put. MAIN THREAD writes it. */
+struct ItBoxBought { volatile LONG on; unsigned int uid; char key[kBoxKeyCap]; };
+ItBoxBought g_boxBought = { 0 };
 void ItQueue(const ItEntry& src)
 {
     const LONG t = ::InterlockedIncrement(&g_ticket) - 1;
@@ -3305,12 +3378,15 @@ void ItQueue(const ItEntry& src)
     e.boxVtRva = src.boxVtRva;                                          // PROBE P029 (P6u): read in the detour, carried
     std::memcpy(e.section, src.section, kSecCap);
     std::memcpy(e.baseSid, src.baseSid, kSidCap);
+    std::memcpy(e.riseSid, src.riseSid, kSidCap);
     std::memcpy(e.companySid, src.companySid, kSidCap);
     std::memcpy(e.materialSid, src.materialSid, kSidCap);
     std::memcpy(e.colorSid, src.colorSid, kSidCap);
     e.quality = src.quality; e.charges = src.charges;
     e.functionKind = src.functionKind; e.level = src.level; e.unique = src.unique;
     std::memcpy(e.ownerRaw, src.ownerRaw, sizeof(e.ownerRaw)); e.ownerHave = src.ownerHave;   /* inv6b (T405): the raw owner rides the ring */
+    e.buyer = (g_boxBought.on == 0) ? 0u : coopshop::BoughtBuyer(1, ItOnMainThread(), (src.kind == kKindBox) ? 1 : 0, src.op,
+                                                                 (std::strncmp(src.boxKey, g_boxBought.key, kBoxKeyCap) == 0) ? 1 : 0, g_boxBought.uid);
     e.lever = (g_itLeverScope != 0 && ItOnMainThread() != 0) ? 1 : 0;   // review-p6a M-4
     e.duringUnload = ItDuringUnload();                                  // E22c-3 (P6n) fold 2
     if (e.duringUnload != 0) ::InterlockedIncrement64(&g_duringUnloadMarked);
@@ -3335,6 +3411,15 @@ void ItQueue(const ItEntry& src)
 void ItClear(ItEntry* e)
 {
     std::memset(e, 0, sizeof(ItEntry));
+}
+/* the record id of the item an entry moved, as its detour wrote it down: a whole object, in or out, carries it in baseSid (a removal without
+   the rest of the fields); a stack that took units in, in riseSid; "" not read */
+const char* ItNameOf(const ItEntry& e) { return (e.baseSid[0] != 0) ? e.baseSid : e.riseSid; }
+/* into to (kSidCap), when it names nothing yet */
+void ItNameInto(char* to, const ItEntry& e)
+{
+    if (to[0] != 0) return;
+    std::strncpy(to, ItNameOf(e), kSidCap - 1); to[kSidCap - 1] = 0;
 }
 
 // E22b-3 (P6i). WHAT THE FIFTH HOOK PUBLISHES, as a single slot for the same reason g_itHeld is one: the
@@ -3481,16 +3566,20 @@ static void ItBoxNameInto(const char* longName, char* shortOut)
 }
 /* 1 read; 0 unreadable; 2 the base name is longer than kSidCap (only when nm is 0); 3 the item has no base record (only when nm is given:
    a box record's reading drops that item alone, boxrec.h BoxItemsFix). nm (may be 0): a box record's reading - each name up to
-   kItBoxNameCap - 1 chars into *nm, and into *e where it fits. */
-int ItReadFields(void* item, ItEntry* e, ItBoxNames* nm = 0)
+   kItBoxNameCap - 1 chars into *nm, and into *e where it fits. failAt (may be 0): on 0 or 2, the field it stopped at (coopbrec::kUf*). */
+int ItReadFields(void* item, ItEntry* e, ItBoxNames* nm = 0, int* failAt = 0)
 {
+    int at = 0;
+    if (failAt == 0) failAt = &at;
     char base[kSidCap];
     e->gearUniform = 0; e->gearCrafter[0] = 0; e->gearState = 0;   /* the gear marks: none until they are read below */
     void* gd = 0;
     if (nm != 0) { nm->base[0] = 0; nm->company[0] = 0; nm->material[0] = 0; nm->color[0] = 0; }
+    *failAt = coopbrec::kUfRecord;
     if (ItPtrPod(item, kObjData, &gd) == 0) return 0;
     if (nm != 0 && gd == 0) return 3;
     if (!ItPlaus(gd)) return 0;
+    *failAt = coopbrec::kUfBaseName;
     if (nm != 0)
     {
         const int nameWhy = ItStrPodWhy((const char*)gd + kGdStringId, nm->base, kItBoxNameCap);
@@ -3511,11 +3600,17 @@ int ItReadFields(void* item, ItEntry* e, ItBoxNames* nm = 0)
         ItSidOf(item, kItemMaterial, e->materialSid, kSidCap);
         ItSidOf(item, kItemColorise, e->colorSid, kSidCap);
     }
+    *failAt = coopbrec::kUfQuality;
     if (ItFloatPod(item, kItemQuality, &e->quality) == 0) return 0;
+    *failAt = coopbrec::kUfCharges;
     if (ItFloatPod(item, kItemCharges, &e->charges) == 0) return 0;
+    *failAt = coopbrec::kUfFunction;
     if (ItIntPod(item, kItemFunction, &e->functionKind) == 0) return 0;
+    *failAt = coopbrec::kUfUnique;
     if (ItBytePod(item, kItemUnique, &e->unique) == 0) return 0;
+    *failAt = coopbrec::kUfLevel;
     if (ItLevelCall(item, &e->level) == 0) return 0;
+    *failAt = coopbrec::kUfNone;
     /* inv6: the raw owner hand. A failed read never fails the field read - the item travels clean and it is counted. */
     if (ItRawHandAtPod(item, kItemOwnerHand, e->ownerRaw) == 0) { ::InterlockedIncrement64(&g_markUnreadable); e->ownerHave = 0; }
     else e->ownerHave = coopmark::RawHandIsOwner(e->ownerRaw) ? 1 : 0;
@@ -4070,6 +4165,8 @@ void detour_addQuantity(void* self, int* amount, void* added, void* section)
     e.quantity = after;   // ABSOLUTE, not the delta - see items.h's table and ApplyItemMove's op 2
     if (ItIntPod(self, kItemX, &e.x) == 0 || ItIntPod(self, kItemY, &e.y) == 0) { ::InterlockedIncrement64(&g_itemReadFault); return; }
     if (ItSecNameInto((const char*)section + kSecName, e.section) == 0) return;   // already counted
+    void* gdRise = 0;   /* which item it is, written down with the move: the box journal cannot tell it later */
+    if (ItPtrPod(self, kObjData, &gdRise) != 0 && ItPlaus(gdRise)) ItStrPodWhy((const char*)gdRise + kGdStringId, e.riseSid, kSidCap);
     ItQueue(e);
 }
 }   /* T-931: step out of the unnamed namespace to declare the ground's spill wait, defined beside detour_grBuildingDrop in coop (C2668) */
@@ -4803,6 +4900,45 @@ void ItChargeEnd(const ItChargeArm* a, int result)
 const int kShopNoShadow = (-2147483647 - 1);
 int ShopInterceptRClick(void* gui, int* ret, const void* sectionStr, int x, int y, void* sendingTo, char first, int* shadowOut);
 void ShopShadowNote(int shadow, int measured, int charge, int result);
+/* T-1571: a sale straight out of a teammate's box or a rock into a shop this game holds (coopshop::BoxSaleOurs, else BoxSaleRefused):
+   planned before the engine's call, `on` only while that call runs. MAIN THREAD only. */
+struct ItBoxSale { int on, was, paid, shopBefore; void* potFrom; void* potTo; void* srcGui; void* dstGui; char key[kBoxKeyCap]; };
+ItBoxSale g_boxSale = { 0 };
+long long g_boxSaleN[4] = { 0 };   /* sales begun, payments sent to this player's purse, cats paid, refused before the engine ran */
+int ItBoxSalePlan(void* srcGui, void* dstGui, void* item, const void* sectionStr, int x, int y);
+int* ItBoxSaleRClick(void* gui, int* ret, const void* sectionStr, int x, int y, void* sendingTo, char thieveryChecks, char first);
+char ItBoxSalePlace(void* gui, void* sectionStr, void* point);
+void ItBoxSaleTell(int planned);
+char ItBoxSalePutBack(void* sectionStr);
+/* A PLAYER'S BOX AS ONE SIDE OF A SHOP TRADE (coopshop::BoxBuyDo / BoxSaleDo): the box, who writes it, whether this player may use it, and
+   the character of this game whose window stands open beside it - the one who pays and is paid. MAIN THREAD only. */
+struct ItBoxSide { ItEntry e; void* inv; int ours, here, elsewhere, record, allowed; void* ch; void* chGui; unsigned int uid; };
+int ItBoxSideOf(void* gui, ItBoxSide* s);
+int ItBoxBuyWay(const ItBoxSide& s, int gate, int buyer, int player);
+int ItBoxSaleWay(const ItBoxSide& s, int gate, void* item);
+int ItBoxBuyPlan(void* srcGui, void* dstGui);
+int* ItBoxBuyRClick(void* gui, int* ret, const void* sectionStr, int x, int y, void* sendingTo, char thieveryChecks, char first);
+char ItBoxBuyPlace(void* gui, void* sectionStr, void* point);
+void ItBoxBuyTell(int planned);
+int ItBoxSaleFirst(void* st, void* boxGui, void* item, const void* sectionStr, int x, int y);
+int ItBoxTakeFirst(const ItBoxSide& s, void* boxGui, void* st, void* item, const void* sectionStr, int x, int y);
+void ItBoxErrandYes(const char* boxKey, unsigned int uid, const char* sid, int units, void* arrived);   /* arrived: the unit's own object in the bag, 0 not known */
+void ItBoxErrandYesAt(const char* boxKey, unsigned int uid, const char* sid, int units, const char* section, int x, int y);   /* it already stands at that square */
+void ItBoxErrandTick();
+const int kBtNamed = 0, kBtAskBuy = 1, kBtAskSale = 2, kBtTakeFirst = 3, kBtSold = 4, kBtKept = 5, kBtRefused = 6, kBtLanded = 7;
+long long g_boxTradeN[8] = { 0 };
+/* the mark of a paid item's put (g_boxBought) for the length of a block; an empty key, or a mark already standing, changes nothing */
+struct ItBoxBoughtMark
+{
+    int mine;
+    ItBoxBoughtMark(const char* key, unsigned int uid) : mine(0)
+    {
+        if (key == 0 || key[0] == 0 || uid == 0 || g_boxBought.on != 0 || ItOnMainThread() == 0) return;
+        std::strncpy(g_boxBought.key, key, kBoxKeyCap - 1); g_boxBought.key[kBoxKeyCap - 1] = 0;
+        g_boxBought.uid = uid; g_boxBought.on = 1; mine = 1;
+    }
+    ~ItBoxBoughtMark() { if (mine != 0) g_boxBought.on = 0; }
+};
 void ApplyShopRequest(const ItemRequestMsg& r, unsigned int fromPeer);
 void ShopPendExpire();
 void ShopHeldDrainDue(const char* why);   /* T-1618 re-check: the held buys asked once a walk or handler that settled a row is done */
@@ -4834,20 +4970,21 @@ void LootRelGiveEnd(void* item, int refused, char res);
 void LootRelPlace(int stage, void* before, void* after);
 /* ================ T-1079: A MOVE MADE WITHOUT THE CURSOR - THE CALL'S OWN RECORD (src/common/rcgive.h) ================
    MAIN THREAD, around the original in detour_rclickTrade. Before the call both windows are read as the item hooks address them
-   (ItAddressee: a character, or a box by its key). Exactly one side must be one of this game's own characters: a GIVE when the click
-   is in its window, a TAKE when the click is in the other one (a box, or another player's character). The item in the clicked cell
+   (ItAddressee: a character, or a box by its key; a pack's window is its carrier's, the pack named - ItRcGiveSide). Exactly one side
+   must be one of this game's own characters: a GIVE when the click is in its window, a TAKE when the click is in the other one (a box, or another player's character). The item in the clicked cell
    is read (its object, its own cell, its count, its record). After a call that answered OK: the units that object lost and the ring
    window [lo, hi) the call rang in. The repeats of one shift-click add onto one row. A click with no row left is refused before the
    engine moves anything (an unrecorded click could not be paired). The drain pairs each row (ItRcGiveDrainPass). */
 const int kRcRowCap = 16, kRcPieceCap = 32;   /* kRcPieceCap: a row's calls - one unit and at most one destination object each */
 const int kRcRefusedResult = 11;   /* TradeResult 0xB - the engine's own refusal when a side has no inventory (decomp_713150 :297) */
 struct ItRcGiveRow { int used; int net; int part; int give; void* ourCh; unsigned int ourUid; void* item; char section[kSecCap]; int x, y; int units; int gone;
-                     int calls; LONG lo, hi; ItEntry fe; ItEntry src; ItEntry dst; };   /* net 1: built by the net (ItRcNetPass), not a click;
-                                                                                        part 1: one object of a T-932 split give */
+                     int calls; LONG lo, hi; ItEntry fe; ItEntry src; ItEntry dst; int dropped; };   /* net 1: built by the net (ItRcNetPass), not a click;
+                                                                                        part 1: one object of a T-932 split give;
+                                                                                        dropped 1: a click's row this drain let go (ItRcDroppedOrigin) */
 ItRcGiveRow g_rcRow[kRcRowCap];
 /* rcGive[rows,give,take,pieces,back,backFailed,refusedFull,none,notMoved,fellBack,ground,refusedOffMain,flushed,unitsLeft]: rows
    recorded; rows given / taken through the other game; pieces asked; rows whose units took the back road; back-road steps that failed
-   (logged ERROR); clicks refused for want of a row (or a full row); rows that were not this road (everything as before); calls that
+   (logged ERROR); clicks refused for want of a row (or a full row), or out of a pack that cannot be named; rows that were not this road (everything as before); calls that
    moved nothing; pieces that took the back road after the request road; units dropped at our character's feet; clicks refused off the
    main thread; dropped rows whose source count was published; units the source lost that the back road left where they were.
    The net (ItRcNetPass) itemNet[paired,ambiguous,unbalanced,unlinked,tooMany,unreadable,jobRefused,sourceCap,notCharacter,back,full,
@@ -4867,7 +5004,9 @@ const int kRcRows = 0, kRcGive = 1, kRcTake = 2, kRcPiece = 3, kRcBack = 4, kRcB
           kRcNetLinesCapped = 25, kRcNetSplit = 26, kRcNetLetGo = 27, kRcNetLetGoBack = 28, kRcCount = 29;
 long long g_rcGiveN[kRcCount] = { 0 };
 struct ItRcGiveArm { int armed; int refuseOffMain; int give; void* ourCh; unsigned int ourUid; void* item; ::InventorySection* sec; char section[kSecCap];
-                     int x, y; int qtyBefore; LONG lo; ItEntry fe; ItEntry src; ItEntry dst; };
+                     int x, y; int qtyBefore; LONG lo; ItEntry fe; ItEntry src; ItEntry dst;
+                     int refusePack;     /* 1: out of a pack that cannot be named, into a container another game writes */
+                     int countOnly; };   /* 1: no row - only the count of the pack's stack is owed (ItRcGiveCountEnd) */
 bool ItObj(const void* p);                                          /* defined below */
 int ItGetAtPod(::InventorySection* sec, int x, int y, void** out);   /* defined below */
 int ItSlotInSectionWhy(::InventorySection* sec, int x, int y);     /* defined below */
@@ -4885,20 +5024,62 @@ int ItRcSide(void* gui, ItEntry* e, void** invOut)
     *invOut = inv;
     return 1;
 }
+int ItBagResolveEntry(ItEntry* e);   /* defined below */
+/* An end of a right-click move: ItRcSide's, or a pack's own window - then the entry the item hooks make of a change in that pack, its
+   carrier found (ItBagResolveEntry): the character or box that carries it, with bagPath and `bag` naming the pack. The engine takes a
+   unit off a stack in a pack by the same raw write as off a stack in the character's own grid, so without this the unit had no origin.
+   0 = neither: a pack on the ground, a pack inside another pack, one whose carrier this game cannot find, a shop's stand-in, unread.
+   A click out of such a pack into a container another game writes is refused (ItRcUnnamedPack). */
+int ItRcGiveSide(void* gui, ItEntry* e, void** invOut)
+{
+    if (ItRcSide(gui, e, invOut) != 0) return 1;
+    void* inv = 0;
+    if (!ItPlaus(gui) || ItGuiInventoryCall(gui, &inv) == 0 || !ItPlaus(inv)) return 0;
+    int why = kOwnUnknown;
+    ItOwnerOf(inv, &why);
+    if (rcgive::PackEnd((why == kOwnBackpack) ? 1 : 0, ItOnMainThread()) == 0) return 0;
+    ItClear(e);
+    if (ItAddressee(inv, e) == 0 || ItBagResolveEntry(e) == 0 || (e->kind != kKindChar && e->kind != kKindBox)) return 0;
+    *invOut = inv;
+    return 1;
+}
+/* 1 = both entries are in the same pack, or neither is in one (the pack pointers are compared, never read) */
+int ItRcSamePack(const ItEntry& a, const ItEntry& b)
+{
+    return rcgive::SamePack(a.bagPath.has, (unsigned long long)(size_t)a.bag, b.bagPath.has, (unsigned long long)(size_t)b.bag);
+}
 unsigned int ItRcUidOf(const ItEntry& e) { return (e.kind == kKindChar && ItPlaus(e.ch)) ? FindSpawnedUid(e.ch) : 0; }
+int ItRcOtherWrites(const ItEntry& e);   /* defined below, beside ItBoxVerdict */
+void ItOwnSplitCount(const ItEntry& re, unsigned int uid);   /* defined below */
+/* 1 = the click is refused (rcgive::RefuseUnnamedPack): `gui`, which ItRcGiveSide could not name, is a pack's window, and `sendingTo` is
+   a box or a character this game does not write. */
+int ItRcUnnamedPack(void* gui, void* sendingTo)
+{
+    void* inv = 0;
+    if (!ItPlaus(gui) || ItGuiInventoryCall(gui, &inv) == 0 || !ItPlaus(inv)) return 0;
+    int why = kOwnUnknown;
+    ItOwnerOf(inv, &why);
+    if (why != kOwnBackpack) return 0;
+    ItEntry to; ItClear(&to);
+    void* tinv = 0;
+    const int named = ItRcGiveSide(sendingTo, &to, &tinv);
+    return rcgive::RefuseUnnamedPack(1, 0, named, (named != 0) ? ItRcOtherWrites(to) : 0);
+}
 void ItRcGiveBegin(ItRcGiveArm* a, void* gui, const void* sectionStr, void* sendingTo)
 {
-    a->armed = 0; a->refuseOffMain = 0;
+    a->armed = 0; a->refuseOffMain = 0; a->refusePack = 0; a->countOnly = 0;
     if (g_base == 0 || ItApplying() || !ItPlaus(sectionStr)) return;
     void* sinv = 0;
     void* dinv = 0;
-    if (ItRcSide(gui, &a->src, &sinv) == 0 || ItRcSide(sendingTo, &a->dst, &dinv) == 0) return;
+    if (ItRcGiveSide(gui, &a->src, &sinv) == 0) { a->refusePack = ItRcUnnamedPack(gui, sendingTo); return; }
+    if (ItRcGiveSide(sendingTo, &a->dst, &dinv) == 0) return;
     const unsigned int su = ItRcUidOf(a->src), du = ItRcUidOf(a->dst);
     const int srcOurs = (su != 0 && net::IsUidMine(su)) ? 1 : 0;
     const int dstOurs = (du != 0 && net::IsUidMine(du)) ? 1 : 0;
     const int thisRoad = (srcOurs != dstOurs) ? 1 : 0;   /* else between two of our own, or two not ours: not this road */
     if (rcgive::RefuseOffMain(thisRoad, ItOnMainThread()) != 0) { a->refuseOffMain = 1; return; }   /* the record is main-thread only */
-    if (thisRoad == 0) return;
+    a->countOnly = rcgive::PackCountOwed(srcOurs, dstOurs, a->src.bagPath.has);
+    if (thisRoad == 0 && a->countOnly == 0) return;
     a->give = srcOurs;
     a->ourCh = (srcOurs != 0) ? a->src.ch : a->dst.ch;
     a->ourUid = (srcOurs != 0) ? su : du;
@@ -4921,7 +5102,7 @@ void ItRcGiveBeginItem(ItRcGiveArm* a, int x, int y)
     if (ItReadFields(item, &a->fe) != 1 || a->fe.baseSid[0] == 0) return;
     a->item = item; a->x = ix; a->y = iy; a->qtyBefore = q;
     a->lo = ::InterlockedCompareExchange(&g_ticket, 0, 0);
-    a->armed = 1;
+    a->armed = (a->countOnly != 0) ? 0 : 1;   /* a count alone takes no row, so no click is refused for it */
 }
 /* The row this click goes on: the open row of the same shift-click (*merge 1), else a free one; -1 none. */
 int ItRcGiveRowFor(const ItRcGiveArm* a, int* merge)
@@ -4932,7 +5113,8 @@ int ItRcGiveRowFor(const ItRcGiveArm* a, int* merge)
         const ItRcGiveRow& r = g_rcRow[i];
         if (r.used == 0 || r.gone != 0 || r.give != a->give || r.ourCh != a->ourCh || r.item != a->item || r.x != a->x || r.y != a->y
             || std::strcmp(r.section, a->section) != 0 || r.src.kind != a->src.kind || r.dst.kind != a->dst.kind
-            || r.src.ch != a->src.ch || r.dst.ch != a->dst.ch || r.src.box != a->src.box || r.dst.box != a->dst.box) continue;
+            || r.src.ch != a->src.ch || r.dst.ch != a->dst.ch || r.src.box != a->src.box || r.dst.box != a->dst.box
+            || ItRcSamePack(r.src, a->src) == 0 || ItRcSamePack(r.dst, a->dst) == 0) continue;
         if (rcgive::RowFull(r.calls, kRcPieceCap) != 0) return -1;   /* this shift-click's row is full: its next call is refused */
         *merge = 1;
         return i;
@@ -4940,8 +5122,28 @@ int ItRcGiveRowFor(const ItRcGiveArm* a, int* merge)
     for (int i = 0; i < kRcRowCap; ++i) if (g_rcRow[i].used == 0) return i;
     return -1;
 }
+/* The count of a stack in a pack of our own character, lowered by a click into our own (rcgive::PackCountOwed): published once, from a
+   live read at the end of the next drain (ItOwnSplitFlush), however many units a shift-click took. Nothing when the click moved nothing,
+   or when the last unit left (its removal rang). */
+void ItRcGiveCountEnd(const ItRcGiveArm* a, int result)
+{
+    if (a->item == 0 || result != 0) return;
+    void* now = 0;
+    int qa = -1;
+    if (ItSlotInSectionWhy(a->sec, a->x, a->y) != 1 || ItGetAtPod(a->sec, a->x, a->y, &now) != 1 || now != a->item) return;
+    if (ItIntPod(a->item, kItemQuantity, &qa) == 0) qa = -1;
+    const int units = rcgive::UnitsMoved(a->qtyBefore, 1, qa);
+    if (units <= 0) return;
+    ItEntry h;
+    std::memcpy(&h, &a->src, sizeof(ItEntry));
+    h.op = 3; h.item = a->item;
+    std::memcpy(h.section, a->section, kSecCap);
+    h.x = a->x; h.y = a->y; h.quantity = units;
+    ItOwnSplitCount(h, a->ourUid);
+}
 void ItRcGiveEnd(const ItRcGiveArm* a, int result)
 {
+    if (a->countOnly != 0) { ItRcGiveCountEnd(a, result); return; }
     if (a->armed == 0) return;
     const LONG hi = ::InterlockedCompareExchange(&g_ticket, 0, 0);
     if (result != 0) { ++g_rcGiveN[kRcNotMoved]; return; }   /* refused: the engine moved nothing, or put it back itself */
@@ -4962,6 +5164,7 @@ void ItRcGiveEnd(const ItRcGiveArm* a, int result)
     std::memcpy(&r.fe, &a->fe, sizeof(ItEntry));
     std::memcpy(&r.src, &a->src, sizeof(ItEntry));
     std::memcpy(&r.dst, &a->dst, sizeof(ItEntry));
+    r.dropped = 0;
     r.used = 1;
     ++g_rcGiveN[kRcRows];
 }
@@ -5037,21 +5240,33 @@ int* detour_rclickTrade(void* gui, int* ret, const void* sectionStr, int x, int 
     g_p133IcGate = -1;
     // PROBE-END: P133
     if (ShopInterceptRClick(gui, ret, sectionStr, x, y, sendingTo, first, &shadow) != 0) return ret;
+    const int boxSale = ItBoxSalePlan(gui, sendingTo, 0, sectionStr, x, y);
+    if (boxSale < 0)
+    {   /* a sale from a teammate's box or a rock that this game cannot settle: refused before the engine pays or moves anything */
+        if (ret != 0) ret[0] = kRcRefusedResult;
+        return ret;
+    }
     if (BoxPutRefusedGui(sendingTo, "rightClick") != 0)
     {   /* into a box whose world copy holds items this game cannot make: refused before the engine moves anything */
         if (ret != 0) ret[0] = kRcRefusedResult;
         return ret;
     }
+    const int boxBuy = ItBoxBuyPlan(gui, sendingTo);
+    if (boxBuy < 0)
+    {   /* a buy into a player's box that could not be settled: refused before the engine takes the money */
+        if (ret != 0) ret[0] = kRcRefusedResult;
+        return ret;
+    }
     ItRcGiveArm rg;   /* T-1079: the item the click names - what it lost and the ring window, for the drain's pairing */
     std::memset(&rg, 0, sizeof(rg));
-    ItRcGiveBegin(&rg, gui, sectionStr, sendingTo);
+    if (boxBuy <= 0) ItRcGiveBegin(&rg, gui, sectionStr, sendingTo);   /* a bought item is no give: a trader's pack run here is not put back */
     ItRcGiveBeginItem(&rg, x, y);
     {
         int rgMerge = 0;
         const int offMain = rg.refuseOffMain;
-        if (offMain != 0 || rcgive::RefuseUnrecorded(rg.armed, (rg.armed != 0) ? ItRcGiveRowFor(&rg, &rgMerge) : 0) != 0)
-        {   /* off the main thread, or no row is left to record this click: it could not be paired, so it is refused before the engine
-               moves anything */
+        if (offMain != 0 || rg.refusePack != 0 || rcgive::RefuseUnrecorded(rg.armed, (rg.armed != 0) ? ItRcGiveRowFor(&rg, &rgMerge) : 0) != 0)
+        {   /* off the main thread, out of a pack that cannot be named, or no row is left to record this click: it could not be paired, so
+               it is refused before the engine moves anything */
             ++g_rcGiveN[(offMain != 0) ? kRcRefusedOffMain : kRcRefusedFull];
             if (ret != 0) ret[0] = kRcRefusedResult;
             return ret;
@@ -5062,8 +5277,12 @@ int* detour_rclickTrade(void* gui, int* ret, const void* sectionStr, int x, int 
     ItChargeArm a;
     ItChargeBegin(&a, tradecharge::kRouteRClick, gui, sendingTo, 0, 0);
     ++g_chargeDepth;
-    int* const r = orig_rclickTrade(gui, ret, sectionStr, x, y, sendingTo, thieveryChecks, first);
+    int* const r = (boxSale > 0) ? ItBoxSaleRClick(gui, ret, sectionStr, x, y, sendingTo, thieveryChecks, first)
+                 : (boxBuy > 0) ? ItBoxBuyRClick(gui, ret, sectionStr, x, y, sendingTo, thieveryChecks, first)
+                                 : orig_rclickTrade(gui, ret, sectionStr, x, y, sendingTo, thieveryChecks, first);
     --g_chargeDepth;
+    ItBoxSaleTell(boxSale);
+    ItBoxBuyTell(boxBuy);
     int result = -1;
     if (ret != 0 && ItIntPod(ret, 0, &result) == 0) result = -1;
     ItChargeEnd(&a, result);
@@ -5109,6 +5328,12 @@ static int ItGuiHeldSquad(void* gui)
     if (gui == 0 || ItGuiInventoryCall(gui, &inv) == 0 || inv == 0) return 0;
     int why = kOwnUnknown;
     void* owner = ItOwnerOf(inv, &why);
+    if (why == kOwnBackpack)
+    {   /* a pack's own window: the squad of the character that carries it (a pack in a box, or one that cannot be named, has none) */
+        ItEntry e; ItClear(&e);
+        void* pinv = 0;
+        return (ItRcGiveSide(gui, &e, &pinv) != 0 && e.kind == kKindChar) ? ItCharHeldSquad(e.ch) : 0;
+    }
     return (why == kOwnChar && owner != 0) ? ItCharHeldSquad(owner) : 0;
 }
 char detour_mouseGive(void* srcGui, void* item, void* target)
@@ -5273,6 +5498,12 @@ char detour_guiPlace(void* gui, void* sectionStr, void* point)
     // one included, until the next pickup: a poisoned record, and the displaced item was invisible to the
     // pairing. So the field is read on BOTH sides of the original and the slot is re-published, not cleared.
     void* const before = ItHeldLive();
+    void* saleSrcGui = 0; char saleSrcSec[kSecCap]; saleSrcSec[0] = 0;
+    if (before != 0 && shopPlace == 0 && ItOnMainThread()) (void)SdSrcReadPod(&saleSrcGui, saleSrcSec, kSecCap);
+    const int boxSale = (saleSrcGui != 0) ? ItBoxSalePlan(saleSrcGui, gui, before, 0, -1, -1) : 0;
+    if (boxSale < 0) return ItBoxSalePutBack(sectionStr);   /* as the right-click's refusal: the item goes back, the engine's drop does not run */
+    const int boxBuy = (saleSrcGui != 0) ? ItBoxBuyPlan(saleSrcGui, gui) : 0;
+    if (boxBuy < 0) return ItBoxSalePutBack(sectionStr);
     const LONG takeSeqBefore = ::InterlockedCompareExchange(&g_takeSeq, 0, 0);
     const LONG ringTicketBefore = ::InterlockedCompareExchange(&g_ticket, 0, 0);
     ItChargeArm chargeArm;   /* T-164 B4-1: THE DRAG ROUTE - the drop is where the engine settles (decomp_714990 :510-513) */
@@ -5287,8 +5518,12 @@ char detour_guiPlace(void* gui, void* sectionStr, void* point)
     int stealUnits = 0;
     stealItemId[0] = 0;
     if (before != 0 && ItOnMainThread()) ItStealItemPod(before, stealItemId, kSidCap, &stealUnits);
-    const char r = (shopPlace == 2) ? ShopGuardedPlace(gui, sectionStr, point) : orig_guiPlace(gui, sectionStr, point);
+    const char r = (boxSale > 0) ? ItBoxSalePlace(gui, sectionStr, point)
+                 : (boxBuy > 0) ? ItBoxBuyPlace(gui, sectionStr, point)
+                 : (shopPlace == 2) ? ShopGuardedPlace(gui, sectionStr, point) : orig_guiPlace(gui, sectionStr, point);
     --g_chargeDepth;
+    ItBoxSaleTell(boxSale);
+    ItBoxBuyTell(boxBuy);
     ItChargeEnd(&chargeArm, (int)r);
     const int splitRan = (::InterlockedCompareExchange(&g_takeSeq, 0, 0) != takeSeqBefore) ? 1 : 0;
     void* const after = ItHeldLive();
@@ -5517,7 +5752,6 @@ void ItBoxCacheForget(const char* key)
         if (g_boxCache[i].building != 0 && std::strcmp(g_boxCache[i].key, key) == 0)
         { std::memset(&g_boxCache[i], 0, sizeof(ItBoxCacheRow)); return; }
 }
-const int kBoxWalkCap = 4096;
 // P6t (review-p6k MEDIUM-4). IS THE ENGINE'S FRONT-END SCREEN UP? 1 yes, 0 no or unreadable.
 // F537(b): `DAT_1421322D0` is the front-end screen OBJECT pointer - its only writer stores a freshly
 // constructed object and the read site makes a virtual teardown call through vtable +0x50, i.e. construct on
@@ -5533,14 +5767,21 @@ int ItFrontEndUp()
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 // THE WALK'S RESULT, HELD FOR ONE GENERATION (P6t, review-p6k HIGH-1). File scope rather than a function
-// static only so the liveness test and the walk share one list; the storage is the same static 32 KB the
-// walk always had. `g_boxWalkGen` is bumped once per ItemsTick and at every zone deactivation, so this list
-// can never be used across either - and since P7a (review-p6t MEDIUM-1) that is TRUE FOR A DEACTIVATION ON
-// ANY THREAD, which is what the sentence used to claim while the detour's off-thread arm skipped the bump.
+// static only so the liveness test and the walk share one list; the storage grows to hold every loaded building
+// (growlist.h). `g_boxWalkGen` is bumped once per ItemsTick and at every zone deactivation ON ANY THREAD. A list is used in a later
+// generation only while LoadedBuildingsStamp says the engine's own lists are, pointer for pointer, what they were when it was walked
+// (ItBoxWalkSame), so it can never hold a building the engine has let go.
 // The LIST is main-thread only, like every ItBoxResolve caller; the GENERATION is interlocked because the
 // thread that invalidates it need not be the thread that reads it.
-void* g_boxWalkList[kBoxWalkCap];
+BuildingList g_boxWalkList;
 int g_boxWalkN = 0;
+unsigned int g_boxWalkSerial = 1;          /* one more each time the list's pointers changed: what was built from the list (ItBoxWalkHas, ItBoxSpotsReady) is built again */
+unsigned long long g_boxWalkStamp = 0;     /* LoadedBuildingsStamp read just before the walk that made the list; 0 = never kept */
+long long g_boxWalkedGen = -1;             /* the generation of the last real walk (a kept list moves g_boxWalkListGen on, not this) */
+int g_boxWalkHoles = 0;                    /* the list leaves out a building the engine still lists (ItemsBuildingGone): it is not kept past its generation */
+int g_boxKeptDenies = 0;                   /* 1 inside ObjectByPositionKeyKept: a miss in a list kept from an earlier drain is an answer */
+int g_boxWalkedWorld = 0;                  /* a walk of this world has listed at least one building */
+long long g_boxWalksKept = 0, g_boxWalksSkipped = 0;   /* the list used again unchanged in a new generation; lookups answered with no loaded area near */
 /* T-609 part 2 (H4): THE BUILDINGS THIS MOD HAS JUST DISMANTLED (ItemsBuildingGone). Each is dropped from the list above at once and
    kept out of every fresh walk for walkdrop::kGoneKeepDrains drains: the engine frees it from its kill list a frame later, while
    the list's generation only moves at the next drain. g_bldGoneDrain counts drains (ItemsTickDrain). MAIN THREAD. */
@@ -5564,12 +5805,10 @@ int ItBoxWalkNow()   /* a FRESH walk; it also becomes this generation's memo */
        too. An unloaded zone is erased from the engine's own active set by deactivateZone, so the list this
        walk reads cannot contain one and membership in it IS the liveness test P6t's fold relies on; see
        zones.cpp. `walkZonesSeen` is the RESOLVER's total - the boxtest lever keeps its own (MEDIUM-4). */
-    /* P7a (review-p6t MEDIUM-3). THE WALK SAYS WHEN IT COULD NOT LIST EVERYTHING. `LoadedBuildings` gives up
-       silently in three places - past 64 active zones, on a zone whose object array will not read or holds
-       more than 20,000 things, and at the 4096-entry output cap - and under any of them a LIVE building is
-       absent from this list. The liveness test then refuses a cache row that was RIGHT and books
-       `boxCacheNotListed`, whose comment says every one of those is a move into a building the engine no
-       longer had. That claim is what review-p6k HIGH-1 rests on, so the truncation cannot stay silent. */
+    /* P7a (review-p6t MEDIUM-3). THE WALK SAYS WHEN IT COULD NOT LIST EVERYTHING: a zone whose object array will not read, or no memory
+       for the list. A LIVE building may then be absent from it, the liveness test refuses a cache row that was RIGHT and books
+       `boxCacheNotListed`, whose comment says every one of those is a move into a building the engine no longer had. That claim is
+       what review-p6k HIGH-1 rests on, so the truncation cannot stay silent. The number of buildings is no limit. */
     /* P7q (review-p7g C-1 residual). THE MEMO IS STAMPED WITH THE GENERATION THE WALK STARTED WITH, NOT THE
        ONE IT FINISHED WITH. The stamp used to be read after LoadedBuildings returned, so every bump landing
        between the walk reading a zone and this statement was ABSORBED into it: a worker could deactivate zone
@@ -5585,22 +5824,30 @@ int ItBoxWalkNow()   /* a FRESH walk; it also becomes this generation's memo */
     for (int pass = 0; pass < 2; ++pass)
     {
         const long long gen0 = g_boxWalkGen;
-        int trunc = 0;
+        const unsigned long long stamp = LoadedBuildingsStamp();   /* before the walk: a building added while it runs makes the next stamp differ */
+        int trunc = 0, holes = 0;
         zonesSeen = 0;
         ++g_boxResolveWalks;
-        int n = LoadedBuildings(g_boxWalkList, kBoxWalkCap, &zonesSeen, &trunc);
+        int n = LoadedBuildings(&g_boxWalkList, &zonesSeen, &trunc);
         if (n > 0 && g_bldGoneN > 0)   /* T-609 (H4): a building this mod dismantled in the last drains stays out */
         {
             const int kept = walkdrop::WalkListDropRecent(g_boxWalkList, n, g_bldGoneRows, g_bldGoneN, g_bldGoneDrain, walkdrop::kGoneKeepDrains);
             g_bldGoneFiltered += (long long)(n - kept);
+            holes = (kept != n) ? 1 : 0;
             n = kept;
         }
         if (trunc != 0) ++g_walkTruncated;
         g_boxWalkZonesSeen += (long long)zonesSeen;
         if (g_boxWalkGen == gen0)
         {
+            unsigned long long sum = arealook::StampAdd(1, (unsigned long long)(n > 0 ? n : 0));
+            for (int s = 0; s < n; ++s) sum = arealook::StampAdd(sum, (unsigned long long)(uintptr_t)g_boxWalkList[s]);
+            static unsigned long long s_listSum = 0;
+            if (sum != s_listSum) { s_listSum = sum; ++g_boxWalkSerial; }
             g_boxWalkN = (n > 0) ? n : 0;
             g_boxWalkListGen = gen0;
+            g_boxWalkedGen = gen0; g_boxWalkStamp = (trunc == 0) ? stamp : 0; g_boxWalkHoles = holes;
+            if (n > 0) g_boxWalkedWorld = 1;
             g_boxWalkLastTrunc = trunc;   /* build1-e */
             if (g_boxWalkN != g_boxWalkLastSettledN) { g_boxWalkLastSettledN = g_boxWalkN; ++g_boxWalkCountStamp; }   /* T-1400 */
             return g_boxWalkN;
@@ -5609,14 +5856,101 @@ int ItBoxWalkNow()   /* a FRESH walk; it also becomes this generation's memo */
     }
     g_boxWalkN = 0;
     g_boxWalkListGen = -1;
+    ++g_boxWalkSerial;
     ++g_boxWalkGenUnsettled;
     g_boxWalkLastTrunc = 1;   /* build1-e: an unsettled walk listed nothing it can vouch for */
     return 0;
 }
-int ItBoxWalkForLiveness()   /* memoised: at most ONE walk per drain, however many cache hits it takes */
+/* 1 = the list still stands: the engine's own lists hold exactly the pointers they held when it was walked. What ends it: a building
+   placed, loaded, destroyed or taken away, an area loading or unloading (all of them change the engine's lists), and in a new generation
+   also a dismantled building still left out by hand. No walk is made here. */
+int ItBoxWalkSame()
+{
+    if (g_boxWalkListGen < 0 || g_boxWalkStamp == 0) return 0;
+    const long long gen0 = g_boxWalkGen;
+    if (g_boxWalkListGen != gen0 && g_boxWalkHoles != 0) return 0;
+    if (LoadedBuildingsStamp() != g_boxWalkStamp || g_boxWalkGen != gen0) return 0;
+    if (g_boxWalkListGen != gen0) { g_boxWalkListGen = gen0; ++g_boxWalksKept; }
+    return 1;
+}
+int ItBoxWalkForLiveness()   /* memoised: at most ONE walk per drain, however many cache hits it takes, and none while nothing changed */
 {
     if (g_boxWalkListGen == g_boxWalkGen) return g_boxWalkN;
+    if (ItBoxWalkSame() != 0) return g_boxWalkN;
     return ItBoxWalkNow();
+}
+/* 1 = `b` is on the liveness list (a pointer compare, nothing read): a sorted copy of the list, made again when the list changed. */
+int ItBoxWalkHas(const void* b)
+{
+    static BuildingList sorted;
+    static unsigned int s_serial = 0;
+    static int s_n = 0;
+    const int n = ItBoxWalkForLiveness();
+    if (n <= 0 || b == 0) return 0;
+    if (s_serial != g_boxWalkSerial || s_n != n)
+    {
+        s_serial = 0;
+        if (growlist::GrowRoom(&sorted, 0, n) == 0)
+        {
+            for (int i = 0; i < n; ++i) if (g_boxWalkList[i] == b) return 1;
+            return 0;
+        }
+        std::memcpy(sorted.at, g_boxWalkList.at, (size_t)n * sizeof(void*));
+        std::sort(sorted.at, sorted.at + n);
+        s_n = n; s_serial = g_boxWalkSerial;
+    }
+    return std::binary_search(sorted.at, sorted.at + n, (void*)b) ? 1 : 0;
+}
+/* THE LIST BY MAP AREA: one row per listed building with the area and the rounded position it stood at, sorted by area, so a lookup looks
+   at one area's buildings. Made again when the list's pointers changed; the positions alone are read again after every real walk. A row
+   only says where to look: whatever a lookup picks is asked for its key again. MAIN THREAD. */
+struct ItBoxSpot { void* b; int sx, sy; long x10, z10; int ok; int at; };   /* ok: the position rounded to tenths; at: its place in the list */
+growlist::GrowList<ItBoxSpot> g_boxSpots;
+int g_boxSpotN = 0;
+unsigned int g_boxSpotSerial = 0;
+long long g_boxSpotGen = -1;
+bool ItBoxSpotBefore(const ItBoxSpot& a, const ItBoxSpot& b)
+{
+    if (a.sx != b.sx || a.sy != b.sy) return arealook::AreaBefore(a.sx, a.sy, b.sx, b.sy) != 0;
+    return a.at < b.at;
+}
+int ItBoxSpotsReady()   /* the rows' count for the list as it stands */
+{
+    const int same = (g_boxSpotSerial == g_boxWalkSerial && g_boxSpotN == g_boxWalkN) ? 1 : 0;
+    if (same != 0 && g_boxSpotGen == g_boxWalkedGen) return g_boxSpotN;
+    g_boxSpotSerial = 0;
+    if (same == 0)
+    {
+        g_boxSpotN = 0;
+        if (growlist::GrowRoom(&g_boxSpots, 0, g_boxWalkN) == 0) return -1;
+        for (int i = 0; i < g_boxWalkN; ++i)
+        {
+            ItBoxSpot& r = g_boxSpots[i];
+            r.b = g_boxWalkList[i]; r.at = i; r.sx = -1; r.sy = -1; r.x10 = 0; r.z10 = 0; r.ok = 0;
+        }
+        g_boxSpotN = g_boxWalkN;
+    }
+    int moved = (same == 0) ? 1 : 0;
+    for (int i = 0; i < g_boxSpotN; ++i)
+    {
+        ItBoxSpot& r = g_boxSpots[i];
+        float p[3]; p[0] = 0; p[1] = 0; p[2] = 0;
+        int sx = -1, sy = -1;
+        r.ok = 0;
+        if (ItBoxPosPod(r.b, p) != 0)
+        {
+            const Sector ps = SectorOf(p[0], p[2]);
+            int pokx = 0, pokz = 0;
+            sx = ps.x; sy = ps.y;
+            r.x10 = poskey::TenthsOfAUnit(p[0], &pokx);
+            r.z10 = poskey::TenthsOfAUnit(p[2], &pokz);
+            r.ok = (pokx != 0 && pokz != 0) ? 1 : 0;
+        }
+        if (sx != r.sx || sy != r.sy) { r.sx = sx; r.sy = sy; moved = 1; }
+    }
+    if (moved != 0) std::sort(g_boxSpots.at, g_boxSpots.at + g_boxSpotN, ItBoxSpotBefore);
+    g_boxSpotSerial = g_boxWalkSerial; g_boxSpotGen = g_boxWalkedGen;
+    return g_boxSpotN;
 }
 // AND, for the refusal the plan singles out, ONCE PER KEY PER 10 SECONDS: a box on an area with no answer
 // refuses every time the player touches it, and an unthrottled line would fill the log with one repeated
@@ -5664,11 +5998,22 @@ int ItBoxSayForKey(const char* key)
 // WHAT BECOMES A ROW: a type-0 (building) piece with a verified box inventory (ItBoxInventory - the same test the flat road
 // uses) that is NOT already in the flat walk. Two survivors for one key are still refused by the resolver (keyAmbiguous).
 ::Inventory* ItBoxInventory(void* building);   /* defined below ItBoxResolve */
-const int kFurnCap = 4096;
-const int kFurnPieceCap = 512;
+const int kFurnPieceCap = 512;   /* one building's pieces read at first; ItFurnBuild reads a fuller building again with room for all */
 struct ItFurnRow { char key[kBoxKeyCap]; void* b; unsigned int ids[5]; ItBoxKeyParts parts; };
-ItFurnRow g_furn[kFurnCap];
+growlist::GrowList<ItFurnRow> g_furn;
 int g_furnN = 0;
+/* the rows found again without going through all of them, made at the end of each build: by the piece's address, and by its map area */
+struct KlBldSpot { float p[3]; int ok; };   /* a listed building's position, for keeperlist nohome */
+struct ItFurnAt { void* b; int row; };
+struct ItFurnSpot { int sx, sy; int row; };
+bool ItFurnAtBefore(const ItFurnAt& a, const ItFurnAt& b) { return a.b < b.b; }
+bool ItFurnSpotBefore(const ItFurnSpot& a, const ItFurnSpot& b)
+{
+    if (a.sx != b.sx || a.sy != b.sy) return arealook::AreaBefore(a.sx, a.sy, b.sx, b.sy) != 0;
+    return a.row < b.row;
+}
+growlist::GrowList<ItFurnAt> g_furnByPtr;
+growlist::GrowList<ItFurnSpot> g_furnByArea;
 long long g_furnBuiltAt = -1;     /* the g_furnStale value the rows were built under; -1 = no rows */
 int g_furnDirty = 1;              /* a sector arrived since the last build */
 long long g_furnTriedGen = -1;    /* g_boxWalkGen of the last build attempt: at most one attempt per drain */
@@ -5709,13 +6054,14 @@ int ItFurnBuild()
     const long long stale0 = (long long)g_furnStale;
     ++g_furnBuilds;
     ItFurnBuildTimer furnTimer;   /* T-454: the walk below, every return */
-    static void* flat[kBoxWalkCap];
-    static void* sorted[kBoxWalkCap];
-    static unsigned int ids[kFurnPieceCap * 5];
+    static BuildingList flat;
+    static BuildingList sorted;
+    static growlist::GrowList<unsigned int> ids;
     int zonesSeen = 0, trunc = 0;
-    const int n = LoadedBuildings(flat, kBoxWalkCap, &zonesSeen, &trunc);
+    const int n = LoadedBuildings(&flat, &zonesSeen, &trunc);
+    if (growlist::GrowRoom(&sorted, 0, n) == 0 || growlist::GrowRoom(&ids, 0, kFurnPieceCap * 5) == 0) { ++g_furnCut; return 0; }   /* no memory: no rows; the next drain tries again */
     for (int q = 0; q < n; ++q) sorted[q] = flat[q];
-    std::sort(sorted, sorted + n);
+    std::sort(sorted.at, sorted.at + n);
     int rows = 0;
     std::set<void*> seen;   /* review-par1 6c: a piece listed under two parents is kept once - a set, not a scan of every row */
     for (int i = 0; i < n; ++i)
@@ -5725,7 +6071,12 @@ int ItFurnBuild()
         if (ItPtrPod(parent, kBldFurnitureLayout, &layout) == 0 || layout != 0) continue;   /* itself a piece of furniture */
         if (ItPtrPod(parent, kBldMyInterior, &interior) == 0 || !ItPlaus(interior)) continue;
         int listed = -1, cut = 0, torn = 0;
-        const int m = InteriorPieceIds(parent, ids, kFurnPieceCap, &listed, &cut, &torn);
+        int m = InteriorPieceIds(parent, ids, kFurnPieceCap, &listed, &cut, &torn);
+        for (int more = kFurnPieceCap * 2; cut != 0 && torn == 0 && more <= kFurnPieceCap * 64; more *= 2)   /* a building with more pieces than that: read again with room for them */
+        {
+            if (growlist::GrowRoom(&ids, 0, more * 5) == 0) break;
+            m = InteriorPieceIds(parent, ids, more, &listed, &cut, &torn);
+        }
         if (torn != 0) { ++g_furnTorn; return 0; }   /* a deactivation landed inside the walk: keep nothing; the next drain retries */
         if (cut != 0) ++g_furnCut;
         ++g_furnParents;
@@ -5738,10 +6089,10 @@ int ItFurnBuild()
             unsigned int own[5];
             if (b == 0 || !ItPlaus(b) || ObjectHandIds(b, own) == 0 || std::memcmp(own, f, sizeof(own)) != 0) { ++g_furnUnresolved; continue; }
             ++g_furnPieces;
-            if (std::binary_search(sorted, sorted + n, b)) { ++g_furnInFlat; continue; }   /* the flat road already finds it */
+            if (std::binary_search(sorted.at, sorted.at + n, b)) { ++g_furnInFlat; continue; }   /* the flat road already finds it */
             if (!seen.insert(b).second) continue;
             if (ItBoxInventory(b) == 0) { ++g_furnNoInv; continue; }
-            if (rows >= kFurnCap) { ++g_furnCut; continue; }
+            if (growlist::GrowRoom(&g_furn, rows, rows + 1) == 0) { ++g_furnCut; continue; }
             ItFurnRow& row = g_furn[rows];
             std::memset(&row, 0, sizeof(ItFurnRow));
             if (ItBoxKeyBuild(b, row.key, kBoxKeyCap, &row.parts, 0) == 0) { ++g_furnNoKey; continue; }
@@ -5751,6 +6102,14 @@ int ItFurnBuild()
         }
     }
     if ((long long)g_furnStale != stale0) { ++g_furnTorn; return 0; }   /* a deactivation landed after the last interior */
+    if (growlist::GrowRoom(&g_furnByPtr, 0, rows) == 0 || growlist::GrowRoom(&g_furnByArea, 0, rows) == 0) { ++g_furnCut; return 0; }
+    for (int r = 0; r < rows; ++r)
+    {
+        g_furnByPtr[r].b = g_furn[r].b; g_furnByPtr[r].row = r;
+        g_furnByArea[r].sx = g_furn[r].parts.sx; g_furnByArea[r].sy = g_furn[r].parts.sy; g_furnByArea[r].row = r;
+    }
+    std::sort(g_furnByPtr.at, g_furnByPtr.at + rows, ItFurnAtBefore);
+    std::sort(g_furnByArea.at, g_furnByArea.at + rows, ItFurnSpotBefore);
     g_furnN = rows; g_furnBuiltAt = stale0; g_furnDirty = 0;
     return rows;
 }
@@ -5798,8 +6157,10 @@ int ItFurnRowLive(const ItFurnRow& row)
 int ItFurnRowOf(void* b)
 {
     if (b == 0 || ItFurnValid() == 0) return -1;
-    for (int r = 0; r < g_furnN; ++r) if (g_furn[r].b == b) return r;
-    return -1;
+    ItFurnAt want; want.b = b; want.row = 0;
+    const ItFurnAt* const end = g_furnByPtr.at + g_furnN;
+    const ItFurnAt* const r = std::lower_bound((const ItFurnAt*)g_furnByPtr.at, end, want, ItFurnAtBefore);
+    return (r != end && r->b == b) ? r->row : -1;
 }
 /* 1 = `b` is a row of the current registry and its own handle still reads back. It never builds. */
 int ItFurnLive(void* b)
@@ -5813,10 +6174,10 @@ void ItFurnCandidates(const ItBoxKeyParts& want, void** cand, long* candY10, int
 {
     ItFurnEnsure();
     if (ItFurnValid() == 0) return;
-    for (int r = 0; r < g_furnN; ++r)
+    for (int r = arealook::AreaSpanFirst(g_furnByArea.at, g_furnN, want.sx, want.sy);
+         r < g_furnN && g_furnByArea[r].sx == want.sx && g_furnByArea[r].sy == want.sy; ++r)
     {
-        const ItFurnRow& row = g_furn[r];
-        if (row.parts.sx != want.sx || row.parts.sy != want.sy) continue;
+        const ItFurnRow& row = g_furn[g_furnByArea[r].row];
         if (ItBoxKeyNear(row.parts, want) == 0) continue;
         if (ItFurnRowLive(row) == 0) continue;
         int dup = 0;
@@ -5938,9 +6299,7 @@ void* ItBoxResolve(const char* key)
                    `walkTruncated` is non-zero the list is incomplete, so some of the refusals counted below
                    were LIVE buildings - `boxCacheNotListed` then means two things and the two numbers must be
                    read together. */
-                const int wn = ItBoxWalkForLiveness();
-                for (int w = 0; w < wn; ++w)
-                    if (g_boxWalkList[w] == cached) { ++g_boxCacheHits; g_boxLastVerdict = kObjKeyFound; return cached; }
+                if (ItBoxWalkHas(cached) != 0) { ++g_boxCacheHits; g_boxLastVerdict = kObjKeyFound; return cached; }
                 /* par1: OR A LIVE FURNITURE REGISTRY ROW - interior furniture is never in the flat walk, and the registry
                    is built under the current stale mark with the row's own handle re-read (design-loot2 rev 2, 0.3). */
                 if (ItFurnLive(cached) != 0) { ++g_boxCacheHits; ++g_furnCacheHits; g_boxLastVerdict = kObjKeyFound; return cached; }
@@ -5949,11 +6308,8 @@ void* ItBoxResolve(const char* key)
             std::memset(&g_boxCache[c], 0, sizeof(ItBoxCacheRow));   /* the row cannot be right; do not keep it */
             break;
         }
-    /* E22c-2 (P7n). THE WALK IS THE SAME WALK WITH A DIFFERENT COMPARISON, and a cheaper one: the cheapest
-       test comes first (the sector, two integers), then x and z within a tolerance, then - and only then -
-       the base record name, which is the one read that touches a second object. `LoadedBuildings` already
-       calls getPosition on every object it lists for its own filter, so the walk was paying for the position
-       it used to throw away.
+    /* E22c-2 (P7n). THE CHEAPEST TEST COMES FIRST: the key's own map area (its rows follow each other in ItBoxSpotsReady's list), then
+       x and z within a tolerance, then - and only then - the base record name, which is the one read that touches a second object.
        WHY IT COLLECTS CANDIDATES INSTEAD OF RETURNING THE FIRST. Two boxes CAN stand at the same rounded x,z
        - on two floors of one building - and returning whichever the walk reached first would silently write
        into the wrong one. Every survivor is kept, y breaks the tie when the key carried one, and TWO
@@ -5962,8 +6318,23 @@ void* ItBoxResolve(const char* key)
        screen. */
     ItBoxKeyParts want;
     if (ItBoxKeyParse(key, &want) == 0) { ++g_boxKeyMalformed; return 0; }
-    const int n = ItBoxWalkNow();
-    if (n <= 0) { g_boxLastVerdict = kObjKeyTruncated; g_boxLastEmptyWalk = 1; return 0; }   /* build1-e: an empty or unsettled walk is no complete search */
+    /* NO LOADED AREA NEAR, NO WALK. The engine's own list of active zones is asked (ActiveZoneNear): when neither the key's area nor one
+       touching it is on it, no loaded building and no piece inside one can answer to the key, and the search is complete without looking
+       at a building - kObjKeyNone, what a whole walk that found nothing in that area says. Not before this world's first building was
+       listed: a world still loading answers kObjKeyTruncated below, and a caller must not take it for a complete search. A zone taken
+       apart on another thread between the two reads of the generation means the lookup walks. */
+    int noArea = 0;
+    {
+        const long long gen0 = g_boxWalkGen;
+        if (g_boxWalkedWorld != 0 && ActiveZoneNear(want.sx, want.sy) == 0 && g_boxWalkGen == gen0) { noArea = 1; ++g_boxWalksSkipped; }
+    }
+    int n = 0;
+    if (noArea == 0)
+    {
+        const int kept = (g_boxKeptDenies != 0 && g_boxWalkListGen == g_boxWalkGen) ? 1 : ItBoxWalkSame();   /* a caller that believes this drain's list need not have it checked again for each key */
+        n = (kept != 0) ? g_boxWalkN : ItBoxWalkNow();
+        if (n <= 0) { g_boxLastVerdict = kObjKeyTruncated; g_boxLastEmptyWalk = 1; return 0; }   /* build1-e: an empty or unsettled walk is no complete search */
+    }
     const int kBoxCandCap = 8;
     void* cand[kBoxCandCap];
     long candY10[kBoxCandCap];
@@ -5974,47 +6345,46 @@ void* ItBoxResolve(const char* key)
     void* nearest = 0;
     long nearestD = -1, nearestDx = 0, nearestDz = 0;
     long long secHits = 0, xzHits = 0;
-    for (int k = 0; k < n; ++k)
+    /* A LIST KEPT FROM AN EARLIER DRAIN MAY FIND, NEVER DENY: "nothing answers" is only said after a real walk in this generation, with
+       every position read after it. Callers make and take away pieces on that answer. */
+    for (int pass = 0; noArea == 0; ++pass)
     {
-        /* THE CHEAPEST TEST FIRST, and it is the reason this walk is no dearer than the one it replaces.
-           The position is one virtual call the walk was already making for its own filter; the sector is two
-           integer compares. Only a building that survives all three arithmetic tests pays for the base
-           record read and the compose, which is the expensive half. */
-        float p[3];
-        p[0] = 0; p[1] = 0; p[2] = 0;
-        if (ItBoxPosPod(g_boxWalkList[k], p) == 0) continue;
-        const Sector ps = SectorOf(p[0], p[2]);
-        if (ps.x != want.sx || ps.y != want.sy) continue;
-        ++secHits;
+        const int spots = ItBoxSpotsReady();
+        if (spots < 0) { g_boxLastVerdict = kObjKeyTruncated; g_boxLastEmptyWalk = 1; return 0; }   /* no memory for the rows: nothing was searched */
+        nc = 0; overflowed = 0; nearest = 0; nearestD = -1; nearestDx = 0; nearestDz = 0; secHits = 0; xzHits = 0;
+        for (int k = arealook::AreaSpanFirst(g_boxSpots.at, spots, want.sx, want.sy);
+             k < spots && g_boxSpots[k].sx == want.sx && g_boxSpots[k].sy == want.sy; ++k)
         {
+            const ItBoxSpot spot = g_boxSpots[k];
+            ++secHits;
             /* P7y (review-p7n H-2): THE PREFILTER ROUNDS ITS OWN SIDE TOO. It used to test the receiver's
                RAW float against the sender's already-rounded tenth, which is the phase-dependent comparison
                ItBoxKeyNear no longer makes; a prefilter that is tighter than the matcher would refuse rows
                the matcher would have taken. */
-            int pokx = 0, pokz = 0;
-            const long hx10 = poskey::TenthsOfAUnit(p[0], &pokx);
-            const long hz10 = poskey::TenthsOfAUnit(p[2], &pokz);
-            if (pokx == 0 || pokz == 0) continue;
+            if (spot.ok == 0) continue;
             {
-                long pdx = hx10 - want.x10; if (pdx < 0) pdx = -pdx;
-                long pdz = hz10 - want.z10; if (pdz < 0) pdz = -pdz;
+                long pdx = spot.x10 - want.x10; if (pdx < 0) pdx = -pdx;
+                long pdz = spot.z10 - want.z10; if (pdz < 0) pdz = -pdz;
                 /* Nearest FIRST, so a refusal below still leaves a diagnosis behind (review-p7n H-3). */
                 if (nearestD < 0 || (pdx + pdz) < nearestD)
-                { nearestD = pdx + pdz; nearest = g_boxWalkList[k]; nearestDx = pdx; nearestDz = pdz; }
+                { nearestD = pdx + pdz; nearest = spot.b; nearestDx = pdx; nearestDz = pdz; }
                 if (pdx > kBoxKeyTenthsWindow || pdz > kBoxKeyTenthsWindow) continue;
             }
+            ++xzHits;
+            char hk[kBoxKeyCap]; hk[0] = 0;
+            ItBoxKeyParts have;
+            if (ItBoxKeyBuild(spot.b, hk, kBoxKeyCap, &have, 1) == 0) continue;   /* counted by the builder */
+            if (ItBoxKeyNear(have, want) == 0) continue;
+            if (nc >= kBoxCandCap) { overflowed = 1; break; }
+            cand[nc] = spot.b; candY10[nc] = have.y10; ++nc;
         }
-        ++xzHits;
-        char hk[kBoxKeyCap]; hk[0] = 0;
-        ItBoxKeyParts have;
-        if (ItBoxKeyBuild(g_boxWalkList[k], hk, kBoxKeyCap, &have, 1) == 0) continue;   /* counted by the builder */
-        if (ItBoxKeyNear(have, want) == 0) continue;
-        if (nc >= kBoxCandCap) { overflowed = 1; break; }
-        cand[nc] = g_boxWalkList[k]; candY10[nc] = have.y10; ++nc;
+        /* par1 (design-loot2 rev 2, 0.3): THE SECOND LIST - interior furniture from the registry, into the SAME candidate
+           array, so the height tiebreak and the two-survivor refusal below apply to flat and indoor boxes alike. */
+        if (overflowed == 0) ItFurnCandidates(want, cand, candY10, &nc, kBoxCandCap, &overflowed);
+        if (nc != 0 || pass != 0 || g_boxKeptDenies != 0 || g_boxWalkedGen == g_boxWalkGen) break;
+        n = ItBoxWalkNow();
+        if (n <= 0) { g_boxLastVerdict = kObjKeyTruncated; g_boxLastEmptyWalk = 1; return 0; }
     }
-    /* par1 (design-loot2 rev 2, 0.3): THE SECOND LIST - interior furniture from the registry, into the SAME candidate
-       array, so the height tiebreak and the two-survivor refusal below apply to flat and indoor boxes alike. */
-    if (overflowed == 0) ItFurnCandidates(want, cand, candY10, &nc, kBoxCandCap, &overflowed);
     if (overflowed != 0)
     {
         ++g_boxKeyCandOverflow; ++g_boxKeyAmbiguous;
@@ -6046,7 +6416,7 @@ void* ItBoxResolve(const char* key)
            with its distance in tenths. A zero that cannot be interrogated is not a measurement (6a 12). */
         ++g_boxKeyNearMiss;
         if (secHits == 0) ++g_boxKeyNotLoaded;
-        g_boxLastVerdict = (g_boxWalkLastTrunc != 0) ? kObjKeyTruncated : kObjKeyNone;   /* build1-e F2: complete only if untruncated */
+        g_boxLastVerdict = (noArea == 0 && g_boxWalkLastTrunc != 0) ? kObjKeyTruncated : kObjKeyNone;   /* build1-e F2: complete only if untruncated */
 #ifdef SW_DEV_BUILD
         const bool nearSayable = true;
 #else
@@ -8032,6 +8402,16 @@ std::string ItSecEnWord(const ::InventorySection* sec)
     if (sec == 0 || !ItObj(sec) || ItBytePod(sec, kItSecEnabledOff, &en) == 0) return "en=?";
     return en != 0 ? "en=1" : "en=0";
 }
+/* More items listed than the section can hold: its list reads back wrong. A section holds at most one item a cell, by its own width and
+   height (a mod's pack may have any size); up to 4096 items are taken as they are, and more than 65535 are refused whatever its size. */
+bool ItSecOver(const void* sec, size_t n)
+{
+    if (n <= 4096) return false;
+    if (n > 65535) return true;
+    int w = 0, h = 0;
+    if (ItIntPod(sec, kSecContentW, &w) == 0 || ItIntPod(sec, kSecContentH, &h) == 0 || w <= 0 || h <= 0 || w > 65535 || h > 65535) return true;
+    return (unsigned long long)n > (unsigned long long)w * (unsigned long long)h;
+}
 // Where did it land? Asked of the SECTION, never of the item: `InventorySection::addItem` merges a stackable
 // item into an existing stack and DESTROYS the incoming object, so reading the item back for its slot is a
 // use-after-free waiting for the right sid. This compares pointers only. -1,-1 means "not in the section's own
@@ -8041,7 +8421,7 @@ void ItSlotOfInSection(::InventorySection* sec, ::Item* item, int* x, int* y)
     *x = -1; *y = -1;
     if (!ItObj(sec) || item == 0) return;
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-    if (si.size() > 4096) return;
+    if (ItSecOver(sec, si.size())) return;
     for (size_t k = 0; k < si.size(); ++k)
         if (si[k].item == item) { *x = (int)si[k].x; *y = (int)si[k].y; return; }
 }
@@ -8659,6 +9039,11 @@ struct ItPending
     /* T-932 re-check LOW (b): 1 = a merged give kept in their box (ItRevert 2) - nothing of ours was put back, so a yes takes nothing
        off our side (the box is re-asked) and a refusal puts nothing back */
     int keptGive;
+    /* A GIVE that filled up their stack while the rest of that stack went onto our cursor (ownpick::kMgRest): their stack as the
+       put-back rebuilt it (restObj, compared only) with its own units (restUnits). A yes shows it filled up (ItGiveRestShow); a
+       refusal leaves it - those units were never ours. 0 = no such give */
+    void* restObj;
+    int restUnits;
     /* T-889 step 2: a GIVE's hand-over line (pp.handover) - hdLine 1 = a held line stands for this give; hdMe the giver's slot (the
        transfer is hdMe / id / hdMe), hdOther the owner's */
     int hdLine;
@@ -8769,6 +9154,7 @@ struct ItHeldPend
     int pubAtPick;         // its removal was published when it was lifted (ownpick.h): the drop and the release send no second one
     int recHoldSaid;       // T-1184: the line saying a squad record waits for this lifted item was written (once per hold)
     unsigned int recHoldAt;   // T-1184: when its first held write was (GetTickCount, 0 = none yet) - the hold's age for ownLift longestS
+    int restOfStack;       // 1 = the rest of a stack our give filled up in its square (ownpick::kMgRest): HdRestAsSplit makes it a held split's row
 };
 ItHeldPend g_heldPend;
 
@@ -9327,6 +9713,7 @@ void ItPendExpire()
     ItShowAwaitExpire();   /* t338-f2-tick: a yes's wait for the holder's split, bounded (coopshow::kAwaitSplitMs) */
     ShopPendExpire();   /* T-164 B4-4 intercept: the shop requests' road check (T-1007 (J) ShopPendRoadCheck) and the dedupe frame */
     ShopHeldDrainDue("the request walk settled a buy");   /* T-1618 re-check: after the walk, never inside it */
+    ItBoxErrandTick();   /* a box's units its writer said yes to, sold from the bag */
     const unsigned int now = ::GetTickCount();
     ItRevokeResendTick(now);   /* T-853: the REVOKEs that could not be sent, tried again */
     for (int i = 0; i < kPendCap; ++i)
@@ -9771,7 +10158,6 @@ int g_ownVerdictByOwner = 0;    /* 1 = the last main-thread ItBoxVerdict was dec
 int g_ownVerdictSlot = -1;      /* ... and the owner's slot then */
 std::map<std::string, std::string> g_ownLabel;   /* key -> the last [BOXOWN] label printed (a line only on a change) */
 const long long kOwnUnpairedLineCap = 40;
-const size_t kOwnLabelCap = 1024;
 }   /* inv4 fold P5: step out of the unnamed namespace (opened at the top of this file) to declare coop::ItParityAskOne, defined
        with the parity road below at namespace coop scope - declared inside the unnamed one it is a second function (C2668) */
 int ItParityAskOne(const std::string& key, int copies = 1);   /* 1 = the ask went out; copies: identical rows in the one ask (TEST-ONLY boxdigest ask) */
@@ -9784,10 +10170,9 @@ long long g_ownUnresolvedDeferred = 0, g_ownNotebookRefused = 0, g_ownSingle = 0
 /* inv4b 7: unresolvedDeferred is now the rung's own "owner slot unknown" only; a stale map (notebook up) is staleDeferred.
    inv4b 3: offMainWait / noBoxWait = a possibly player-owned box answered NoAnswer off the main thread / unresolvable by key.
    inv4b 1/2/5: hand-backs not started (no real arrival), skipped (flap on a box this game already wrote), serves refused (this
-   game was not the box's area writer), done entries evicted at the cap, and the cap passed by pending ones. */
+   game was not the box's area writer). */
 long long g_ownViaRecord = 0, g_ownRecordVsEngine = 0, g_ownRecordLines = 0;   /* build1h H1: the build-record rung */
-long long g_ownStaleDeferred = 0, g_handbackNoArrival = 0, g_handbackSkipFlap = 0, g_handbackServeRefused = 0,
-          g_handbackEvicted = 0, g_handbackCapFull = 0;
+long long g_ownStaleDeferred = 0, g_handbackNoArrival = 0, g_handbackSkipFlap = 0, g_handbackServeRefused = 0;
 volatile LONG64 g_ownOffMainWait = 0, g_ownNoBoxWait = 0;
 /* one building's owner class through its faction (coopown::kOwn*); *slot = the owner's notebook slot (mine: MySlotForWire).
    review-inv4: the stand-in TABLE is empty after a world load, so a faction not in it is also read by its RECORD id
@@ -9964,8 +10349,8 @@ void ItBoxOwnNote(const char* key, int cls, int slot, int via, int v, int byOwne
     {
         std::map<std::string, std::string>::iterator it = g_ownLabel.find(k);
         if (it != g_ownLabel.end() && it->second == label) return;
-        if (it == g_ownLabel.end() && g_ownLabel.size() >= kOwnLabelCap) g_ownLabel.clear();
         g_ownLabel[k] = label;
+        if (v == kBoxMine && byOwner != 0 && cls == coopown::kOwnMe) BoxHeldOwnerTurn(key);
     }
     int sw_qd = kLogGateDrop;   /* T-1546 d */
     if ((sw_qd = QuietLogDecide(&s_rlOwnLines, "[BOXOWN] key", 0, 0)) == kLogGateDrop) return;
@@ -9983,8 +10368,7 @@ struct ItHandback { double since; int state; void* b; int noAnswer; /* ended wit
                     int askHave; unsigned int askDigest; /* inv7d fold: this game's digest at the (last) ask */
                     int askSent; /* T-823 fold 3: the ask went out (0: asked again at each tick until it does, ItHandbackAskTick) */ };   /* state 0 asked, 2 contents on the way, 1 done;
                                                                              b = the live building it was decided on (inv4b 1) */
-std::map<std::string, ItHandback> g_ownHandback;
-const size_t kHandbackCap = 1024;
+std::map<std::string, ItHandback> g_ownHandback;   /* one per own piece this game has met in this world; none is dropped before the world ends: a piece whose record went would ask again */
 long long g_handbackApplied = 0, g_arriveLate = 0, g_arriveSweeps = 0, g_arriveSweepBoxes = 0, g_arriveLines = 0;   /* inv7d */
 long long g_handbackChangedReask = 0, g_arriveWarnLines = 0;   /* inv7d fold: re-asks; the TIMEOUT / LATE / re-ask lines' own cap */
 /* inv4b: ONE RECORD PER BOX KEY, written on the main thread by ItBoxWriterDecide. cls = the owner class last read here (read OFF
@@ -9992,12 +10376,11 @@ long long g_handbackChangedReask = 0, g_arriveWarnLines = 0;   /* inv7d fold: re
    not since seen another game hold that area (item 2: only such a game hands the box back; cleared when the area rule answers
    held, or when a serve finds this game no longer holds the area). Every change holds g_ownKeyLock (a reader may be off the main
    thread); the main thread, the only writer, reads without it. */
-struct ItOwnKeyRec { int cls; int areaMine; double areaSince; int slot; };   /* T-969 fold 2: slot = the owner's slot the class came with (-1 none) */   /* areaSince: the area's "loaded since" stamp at this game's latest area-rule write (0 = none) */
+typedef coopown::OwnKeyRec ItOwnKeyRec;
+/* No entry is dropped before the world ends: an entry is one short line per piece this game has met, and a forgotten one answers "nobody writes"
+   off the main thread and for a box whose area is not loaded here (its moves still ask), so it outlives its piece's unload. */
 std::map<std::string, ItOwnKeyRec> g_ownKeyRec;
-std::deque<std::string> g_ownKeyOrder;   /* T-608 review LOW: the keys in the order they were first booked - the oldest goes first at the cap */
-long long g_ownKeyEvicted = 0;
 volatile LONG g_ownKeyLock = 0;
-const size_t kOwnKeyRecCap = 4096;
 void ItOwnKeyLockTake() { while (::InterlockedCompareExchange(&g_ownKeyLock, 1, 0) != 0) ::Sleep(0); }
 void ItOwnKeyLockDrop() { ::InterlockedExchange(&g_ownKeyLock, 0); }
 /* ANY THREAD: the owner class last read for this key on the main thread (kOwnUnreadable = never read) */
@@ -10031,26 +10414,11 @@ void ItOwnKeyNote(const char* key, int cls, int v, int byO, int slot)
 {
     if (key == 0 || key[0] == 0) return;
     const std::string k(key);
-    ItOwnKeyRec r; r.cls = cls; r.areaMine = 0; r.areaSince = 0.0; r.slot = slot;   /* T-969 fold 2: the take gate reads the slot off-main */
-    std::map<std::string, ItOwnKeyRec>::iterator it = g_ownKeyRec.find(k);
-    const int had = (it != g_ownKeyRec.end()) ? 1 : 0;
-    if (had != 0) { r.areaMine = it->second.areaMine; r.areaSince = it->second.areaSince; }
-    if (byO == 0 && v == kBoxMine) r.areaMine = 1;
-    else if (byO == 0 && v == kBoxHeld) r.areaMine = 0;
-    if (r.areaMine == 0) r.areaSince = 0.0;
-    if (had != 0 && it->second.cls == r.cls && it->second.areaMine == r.areaMine && it->second.slot == r.slot) return;
+    std::map<std::string, ItOwnKeyRec>::const_iterator it = g_ownKeyRec.find(k);
+    ItOwnKeyRec r;   /* the slot too: the take gate reads it off the main thread */
+    if (coopown::OwnKeyNext(it != g_ownKeyRec.end() ? &it->second : 0, cls, slot, (byO == 0 && v == kBoxMine) ? 1 : 0,
+                            (byO == 0 && v == kBoxHeld) ? 1 : 0, &r) == 0) return;
     ItOwnKeyLockTake();
-    if (had == 0)
-    {   /* T-608 review LOW: at the cap the OLDEST key goes (it is read again when next needed), never the whole table - a wave of
-           first-visit refusals no longer wipes every owner this game has read */
-        while (g_ownKeyRec.size() >= kOwnKeyRecCap && !g_ownKeyOrder.empty())
-        {
-            g_ownKeyRec.erase(g_ownKeyOrder.front());
-            g_ownKeyOrder.pop_front();
-            ++g_ownKeyEvicted;
-        }
-        g_ownKeyOrder.push_back(k);
-    }
     g_ownKeyRec[k] = r;
     ItOwnKeyLockDrop();
 }
@@ -10096,9 +10464,9 @@ void ItOwnKeyReset()
     NpcBuyWorldReset();
     ItOwnKeyLockTake();
     g_ownKeyRec.clear();
-    g_ownKeyOrder.clear();
     ItOwnKeyLockDrop();
     g_ownHandback.clear();
+    g_ownLabel.clear();
 }
 long long g_handbackEndLines = 0;
 long long g_handbackAskUnsent = 0, g_handbackAskResent = 0, g_handbackNobody = 0;   /* T-823 fold 3: hand-back asks that did not go
@@ -10237,11 +10605,10 @@ int ItHandbackGate(void* b, const char* key, const float* pos)
     char regKey[64]; regKey[0] = 0;
     const char* const regKeyUse = (b != 0 && ObjectPositionKey(b, regKey, (int)sizeof regKey, "", 3, 1) != 0 && regKey[0] != 0) ? regKey : key;
     const int madeHere = BuildMadeHere(regKeyUse, &madeSince);
-    if (coopown::HandbackMadeHereSkip(start, have, madeHere, madeSince, since, (have == 0 && g_ownHandback.size() >= kHandbackCap) ? 1 : 0) != 0)
+    if (coopown::HandbackMadeHereSkip(start, have, madeHere, madeSince, since, 0) != 0)
     {   /* a box this game placed itself while the area's "loaded since" stamp was the one it has now: it has written its own box from
            the placement on, so no other game can have written it and nothing is asked. Recorded done, so a later stamp on this same
            live building is skipped and one on a reloaded building asks (coopown::HandbackStart) */
-        if (g_ownHandback.size() < kHandbackCap)
         {
             ItHandback h; h.since = since; h.state = 1; h.b = b; h.noAnswer = 0; h.prevSlot = -1; h.mapSeq = 0; h.sec.x = 0; h.sec.y = 0;
             h.askHave = 0; h.askDigest = 0; h.askSent = 0;
@@ -10261,10 +10628,8 @@ int ItHandbackGate(void* b, const char* key, const float* pos)
         float hdBuf[3];
         const double wroteSince = ItOwnAreaWroteSince(key);
         const int areaNow = (wroteSince != 0.0 && ItAreaVerdictAt(ItBoxDecidePos(key, pos, hdBuf), kAreaForBox) == kBoxMine) ? 1 : 0;
-        if (coopown::HandbackAreaWroteSkip(start, have, (wroteSince != 0.0) ? 1 : 0, wroteSince, since, areaNow,
-                                           (have == 0 && g_ownHandback.size() >= kHandbackCap) ? 1 : 0) != 0)
+        if (coopown::HandbackAreaWroteSkip(start, have, (wroteSince != 0.0) ? 1 : 0, wroteSince, since, areaNow, 0) != 0)
         {
-            if (g_ownHandback.size() < kHandbackCap)
             {
                 ItHandback h; h.since = since; h.state = 1; h.b = b; h.noAnswer = 0; h.prevSlot = -1; h.mapSeq = 0; h.sec.x = 0; h.sec.y = 0;
                 h.askHave = 0; h.askDigest = 0; h.askSent = 0;
@@ -10278,15 +10643,6 @@ int ItHandbackGate(void* b, const char* key, const float* pos)
             }
             return kBoxMine;
         }
-    }
-    if (have == 0 && g_ownHandback.size() >= kHandbackCap)
-    {   /* inv4b 5: only done entries go; a pending hand-back is never dropped (pending ones may pass the cap until they end) */
-        for (std::map<std::string, ItHandback>::iterator e = g_ownHandback.begin(); e != g_ownHandback.end(); )
-        {
-            if (coopown::HandbackEvictable(e->second.state) != 0) { g_ownHandback.erase(e++); ++g_handbackEvicted; }
-            else ++e;
-        }
-        if (g_ownHandback.size() >= kHandbackCap) ++g_handbackCapFull;
     }
     ItHandback h; h.since = since; h.state = 0; h.b = b; h.noAnswer = 0; h.prevSlot = -1; h.mapSeq = 0; h.sec.x = 0; h.sec.y = 0;   /* inv7d */
     h.askHave = 0; h.askDigest = 0; h.askSent = 0;   /* inv7d fold: set by ItHandbackNoteAsk from the ask itself */
@@ -10575,7 +10931,7 @@ void KeeperRestockToRunner(unsigned int leaderUid, int cats);   /* T-799 D4: han
 void KeeperPotMismatchNote();                 /* handoff.cpp: counted on the keeperMoney report */
 int StoreMoneyDecided(void* platoon);         /* store.cpp: 1 = this group's money was decided this world (made here, or its load seen) */
 int StoreRecordMoneyRead(void* platoon, int* money);   /* store.cpp: 1 = the squad's own record carries money (*money); 2 = another
-                                                          awake squad carries the same world id (or that could not be read) */
+                                                          awake squad carries the same world id (or that could not be read); 3 = the record did not read; 0 = it has no money field */
 int StoreRecordMoneyPut(void* platoon, int money);     /* store.cpp: that money into the squad's pot and state record; 1 = the pot holds it */
 /* MAIN THREAD. 1 = `ap` is a trader squad whose formal leader `leader` has a home building whose position read: *x/*z = that
    position; 0 = not (or unreadable - the caller keeps the squad position). Answered from a 1-s cache per squad; each fresh
@@ -10667,6 +11023,7 @@ static void ItTraderHomeTick()
             ItKeeperRepairCheck(sv.ap, (void*)sv.leader);   /* T-799 D3 */
             ShopTraderTick(sv.ap, (void*)sv.leader);        /* the shop record: the runner takes its money, the holder starts a due refill */
         }
+        else if (homeOk == 0 && ItThWhyOf(sv.ap) == kThWhyNoHome) WanderFarTimerHeal(sv.ap, (void*)sv.platoon);
     }
     ShopSilentWatch();   /* T-1292: a held, due shop in a loaded area that no road has asked for over 60 s */
 }
@@ -10887,6 +11244,19 @@ int ItBoxVerdict(const ItEntry& e)
     g_ownVerdictByOwner = byO;
     return v;
 }
+/* 1 = a container of a click that this game does not write and can name, as the click's drain judges it (rcgive::Applies): a character
+   of another game, or a box whose verdict is not ours and that is no shop's stock. */
+int ItRcOtherWrites(const ItEntry& e)
+{
+    if (e.kind != kKindBox)
+    {
+        const unsigned int u = ItRcUidOf(e);
+        return rcgive::Applies(1, (u != 0 && net::IsUidMine(u)) ? 1 : 0, (u != 0) ? 1 : 0, 0);
+    }
+    const int v = ItBoxVerdict(e);
+    void* const bld = ItBoxResolve(e.boxKey);
+    return rcgive::Applies(1, (v == kBoxMine) ? 1 : 0, (v != kBoxNoKey) ? 1 : 0, (bld != 0 && ItShopPieceBuildingAny(bld) != 0) ? 1 : 0);
+}
 
 // ================= T-608 / T-534 (F1042): AN NPC PURCHASE RUNS ONLY WHERE IT CAN BE PUBLISHED =================
 // A town NPC this game runs bought from a shop box the other game writes: detour_buyItem let the engine's purchase run, the drain
@@ -11014,13 +11384,14 @@ void ItNpcBuyPost(void* buyer, void* item, const char* key, int v)
    a hand-back, book owner notes and stamp the area - T-823 fold 3 keeps all that out of the take hook):
      every thread: BasePolicyValue (one int), the box's key (ItOwnerOf / ItBoxKeyBuild mode 3 - the guarded POD reads, uncounted,
        that ItTakeHeldBox and the buy gate already make here), PolicyPeerIsPlayer (one int), PolicyTeammateSlotIsMate (the team
-       table's any-thread copy);
+       table's any-thread copy); T-1370: when no owner is known here, PolicyBoxOpenRefused - the box window's own decision, from the
+       faction the box itself carries (a guarded getOwnerFaction, as the door gate asks it on the AI's thread);
      OFF the main thread: ItOwnKeyRead only - the owner class, owner slot and last area-rule answer the main thread's writer
-       decision booked for this key, read under the table's own lock (the buy gate's off-main road reads the same table). No
-       engine call: getOwnerFaction is not called off the main thread. Never booked = not known = allowed, counted;
+       decision booked for this key, read under the table's own lock (the buy gate's off-main road reads the same table). Never
+       booked = not known = the window's decision;
      ON the main thread: the owner rung READ-ONLY (ItOwnerRungAt quiet=1, the boxlist row's call: the live owner and slot, and
        whether the owner's game writes it) and, when it steps aside to the area rule, ItAreaVerdictAt (counters only) - so a box
-       this game has never decided is still judged here.
+       this game has never decided is still judged here. The owner is known by its class (OwnerNamed), a stale area map or not.
    Counted (takeGate / takeGate2 on the INVNET REPORT) and logged once per box (cap 64): the taking character is not known at this
    hook. The repeat counters keep one minute per box: a refusal of the same box inside its minute is a repeat (does the AI loop?). */
 const int kTakeGateSaidCap = 64;
@@ -11031,6 +11402,7 @@ int g_takeGateWinN[kTakeGateSaidCap];             /* refusals of the box in that
 int g_takeGateSaidN = 0;
 volatile LONGLONG g_takeGateAsked = 0, g_takeGateRefused = 0, g_takeGateLines = 0, g_takeGateSaidFull = 0;
 volatile LONGLONG g_takeGateRefusedOff = 0, g_takeGateUnread = 0, g_takeGateMate = 0, g_takeGateRepeat = 0, g_takeGateMaxPerMin = 0;
+volatile LONGLONG g_takeGateWindow = 0;   /* T-1370: refused by the box window's decision, no owner known to the gate */
 /* T-969 fold 1/2: takeone.h mirrors policy.h and boxowner.h (C++03: a negative array size stops the build when they differ) */
 typedef char T969PolicyMirrorCheck[(cooptake1::kT1PolicyUnknown == (int)kPolicyUnknown && cooptake1::kT1PolicyShared == (int)kPolicyShared
                                     && cooptake1::kT1PolicyOwner == (int)kPolicyOwner && cooptake1::kT1PolicyLocked == (int)kPolicyLocked) ? 1 : -1];
@@ -11055,15 +11427,14 @@ int ItTakeAccessRefused(void* inv)
         float pos[3]; pos[0] = kp.px; pos[1] = kp.py; pos[2] = kp.pz;
         int via = 0;
         const int rung = ItOwnerRungAt(owner, pos, &cls, &slot, &via, 1);   /* quiet: books nothing */
-        if (rung == kBoxMine) { known = 1; writes = 1; }
-        else if (rung == kBoxHeld) known = 1;                                /* the owner's game writes it */
+        known = cooptake1::OwnerNamed(cls, slot);
+        if (rung == kBoxMine) writes = 1;
         else if (rung == -1)
         {   /* the owner's game is away (or the box is no player's): the area rule names the writer */
             float dpBuf[3];
-            known = 1;
             writes = (ItAreaVerdictAt(ItBoxDecidePos(key, pos, dpBuf), kAreaForBox) == kBoxMine) ? 1 : 0;
         }
-        /* rung -2 / kBoxNoAnswer: nobody can be named as writer here - not known, allowed */
+        /* kBoxHeld: the owner's game writes it. rung -2 (a stale area map) / kBoxNoAnswer: no writer named here, writes stays 0 */
     }
     else
     {
@@ -11073,7 +11444,14 @@ int ItTakeAccessRefused(void* inv)
     }
     const int mate = (known != 0 && cls == coopown::kOwnPeer) ? PolicyTeammateSlotIsMate(slot) : 0;
     ::InterlockedIncrement64(&g_takeGateAsked);
-    const int d = cooptake1::GateDecide(pol, known, cls, writes, mate, PolicyPeerIsPlayer());
+    int d = cooptake1::GateDecide(pol, known, cls, writes, mate, PolicyPeerIsPlayer());
+    int byWindow = 0;
+    if (d == cooptake1::kT1GateRunUnread)
+    {
+        int wslot = -1;
+        d = cooptake1::GateAfterWindow(d, PolicyBoxOpenRefused(owner, &wslot));
+        if (d == cooptake1::kT1GateRefuse) { byWindow = 1; slot = wslot; ::InterlockedIncrement64(&g_takeGateWindow); }
+    }
     if (d == cooptake1::kT1GateRunUnread) { ::InterlockedIncrement64(&g_takeGateUnread); return 0; }
     if (d == cooptake1::kT1GateRunMate) { ::InterlockedIncrement64(&g_takeGateMate); return 0; }
     if (d != cooptake1::kT1GateRefuse) return 0;
@@ -11112,6 +11490,7 @@ int ItTakeAccessRefused(void* inv)
              + " policy=" + (pol == kPolicyOwner ? "owner-only" : (pol == kPolicyLocked ? "locked" : "other"))
              + " thread=" + (onMain != 0 ? "main" : "off") + " n=" + N(n)
              + " writes=" + N((long long)writes)
+             + (byWindow != 0 ? " by=window" : " by=owner")
              + " - an engine take-one (eating, hauling, a builder's fetch) from another player's box, refused BEFORE"
                " the take (b; whichever game writes it, its owner away included; the owner"
                " is not this player's teammate): nothing taken, the character does not get the unit. Once per box.");
@@ -11423,13 +11802,12 @@ void ItRestockDefer(void* ap, int shortStep = 0)   /* T-1 B2 fold: shortStep 1 =
     if (ItWriteDoublePod(platoon, kPlatoonRefresh, now + step) == 0) { ++g_restockDeferFailed; return; }
     if (shortStep != 0) ++g_restockDeferredShort; else ++g_restockDeferred;
 }
-/* The squad's "vendors refresh time" float field (Platoon +0x108 GameData -> floatFields), WALKED (nothing inserted): 1 read (*out =
-   the value, 0 when the field is missing - what the engine's own lookup gives), 0 unreadable. No std::string here (C2712). */
-static int ItSquadVendorsRefreshPod(void* platoon, float* out)
+/* A squad template's "vendors refresh time" float field (GameData -> floatFields), WALKED (nothing inserted): 1 read (*out = the
+   value, 0 when the field is missing - what the engine's own lookup gives), 0 unreadable. No std::string here (C2712). */
+static int ItGdVendorsRefreshPod(void* gd, float* out)
 {
     *out = 0.0f;
-    void* gd = 0;
-    if (ItPtrPod(platoon, kPlatoonGameData, &gd) == 0 || !ItPlaus(gd)) return 0;
+    if (!ItPlaus(gd)) return 0;
     __try
     {
         const GameHashMap<std::string, float>::type& m = ((::GameData*)gd)->floatFields;
@@ -11438,6 +11816,14 @@ static int ItSquadVendorsRefreshPod(void* platoon, float* out)
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *out = 0.0f; return 0; }
+}
+/* the same of a squad's own template (Platoon +0x108) */
+static int ItSquadVendorsRefreshPod(void* platoon, float* out)
+{
+    *out = 0.0f;
+    void* gd = 0;
+    if (ItPtrPod(platoon, kPlatoonGameData, &gd) == 0) return 0;
+    return ItGdVendorsRefreshPod(gd, out);
 }
 /* A REFUSED SET-UP RESTOCK SETS THE SQUAD'S REFRESH DEADLINE AS THE RESTOCK WOULD HAVE (decomp_4feb50: Platoon +0x1F8 = now + the
    squad's "vendors refresh time", else the game's default; shopsetup::RestockDeadlineAsEngine), so the engine's timed check does not
@@ -11905,9 +12291,13 @@ namespace shopst {
    its own write back); stale: a refusal named no base known here - the copy is not used until a record arrives */
 /* base: the stored record (another writer's, or the one a refusal named) the working copy was last built on; own: this game's sent
    writes not refused, the newest kOwnKeep */
-struct Kept { shoprec::ShopRec r, srv, base; std::vector<shoprec::ShopRec> own; int dirty, stale, haveSrv, haveBase; DWORD staleAt; Kept() : dirty(0), stale(0), haveSrv(0), haveBase(0), staleAt(0) {} };
+struct Kept { shoprec::ShopRec r, srv, base; std::vector<shoprec::ShopRec> own; int dirty, stale, haveSrv, haveBase; DWORD staleAt;
+              int lost; std::vector<shoprec::ShopFlight> lostOut;   /* kept over a link loss: owed to the world server, and its writes that link never answered (shoprec::ShopLostArrive) */
+              Kept() : dirty(0), stale(0), haveSrv(0), haveBase(0), staleAt(0), lost(0) {} };
 std::map<std::string, Kept> g_rec;                  /* id -> the newest record this game knows (dirty: written here, not yet sent) */
 const size_t kOwnKeep = 4;
+long long g_lostKept = 0, g_lostStored = 0, g_lostOnTop = 0, g_lostGiven = 0, g_lostSent = 0;   /* copies kept over a link loss with writes unanswered; how each ended */
+int g_lostOpen = 0;                                 /* 1 = a copy kept so may wait for its decision (ShopLostMapEvent looks only then) */
 struct NameUse { void* ap; DWORD at; NameUse() : ap(0), at(0) {} };
 std::map<std::string, NameUse> g_nameUse;           /* "<id>|<squad>" -> the squad (ActivePlatoon) whose entry it is, last read at */
 std::map<std::string, NameUse> g_nameUseMoney;      /* the same for the once-a-second money of squads that are no traders (ShopMoneyTick) alone */
@@ -11932,6 +12322,8 @@ long long g_written = 0, g_sendFailed = 0, g_arrived = 0, g_kept = 0, g_older = 
           g_captured = 0, g_reqNoted = 0, g_reqRepeat = 0, g_annSkipped = 0, g_fellBack = 0, g_dupSquad = 0, g_ctxUnread = 0,
           g_reqAnswered = 0, g_reqRevoked = 0, g_notExact = 0, g_oldRoadRefused = 0, g_recPlatoonOffMain = 0,
           g_reqBelowFloor = 0, g_leaderUnread = 0, g_rebased = 0;
+long long g_farDate = 0, g_farTimer = 0, g_farUnread = 0, g_farWander = 0;   /* refill dates beyond any period: of a record, of a shop's engine timer; shops with a squad that gives no period here; of a wandering trader's timer */
+std::set<std::string> g_farUnreadSaid;   /* shops whose unread period was said, this world */
 int g_lines = 0;                                    /* decision lines this world */
 /* THE CANCEL OF A HOME SHOP'S TRADE AT THE HOLDER OF ITS AREA (tail kind 2). flight: this game's writes of each shop record sent and
    neither echoed nor refused (shoprec::ShopFlight) - an echo says which record content the world server stored; cancelWait: the
@@ -12093,6 +12485,24 @@ static int ShopCtxRead(void* ap, ShopCtx* c, int moneyOnly = 0)
     c->failAt = kCtxFailNone;
     return 1;
 }
+/* a kept shop's spot and area, from its record's key; 1 = read */
+static int ShopSpotOf(const shopst::Kept& k, float* pos, Sector* s)
+{
+    coopbrec::BoxKeyParts kp;
+    if (k.r.key.empty() || coopbrec::BoxKeyParse(k.r.key, &kp) == 0) return 0;
+    pos[0] = (float)kp.x10 / 10.0f; pos[1] = (float)kp.y10 / 10.0f; pos[2] = (float)kp.z10 / 10.0f;
+    *s = SectorOf(pos[0], pos[2]);
+    return 1;
+}
+/* 1 = the copy was kept over a link loss and the new link's records of its area are not all in yet: one of them may be newer, so nothing is
+   decided or written from the copy before they are */
+static int ShopLostWaits(const shopst::Kept& k)
+{
+    float pos[3]; Sector s;
+    if (k.lost == 0) return 0;
+    if (ShopSpotOf(k, pos, &s) == 0) return 1;
+    return (StoreRelayLinked() && StoreAreaDoneXY(s.x, s.y, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateBoxHold) != 0) ? 0 : 1;
+}
 /* 1 = this game may decide the shop now: its record is kept here and not under a refusal, or the world server's records of the shop's
    area have all arrived and none is there; and the shop's own counters' stored stock is in (BoxRecHomeApplyPending: its home's pieces
    walked live, T-1130). */
@@ -12100,7 +12510,7 @@ static int ShopKnownFor(const ShopCtx& c, const shopst::Kept* k)
 {
     if (k != 0 && k->stale != 0) return 0;
     if (BoxRecHomeApplyPending(c.home) != 0) return 0;
-    if (k != 0) return 1;
+    if (k != 0) return ShopLostWaits(*k) != 0 ? 0 : 1;
     return (StoreRelayLinked() && StoreAreaDoneXY(c.sx, c.sy, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateBoxHold) != 0) ? 1 : 0;
 }
 /* 1 = a player's character (this game's or another game's, by its owner's word) is inside the shop building */
@@ -12131,7 +12541,7 @@ static int ShopSend(const std::string& id, const shoprec::ShopRec& r, const floa
         DebugLog("[SHOP] write " + id + " owed (no world-server link): " + ShopRecText(r) + " (" + why + ")");
         return 0;
     }
-    k.dirty = 0; ++shopst::g_written;
+    shoprec::ShopLostSent(k); ++shopst::g_written;
     {   /* the write in flight: its RECORD_SEQ echo (the stamp) or its refusal (the generation) ends it */
         std::vector<shoprec::ShopFlight>& fl = shopst::g_flight[id];
         shoprec::ShopFlight f; f.gen = r.generation; f.stamp = stamp; f.rec = r;
@@ -12261,6 +12671,22 @@ void ShopRecordEcho(const std::string& id, int hasStamp, long long stamp)
     ShopSrvTake(id, stored);   /* a repeat after a lost answer is answered from it */
     ShopCancelWaitRedecide(id, 0);
 }
+/* the squads of shop id whose pot this game holds */
+static std::vector<std::string> ShopHeldSquads(const std::string& id)
+{
+    std::vector<std::string> held;
+    const std::string pre = id + "|";
+    for (shoprec::SquadMoneyMap::const_iterator hp = shopst::g_holdPot.lower_bound(pre); hp != shopst::g_holdPot.end() && hp->first.compare(0, pre.size(), pre) == 0; ++hp)
+        held.push_back(hp->first.substr(pre.size()));
+    return held;
+}
+static void ShopCapHeldSay(const std::string& id, int capHeld)
+{
+    if (capHeld == 0) return;
+    shopst::g_caRebaseCapHeld += capHeld;
+    ErrorLog("[SHOP] " + id + ": " + N((long long)capHeld) + " of this game's owed or claimed entries stay applied in the rebase - the record holds "
+             + N((long long)shoprec::kSrOwedCap) + " owed undos already (their cancels ask again). Counted shopCancel5 rebaseCapHeld.");
+}
 /* the record `onto` with this game's own changes since `parent` on top (shoprec::ShopRebase), for the squads whose pot this game holds;
    *next = onto when there are none (or this game has no slot to write them under). The count of changes that went on. */
 static int ShopRebaseOnto(const std::string& id, const shoprec::ShopRec& onto, const shoprec::ShopRec& work, const shoprec::ShopRec& parent, shoprec::ShopRec* next)
@@ -12268,24 +12694,39 @@ static int ShopRebaseOnto(const std::string& id, const shoprec::ShopRec& onto, c
     *next = onto;
     const int slot = StoreMySlot();
     if (slot < 0) return 0;
-    std::vector<std::string> held;
-    const std::string pre = id + "|";
-    for (shoprec::SquadMoneyMap::const_iterator hp = shopst::g_holdPot.lower_bound(pre); hp != shopst::g_holdPot.end() && hp->first.compare(0, pre.size(), pre) == 0; ++hp)
-        held.push_back(hp->first.substr(pre.size()));
+    const std::vector<std::string> held = ShopHeldSquads(id);
     if (held.empty()) return 0;
     int capHeld = 0;
     const int n = shoprec::ShopRebase(onto, work, parent, held, next, &capHeld);
-    if (capHeld != 0)
-    {
-        shopst::g_caRebaseCapHeld += capHeld;
-        ErrorLog("[SHOP] " + id + ": " + N((long long)capHeld) + " of this game's owed or claimed entries stay applied in the rebase - the record holds "
-                 + N((long long)shoprec::kSrOwedCap) + " owed undos already (their cancels ask again). Counted shopCancel5 rebaseCapHeld.");
-    }
+    ShopCapHeldSay(id, capHeld);
     if (n == 0) { *next = onto; return 0; }
     ++shopst::g_rebased;
     next->generation = shoprec::ShopNextGen(1, onto.generation, ShopFloorOf(id));
     next->writerSlot = slot;
     return n;
+}
+/* a record of the new link for a copy kept over the link loss (shoprec::ShopLostTaken) */
+static void ShopLostTake(const std::string& id, shopst::Kept& k, const shoprec::ShopRec& r)
+{
+    int capHeld = 0;
+    const int v = shoprec::ShopLostTaken(k, r, ShopHeldSquads(id), ShopFloorOf(id), StoreMySlot(), &capHeld);
+    ShopCapHeldSay(id, capHeld);
+    const char* said = "is given up: another game's record is stored";
+    if (v == shoprec::kShopLostKept) ++shopst::g_older;
+    else if (v == shoprec::kShopLostStored) { ++shopst::g_lostStored; said = (k.lost != 0) ? "was stored after all; the changes after it are still owed" : "was stored after all: nothing is sent again"; }
+    else if (v == shoprec::kShopLostOnTop) { ++shopst::g_lostOnTop; said = "stands: another game's record is stored, this game's changes go on top of it"; }
+    else ++shopst::g_lostGiven;
+    if (v != shoprec::kShopLostKept) DebugLog("[SHOP] the unanswered write of " + id + " " + said + " - stored " + ShopRecText(r) + "; kept " + ShopRecText(k.r));
+    ShopCancelWaitRedecide(id, 0);
+}
+/* a copy kept over a link loss written again by the area's holder: by the next area map or the trader's own pass, whichever comes first */
+static int ShopLostSend(const std::string& id, const shopst::Kept& k, const float* pos)
+{
+    shoprec::ShopRec r = k.r;
+    r.writerSlot = StoreMySlot();
+    if (r.writerSlot < 0 || ShopSend(id, r, pos, "a write the world server never answered, sent again") == 0) return 0;
+    ++shopst::g_lostSent;
+    return 1;
 }
 void ShopRecordArrive(const std::string& id, const std::vector<char>& bytes)
 {
@@ -12303,6 +12744,7 @@ void ShopRecordArrive(const std::string& id, const std::vector<char>& bytes)
     std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(id);
     const int have = (it != shopst::g_rec.end()) ? 1 : 0;
     shopst::Kept& k = shopst::g_rec[id];
+    if (k.lost != 0) { ShopLostTake(id, k, r); return; }
     if (k.haveSrv == 0 || r.generation >= k.srv.generation) { k.srv = r; k.haveSrv = 1; }   /* the server's last record, whatever the working copy's generation */
     if (shoprec::ShopArrivalTakes(have, k.r.generation, k.r.writerSlot, k.stale, ShopFloorOf(id), r.generation, r.writerSlot) == 0) { ++shopst::g_older; ShopCancelWaitRedecide(id, 0); return; }
     /* the holder's own changes the arrival does not carry (its writes at or above the arrival's generation were or will be refused)
@@ -12382,26 +12824,63 @@ void ShopRefuseArrive(const std::string& id, int reason, unsigned int storedGen,
     ShopOwedSweep(id, 2);
     ShopCancelWaitRedecide(id, (reason == coopbrec::kBrRefuseNotWriter || reason == coopbrec::kBrRefuseWriter) ? 1 : 0);
 }
+/* Once per link loss. A clean copy is dropped (the world server sends every record again). A copy the world server may not have - owed,
+   waited on by an answer, or with a write that link never answered - is kept and owed, with those writes beside it: the trader's pot and what
+   this game last matched it with stay as they are (ShopMoneyPass) until the new link's records and its holder decide it. */
 void ShopRecordLinkLost()
 {
     for (std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.begin(); it != shopst::g_rec.end(); )
     {
-        if (it->second.dirty != 0) { ++it; continue; }   /* owed to the world server: kept and sent again */
+        shopst::Kept& k = it->second;
+        const std::map<std::string, std::vector<shoprec::ShopFlight> >::const_iterator fl = shopst::g_flight.find(it->first);
+        float pos[3]; Sector s;
+        const int spot = (k.stale == 0) ? ShopSpotOf(k, pos, &s) : 0;   /* a key that does not read names no area whose holder could decide: only what is owed is kept then */
         int waits = 0;
         for (size_t i = 0; i < shopst::g_cancelWait.size() && waits == 0; ++i) if (shopst::g_cancelWait[i].recId == it->first) waits = 1;
-        if (waits != 0)
-        {   /* an answer waits on a mark in this copy that may not have reached the world server: kept, owed to it (sent again when a
-               wait decides again on the next record event of the id) */
-            it->second.dirty = 1;
-            ++shopst::g_caKeptOverLinkLoss;
-            ++it;
-            continue;
+        const int owed = k.dirty;
+        const int kept = shoprec::ShopLostKeep(k, fl != shopst::g_flight.end() ? &fl->second : 0, waits, spot);
+        if (kept == shoprec::kShopKeepDrop) { shopst::g_rec.erase(it++); continue; }
+        if (owed == 0 && waits != 0) ++shopst::g_caKeptOverLinkLoss;   /* an answer waits on a mark in this copy that may not have reached the world server */
+        if (kept == shoprec::kShopKeepLost)
+        {
+            ++shopst::g_lostKept;
+            DebugLog("[SHOP] write " + it->first + " was not answered before its link went (" + N((long long)fl->second.size()) + " write(s)) - the copy is kept, decided once the"
+                     " new link's records of its area are in - " + ShopRecText(k.r));
         }
-        shopst::g_rec.erase(it++);
+        if (k.lost != 0) shopst::g_lostOpen = 1;
+        ++it;
     }
     shopst::g_floor.clear();
     shopst::g_recPlatoon.clear();
-    shopst::g_flight.clear();   /* writes in flight on the lost link: their fate is told by the next record of the id (the waits stay) */
+    shopst::g_flight.clear();   /* no answer comes for them any more (the waits stay) */
+}
+/* store.cpp, a new area map (an event), MAIN THREAD: each copy kept over the link loss is decided once the new link's records of its area are
+   in - this game holds the area: written again, over the record the world server has; another game holds it: the world server's record is the
+   shop's, or none; nobody known: the next map asks again. */
+void ShopLostMapEvent()
+{
+    if (shopst::g_lostOpen == 0) return;
+    std::vector<std::string> ids;
+    for (std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.begin(); it != shopst::g_rec.end(); ++it) if (it->second.lost != 0) ids.push_back(it->first);
+    if (ids.empty()) { shopst::g_lostOpen = 0; return; }
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+        const std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(ids[i]);
+        if (it == shopst::g_rec.end()) continue;
+        shopst::Kept& k = it->second;
+        float pos[3]; Sector s;
+        if (ShopSpotOf(k, pos, &s) == 0) continue;
+        const int h = AreaHolderSlotTS(s), me = StoreMySlot();
+        const int step = lostwrite::LostStep(k.lost, ShopLostWaits(k) == 0 ? 1 : 0, (h < 0 || me < 0) ? -1 : (h == me ? 1 : 0));
+        if (step == lostwrite::kLostSend) (void)ShopLostSend(ids[i], k, pos);
+        else if (step == lostwrite::kLostWorldWins)
+        {
+            ++shopst::g_lostGiven;
+            DebugLog("[SHOP] the unanswered write of " + ids[i] + " is given up: another game holds its area - " + (k.haveSrv != 0 ? "the world server's record is the shop's: " + ShopRecText(k.srv) : std::string("no record of it is stored")));
+            if (shoprec::ShopLostGiveUp(k) == 0) shopst::g_rec.erase(it);
+            ShopCancelWaitRedecide(ids[i], 1);   /* this game may not write it: an asker that waits asks the holder */
+        }
+    }
 }
 
 /* T-1130: ONE LINE PER SHOP SQUAD AND HOLDER STATE PER WORLD (said again once when this game comes to hold the shop's area, or stops) saying what its restock waits on: the engine's own deadline (Platoon +0x1F8, the field
@@ -12710,6 +13189,15 @@ static std::string ShopSilentReport()
    record). The note runs on any thread and compares the address only; a pot is listed while its squad is matched. */
 static void TradeCallLock() { while (::InterlockedCompareExchange(&shopst::g_tradeCallSpin, 1, 0) != 0) ::SwitchToThread(); }
 static void TradeCallUnlock() { ::InterlockedExchange(&shopst::g_tradeCallSpin, 0); }
+/* the engine's settlement (Inventory::takeMoney 0x7452F0 on the source, UseableStuff::takeMoney 0x54DAD0) ends in Ownerships::takeMoney with
+   the box owner's pot: during a sale run by ItBoxSaleRClick / ItBoxSalePlace the pot paid is this player's instead */
+void* ShopSalePot(void* pot, int amount)
+{
+    if (g_boxSale.on == 0 || ItOnMainThread() == 0) return pot;
+    if (!coopshop::SalePayOurs(g_boxSale.on, (pot == g_boxSale.potFrom) ? 1 : 0, amount)) return pot;
+    ++g_boxSaleN[1]; g_boxSaleN[2] -= amount; g_boxSale.paid -= amount;
+    return g_boxSale.potTo;
+}
 void ShopTradeCallNote(const void* pot, int taken)
 {
     TradeCallLock();
@@ -12878,6 +13366,7 @@ int ShopRestockGate(void* ap, char force)
    carry yet (ShopInFlightOnPot). A squad the record does not carry keeps today's roads. */
 static void ShopMoneyPass(const ShopCtx& c, shopst::Kept* k, int at, void* leader, int holderNow)
 {
+    if (k != 0 && k->lost != 0) return;   /* kept over a link loss, not decided yet: the pot and what it was last matched with stay - a trade made meanwhile goes into the record as a change once it is */
     const std::string sk = c.id + "|" + c.squad;
     if (holderNow == 0) shopst::g_holdPot.erase(sk);   /* not the holder: on becoming it again the pot is first set from the record */
     if (at >= 0 && k->stale == 0)
@@ -12939,7 +13428,7 @@ void ShopMoneyTick(void* ap, void* leader)
     ShopCtx c;
     if (RoleIsSingle() || shopst::g_rec.empty() || ShopCtxRead(ap, &c, 1) == 0) return;
     std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c.id);
-    if (it == shopst::g_rec.end() || it->second.stale != 0) return;
+    if (it == shopst::g_rec.end() || it->second.stale != 0 || ShopLostWaits(it->second) != 0) return;
     const shopst::Kept& k = it->second;
     const int at = shoprec::ShopSquadAt(k.r, c.squad);
     if (at < 0) return;
@@ -12972,6 +13461,99 @@ void ShopMoneyTick(void* ap, void* leader)
     }
     else if (step == shoprec::kHomeSendOwed) { const shoprec::ShopRec r = k.r; ShopSend(c.id, r, c.pos, "resend"); }
 }
+/* the template of a squad named in a shop record, by its string id; 0 = none, or the lookup faulted (C2712: no std::string made here) */
+static void* ShopTemplateGdPod(const std::string* sid)
+{
+    __try { return (void*)coop::GameWorldPtr()->gamedata.getData(*sid); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the period the engine's restock adds for a squad of template `gd`: its own field, else the game's default; 0 = not read */
+static double ShopPeriodOfGd(void* gd)
+{
+    float field = 0.0f, iv = 0.0f;
+    if (ItGdVendorsRefreshPod(gd, &field) == 0) return 0.0;
+    if (ItFloatPod((const void*)(g_base + kVendorsRefreshRva), 0, &iv) == 0 || !(iv > 0.0f)) iv = 24000.0f;   /* ItRestockDefer's default */
+    return shopsetup::RestockDeadlineAsEngine(0.0, field, iv);
+}
+static double ShopPeriodOfSquad(void* platoon)
+{
+    void* gd = 0;
+    return (ItPtrPod(platoon, kPlatoonGameData, &gd) != 0) ? ShopPeriodOfGd(gd) : 0.0;
+}
+/* A SHOP'S STORED REFILL DATE THAT NO REFILL ON THE WORLD'S CLOCK CAN HAVE SET (coopclock::DateNotOfThisClock) becomes now, once,
+   through the record; the holder's next pass then refills the shop on the ordinary road. Only while this game's clock is the world's
+   (StoreClockIsWorlds) - a game still on its save's clock would refill every shop. The date is held against the longest period of all
+   squads the record names, any of them can have written it, and never against less than the floor (shoprec::ShopLongestPeriod): a
+   squad whose template this game's data does not hold is passed over. The caller is the shop's holder. 1 = written now. */
+static int ShopFarDateHeal(const ShopCtx& c, const shopst::Kept* k)
+{
+    if (k->r.deadline <= c.now + shoprec::kSrPeriodFloorHours) return 0;   /* the ordinary case, each second: no bound is lower, nothing else is read */
+    std::vector<double> periods(1, ShopPeriodOfSquad(c.platoon));
+    for (size_t i = 0; i < k->r.squads.size(); ++i)
+        if (k->r.squads[i].name != c.squad) periods.push_back(ShopPeriodOfGd(ShopTemplateGdPod(&k->r.squads[i].name)));
+    const double longest = shoprec::ShopLongestPeriod(periods);
+    if (coopclock::DateNotOfThisClock(1, k->r.deadline, c.now, longest) == 0) return 0;
+    if (StoreClockIsWorlds() == 0 || ShopKnownFor(c, k) == 0) return 0;
+    int unread = 0;
+    for (size_t i = 0; i < periods.size(); ++i) if (!(periods[i] > 0.0)) ++unread;
+    if (unread > 0 && shopst::g_farUnreadSaid.insert(c.id).second)   /* once per shop per world */
+    {
+        ++shopst::g_farUnread;
+        if (const int sw_qd = QuietLogDecide(&s_rlShopFarUnread, "[SHOP] refill period unread", LogKeyOf(c.id), LogKeyText(c.id)))
+            RateLogOut(sw_qd, "[SHOP] refill period unread " + c.id + ": " + N((long long)unread) + " of " + N((long long)periods.size())
+                       + " keeper squads give no period here; the date is judged by the others and by the least that counts, " + ShopD(shoprec::kSrPeriodFloorHours) + " hours");
+    }
+    shoprec::ShopRec r = k->r;
+    const double was = r.deadline;
+    r.generation = shoprec::ShopNextGen(1, r.generation, ShopFloorOf(c.id)) - 1u;   /* ShopFarDateApply raises it */
+    r.writerSlot = StoreMySlot();
+    if (r.writerSlot < 0 || shoprec::ShopFarDateApply(&r, 1, c.now, longest) == 0) return 0;
+    ++shopst::g_farDate;
+    if (const int sw_qd = QuietLogDecide(&s_rlShopFarDate, "[SHOP] refill date", LogKeyOf(c.id), LogKeyText(c.id)))
+        RateLogOut(sw_qd, "[SHOP] refill date " + c.id + " beyond any period: deadline=" + ShopD(was) + " now=" + ShopD(c.now) + " longest=" + ShopD(longest)
+                   + " - no refill on the world's clock can have set it; the date becomes now and the shop refills once");
+    ShopSend(c.id, r, c.pos, "refill date beyond any period");
+    return 1;
+}
+/* THE SAME FOR A SHOP WITHOUT A RECORD: the engine's own timer alone starts its first refill, and a save keeps that timer, so a save
+   from a faster clock leaves it weeks ahead. It becomes now: the engine's own timed check asks at once, through the gate. The timer is
+   this squad's alone, so its own period decides, and the floor (the save can be another player's). */
+static void ShopFarTimerHeal(const ShopCtx& c)
+{
+    double timer = 0.0;
+    if (ItDoublePod(c.platoon, kPlatoonRefresh, &timer) == 0 || timer <= c.now + shoprec::kSrPeriodFloorHours) return;
+    const double longest = shoprec::ShopLongestPeriod(std::vector<double>(1, ShopPeriodOfSquad(c.platoon)));
+    if (coopclock::DateNotOfThisClock(1, timer, c.now, longest) == 0) return;
+    if (StoreClockIsWorlds() == 0 || ShopKnownFor(c, 0) == 0) return;
+    if (ItWriteDoublePod(c.platoon, kPlatoonRefresh, c.now) == 0) return;   /* asked again next second */
+    ++shopst::g_farTimer;
+    const std::string key = c.id + "|" + c.squad;
+    if (const int sw_qd = QuietLogDecide(&s_rlShopFarDate, "[SHOP] refill date", LogKeyOf(key), LogKeyText(key)))
+        RateLogOut(sw_qd, "[SHOP] refill date " + c.id + " squad=" + c.squad + " beyond any period: engine timer=" + ShopD(timer) + " now=" + ShopD(c.now)
+                   + " longest=" + ShopD(longest) + " - the shop has no record yet; the timer becomes now and the game's own check refills it");
+}
+/* THE SAME FOR A WANDERING TRADER (a trader squad whose leader has no home building): its packs refill when the engine's timer has
+   passed, and a save and the squad's record both keep that timer. The bound: coopwander::WanderTimerTooFar. Only on the game that runs
+   the squad, and only once the settings its record owes it are on it - they carry the timer, and would put the old date back.
+   A SQUAD WITH PACK ANIMALS WHOSE TEMPLATE IS NOT "is trader" IS NOT ASKED (the Traders Guild's caravans, 1161-gamedata.base): the
+   engine reads this timer of a trader squad alone (ActivePlatoon::update 0x4FF930 -> getIsTrader 0x387820), and its restock 0x4FEB50
+   leaves a homeless squad that is none at once, without setting the timer. Those packs wait for no date. */
+void WanderFarTimerHeal(void* ap, void* platoon)
+{
+    double timer = 0.0, now = 0.0;
+    if (RoleIsSingle() || !ItPlaus(platoon) || ItDoublePod(platoon, kPlatoonRefresh, &timer) == 0 || ShopClockNow(&now) == 0) return;
+    if (timer <= now + shoprec::kSrPeriodFloorHours) return;   /* the ordinary case, each second */
+    float iv = 0.0f;
+    if (ItFloatPod((const void*)(g_base + kVendorsRefreshRva), 0, &iv) == 0 || !(iv > 0.0f)) iv = 24000.0f;   /* ItRestockDefer's default */
+    if (coopwander::WanderTimerTooFar(1, timer, now, ShopPeriodOfSquad(platoon), shoprec::kSrPeriodFloorHours, (double)iv) == 0) return;
+    if (StoreClockIsWorlds() == 0 || StoreCopySettingsOwed(platoon) != 0 || ItWanderDecide(ap) != coopwander::kWanderRun) return;
+    if (ItWriteDoublePod(platoon, kPlatoonRefresh, now) == 0) return;   /* asked again next second */
+    ++shopst::g_farWander;
+    const std::string key = "wandering trader " + N((long long)FindSpawnedUid((::Character*)ItSquadLeaderPod(ap)));
+    if (const int sw_qd = QuietLogDecide(&s_rlShopFarDate, "[SHOP] refill date", LogKeyOf(key), LogKeyText(key)))
+        RateLogOut(sw_qd, "[SHOP] refill date " + key + " beyond any period: engine timer=" + ShopD(timer) + " now=" + ShopD(now)
+                   + " - the timer becomes now and the game's own check refills its packs");
+}
 void ShopTraderTick(void* ap, void* leader)
 {
     if (RoleIsSingle()) return;
@@ -12991,9 +13573,15 @@ void ShopTraderTick(void* ap, void* leader)
     ShopMoneyPass(c, k, at, leader, holderNow);
     ShopSilentTraderTick(ap, c, k, holderNow);   /* T-1292: the silent return below a held, due shop takes is logged */
     if (holderNow == 0) return;
-    if (k != 0 && k->dirty != 0) { ShopSend(c.id, k->r, c.pos, "resend"); return; }
+    if (k != 0 && k->dirty != 0)
+    {
+        if (k->lost == 0) ShopSend(c.id, k->r, c.pos, "resend");
+        else if (ShopLostWaits(*k) == 0) (void)ShopLostSend(c.id, *k, c.pos);
+        return;
+    }
     const int parked = (shopst::g_parked.count(ap) != 0) ? 1 : 0;
-    if (k == 0 && parked == 0) return;   /* no record: the engine's own deadline drives the shop's first refill */
+    if (k == 0 && parked == 0) { ShopFarTimerHeal(c); return; }   /* no record: the engine's own deadline drives the shop's first refill */
+    if (k != 0 && ShopFarDateHeal(c, k) != 0) return;   /* the date is now: the next pass starts the refill */
     if (k != 0 && parked == 0 && shoprec::ShopDue(k->r, shoprec::ShopSquadAt(k->r, c.squad), c.now) == 0) return;
     if (k != 0 && shoprec::ShopRecFull(k->r, shoprec::ShopSquadAt(k->r, c.squad)) != 0) return;   /* the gate refuses it (refuse-record-full) */
     const int knownNow = ShopKnownFor(c, k);
@@ -13033,9 +13621,12 @@ int ShopRepairAsk(void* ap)
     return 1;
 }
 
-std::string ShopRestockDueCommand(const std::string& homeKey)
+std::string ShopRestockDueCommand(const std::string& arg)
 {
-    if (homeKey.empty()) return "error restockdue: needs <homeKey> (the shop building's key) - nothing changed";
+    std::string homeKey;
+    double ahead = 0.0;
+    const int haveAhead = shoprec::ShopDueLeverArg(arg, &homeKey, &ahead);
+    if (homeKey.empty()) return "error restockdue: needs <homeKey> [hours ahead] (the shop building's key) - nothing changed";
     const std::string id = shoprec::MakeShopRecId(homeKey);
     if (id.empty()) return "error restockdue: '" + homeKey + "' is not a position key - nothing changed";
     std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(id);
@@ -13047,12 +13638,16 @@ std::string ShopRestockDueCommand(const std::string& homeKey)
     if (it->second.stale != 0) return "error restockdue: the world server refused this game's last write of " + id + " - nothing changed";
     double now = 0.0;
     if (ShopClockNow(&now) == 0) return "error restockdue: the game clock does not read - nothing changed";
+    if (!shoprec::SrHoursOk(now + ahead)) return "error restockdue: now=" + ShopD(now) + " plus " + ShopD(ahead) + " hours is no date - nothing changed";
     shoprec::ShopRec r = it->second.r;
     r.generation = shoprec::ShopNextGen(1, r.generation, ShopFloorOf(id));
     r.writerSlot = StoreMySlot();
     if (r.writerSlot < 0) return "error restockdue: this game has no slot on the world server - nothing changed";
-    r.deadline = now;
+    r.deadline = now + ahead;
     const int sent = ShopSend(id, r, pos, "restockdue lever");
+    if (haveAhead != 0)
+        return "ok restockdue: shop " + id + " gen=" + N((long long)r.generation) + " deadline=" + ShopD(r.deadline) + " now=" + ShopD(now)
+             + " ahead=" + ShopD(ahead) + (sent != 0 ? " written" : " kept here, owed to the world server (no link)");
     return "ok restockdue: shop " + id + " gen=" + N((long long)r.generation) + " deadline=now=" + ShopD(now)
          + (sent != 0 ? " written - the holder's next pass refills each keeper squad of the building once" : " kept here, owed to the world server (no link)");
 }
@@ -13093,6 +13688,59 @@ std::string ShopKeeperMoneyCommand(const std::string& homeKey, const std::string
     }
     return "error keepermoney: no loaded keeper squad of shop " + wantId + " has the world id or template '" + squad + "' - nothing set";
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `dooronstop shop:<x,y>` (DEV, doors.cpp DoorOnStopTick), MAIN THREAD: a trader's money moved by 100 as a trade moves it, on the first
+   recorded shop of that area this game holds and has matched. step 0: find it (*target = "<record id>|<squad>", 0 = none, *said why); 1: move
+   it now, through the holder's own pass; 2: 1 = its write is sent and not answered (*said the record). */
+int ShopOnStop(int step, int area, std::string* target, std::string* said)
+{
+    if (step == 2)
+    {
+        const std::string id = target->substr(0, target->find('|'));
+        const std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.find(id);
+        const std::map<std::string, std::vector<shoprec::ShopFlight> >::const_iterator fl = shopst::g_flight.find(id);
+        *said = (it != shopst::g_rec.end()) ? ShopRecText(it->second.r) : std::string("no record here");
+        return (fl != shopst::g_flight.end() && !fl->second.empty()) ? 1 : 0;
+    }
+    *said = "no recorded trader of a shop in that area is loaded, held and matched here";
+    if (!ItPlaus(GameWorldPtr())) return 0;
+    const GameHashSet< ::Character*>::type& all = GameWorldPtr()->activeCharacters();
+    std::set<void*> seen;
+    std::string best;
+    for (GameHashSet< ::Character*>::type::const_iterator ci = all.begin(); ci != all.end(); ++ci)
+    {
+        ::Character* ch = *ci;
+        coop::SquadView sv;
+        ShopCtx c;
+        if (!ItObj(ch) || coop::ReadSquadOf(ch, &sv) != 1 || !seen.insert(sv.ap).second || ShopCtxRead(sv.ap, &c) == 0 || c.sx * 64 + c.sy != area) continue;
+        const std::string name = c.id + "|" + c.squad;
+        const std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c.id);
+        const int at = (it != shopst::g_rec.end()) ? shoprec::ShopSquadAt(it->second.r, c.squad) : -1;
+        void* own = 0; int cur = 0;
+        if (at < 0 || ShopRunnerKeepsMoney(c.platoon) != 0 || ShopHolderExact(c.pos) == 0 || ShopKnownFor(c, &it->second) == 0 || KeeperPot(c.leader, &own, &cur) != 1
+            || shoprec::SquadMoneyOf(&shopst::g_holdPot, name, c.platoon) == 0) continue;
+        if (step == 0) { if (best.empty() || name < best) best = name; continue; }
+        if (name != *target) continue;
+        if (cur > shoprec::kSrMoneyMax - 100 || KeeperPotWritePod(own, cur + 100) == 0) { *said = "the pot did not take the money"; return 0; }
+        ShopMoneyPass(c, &it->second, at, c.leader, 1);
+        *said = "money " + N((long long)cur) + "->" + N((long long)(cur + 100)) + " - " + ShopRecText(it->second.r);
+        return 1;
+    }
+    if (step != 0 || best.empty()) return 0;
+    *target = best;
+    *said = ShopRecText(shopst::g_rec[best.substr(0, best.find('|'))].r);
+    return 1;
+}
+/* every shop record of the area kept here, one text each (at most 12) */
+void ShopOnStopShow(int area, std::vector<std::string>* out)
+{
+    for (std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.begin(); it != shopst::g_rec.end() && out->size() < 12; ++it)
+    {
+        float pos[3]; Sector s;
+        if (ShopSpotOf(it->second, pos, &s) != 0 && s.x * 64 + s.y == area) out->push_back(it->first + " " + ShopRecText(it->second.r) + (it->second.lost != 0 ? " LOST WRITE NOT DECIDED" : ""));
+    }
+}
+#endif
 std::string ShopReport()
 {
     return " shopGate[run,refuseNotHolder,refuseNotKnown,refuseNotDue,heldPlayerInside,refuseHasRecord,refuseFull]=" + N(shopst::g_gate[0]) + "," + N(shopst::g_gate[1])
@@ -13137,6 +13785,8 @@ std::string ShopReport()
          + "," + N(shopst::g_caGoodsWait) + "," + N(shopst::g_caSeedAsked) + "," + N(shopst::g_caRebaseCapHeld) + "," + N(shopst::g_boxUndoDropped)
          + " shopCancel6[durableWait,undoLost,partialLost,counterNever]=" + N(shopst::g_caDurableWait) + "," + N(shopst::g_caUndoLost)
          + "," + N(shopst::g_caPartialLost) + "," + N(shopst::g_caCounterNever)
+         + " shopFarDate[healed,timerHealed,periodUnread,wanderHealed]=" + N(shopst::g_farDate) + "," + N(shopst::g_farTimer) + "," + N(shopst::g_farUnread) + "," + N(shopst::g_farWander)
+         + " shopLost[kept,storedAfterAll,onTop,given,sentAgain]=" + N(shopst::g_lostKept) + "," + N(shopst::g_lostStored) + "," + N(shopst::g_lostOnTop) + "," + N(shopst::g_lostGiven) + "," + N(shopst::g_lostSent)
          + ShopSilentReport();   /* T-1292 */
 }
 void ShopRecWorldTeardown()
@@ -13154,12 +13804,18 @@ void ShopRecWorldTeardown()
     shopst::g_nameUseMoney.clear();
     shopst::g_dupSaid.clear();
     shopst::g_lines = 0;
+    shopst::g_farUnreadSaid.clear();
     shopst::g_clockSaid.clear();      /* T-1130: the clock and unread lines are per world */
     shopst::g_clockSeenAt.clear();
     shopst::g_clockLines = 0;
     shopst::g_unreadLines = 0;
     shopst::g_road = -1;
     shopst::g_flight.clear();
+    for (std::map<std::string, shopst::Kept>::iterator lo = shopst::g_rec.begin(); lo != shopst::g_rec.end(); )
+    {   /* a change this world's server may not have: never written into the next world */
+        if (shoprec::ShopDropWithWorld(lo->second) != 0) shopst::g_rec.erase(lo++); else ++lo;
+    }
+    shopst::g_lostOpen = 0;
     shopst::g_caWaitLost += (long long)shopst::g_cancelWait.size();   /* this world's cancels name its shops - they go with it, counted */
     shopst::g_cancelWait.clear();
     shopst::g_undoRan.clear();   /* this world's undos; after a load the counters' own records say which undos their goods hold */
@@ -13176,6 +13832,112 @@ int ShopApRecorded(void* ap)
     if (ShopCtxRead(ap, &c) == 0) return 0;
     std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.find(c.id);
     return (it != shopst::g_rec.end() && it->second.stale == 0 && shoprec::ShopSquadAt(it->second.r, c.squad) >= 0) ? 1 : 0;
+}
+/* 1 = the character's squad names a home building, loaded here or not; 0 = none; -1 = not read */
+static int ItHomeNamedPod(void* character)
+{
+    if (g_base == 0 || !ItPlaus(character)) return -1;
+    __try
+    {
+        GetOwnershipsFn go = (GetOwnershipsFn)(g_base + kGetOwnershipsRva);
+        void* own = go(character);
+        int t = 0;
+        if (!ItPlaus(own) || ItIntPod(own, kOwnHomeBuilding + kHandType, &t) == 0) return -1;
+        return (t == kItemTypeNull) ? 0 : 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* 1 = a shop record carries the money of squad `ap`'s template in its home, trader or not, or this game cannot tell yet; 0 = none does
+   (shoprec::ShopMoneyStored). A squad refused because another live squad of its template has the shop's entry is asked like any other: its
+   home, its record id and its template are read by then. MAIN THREAD. */
+int ShopMoneyMayBeStored(void* ap)
+{
+    ShopCtx c;
+    int home = shoprec::kStoredHomeRead;
+    if (ShopCtxRead(ap, &c, 1) == 0 && c.failAt != kCtxFailDupName)
+        home = (c.failAt == kCtxFailShopId || (c.failAt == kCtxFailNoHome && ItHomeNamedPod(c.leader) == 0)) ? shoprec::kStoredHomeNone : shoprec::kStoredHomeUnread;
+    const shopst::Kept* k = 0;
+    int areaDone = 0;
+    if (home == shoprec::kStoredHomeRead)
+    {
+        std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.find(c.id);
+        if (it != shopst::g_rec.end()) k = &it->second;
+        const Sector s = SectorOf(c.pos[0], c.pos[2]);   /* c.sx / c.sy are not set yet at that refusal */
+        areaDone = (StoreRelayLinked() && StoreAreaDoneXY(s.x, s.y, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateBoxHold) != 0) ? 1 : 0;
+    }
+    return shoprec::ShopMoneyStored(home, (k != 0) ? &k->r : 0, (k != 0 && (k->stale != 0 || ShopLostWaits(*k) != 0)) ? 1 : 0, areaDone, c.squad);
+}
+/* The entries of squad template `gd`'s people lists in the order the engine makes them, with their wages, how many are asked for and whether the person is unique; *vendors = it has a "vendors" list.
+   Walked, nothing inserted. The count, or -1 = not read or more than cap. No std::string here (C2712). */
+struct ItWageRow { int list, wage, count, unique; void* gd; };
+static int ItWageRowsPod(void* gd, ItWageRow* rows, int cap, int* vendors)
+{
+    typedef GameHashMap<std::string, Ogre::vector<GameDataReference>::type>::type Lists;
+    typedef GameHashMap<std::string, int>::type Ints;
+    typedef GameHashMap<std::string, bool>::type Bools;
+    *vendors = 1;
+    if (!ItPlaus(gd)) return -1;
+    __try
+    {
+        int n = 0, sells = 0;
+        const Lists& m = ((::GameData*)gd)->referenceLists;
+        for (int l = -1; l < coopsquad::kWageLists; ++l)
+        {
+            const char* const want = (l < 0) ? "vendors" : coopsquad::WageListName(l);
+            const size_t len = std::strlen(want);
+            for (Lists::const_iterator it = m.begin(); it != m.end(); ++it)
+            {
+                if (it->first.size() != len || std::memcmp(it->first.c_str(), want, len) != 0) continue;
+                const size_t cnt = it->second.size();
+                if (l < 0) { sells = (cnt != 0) ? 1 : 0; break; }
+                for (size_t i = 0; i < cnt; ++i)
+                {
+                    void* t = (void*)it->second[i].ptr;
+                    if (!ItPlaus(t)) t = (void*)coop::GameWorldPtr()->gamedata.getData(it->second[i].sid);
+                    if (!ItPlaus(t)) continue;   /* a template this game does not have makes nobody */
+                    if (n >= cap) return -1;
+                    rows[n].list = l; rows[n].gd = t; rows[n].wage = 0; rows[n].count = it->second[i].values.value[0]; rows[n].unique = 0;
+                    const Ints& w = ((::GameData*)t)->intFields;
+                    for (Ints::const_iterator f = w.begin(); f != w.end(); ++f)
+                        if (f->first.size() == 5 && std::memcmp(f->first.c_str(), "wages", 5) == 0) { rows[n].wage = f->second; break; }
+                    const Bools& u = ((::GameData*)t)->boolFields;
+                    for (Bools::const_iterator f = u.begin(); f != u.end(); ++f)
+                        if (f->first.size() == 6 && std::memcmp(f->first.c_str(), "unique", 6) == 0) { rows[n].unique = f->second ? 1 : 0; break; }
+                    ++n;
+                }
+                break;
+            }
+        }
+        *vendors = sells;
+        return n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *vendors = 1; return -1; }
+}
+/* handoff.cpp's announce pass, for a squad whose record carried no money (coopsquad::MoneyNoFigure): *shop = the shop record of its home
+   carries its money, or this game cannot tell yet (ShopMoneyMayBeStored: the home not loaded, the area's records not all in); a home without
+   one is no hindrance. *vendor = its template has a "vendors" list, or that did not read: the engine's restock gives such a squad its money
+   when it makes it (0x582F80's end, asked through 0x958550), not the wages. "is trader" alone does not say so: a slaver's shop is one, has no
+   such list, is never restocked and keeps its wages. 1 = *money is what the plain game gave it (coopsquad::WageFigure). MAIN THREAD. */
+int SquadWageRead(const SquadView& sv, int* shop, int* vendor, int* money)
+{
+    *money = 0; *vendor = 1;
+    *shop = (ShopMoneyMayBeStored(sv.ap) != 0) ? 1 : 0;
+    if (*shop != 0) return 0;
+    void* gd = 0;
+    ItWageRow rows[128];
+    const int n = (ItPtrPod(sv.platoon, kPlatoonGameData, &gd) != 0) ? ItWageRowsPod(gd, rows, 128, vendor) : -1;
+    if (n <= 0 || *vendor != 0) return 0;
+    std::vector<coopsquad::WageEntry> made((size_t)n);
+    for (int i = 0; i < n; ++i) { made[(size_t)i].list = rows[i].list; made[(size_t)i].wage = rows[i].wage; made[(size_t)i].here = 0; made[(size_t)i].count = rows[i].count; made[(size_t)i].unique = rows[i].unique; }
+    int strangers = (sv.stored != sv.count) ? 1 : 0;
+    for (int k = 0; k < sv.stored; ++k)
+    {
+        void* t = 0; int hit = 0;
+        if (ItPtrPod((void*)sv.members[k], kObjData, &t) != 0 && t != 0)
+            for (int i = 0; i < n; ++i) if (rows[i].gd == t) { made[(size_t)i].here = 1; hit = 1; }
+        if (hit == 0) ++strangers;
+    }
+    return coopsquad::WageFigure(made, strangers, money);
 }
 int ShopKeeperRecorded(void* character, int countIt)
 {
@@ -13222,7 +13984,7 @@ int ShopKeeperRecordRole(void* keeper)
     if (keeper == 0 || !ItObj((::Character*)keeper) || coop::ReadSquadOf((::Character*)keeper, &sv) != 1 || ShopCtxRead(sv.ap, &c) == 0) return 0;
     std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.find(c.id);
     if (it == shopst::g_rec.end() || shoprec::ShopSquadAt(it->second.r, c.squad) < 0) return 0;
-    return shoprec::ShopTradeRole(1, ShopHolderExact(c.pos), it->second.stale);
+    return shoprec::ShopTradeRole(1, ShopHolderExact(c.pos), (it->second.stale != 0 || ShopLostWaits(it->second) != 0) ? 1 : 0);
 }
 /* the keeper's squad, its shop context and the record's entry for it; 0 = not a recorded keeper here */
 static int ShopKeeperEntry(void* keeper, ShopCtx* c, shopst::Kept** k, int* at)
@@ -13230,7 +13992,7 @@ static int ShopKeeperEntry(void* keeper, ShopCtx* c, shopst::Kept** k, int* at)
     coop::SquadView sv;
     if (keeper == 0 || !ItObj((::Character*)keeper) || coop::ReadSquadOf((::Character*)keeper, &sv) != 1 || ShopCtxRead(sv.ap, c) == 0) return 0;
     std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c->id);
-    if (it == shopst::g_rec.end() || it->second.stale != 0) return 0;
+    if (it == shopst::g_rec.end() || it->second.stale != 0 || ShopLostWaits(it->second) != 0) return 0;
     *k = &it->second;
     *at = shoprec::ShopSquadAt(it->second.r, c->squad);
     return (*at >= 0) ? 1 : 0;
@@ -13319,7 +14081,7 @@ static int ShopCopyRead(void* keeper, ShopCopyView* v)
     v->exact = ShopHolderExact(v->c.pos);
     std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.find(v->c.id);
     if (it == shopst::g_rec.end()) { v->known = ShopKnownFor(v->c, 0); return 1; }
-    v->haveWork = 1; v->work = it->second.r; v->stale = it->second.stale; v->dirty = it->second.dirty; v->known = 1;
+    v->haveWork = 1; v->work = it->second.r; v->stale = (it->second.stale != 0 || ShopLostWaits(it->second) != 0) ? 1 : 0; v->dirty = it->second.dirty; v->known = 1;
     v->haveSrv = it->second.haveSrv;
     if (v->haveSrv != 0) v->srv = it->second.srv;
     return 1;
@@ -13572,12 +14334,13 @@ int ItWriterSlotFor(const float* p, const char* key, int v, int byO, int* areaSl
 struct ItProdBooked { int v; DWORD at; };
 std::map<std::string, ItProdBooked> g_prodBooked;
 volatile LONG g_prodBookedLock = 0;
-const size_t kProdBookedCap = 512;
+size_t g_prodBookedNext = 0;                 /* growlist::AgeRoom's own */
+const DWORD kProdBookedKeepMs = 60000;       /* an answer is used for coopfarm::kSpotRunnerFreshMs and kept this long, so a take can say it was too old */
 void ItProdBook(const char* key, int v)
 {
     const std::string k(key);
     while (::InterlockedCompareExchange(&g_prodBookedLock, 1, 0) != 0) ::Sleep(0);
-    if (g_prodBooked.size() >= kProdBookedCap && g_prodBooked.find(k) == g_prodBooked.end()) g_prodBooked.clear();
+    growlist::AgeRoom(g_prodBooked, &g_prodBookedNext, ::GetTickCount(), kProdBookedKeepMs);
     ItProdBooked& r = g_prodBooked[k];
     r.v = v; r.at = ::GetTickCount();
     ::InterlockedExchange(&g_prodBookedLock, 0);
@@ -13623,7 +14386,7 @@ int ItProdHolder(void* pb) { return (ItProdWriter(pb) == coopfarm::kProdWriterHe
 struct ItProdWriterMemo { int v; DWORD at; };
 std::map<std::string, ItProdWriterMemo> g_prodWriterMemo;
 const DWORD kProdWriterKeepMs = 250;
-const size_t kProdWriterMemoCap = 512;
+size_t g_prodWriterMemoNext = 0;             /* growlist::AgeRoom's own */
 long long g_prodWriterMemoHit = 0;
 int ItProdWriterKept(void* pb)
 {
@@ -13635,7 +14398,7 @@ int ItProdWriterKept(void* pb)
     std::map<std::string, ItProdWriterMemo>::iterator it = g_prodWriterMemo.find(k);
     if (it != g_prodWriterMemo.end() && now - it->second.at < kProdWriterKeepMs) { ++g_prodWriterMemoHit; return it->second.v; }
     const int v = ItProdWriter(pb);
-    if (it == g_prodWriterMemo.end() && g_prodWriterMemo.size() >= kProdWriterMemoCap) g_prodWriterMemo.clear();
+    growlist::AgeRoom(g_prodWriterMemo, &g_prodWriterMemoNext, now, kProdWriterKeepMs);
     ItProdWriterMemo& m = g_prodWriterMemo[k];
     m.v = v; m.at = now;
     return v;
@@ -14450,7 +15213,7 @@ int ItPublishHeldRemove(const ItEntry& re, unsigned int uid)
     ItAddressDeferredRemove(m, re, uid);
     const int ok = ItNetSendMove(m) ? 1 : 0;
     if (ok != 0) { ++g_sent; if (re.kind == kKindBox) ++g_boxPublishedRemove; }
-    else ++g_sendFailed;
+    else { ++g_sendFailed; ItSendFailedSay("a deferred remove", m); }
     coop::StoreMarkSquadDirtyByUid(uid, coop::kHbCauseItem);   /* E47-S2: the owner's group changed - publish inside the 2 s gap */
     return ok;
 }
@@ -14759,7 +15522,7 @@ int ItRevertSplit(::Inventory* dstInv, ::InventorySection* dstSec, void* cloneIt
 // the whole handover is refused and the pack stays with its owner - nothing is spilled beside it, nothing is counted lost.
 // A GIVE is completed only if the giver's pack is still the same object holding the same rows (digest) at confirm time.
 //
-// REFUSE, NEVER TRUNCATE (D5). Contents that cannot be read, more than 256 rows, or a pack inside the pack: the handover is
+// REFUSE, NEVER TRUNCATE (D5). Contents that cannot be read, or packs inside packs past the level bound: the handover is
 // refused whole - a TAKE is answered ok=0 with the pack put back, a GIVE is undone and not sent. A refusal is safe; a partial
 // copy is not.
 //
@@ -14790,7 +15553,7 @@ int ItBagInvPod(void* item, void** invOut)
 
 const char* ItBagWhyName(int why)
 {
-    return why == kBagWhyCap ? "over the 256-row cap" : why == kBagWhyNested ? "a pack inside the pack" : why == kBagWhyDeep ? "a pack more than 4 levels deep" : "unreadable";
+    return why == kBagWhyCap ? "over the row cap" : why == kBagWhyNested ? "a pack inside the pack" : why == kBagWhyDeep ? "a pack more than 4 levels deep" : "unreadable";
 }
 
 void ItBagCountRefused(int why)
@@ -14815,7 +15578,7 @@ static int ItItemCellPod(void* item, int* x, int* y)
 /* MAIN THREAD. One inventory's items as rows, each pack's own rows straight after its row - `parent` 0 for the outer pack's own
    rows, else the 1-based index of the pack row they sit in - so a receiver always makes a pack before what goes into it. `depth` is
    the level of the rows read here (the outer pack's own rows are level 1); an item past coopbag::kBagMaxDepth refuses the whole pack
-   (kBagWhyDeep - the kept list's bound), and the 256-row cap counts every level. The section map and item lists are walked by
+   (kBagWhyDeep - the kept list's bound), and the row cap counts every level. The section map and item lists are walked by
    direct member reads, exactly as SnapInvRows walks a worn pack (the same trust the box digest places in a live Inventory on the
    main thread); every per-item read goes through the guarded Pod readers (ItReadFields, ItIntPod). 1 read; -1 refused (`*why`). */
 /* bl (may be 0): a box record's reading - its own pack limits (boxrec.h BoxBagLimits), names up to kItBoxNameCap - 1 chars, a quantity
@@ -14832,7 +15595,7 @@ static int ItBagRowsWalk(void* inv, unsigned int parent, int depth, std::vector<
         char secName[kItBoxNameCap]; secName[0] = 0;
         if (ItStrPod(&it->first, secName, bl != 0 ? kItBoxNameCap : kSecCap) == 0) { *why = kBagWhyUnread; return -1; }
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { *why = kBagWhyUnread; return -1; }
+        if (si.size() > (size_t)coopbag::kBagMaxRows) { *why = kBagWhyCap; return -1; }
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -16125,6 +16888,32 @@ void ItShowSettle(ItPending& p, int ok, int ourHalfDone, int lapsed)
     if (giveLine != 0) HovGiveSettled(p, (act == coopshow::kStDestroy) ? 1 : 0);
 }
 void HovRetTakerEnd(const ItPending& p, int where);   /* T-1533: defined with the hand-over record below, in this same unnamed namespace */
+/* MAIN THREAD, a yes to a GIVE that filled up their stack while its rest went onto our cursor: the units given are shown on that stack
+   now. The writer's record holds them already, but a player's box takes no record while something is on the cursor over its window or a
+   HOLD on it is open - for as long as the player carries the rest. Only while the stack is still the object the put-back rebuilt, with
+   the same count (else a record or an answer is in already), and only with the units noted beside the lone journal's base
+   (BoxLoneTakeKept, negative: given), so no later lone change asks them again. A container this game writes by now shows them too and owes
+   its record (ownpick::GiveShowStep). Any other is shown by its writer's own moves. */
+void ItGiveRestShow(const ItPending& p)
+{
+    if (p.restObj == 0 || p.ghostIsBox == 0 || p.quantity <= 0) return;
+    ::Character* c = 0; ::Inventory* inv = 0; void* at = 0; int q = 0;
+    ::InventorySection* sec = ItResolvePath(0, p.ghostBoxKey, std::string(p.ghostSection), p.ghostBag, &c, &inv);
+    const int same = (sec != 0 && ItGetAtPod(sec, p.ghostX, p.ghostY, &at) != 0 && at == p.restObj
+                      && ItIntPod(at, kItemQuantity, &q) != 0 && q == p.restUnits) ? 1 : 0;
+    const int step = ownpick::GiveShowStep(same, ItLocalBoxMine(p.ghostBoxKey));
+    const int shown = (step != ownpick::kGsNone
+                       && (step == ownpick::kGsOurs
+                           || BoxLoneTakeKept(p.ghostBoxKey, p.ghostSection, p.ghostX, p.ghostY, p.ghostBag.has, p.ghostBag.section, p.ghostBag.x,
+                                              p.ghostBag.y, p.baseSid, -p.quantity) != 0)
+                       && ItShowUnitsPod(sec, inv, at, p.ghostX, p.ghostY, p.quantity) == 1) ? 1 : 0;
+    if (shown != 0 && step == ownpick::kGsOurs) BoxRecMarkC(p.ghostBoxKey);
+    DebugLog("[ITEMS] give " + N((long long)p.id) + " yes: their stack in box '" + std::string(p.ghostBoxKey) + "' " + std::string(p.ghostSection)
+             + " " + N((long long)p.ghostX) + "," + N((long long)p.ghostY)
+             + (shown != 0 ? " shown filled up " + N((long long)q) + " -> " + N((long long)(q + p.quantity))
+                           : std::string(same != 0 ? " is left as it is - the writer's own moves or record show the units"
+                                                   : " is no longer the one rebuilt here - nothing written")));
+}
 void ItShowSettleBody(ItPending& p, int ok, int ourHalfDone, int lapsed)
 {
     const int kind = p.showKind;
@@ -16145,8 +16934,13 @@ void ItShowSettleBody(ItPending& p, int ok, int ourHalfDone, int lapsed)
             p.showNotBack = 1;   /* T-853: the other game has it - not back here */
             if (ItDestroyPod(p.showObj, "a given item's escrow - the other game has it now") == 0) ++g_showGive[5];
             p.showObj = 0;
+            ItGiveRestShow(p);
             return;
         }
+        if (p.restObj != 0)
+            DebugLog("[ITEMS] give " + N((long long)p.id) + " not taken: our x" + N((long long)p.quantity) + " go back to our side; their stack "
+                     + std::string(p.ghostSection) + " " + N((long long)p.ghostX) + "," + N((long long)p.ghostY) + " keeps its own x"
+                     + N((long long)p.restUnits));
         ::Character* c = 0;
         ::Inventory* inv = 0;
         ::InventorySection* sec = ItResolvePath(p.mineUid, (p.localIsBox != 0) ? p.localBoxKey : 0, std::string(p.localSection), p.localBag, &c, &inv);
@@ -16599,12 +17393,12 @@ static void ItSendOurStack(const ItEntry& dst, unsigned int dstUid, int x, int y
         um.op = 0;
         ItAddressDeferredRemove(um, dst, dstUid);
         if (ItNetSendMove(um)) { ++g_sent; ++g_undoPublishedAdd; }
-        else ++g_sendFailed;
+        else { ++g_sendFailed; ItSendFailedSay("an undo, the item back as a new one", um); }
     }
     um.op = 2;
     ItAddressDeferredRemove(um, dst, dstUid);
     if (ItNetSendMove(um)) ++g_sent;
-    else ++g_sendFailed;
+    else { ++g_sendFailed; ItSendFailedSay("an undo, the stack count", um); }
     coop::StoreMarkSquadDirtyByUid(dstUid, coop::kHbCauseItem);
 }
 /* T-1266: MAIN THREAD. THE FIXED ENDING at ItCrossTransfer's two failure exits, once chosen (undoarm.h TakeEnding): a take's leftover is
@@ -16652,13 +17446,16 @@ static int ItOwnerStillHasLive(unsigned int ghostUid, int ghostVerdict)
    (with its counters) and at its half-missing exit (which returns before that gate). 0 no, kShopMovePiece a registered shop piece's,
    kShopMoveCaravan a travelling trader's (a shop facade whose trader has no home building). MAIN THREAD. */
 const int kShopMovePiece = 1, kShopMoveCaravan = 2;
-static int ItShopMoveNotIntercepted(int tradeOpen, void* tradeSide, void* ghostBld, int* sideFacadeOut)
+/* An item moved between this player's own character (mineUid) and a teammate's building or a rock is no trade whatever shop is open
+   (PolicyMoneyFreeMove): an open caravan window does not make it the caravan's move, so it goes on as an ordinary box move. */
+static int ItShopMoveNotIntercepted(int tradeOpen, void* tradeSide, void* ghostBld, unsigned int mineUid, int* sideFacadeOut)
 {
     if (sideFacadeOut != 0) *sideFacadeOut = -1;
     if (tradeOpen != 1) return 0;
     const int sideFacade = (tradeSide != 0) ? ItIsShopFacadeObj(tradeSide) : -1;
     if (sideFacadeOut != 0) *sideFacadeOut = sideFacade;
     if (ghostBld != 0 && ItShopPieceBuildingAny(ghostBld) != 0) return kShopMovePiece;
+    if (sideFacade == 1 && ghostBld != 0 && PolicyMoneyFreeMove(ghostBld, (void*)FindSpawned(mineUid)) != 0) return 0;
     if (sideFacade == 1 && ItHomeBuildingPod(ItShopFacadeTrader(tradeSide)) == 0) return kShopMoveCaravan;
     return 0;
 }
@@ -16804,7 +17601,8 @@ void ItItemtakeRoadSay(const ItEntry& src, const ItEntry& dst, const char* what)
 void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItEntry& dst, unsigned int dstUid,
                      int ghostVerdict, int aiTakeOne = 0, int keepToday = 0,   /* T-164: keepToday 1 = the loot route's give (today's put-back) */
                      int srcOut = 0,   /* 1 = the source's removal was published when the item was lifted (ownpick.h) */
-                     int mergedGive = 0,   /* 1 = a GIVE dropped onto a matching stack in the other container (HdMergedAt saw the merge) */
+                     int mergedGive = 0,   /* a GIVE dropped onto a matching stack in the other container (HdMergedAt's answer, ownpick::kMg*):
+                                              kMgWhole = the stack went into our item whole, kMgRest = it filled ours up and its rest is on the cursor */
                      int takeSplitDone = 0,   /* 1 = a TAKE merged onto our own stack, already undone by the caller (ItRcMergedTakeUndo):
                                                  its units are off our stack and made again as src.item in the source cell, dst.item names
                                                  that object too - no put-back here, and on yes the units join our stack */
@@ -16849,7 +17647,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
             void* sideHere = 0;
             openHere = ItTradeWindowSide(&sideHere);   /* read first, then passed: never an out-value read in the call that fills it */
             bldHere = (ghostHalf.kind == kKindBox) ? ItBoxResolve(ghostHalf.boxKey) : 0;
-            shopHere = (ItShopMoveNotIntercepted(openHere, sideHere, bldHere, 0) != 0) ? 1 : 0;
+            shopHere = (ItShopMoveNotIntercepted(openHere, sideHere, bldHere, mineUid, 0) != 0) ? 1 : 0;
         }
         /* fold 1b (N4): a trade window open and the far box's building not resolved - whether a charge stands cannot be told: kept */
         const int pricedHere = undoarm::PriceState(shopHere, openHere, (ghostHalf.kind == kKindBox) ? 1 : 0, (bldHere != 0) ? 1 : 0);
@@ -16936,7 +17734,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
     if (tradeOpen == 1)
     {
         int sideFacade = -1;
-        const int shopKind = ItShopMoveNotIntercepted(tradeOpen, tradeSide, ghostBldAtGate, &sideFacade);   /* T-1266 fold 1: the one rule */
+        const int shopKind = ItShopMoveNotIntercepted(tradeOpen, tradeSide, ghostBldAtGate, mineUid, &sideFacade);   /* T-1266 fold 1: the one rule */
         if (sideFacade == 1) ++g_shopSideIsFacade; else ++g_shopSideNotFacade;
         /* T-164 B4-4 INTERCEPT (owner 184-186; T-224): THE DRAIN NO LONGER RECOGNISES OR PRICES A SHOP TRADE. The non-holder's
            right-click shop trade is stopped at the trade call before anything moves (ShopInterceptRClick, from detour_rclickTrade)
@@ -16994,6 +17792,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
        keeper there made every such refused purchase look keeper-unknown (and, while that withheld refunds, lose its price). */
     const ItKeeperAtMove keeperAtMove = ItKeeperResolveAtMove(((trade != 0 || shopNotIntercepted != 0) && ghostHalf.kind == kKindBox) ? 1 : 0, ghostBldAtGate);   /* B4-4: its keeper half is undone too */
     const int isSplit = (src.op == 3) ? 1 : 0;
+    const long long mergeSplit0 = g_revertMergeSplit;   /* a merged give whose stack the put-back rebuilt raises it */
     const long long recreated0 = g_revertRecreated;   /* T-164 non-shop road: a put-back that re-created the item keeps today's road */
     int undoMergedX = -1, undoMergedY = -1, undoMergedQty = 0;   /* P7a fold 2: set only by a merged undo */
     void* undoPlaced = 0;   /* T-1611 fold MED-2: set only by ItRevertSplit's gone-stack split */
@@ -17068,6 +17867,17 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
         return;
     }
     const int kept = (putRoad == rcgive::kUndoKept) ? 1 : 0;
+    /* A give that filled up their stack, the rest of it on our cursor: what stands in their square now is their stack without the units
+       given (src.quantity) and without the rest - the count its writer holds too, once it has lifted the rest for this cursor */
+    void* restObj = 0;
+    int restUnits = 0;
+    if (mergedGive == ownpick::kMgRest)
+    {
+        const int rebuilt = (isSplit != 0) ? ((undoMergedQty > 0) ? 1 : 0) : ((g_revertMergeSplit != mergeSplit0) ? 1 : 0);
+        if (ItGetAtPod(dstSec, dst.x, dst.y, &restObj) == 0 || restObj == 0 || ItIntPod(restObj, kItemQuantity, &restUnits) == 0) restUnits = 0;
+        restUnits = ownpick::GiveRestUnits(mergedGive, rebuilt, restUnits);
+        if (restUnits == 0) restObj = 0;
+    }
     if (kept != 0)
     {   /* T-932 re-check LOW (b): THE MERGED GIVE IS KEPT in their box (its stack could not be rebuilt): our units are in our copy of it and
            no longer in our pack. The give stands: our pack's loss goes out now (unless it went out at the lift), and the box's holder is
@@ -17148,7 +17958,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
             um.section = std::string(mineHalf.section);
             ItAddressDeferredRemove(um, mineHalf, mineUid);   /* one helper, every site - the box case included */
             if (ItNetSendMove(um)) { ++g_sent; ++g_undoPublishedAdd; }
-            else ++g_sendFailed;
+            else { ++g_sendFailed; ItSendFailedSay("an undo, the merged half", um); }
             coop::StoreMarkSquadDirtyByUid(mineUid, coop::kHbCauseItem);   /* E47-S2: the owner's group changed - publish inside the 2 s gap */
         }
     }
@@ -17321,6 +18131,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
         p->localItem = src.item;
         p->giveUnits = isSplit;   /* units off our own stack: localItem is the stack, quantity the units */
         p->keptGive = kept;   /* T-932 re-check LOW (b) */
+        p->restObj = restObj; p->restUnits = restUnits;
     }
 
     if (ghostHalf.kind == kKindBox)
@@ -17416,6 +18227,11 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
                      + " " + std::string(p->ghostSection) + " " + N((long long)p->ghostX) + "," + N((long long)p->ghostY)
                      + ": the stack could not be rebuilt, so the give stands here and the holder is asked to add the units (mergeKept asked)");
         }
+        if (restObj != 0)
+            DebugLog("[ITEMS] give " + N((long long)p->id) + " '" + std::string(p->baseSid) + "' x" + N((long long)p->quantity) + " filled up their stack in "
+                     + ((p->ghostIsBox != 0) ? "box '" + std::string(p->ghostBoxKey) + "'" : "uid " + N((long long)p->ghostUid)) + " "
+                     + std::string(p->ghostSection) + " " + N((long long)p->ghostX) + "," + N((long long)p->ghostY) + ": their own x"
+                     + N((long long)restUnits) + " stand in it until the answer, its rest is on the cursor");
         if (takeSplitDone != 0) p->showMerge = 1;   /* the units were taken onto our own matching stack: on yes (late too) they join it */
         if (dir != 0 && p->showKind == coopshow::kShowGive) HovGiverHeld(p, rq);   /* T-889 step 2 (A3): the giver's held line */
         if (trade == 1) ++g_shopBuys; else if (trade == 2) ++g_shopSells;
@@ -17485,7 +18301,7 @@ void ItOwnPickBackAdd(int give, const ItEntry& src, unsigned int srcUid, int pub
     ItAddressDeferredRemove(m, src, srcUid);
     const int ok = ItNetSendMove(m) ? 1 : 0;
     if (ok != 0) { ++g_sent; ++g_ownPick[kOpBackAdd]; }
-    else { ++g_sendFailed; ++g_ownPick[kOpSendFailed]; }
+    else { ++g_sendFailed; ItSendFailedSay("an item put back after a pick-up", m); ++g_ownPick[kOpSendFailed]; }
     coop::StoreMarkSquadDirtyByUid(srcUid, coop::kHbCauseItem);   /* E47-S2: the owner's group changed - publish inside the 2 s gap */
     if (const int sw_qd = QuietLogDecide(&s_rlOwnPickLines, "[ITEMS] own pickup", LogKeyOf(src.boxKey), LogKeyText(src.boxKey)))
     {
@@ -18574,10 +19390,13 @@ std::string GrKeyOf(void* item);
 int GrRemoveLocal(void* item, const char* why);
 void GrSendGone(const std::string& key, int qty, void* addr);
 int GrNamedOf(void* addr, const std::string& key);                   /* T-889 fold 3 (F3): defined beside GrSendGone, in this namespace */
-void GrSendGoneNamed(const std::string& key, int qty, int named);
+void GrSendGoneNamed(const std::string& key, int qty, int named, int slotX = 0);
 int GrRemPendHas(void* addr);                                         /* T-889 fold 3 (F3): defined beside GrRemoveLocal */
 void GrRemPendCancel(void* addr);
 void GrSendAdd(void* item, const std::string& key, int qty);
+int GrPlacedWaits(unsigned int id);   /* 1 = the PLACED of that TAKE of this game waits for the bag (the ground records, below) */
+void GrcHoldGiven(const char* sid, int units);   /* units of that kind went from a character here to another player's side (the ground records, below) */
+void GrcHoldBoxed(const void* item, const char* sid, const float* boxPos, int units);   /* an item went into a box this game writes (as above) */
 void ItPlacedSettleRow(ItOwnerPend* p, unsigned int id, int ok, unsigned int fromPeer);   /* T-889 fold 2 (N5): beside ApplyItemPlaced */
 static void ItOwnHandOver(unsigned int uid, const char* sid, int qty, int dirIn, unsigned int msgId, int completed, int role, unsigned int fromPeer, int haveFrom);
 void HdAnsRolledBack(unsigned int peer, unsigned int reqId);   /* T-1533: defined in coop itself with the commit answer record (C2668) */
@@ -18865,8 +19684,12 @@ unsigned long long HovAppliedFor(const hovrec::HandLine& l, int* known)
     }
     {   /* T-1578 re-check 2: a person copied back from the save carries the save's items - the save's mark decides for him, never his
            squad's record (that record did not lay him) */
-        int ps = 0, pt = 0;
-        if (hovrec::CharIdParse(l.where, &ps, &pt) != 0 && coop::OwnPersonFromSave(ps, pt) != 0) return 0ULL;
+        int ps = 0, pt = 0, ix = 0;
+        coop::ObjId id;   /* the line names him by serial and type; his own handle, when he is loaded, tells him from another with the same two, else the line's squad does */
+        const int haveIx = (ItObj(c) && CaptureObjId((const void*)c, &id)) ? 1 : 0;
+        if (haveIx != 0) ix = (int)id.index;
+        const int fromSave = (hovrec::CharIdParse(l.where, &ps, &pt) != 0) ? coop::OwnPersonFromSave(ps, pt, haveIx != 0 ? &ix : 0, l.squadKey) : 0;
+        a = hovrec::AppliedSeqOf(fromSave, a);
     }
     return a;
 }
@@ -18924,7 +19747,7 @@ int HovSecSnap(::InventorySection* sec, const ItemConfirmMsg& cf, std::vector<ho
     out->clear();
     if (!ItObj(sec)) return 0;
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-    if (si.size() > 4096) return 0;
+    if (ItSecOver(sec, si.size())) return 0;
     for (size_t k = 0; k < si.size(); ++k)
     {
         void* item = (void*)si[k].item;
@@ -18954,7 +19777,7 @@ int HovTreeFind(::Inventory* inv, const ItemConfirmMsg& cf, int qty, int depth, 
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -18989,7 +19812,7 @@ int HovTreeKind(::Inventory* inv, const ItemConfirmMsg& cf, int size, int depth,
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;   /* as HovTreeFind: a map entry with no section holds nothing */
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -20654,7 +21477,7 @@ void HovOnQueryAsReceiver(const hovrec::HandMsg& m, int from)
     int live = 0, looked = -2;
     unsigned long long applied = 0ULL;
     const int v = (have != 0) ? HovReceiverVerdict(&l, key, &live, &applied, &looked)   /* T-889 fold 5: shared with CLOSED 1 after a load */
-                              : hovrec::Verdict(0, hovrec::kVNone, 0, 0, 0, markRule, 1, (f >= 0) ? 1 : 0);
+                              : hovrec::WaitingVerdict(((int)m.asker == HovMe()) ? GrPlacedWaits(m.reqId) : 0, hovrec::Verdict(0, hovrec::kVNone, 0, 0, 0, markRule, 1, (f >= 0) ? 1 : 0));
     HovSend(hovrec::kMsgVerdict, (int)m.asker, m.reqId, (int)m.holder, v, from);
     DebugLog("[ITEMS] VERDICT " + N((long long)v) + " for " + HovWhy((int)m.asker, m.reqId, (int)m.holder) + " to slot " + N((long long)from)
              + " (in line " + N((long long)have) + ", live " + N((long long)live) + ", record seq " + N((long long)applied) + ", save mark " + N((long long)mark)
@@ -21247,7 +22070,7 @@ void ItOwnSplitFlush()
     ItAddressDeferredRemove(m, se, g_ownSplit.uid);
     const int ok = ItNetSendMove(m) ? 1 : 0;
     if (ok != 0) { ++g_sent; ++g_ownPick[kOpSplitAtPickup]; }
-    else { ++g_sendFailed; ++g_ownPick[kOpSendFailed]; }
+    else { ++g_sendFailed; ItSendFailedSay("a stack split at a pick-up", m); ++g_ownPick[kOpSendFailed]; }
     coop::StoreMarkSquadDirtyByUid(g_ownSplit.uid, coop::kHbCauseItem);   /* E47-S2: the owner's group changed - publish inside the 2 s gap */
     if (const int sw_qd = QuietLogDecide(&s_rlOwnPickLines, "[ITEMS] own pickup", (unsigned long long)(g_ownSplit.uid), SW_UIDKEY))
     {
@@ -21271,6 +22094,20 @@ void ItOwnSplitRelease()
     g_ownSplitHeld.cloneItem = 0;
 }
 
+/* 1 = this game writes the container a split's stack stands in, read now */
+int ItSplitSrcMine(const ItEntry& re, unsigned int uid)
+{
+    if (re.kind == kKindBox) return (ItBoxVerdict(re) == kBoxMine) ? 1 : 0;
+    return (uid != 0 && net::IsUidMine(uid)) ? 1 : 0;
+}
+/* that stack's count is owed: ItOwnSplitFlush publishes it at the end of this drain (one stack at a time - another one's goes out now) */
+void ItOwnSplitCount(const ItEntry& re, unsigned int uid)
+{
+    if (g_ownSplit.used != 0 && g_ownSplit.se.item != re.item) ItOwnSplitFlush();
+    std::memcpy(&g_ownSplit.se, &re, sizeof(ItEntry));
+    g_ownSplit.uid = uid;
+    g_ownSplit.used = 1;
+}
 // MAIN THREAD, from the drain's send loop: the ADD of the clone that ends a drag of units lifted off our own stack
 // (ownpick::SplitDropRoad). Into a container another game writes it is a GIVE of those units - the road a whole item takes:
 // ItCrossTransfer puts them back onto our stack, asks the writer, and (sent) lifts them off again into escrow so they show gone at
@@ -21283,19 +22120,19 @@ int ItClampFor(void* placedItem, int* q0, int* placed, int* leftover, void** lef
 std::string SdWhere(const ItEntry& e, unsigned int uid);
 int HdOnCursor(void* obj);
 namespace {   /* the same unnamed namespace, reopened (T-1417 fold 1) */
-int ItOwnSplitDrop(const ItEntry& cur, unsigned int dstUid, int dstMine, int dstNamed, int dstBox)
+/* merged: what the drop did to the stack in that square (HdMergedAt, ownpick::kMg*) */
+int ItOwnSplitDrop(const ItEntry& cur, unsigned int dstUid, int dstMine, int dstNamed, int dstBox, int merged)
 {
     ItOwnSplitHeld os; std::memcpy(&os, &g_ownSplitHeld, sizeof(ItOwnSplitHeld));
     g_ownSplitHeld.used = 0; g_ownSplitHeld.cloneItem = 0;
     /* the stack's side is read again at the drop, the moment of commitment (the held remove's rule) */
-    const int srcMine = (os.re.kind == kKindBox) ? ((ItBoxVerdict(os.re) == kBoxMine) ? 1 : 0)
-                                                 : ((os.uid != 0 && net::IsUidMine(os.uid)) ? 1 : 0);
+    const int srcMine = ItSplitSrcMine(os.re, os.uid);
     /* T-1417 fold 1 (D1 on the give road): the engine split this drop - the placed count is what the give sends, puts back and escrows,
        and a leftover on the cursor (units off our own stack, still ours) is held again in this row, so its later drop takes this road too.
        A clamp-and-swap whose rest the engine handed back into our own side (splitdrop::GiveDropDecide): the give is the placed count
        wherever the rest went there (its old square, another square, merged onto a stack); the rest stays ours (its ADD publishes as our
        own). Only the give road passes the source half: a kept or own drop sends nothing, so a rest handed away there is today's road. */
-    const int road = ownpick::SplitDropRoad(srcMine, dstMine, dstNamed);
+    const int road = ownpick::SplitDropRoad(srcMine, (dstMine != 0 || cur.buyer != 0) ? 1 : 0, dstNamed);   /* units bought off a trader's stack here: no give, paid already */
     const int sdGive = (road == ownpick::kSdGive) ? 1 : 0;
     int sdQ0 = 0, sdP = 0, sdE = 0; void* sdLeft = 0;
     if (ItClampFor(cur.item, &sdQ0, &sdP, &sdE, &sdLeft, sdGive != 0 ? &os.re : 0, os.uid, 0, sdGive) != 0)
@@ -21334,11 +22171,8 @@ int ItOwnSplitDrop(const ItEntry& cur, unsigned int dstUid, int dstMine, int dst
     ++g_ownSplitDrop[kOsdGive];
     DebugLog("[ITEMS] own split GIVE: '" + std::string(cur.baseSid) + "' x" + N((long long)os.re.quantity) + " from " + from + " to " + to
              + " (units off our own stack into a container another game writes - the writer is asked)");
-    ItCrossTransfer(1, os.re, os.uid, cur, dstUid, dstBox);
-    if (g_ownSplit.used != 0 && g_ownSplit.se.item != os.re.item) ItOwnSplitFlush();
-    std::memcpy(&g_ownSplit.se, &os.re, sizeof(ItEntry));
-    g_ownSplit.uid = os.uid;
-    g_ownSplit.used = 1;
+    ItCrossTransfer(1, os.re, os.uid, cur, dstUid, dstBox, 0, 0, 0, merged);
+    ItOwnSplitCount(os.re, os.uid);
     return 1;
 }
 
@@ -21394,7 +22228,7 @@ int ItBagScanInv(::Inventory* inv, void* pack, char* secOut, int* xOut, int* yOu
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             if ((void*)si[k].item != pack) continue;
@@ -21426,7 +22260,7 @@ int ItBagNestIn(::Inventory* inv, void* pack, int level)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* const held = (void*)si[k].item;
@@ -22234,7 +23068,7 @@ void* ItBagFirstPack(::Inventory* inv, std::string* secOut, int* x, int* y)
         char nm[kSecCap]; nm[0] = 0;
         if (ItStrPod(&it->first, nm, kSecCap) == 0) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -22278,7 +23112,7 @@ static void* ItBagLeverFindSid(::InventorySection* sec, const std::string& sid, 
 {
     *x = -1; *y = -1;
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-    if (si.size() > 4096) return 0;
+    if (ItSecOver(sec, si.size())) return 0;
     for (size_t k = 0; k < si.size(); ++k)
     {
         void* item = (void*)si[k].item;
@@ -22482,8 +23316,8 @@ int ItLeverBuildingPick(const std::string& needleIn, ItLpAccept accept, int furn
     if (leverpick::SplitSelector(needleIn, base, &k) < 0) { *why = leverpick::BadSelector(needleIn); return -1; }
     if (StoreTearingDown() != 0 || base->empty()) return 0;
     leverpick::Picker<void*> pk(k);
-    static void* list[kBoxWalkCap];
-    const int n = LoadedBuildings(list, kBoxWalkCap, 0);
+    static BuildingList list;
+    const int n = LoadedBuildings(&list, 0);
     for (int i = 0; i < n; ++i)
     {
         char id[kBoxKeyCap]; id[0] = 0;
@@ -22670,7 +23504,7 @@ void ItBoxTreeLines(const std::string& lead, ::Inventory* inv, int depth, const 
         char secName[kSecCap]; secName[0] = 0;
         if (ItStrPod(&it->first, secName, kSecCap) == 0) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -22739,7 +23573,7 @@ void* ItFindInTree(::Inventory* inv, const std::string& sid, int depth)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -22798,7 +23632,7 @@ std::string ItBagInBoxLever(const std::string& needle, const std::string& alsoWh
         char secName[kSecCap]; secName[0] = 0;
         if (ItStrPod(&it->first, secName, kSecCap) == 0) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -22827,6 +23661,28 @@ std::string ItBagInBoxLever(const std::string& needle, const std::string& alsoWh
     if (!alsoWho.empty()) BagTestCommand("list " + alsoWho);
     return "ok bagtest inbox key=" + key + " packs=" + N(packs) + " rows=" + N(rowsAll);
 }
+/* TEST-ONLY `bagtest size <packSid> <w> <h>`: the storage size in that pack's game record, in memory of this game's run only - what a
+   mod with bigger packs changes. Every pack made from the record afterwards has that many cells, so both games need it. */
+std::string ItBagSizeLever(const std::string& sid, int w, int h)
+{
+    ::GameData* gd = coop::GameWorldPtr()->gamedata.getData(sid);
+    if (!ItObj(gd)) { DebugLog("[ITEMS] bagtest size " + sid + " -> not a record here"); return "error bagtest size no such record"; }
+    typedef GameHashMap<std::string, int>::type IntMap;
+    IntMap::iterator iw = gd->intFields.find(std::string("storage size width")), ih = gd->intFields.find(std::string("storage size height"));
+    if (iw == gd->intFields.end() || ih == gd->intFields.end())
+    {
+        std::string names;
+        for (IntMap::const_iterator it = gd->intFields.begin(); it != gd->intFields.end(); ++it) names += " '" + it->first + "'=" + N((long long)it->second);
+        DebugLog("[ITEMS] bagtest size " + sid + " -> the record has no storage size; its number fields:" + names);
+        return "error bagtest size no storage size";
+    }
+    const int w0 = iw->second, h0 = ih->second;
+    iw->second = w; ih->second = h;
+    DebugLog("[ITEMS] bagtest size " + sid + " storage size " + N((long long)w0) + "x" + N((long long)h0) + " -> " + N((long long)w) + "x" + N((long long)h)
+             + " (packs made from now on)");
+    return "ok bagtest size";
+}
+std::string ItBagEmptyGroundLever(const std::string& sid);   /* defined with the shown ground pickup, below */
 std::string BagTestCommand(const std::string& arg)
 {
     std::vector<std::string> tok;
@@ -22838,10 +23694,16 @@ std::string BagTestCommand(const std::string& arg)
             else t += arg[i];
         }
     }
-    const std::string usage = "error bagtest usage: bagtest wear <me|name> <packSid|auto> [<sid> [count]] | put <me|name> <sid> [count] | list <me|peer|name> | out <me|name> <x> <y> | out <me|name> sid <baseSid> | take <peer|name> <x> <y> | take <peer|name> sid <baseSid> | unwear <me|name> | wearback <me|name> | tobox <me|name> <box key substring> | inbox <box key substring> [me|name] | nest <me|name> <box key substring> <itemSid> <n 1..20> | mark <me|name> <box key substring> <itemSid> [gear]";
+    const std::string usage = "error bagtest usage: bagtest size <packSid> <w 1..200> <h 1..200> | emptyground <packSid> | fill <me|name> <sid> <n 1..4000> | wear <me|name> <packSid|auto> [<sid> [count]] | put <me|name> <sid> [count] | list <me|peer|name> | out <me|name> <x> <y> | out <me|name> sid <baseSid> | take <peer|name> <x> <y> | take <peer|name> sid <baseSid> | unwear <me|name> | wearback <me|name> | tobox <me|name> <box key substring> | inbox <box key substring> [me|name] | nest <me|name> <box key substring> <itemSid> <n 1..20> | mark <me|name> <box key substring> <itemSid> [gear]";
     if (tok.size() < 2) return usage;
     const std::string mode = tok[0];
-    if (mode != "wear" && mode != "put" && mode != "list" && mode != "out" && mode != "take" && mode != "unwear" && mode != "wearback" && mode != "tobox" && mode != "inbox" && mode != "nest" && mode != "mark") return usage;
+    if (mode != "wear" && mode != "put" && mode != "list" && mode != "out" && mode != "take" && mode != "unwear" && mode != "wearback" && mode != "tobox" && mode != "inbox" && mode != "nest" && mode != "mark" && mode != "size" && mode != "fill" && mode != "emptyground") return usage;
+    if (mode == "emptyground") return ItBagEmptyGroundLever(tok[1]);
+    if (mode == "size")
+    {
+        const int w = tok.size() >= 4 ? std::atoi(tok[2].c_str()) : 0, h = tok.size() >= 4 ? std::atoi(tok[3].c_str()) : 0;
+        return (w < 1 || w > 200 || h < 1 || h > 200) ? usage : ItBagSizeLever(tok[1], w, h);
+    }
     if (mode == "inbox") return ItBagInBoxLever(tok[1], tok.size() >= 3 ? tok[2] : std::string());
     ::Character* c = 0; unsigned int uid = 0; std::string name; long long hits = 0;
     if (ItLeverPick(tok[1], &c, &uid, &name, &hits) == 0)
@@ -23056,6 +23918,30 @@ std::string BagTestCommand(const std::string& arg)
         }
         DebugLog("[ITEMS] bagtest wear" + who + " -> NO candidate could be worn (" + N((long long)cands.size()) + " tried)");
         return "error bagtest wear none fit";
+    }
+
+    if (mode == "fill")
+    {   /* n single items, each in a cell of its own (a stack of 1 is never merged here) */
+        const int want = tok.size() >= 4 ? std::atoi(tok[3].c_str()) : 0;
+        if (want < 1 || want > 4000) return usage;
+        void* finv = 0;
+        if (pack == 0 || ItBagInvPod(pack, &finv) == 0) { DebugLog("[ITEMS] bagtest fill" + who + " -> wears NO backpack - bagtest wear first"); return "error bagtest fill nopack"; }
+        ::InventorySection* fs = ((::Inventory*)finv)->getSection(std::string("backpack_content"));
+        if (!ItObj(fs)) return "error bagtest fill no section";
+        int in = 0;
+        for (; in < want; ++in)
+        {
+            ItemMoveMsg fm; fm.baseSid = tok[2]; fm.quantity = 1;
+            ::Item* one = ItCreateItem(c, fm, 0);
+            if (one == 0) break;
+            int fx = -1, fy = -1;
+            const int put = (ItFirstFreeSlot(fs, one, &fx, &fy) != 0) ? ItPlacePod(fs, (void*)one, fx, fy, 0) : 0;
+            if (put == 1) continue;
+            if (put != -1) ItDestroyPod((void*)one, "bagtest fill: no room");
+            break;
+        }
+        DebugLog("[ITEMS] bagtest fill" + who + " pack=" + packAt + " " + tok[2] + " -> " + N((long long)in) + " of " + N((long long)want) + " put in, each in its own cell");
+        return in == want ? "ok bagtest fill" : "error bagtest fill short";
     }
 
     /* put <who> <sid> [count] */
@@ -23292,9 +24178,9 @@ bool ItemTake(const std::string& needleIn, const std::string& section, int x, in
         if (boxSrc == 0 && StoreTearingDown() == 0)
         {   /* T1543: a box built a few units off its planned spot has another full key - the text may also be a PART of the position
                key, as `boxtest` takes it; exactly one loaded box with an inventory must match, else nothing is taken */
-            static void* list[kBoxWalkCap];
+            static BuildingList list;
             int zonesSeen = 0, hits = 0;
-            const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen);
+            const int n = LoadedBuildings(&list, &zonesSeen);
             const std::string part(needle.c_str() + 4);
             std::string hitKey;
             leverpick::Picker<void*> bp(lpK);   /* T-1218: `box:<part>#<k>` = the k-th in the walk's order */
@@ -24064,9 +24950,9 @@ bool BoxTestIn(const std::string& needleIn, const std::string& baseSid, int coun
     if (StoreTearingDown() != 0) { DebugLog("[STORE] boxtest: the engine is tearing the world down - try again (this walk makes a virtual call per building and a dispatch through a stale vtable is not something SEH catches)"); return false; }
     if (needle.empty() || baseSid.empty()) { DebugLog("[STORE] boxtest: need a substring of the box's POSITION KEY (<base record sid>@<sector>@<x10>,<z10>,<y10> - `boxlist` prints it) or of its instance id, and a base data sid"); return false; }
     if (count < 1) count = 1;
-    static void* list[kBoxWalkCap];
+    static BuildingList list;
     int zonesSeen = 0;
-    const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen);
+    const int n = LoadedBuildings(&list, &zonesSeen);
     /* P6w (review-p6n MEDIUM-4): THE LEVER'S OWN TOTAL. This shared `walkZonesSeen` with ItBoxResolve, so a
        few runs of the lever inflated a number that is read as what the resolver saw of live traffic. */
     g_boxtestWalkZonesSeen += (long long)zonesSeen;
@@ -24257,7 +25143,7 @@ long long ItInvItemCount(::Inventory* inv)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         total += (long long)si.size();
     }
     return total;
@@ -24280,7 +25166,7 @@ unsigned int ItInvDigest(::Inventory* inv, long long* unread)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             char base[kSidCap];
@@ -24504,9 +25390,9 @@ std::string NearListCommand(const std::string& arg)
         if (got < 4 || page < 1) page = 1;
     }
     if (StoreTearingDown() != 0) return "error nearlist: the engine is tearing the world down - try again";
-    static void* list[kBoxWalkCap];
+    static BuildingList list;
     int zonesSeen = 0, trunc = 0;
-    const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen, &trunc);
+    const int n = LoadedBuildings(&list, &zonesSeen, &trunc);
     long long noPos = 0, inRange = 0, printed = 0;
     std::map<std::string, long long> perClass;
     for (int i = 0; i < n; ++i)
@@ -24563,9 +25449,9 @@ std::string BoxListCommand(const std::string& arg)
        stale vtable in freed-but-committed memory, which is the use-after-free class this project has paid
        for twice - and ItBoxResolve has refused during a teardown for exactly this reason since P6e. */
     if (StoreTearingDown() != 0) return "error boxlist: the engine is tearing the world down - try again";
-    static void* list[kBoxWalkCap];
+    static BuildingList list;
     int zonesSeen = 0, trunc = 0;
-    const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen, &trunc);
+    const int n = LoadedBuildings(&list, &zonesSeen, &trunc);
     long long walked = 0, idsRead = 0, idsNever = 0, idsUnreadable = 0, idsTooLong = 0;
     long long noPos = 0, outOfWindow = 0, noInventory = 0, unverified = 0, candidates = 0, printed = 0;
     long long p068Lights = 0;   /* PROBE P068 */
@@ -24730,7 +25616,7 @@ long long ItResearchRows(::Inventory* inv, void* bld, const std::string& id, con
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -24879,15 +25765,16 @@ std::string ResearchListCommand(const std::string& arg)
     if (ItListWindowOf(arg, &w) == 0) return "error researchlist: usage researchlist [<x>,<y>|all] [<page>]";
     /* boxlist's teardown refusal, for boxlist's reason: the walk makes a virtual call per building. */
     if (StoreTearingDown() != 0) return "error researchlist: the engine is tearing the world down - try again";
-    static void* list[kBoxWalkCap];
+    static BuildingList list;
     int zonesSeen = 0, trunc = 0;
-    const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen, &trunc);
+    const int n = LoadedBuildings(&list, &zonesSeen, &trunc);
     long long boxesWalked = 0, boxesWithResearch = 0, outOfWindow = 0;
     ItResearchTally t; t.items = 0; t.inPlayer = 0; t.unreadable = 0; t.rows = 0; t.printed = 0; t.walked = 0; t.control = 0; t.controlFlagged = 0; t.controlLines = 0;
     /* PROBE-START: P085 - the zone walk sorted, so "is this furniture piece already in it" is one binary search */
-    static void* p085Sorted[kBoxWalkCap];
+    static BuildingList p085Sorted;
+    if (growlist::GrowRoom(&p085Sorted, 0, n) == 0) return "error researchlist: no memory for the list";
     for (int q = 0; q < n; ++q) p085Sorted[q] = list[q];
-    std::sort(p085Sorted, p085Sorted + n);
+    std::sort(p085Sorted.at, p085Sorted.at + n);
     std::set<void*> p085NewSeen;
     ItP085Tally p085; std::memset(&p085, 0, sizeof(p085));
     /* PROBE-END: P085 */
@@ -25023,7 +25910,7 @@ void ItCaptShackles(::Inventory* inv, CaptShackle* s)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) { ++s->faults; continue; }
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { ++s->faults; continue; }
+        if (ItSecOver(sec, si.size())) { ++s->faults; continue; }
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -25117,12 +26004,15 @@ std::string CaptListCommand()
             int ownSlot = -1;
             const int ownCls = (held != 0) ? BuildingOwnerClass(held, &ownSlot) : -9;
             const int ownMine = (held != 0) ? BuildingOwnerIsLocalPlayer(held) : -9;
+            char hk[512]; hk[0] = 0;   /* the building's position key: the same text on every game, so two games' lists can be compared */
+            const int haveKey = (held != 0) ? ObjectPositionKey(held, hk, (int)sizeof hk, 0, 3, 1) : 0;
             DebugLog("[CAPT] char uid=" + N((long long)uid) + " mine=" + N((long long)mine)
                      + " name='" + (haveName == 1 ? std::string(nm) : std::string("(unreadable)")) + "'"
                      + " inSomething=" + N((long long)ins)
                      + " cage=" + (held != 0 ? std::string(hp) : std::string("0"))
                      + (held != 0 ? " cageOwnerClass=" + N((long long)ownCls) + " cageOwnerSlot=" + N((long long)ownSlot)
-                                    + " cageOwnerIsMyPlayer=" + N((long long)ownMine) : std::string())
+                                    + " cageOwnerIsMyPlayer=" + N((long long)ownMine)
+                                    + " cageKey='" + (haveKey != 0 ? std::string(hk) : std::string("(none)")) + "'" : std::string())
                      + " shackle=" + (sh.count > 0 ? (sh.sid[0] != 0 ? std::string(sh.sid) : std::string("(unreadable)")) : std::string("none"))
                      + " section=" + (sh.count > 0 ? std::string(sh.sec) : std::string("-"))
                      + " locked=" + N((long long)(sh.count > 0 ? sh.locked : -1))
@@ -25299,7 +26189,7 @@ void P11Inventory(::Character* c, P11State* s, std::string* out)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) { ++s->faults; continue; }
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { ++s->faults; continue; }
+        if (ItSecOver(sec, si.size())) { ++s->faults; continue; }
         ++s->sections;
         s->items += (int)si.size();
         std::string recs;
@@ -25381,6 +26271,8 @@ void P11ReadState(unsigned int uid, const std::string& tag, P11State* s)
     P11Inventory(c, s, &inv);
     char nm[256]; nm[0] = 0;
     const int haveName = ItNamePod(c, nm, 256);
+    float at[3] = { 0.0f, 0.0f, 0.0f };
+    const bool haveAt = ItBoxPosPodRaw(c, at) != 0;
     std::string line = "[CAPT] capturestate " + tag + " uid=" + N((long long)uid)
         + " present=1 mine=" + N((long long)(net::IsUidMine(uid) ? 1 : 0))
         + " name='" + (haveName == 1 ? std::string(nm) : std::string("(unreadable)")) + "'"
@@ -25389,10 +26281,11 @@ void P11ReadState(unsigned int uid, const std::string& tag, P11State* s)
         + " owner[type,index,serial]=" + N((long long)s->ownerType) + "," + N((long long)s->ownerIndex) + "," + N((long long)s->ownerSerial)
         + " ownerFound=" + N((long long)s->ownerFound) + " ownerUid=" + N((long long)s->ownerUid)
         + " ownerName='" + std::string(onm) + "'"
-        + " ownerSlaves=" + P11Q(s->ownerSlaves)
+        + " ownerSlaves=" + P11Q(s->ownerSlaves) + " ownerSaid=" + N((long long)coop::CaptureOwnerUidOf(c))
         + " sections=" + N((long long)s->sections) + " items=" + N((long long)s->items)
         + " shackles=" + N((long long)s->shackles) + " shacklesLocked=" + N((long long)s->locked)
         + " shaved=" + N((long long)P11ShavedPod(c))
+        + " pos=" + (haveAt ? N((long long)at[0]) + "," + N((long long)at[1]) + "," + N((long long)at[2]) : std::string("?"))
         + " faults=" + N((long long)s->faults) + " inv=[" + inv + "]";
     if (line.size() > kP11LineCap) line = line.substr(0, kP11LineCap) + "...(cut)";
     DebugLog(line);
@@ -25684,9 +26577,9 @@ std::string ShopListCommand(const std::string& arg)
     ItListWindow w;
     if (ItListWindowOf(arg, &w) == 0) return "error shoplist: usage shoplist [<x>,<y>|all] [<page>]";
     if (StoreTearingDown() != 0) return "error shoplist: the engine is tearing the world down - try again";
-    static void* list[kBoxWalkCap];
+    static BuildingList list;
     int zonesSeen = 0, trunc = 0;
-    const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen, &trunc);
+    const int n = LoadedBuildings(&list, &zonesSeen, &trunc);
     long long walked = 0, idsRead = 0, idsNever = 0, idsUnreadable = 0, idsTooLong = 0;
     long long outOfWindow = 0, notACounter = 0, notUseable = 0, counters = 0, printed = 0, keeperless = 0;
     DebugLog("[LIST] shoplist window=" + ItListWindowWords(w) + " buildings=" + N((long long)n)
@@ -26145,9 +27038,9 @@ bool BuyTest(const std::string& needleIn, const std::string& sidWanted, int npcP
        the THIRD caller of the walk, and it had copied the other two by hand - which is the defect MEDIUM-4
        names, made once more. A lever's walks are not live traffic, so this one has its own total; and the
        skip-count it fed is gone with the lease gate that produced it (fold 1). */
-    static void* list[kBoxWalkCap];
+    static BuildingList list;
     int zonesSeen = 0;
-    const int n = LoadedBuildings(list, kBoxWalkCap, &zonesSeen);
+    const int n = LoadedBuildings(&list, &zonesSeen);
     g_buytestWalkZonesSeen += (long long)zonesSeen;
     long long walked = 0, idsRead = 0, idsEmpty = 0, keyHits = 0, notACounter = 0, noInventory = 0;
     void* counter = 0;
@@ -26288,7 +27181,7 @@ bool BuyTest(const std::string& needleIn, const std::string& sidWanted, int npcP
     if (sec != 0)
     {
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() <= 4096)
+        if (!ItSecOver(sec, si.size()))
         {
             stock = (long long)si.size();
             for (size_t k = 0; k < si.size() && item == 0; ++k)
@@ -26521,7 +27414,7 @@ bool BuyTest(const std::string& needleIn, const std::string& sidWanted, int npcP
             else
             {
                 const Ogre::vector< ::InventorySection::SectionItem>::type& ps = pSec->items;
-                if (ps.size() > 4096) pathWhy = "that window's grid reports an implausible item count";
+                if (ItSecOver(pSec, ps.size())) pathWhy = "that window's grid reports an implausible item count";
                 else
                 {
                     pStock = (long long)ps.size();
@@ -26971,7 +27864,7 @@ static void* BtWornPack(::Inventory* inv)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) return 0;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* bi = 0;
@@ -28119,7 +29012,7 @@ static void TlPacksOf(::Inventory* inv, std::vector<void*>* packs, std::vector<s
         char nm[kSecCap]; nm[0] = 0;
         if (ItStrPod(&it->first, nm, kSecCap) == 0) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size() && packs->size() < 8; ++k)
         {
             void* item = (void*)si[k].item;
@@ -28455,12 +29348,12 @@ static std::string KlNoHomeList(const ItListWindow& w)
     std::vector<KlKeeper> ks, nh;
     long long squads = 0;
     if (KlCollect(mineF, &ks, &squads, &nh) == 0) return "error keeperlist nohome: no world or implausible character count";
-    static void* blds[kBoxWalkCap];
-    static float bpos[kBoxWalkCap][3];
-    static int bposOk[kBoxWalkCap];
+    static BuildingList blds;
+    static growlist::GrowList<KlBldSpot> bpos;
     int zonesSeen = 0, trunc = 0;
-    const int nb = LoadedBuildings(blds, kBoxWalkCap, &zonesSeen, &trunc);
-    for (int b = 0; b < nb; ++b) bposOk[b] = ItBoxPosPod(blds[b], bpos[b]);
+    const int nb = LoadedBuildings(&blds, &zonesSeen, &trunc);
+    if (growlist::GrowRoom(&bpos, 0, nb) == 0) return "error keeperlist nohome: no memory for the list";
+    for (int b = 0; b < nb; ++b) bpos[b].ok = ItBoxPosPod(blds[b], bpos[b].p);
     std::map<void*, int> ctrOf;
     std::map<void*, long long> stkOf;
     const int me = MySlotForWire();
@@ -28509,8 +29402,8 @@ static std::string KlNoHomeList(const ItListWindow& w)
         if (havePos != 0)
             for (int b = 0; b < nb; ++b)
             {
-                if (bposOk[b] == 0) continue;
-                const float dx = bpos[b][0] - p[0], dz = bpos[b][2] - p[2];
+                if (bpos[b].ok == 0) continue;
+                const float dx = bpos[b].p[0] - p[0], dz = bpos[b].p[2] - p[2];
                 const float d2 = dx * dx + dz * dz;
                 if (d2 > bestD2) continue;
                 int nc = 0;
@@ -29394,7 +30287,16 @@ void ItBoxOwnAwayNote(const char* key, unsigned int takerUid, const char* sid, i
 // par2 (docs/design-loot2.md rev 2, 0.5): THE FOLD. MAIN THREAD, at the top of every drain. A BOX entry rung inside a fill
 // is not published: its key goes into g_fillDirty and the slot is freed (`fillMovesFolded`). Character entries are left
 // exactly as they were. The key was built in the detour (any thread), so nothing here reads the box.
-struct ItFillDirty { int ticks; int restock; ItFillDirty() : ticks(0), restock(0) {} };   /* restock: P94 fold 1 (review F3) - a move of the box rang inside a restock (fill == 2) */
+struct ItFillDirty
+{
+    int ticks;
+    int restock;             /* P94 fold 1 (review F3) - a move of the box rang inside a restock (fill == 2) */
+    int unreadTries;         /* reads of the box for this push that failed in a row (coopbrec::BoxUnreadReads) */
+    int unreadGo;            /* read once more: coopbrec::kBuGoEvent something happened that may have made it readable, kBuGoTurn its turn */
+    unsigned int unreadPoll; /* the zone poll (g_parityPolls) such a row was looked at last: once a poll, never every drain */
+    int answer;              /* the row is a failed answer's (ItUnreadPushOwe), not a fill's */
+    ItFillDirty() : ticks(0), restock(0), unreadTries(0), unreadGo(0), unreadPoll(0), answer(0) {}
+};
 std::map<std::string, ItFillDirty> g_fillDirty;     /* box key -> drains waited; handled by ItParityFillPush */
 const size_t kFillDirtyCap = 4096;
 void ItResearchNoteRestock(const std::string& key);   /* loot2b fold 2: defined with the research lift, same namespace */
@@ -29506,7 +30408,7 @@ int ItFillFold(int* idx, int n)
         if (e.fill == 2 && !key.empty() && e.op == 0 && e.item != 0) ItResearchNoteRestockAdd(key, e.item);   /* loot2c part A (manager decision 2026-09-26): an item the restock ADDED - the only kind its re-lift may turn into rows */
         if (!key.empty()) BoxRecMarkFill(key);   /* T-823: a fill changed this box - its record is owed (written by its one writer) */
         if (key.empty()) ++g_fillKeyless;
-        else if (g_fillDirty.size() < kFillDirtyCap || g_fillDirty.count(key) != 0) { ItFillDirty& fd = g_fillDirty[key]; if (e.fill == 2) fd.restock = 1; }
+        else if (g_fillDirty.size() < kFillDirtyCap || g_fillDirty.count(key) != 0) { ItFillDirty& fd = g_fillDirty[key]; fd.answer = 0; fd.unreadGo = 1; if (e.fill == 2) fd.restock = 1; }
         else ++g_fillDirtyFull;
         ::InterlockedExchange(&e.ready, 0);
     }
@@ -29520,7 +30422,7 @@ int ItLootWatchDrainEntry(const ItEntry& e, int mine);        /* loot2c fold (3a
    after a POINTER COMPARE: the object at (section,x,y) of the entry's inventory, looked up NOW, must be the entry's item - the
    no-dereference contract of ItEntry::item (never read until it is proven still in that slot). A box is looked up by its key.
    Not there any more: nothing is read (bagOp0 notAt - it moved again and its own later ADD carries the rows). Contents that
-   cannot travel whole (unreadable / over the 256-row cap / a pack inside it): the ADD goes WITHOUT rows, as the ground ADD
+   cannot travel whole (unreadable / too many levels of packs): the ADD goes WITHOUT rows, as the ground ADD
    does - counted and logged (the copy's pack is then empty; the owner's is untouched). */
 static long long g_bagOp0Sent = 0, g_bagOp0Rows = 0, g_bagOp0Refused = 0, g_bagOp0NotAt = 0;
 static long long g_bagOp0Applied = 0, g_bagOp0Relocated = 0, g_bagOp0Lost = 0;
@@ -29736,7 +30638,7 @@ struct HdAsk
 HdAsk g_hdAsk[kHdAskCap];
 struct HdHold
 {
-    int used;
+    int used, asked;          /* asked: the units its HOLD named (0 = a rest's row) */
     unsigned int peer; int slot; unsigned int id;
     int isBox; std::string key, boxId; unsigned int uid;
     std::string section; int x, y, units, whole;
@@ -29752,7 +30654,7 @@ struct HdHold
     int lineHas, lineAsker, lineMe;   /* its hold line stands (HdLineGrant) under these slots; 0 = none (settled, or it became a commit's) */
     unsigned int restTo; int restA, restM;   /* F2434: a commit's rest waits to move to the asker's new hold restTo (its line written under restA / restM) */
     unsigned int pubTag;      /* the request tag its put-back is published with (0 none): this game's edge while the asker still holds the item */
-    HdHold() : used(0), peer(0u), slot(-1), id(0u), isBox(0), uid(0u), x(0), y(0), units(0), whole(0), escrow(0), parked(0), parkedAt(0u),
+    HdHold() : used(0), asked(0), peer(0u), slot(-1), id(0u), isBox(0), uid(0u), x(0), y(0), units(0), whole(0), escrow(0), parked(0), parkedAt(0u),
                inSave(0), saveSec(0), saveInv(0), saveX(0), saveY(0), saveMerged(0), keptAt(0u), skipping(0), skipUntil(0u), groundTried(0), landNotWriter(0), askerDropped(0), lineHas(0), lineAsker(-1), lineMe(-1), restTo(0u), restA(-1), restM(-1), pubTag(0u) {}
 };
 HdHold g_hdHold[kHdHoldCap];
@@ -30109,13 +31011,23 @@ unsigned int HdSendLand(unsigned int holdId, const char* section, int x, int y, 
                         : (sent != 0 ? std::string("") : std::string(" - the send FAILED; the row asks again"))));
     return a.id;
 }
-/* The hold's item goes back onto its own square (a whole item placed there, units back onto their stack). */
+int HdDroppedUnseen(void* item);   /* T-1224: its units, 0 = not such an item. Both below, beside the let-go's leftover objects */
+void HdBodyLandNote(unsigned int land);
+/* The hold's item goes back onto its own square (a whole item placed there, units back onto their stack) - or, when its body dropped it
+   here and that drop was not run (T-1224, HdBodyDropSkip), on the ground at that body: ONE ground LAND, the game that runs the body drops it. */
 unsigned int HdLandBack(unsigned int holdId, int reaskBox, const std::string& key2)   /* fold 1 (MED-3): the LAND's id, 0 = none */
 {
     const int h = HdAskFind(holdId);
     if (h < 0) return 0;
     const ItemRequestMsg r = g_hdAsk[h].rq;
     const int split = g_hdAsk[h].split;
+    const int left = HdDroppedUnseen(g_hdAsk[h].cursorItem);   /* fewer than the hold's: a give took the others */
+    if (left != 0)
+    {
+        const unsigned int land = HdSendLand(holdId, r.ownerSection.c_str(), r.ownerX, r.ownerY, left < r.quantity ? left : r.quantity, coophold::kHowGround, reaskBox, key2);
+        HdBodyLandNote(land);
+        return land;
+    }
     ++g_hdA[kHdALandBack];
     return HdSendLand(holdId, r.ownerSection.c_str(), r.ownerX, r.ownerY, r.quantity, split != 0 ? coophold::kHowBack : coophold::kHowPlaced, reaskBox, key2);
 }
@@ -30140,7 +31052,7 @@ const int kHdGSent = 0, kHdGSendFailed = 1, kHdGServed = 2, kHdGServedBack = 3, 
 long long g_hdG[kHdGCount];
 const int kHdGrLeftCap = 8;
 const unsigned int kHdGrLeftMs = 2000u;
-struct HdGrLeft { void* item; unsigned int due; };
+struct HdGrLeft { void* item; unsigned int due; int fresh, units; };   /* fresh: no tick has seen it yet - its time starts at the first one */
 HdGrLeft g_hdGrLeft[kHdGrLeftCap];
 int HdGroundReleaseArm()
 {
@@ -30167,11 +31079,14 @@ int HdGroundReleaseSkip(void* item, int outer)
     g_hdGrRel.skipped = 1;
     return 1;
 }
-/* destroyed only while it is still off the cursor and in no inventory (read live); anything else is left to the engine */
+/* destroyed only while it is still off the cursor and in no inventory (read live); anything else is left to the engine. The lift sets the
+   'in an inventory' byte +0xD8 (0x712DD0); Inventory::dropItem 0x745250 calls removeItem 0x749E10 after its owner's drop, run or not, and that
+   clears it (an item off the cursor names no section), so it reads 0 here. */
 void HdGrLeftDestroy(void* item)
 {
-    int inInv = 1;
-    if (item != 0 && ItPlaus(item) && ItHeldLive() != item && ItBytePod(item, kItemInInv, &inInv) != 0 && inInv == 0) HdDestroyPod(item);
+    int inInv = -1, done = 0;
+    if (item != 0 && ItPlaus(item) && ItHeldLive() != item && ItBytePod(item, kItemInInv, &inInv) != 0 && inInv == 0) done = HdDestroyPod(item);
+    HdSay("[ITEMS] let-go object " + std::string(done != 0 ? "destroyed" : "NOT destroyed") + " (in an inventory: " + N((long long)inInv) + ")");
 }
 void HdGrLeftPut(void* item)
 {
@@ -30182,12 +31097,24 @@ void HdGrLeftPut(void* item)
         if ((int)(g_hdGrLeft[i].due - g_hdGrLeft[slot].due) < 0) slot = i;
     }
     if (g_hdGrLeft[slot].item != 0) HdGrLeftDestroy(g_hdGrLeft[slot].item);   /* the list is full: the oldest goes now */
-    g_hdGrLeft[slot].item = item; g_hdGrLeft[slot].due = ::GetTickCount() + kHdGrLeftMs;
+    int units = 0;
+    if (ItIntPod(item, kItemQuantity, &units) == 0 || units <= 0) units = 1;
+    g_hdGrLeft[slot].item = item; g_hdGrLeft[slot].due = ::GetTickCount() + kHdGrLeftMs; g_hdGrLeft[slot].fresh = 1; g_hdGrLeft[slot].units = units;
 }
+/* T-1224: this object was let go here with no ground item made (it is in the list, so its address is no other item's): its units then; 0 = no */
+int HdDroppedUnseen(void* item)
+{
+    for (int i = 0; item != 0 && i < kHdGrLeftCap; ++i) if (g_hdGrLeft[i].item == item) return g_hdGrLeft[i].units;
+    return 0;
+}
+void HdBodyLandNote(unsigned int land) { ++g_hdG[land != 0u ? kHdGSent : kHdGSendFailed]; }   /* counted with the box's ground LANDs */
 void HdGrLeftTick(unsigned int now)
 {
     for (int i = 0; i < kHdGrLeftCap; ++i)
-        if (g_hdGrLeft[i].item != 0 && (int)(now - g_hdGrLeft[i].due) >= 0) { HdGrLeftDestroy(g_hdGrLeft[i].item); g_hdGrLeft[i].item = 0; }
+    {   /* the first tick runs before the drain that closes the item's row, however long the frame took: the time starts there */
+        if (g_hdGrLeft[i].item != 0 && g_hdGrLeft[i].fresh != 0) { g_hdGrLeft[i].fresh = 0; g_hdGrLeft[i].due = now + kHdGrLeftMs; }
+        else if (g_hdGrLeft[i].item != 0 && (int)(now - g_hdGrLeft[i].due) >= 0) { HdGrLeftDestroy(g_hdGrLeft[i].item); g_hdGrLeft[i].item = 0; }
+    }
 }
 void HdGroundReleaseEnd()
 {
@@ -30228,16 +31155,29 @@ unsigned int HdParkHold(const ItEntry& re, unsigned int uid, int box, int mine)
     if (ItReadFields(re.item, &fe) != 1) { ++g_hdA[kHdAUnnameable]; return 0; }
     int q = 0;
     if (ItIntPod(re.item, kItemQuantity, &q) == 0 || q <= 0) q = re.quantity;
+    if (HdDroppedUnseen(re.item) != 0 && re.quantity > q) q = re.quantity;   /* a give took units off it before this drain: the HOLD names the whole stack */
     return HdSendHold(re, uid, q, 1, fe, re.item);
 }
+/* T-1224: a whole item its body dropped before the drain met its removal, the drop not run here: no held row is needed - its HOLD goes, then
+   its ground LAND. When none can go (the ask table is full, the item cannot be named) nothing left the body on the game that runs it: the
+   item is still in it there, and this game's copy of the body shows it again at that game's next snapshot of it. */
+void HdDroppedLand(const ItEntry& re, unsigned int uid, int box)
+{
+    const unsigned int hold = HdParkHold(re, uid, box, 0);
+    if (hold != 0u && HdLandBack(hold, 1, "") != 0u) return;
+    if (hold == 0u) HdBodyLandNote(0u);
+    HdSay("[ITEMS] body drop of character " + N((long long)uid) + " " + std::string(re.section) + " " + HdXY(re.x, re.y) + ": NO " + (hold == 0u ? "hold" : "land")
+          + " could go - no ground item anywhere; the item is still that body's on the game that runs it");
+}
 /* The held SPLIT (the fifth hook's row, after ItSplitAcquire): units off a stack, the clone on the cursor. Asked once per row and
-   only while the clone is on the cursor (a drag that ended before the first drain keeps the old road). */
+   only while the clone is on the cursor (a drag that ended before the first drain keeps the old road), or when its body dropped it before
+   that drain and the drop was not run here (T-1224: the row's end then sends the ground LAND). */
 void HdSplitPickup()
 {
     if (g_splitPend.used == 0 || g_splitPend.hdTried != 0) return;
     g_splitPend.hdTried = 1;
     const ItEntry& se = g_splitPend.re;
-    if (HdOnCursor(g_splitPend.cloneItem) == 0 || HdEligible(se, g_splitPend.uid, g_splitPend.box, 0) == 0) return;
+    if ((HdOnCursor(g_splitPend.cloneItem) == 0 && HdDroppedUnseen(g_splitPend.cloneItem) == 0) || HdEligible(se, g_splitPend.uid, g_splitPend.box, 0) == 0) return;
     ItEntry fe; ItClear(&fe);
     if (ItReadFields(g_splitPend.cloneItem, &fe) != 1) { ++g_hdA[kHdAUnnameable]; return; }
     g_splitPend.hdHold = HdSendHold(se, g_splitPend.uid, se.quantity, 0, fe, g_splitPend.cloneItem);
@@ -30695,7 +31635,7 @@ int HdDropPublish(const HdAsk& a)
     if (a.dropIsBox != 0) { m.uid = 0; m.boxKey = a.dropBox; } else m.uid = a.dropUid;
     ItBagPathToWire(a.dropBag, &m.bagPath);
     const int ok = ItNetSendMove(m) ? 1 : 0;
-    if (ok != 0) ++g_sent; else ++g_sendFailed;
+    if (ok != 0) ++g_sent; else { ++g_sendFailed; ItSendFailedSay("a held item let go", m); }
     HdSay("[ITEMS] hold " + N((long long)a.id) + ": its waiting commit went - the drop's add (x" + N((long long)q) + (m.op == 2 ? ", a stack's count" : "")
           + ") published" + (ok != 0 ? std::string("") : std::string(" - the send FAILED")));
     return ok;
@@ -30969,6 +31909,8 @@ void HdCommitAnswered(const ItPending& p, int ok, int reason)
         if (a.reaskBox != 0 && a.rq.ownerUid == 0) HdAskBox(a.rq.ownerBoxKey);   /* a commit for part of the hold (SdBackDropCopy): the writer put the rest back */
         const bool placed = (p.hdBare != 0) ? net::SendItemPlaced(p.id, 1) : false;   /* the item stands here: the writer's take row lets its escrow go */
         if (p.hdBare != 0) ItTakerListNote(p.id, 1, placed ? 1 : 0);   /* re-sent at the next link-up unless known delivered */
+        if (p.hdBare != 0 && p.ghostIsBox != 0 && p.localIsBox == 0)
+            ItBoxErrandYesAt(p.ghostBoxKey, p.mineUid, p.baseSid, p.quantity, (p.localBag.has == 0) ? p.localSection : 0, p.localX, p.localY);   /* a take sold when the writer says yes */
         HdSay(head + " served from the writer's escrow - the hold is over, this game's copy is the one" + std::string(p.hdBare != 0
               ? (placed ? std::string(" (PLACED ok sent)") : std::string(" (PLACED ok NOT sent now - re-sent at the next link-up; this game's in line answers the writer's QUERY meanwhile)")) : std::string("")));
         if (a.done == 0) HdDone(a);
@@ -31122,20 +32064,61 @@ void HdOneTick(const ItEntry& src, const ItEntry& dst, unsigned int uid)
 }
 /* THE ENGINE'S MERGE AT A DROP (15.3): the stack at the target square is removed (op 1, a DIFFERENT object at the same square of the
    same container) and its units folded into the incoming object (op 2 on it), which is then filed there (op 0). Those halves belong
-   to this drop - consumed here (before the send loop) so they are never counted as lone changes. 1 = a merge was found. */
-int HdMergedAt(const int* idx, int n, int* consumed, int addK)
+   to this drop - consumed here (before the send loop) so they are never counted as lone changes. ownpick::kMgWhole = a merge was found.
+   A GIVE asks with toCursor (by entry: 1 = this drain staged that removal as the cursor's own held row): when both do not fit one
+   stack the engine fills the incoming object up and puts the square's object, with what is left on it, onto the cursor (decomp_714990
+   :578-603) - its removal is that held row's, so the rise tied to it says the merge: kMgRest, and *restItem names it. */
+int HdMergedAt(const int* idx, int n, int* consumed, int addK, const int* toCursor = 0, void** restItem = 0)
 {
+    static ownpick::DropRow s_row[kRing];
     const ItEntry& ae = g_ring[idx[addK]];
-    int found = 0;
     for (int k = 0; k < n; ++k)
     {
-        if (k == addK || consumed[k] != 0) continue;
         const ItEntry& e = g_ring[idx[k]];
-        if (e.kind != ae.kind || (e.kind == kKindBox ? (e.box != ae.box) : (e.ch != ae.ch))) continue;
-        if (e.op == 1 && e.item != ae.item && e.x == ae.x && e.y == ae.y && std::strcmp(e.section, ae.section) == 0) { consumed[k] = 1; found = 1; }
-        else if (e.op == 2 && e.item == ae.item) consumed[k] = 1;
+        ownpick::DropRow& r = s_row[k];
+        r.op = e.op;
+        r.box = (e.kind == ae.kind && (e.kind == kKindBox ? (e.box == ae.box) : (e.ch == ae.ch))) ? 1 : 0;
+        r.square = (r.box != 0 && e.x == ae.x && e.y == ae.y && std::strcmp(e.section, ae.section) == 0) ? 1 : 0;
+        r.before = e.qtyBefore; r.now = e.quantity;
+        r.taken = consumed[k]; r.toCursor = (toCursor != 0) ? toCursor[k] : 0; r.claim = 0;
+        r.item = (unsigned long long)(size_t)e.item; r.from = (unsigned long long)(size_t)e.relObj;
     }
-    return found;
+    unsigned long long rest = 0ull;
+    const int shape = ownpick::DropMerge(s_row, n, addK, &rest);
+    for (int k = 0; k < n; ++k) if (s_row[k].claim != 0) consumed[k] = 1;
+    if (rest != 0ull && restItem != 0) *restItem = (void*)(size_t)rest;
+    return shape;
+}
+/* MAIN THREAD, the end of a drain (the staged row is installed): the row of a stack's rest that a give of ours put on the cursor. That
+   stack stands in its square again (the give's put-back rebuilt it), so the rest is units off it - a held split's row, the stack as its
+   original and the cursor's item as its clone, under the same HOLD. Its drop and its release then take the held split's roads: a take
+   puts the units back onto that stack, where a whole item would find its square taken. Any other row stays as it is. */
+void HdRestAsSplit()
+{
+    if (g_heldPend.used == 0 || g_heldPend.restOfStack == 0) return;
+    g_heldPend.restOfStack = 0;
+    ::Character* c = 0; ::Inventory* inv = 0; void* at = 0;
+    ::InventorySection* sec = ItHalfResolve(g_heldPend.re, g_heldPend.uid, &c, &inv);
+    static ItEntry s_at, s_cur;
+    ItClear(&s_at); ItClear(&s_cur);
+    void* const onCur = g_heldPend.re.item;
+    const int cursor = HdOnCursor(onCur);
+    const int stack = (cursor != 0 && sec != 0 && ItGetAtPod(sec, g_heldPend.re.x, g_heldPend.re.y, &at) != 0 && at != 0 && at != onCur
+                       && ItReadFields(at, &s_at) == 1 && ItReadFields(onCur, &s_cur) == 1 && s_at.baseSid[0] != 0
+                       && std::strcmp(s_at.baseSid, s_cur.baseSid) == 0) ? 1 : 0;
+    if (ownpick::RestIsSplit(g_heldPend.mine, cursor, stack, g_splitPend.used) == 0) return;
+    std::memset(&g_splitPend, 0, sizeof(g_splitPend));
+    std::memcpy(&g_splitPend.re, &g_heldPend.re, sizeof(ItEntry));
+    g_splitPend.re.op = 3; g_splitPend.re.item = at;
+    g_splitPend.cloneItem = onCur; g_splitPend.uid = g_heldPend.uid; g_splitPend.box = g_heldPend.box;
+    g_splitPend.hdHold = g_heldPend.hdHold; g_splitPend.hdTried = 1;
+    g_splitPend.used = 1;
+    g_heldPend.used = 0;
+    const int ask = HdAskFind(g_splitPend.hdHold);
+    if (g_splitPend.hdHold != 0 && ask >= 0) g_hdAsk[ask].split = 1;   /* its LAND back goes onto that stack (HdLandBack) */
+    DebugLog("[ITEMS] the rest x" + N((long long)g_splitPend.re.quantity) + " of the stack a give filled up at " + std::string(g_splitPend.re.section) + " "
+             + N((long long)g_splitPend.re.x) + "," + N((long long)g_splitPend.re.y) + " is held as units off that stack (hold "
+             + N((long long)g_splitPend.hdHold) + ")");
 }
 /* The drop that ends a held drag (or a held split). 1 = a LAND into the same container, or (T-159) into another box the same game
    writes, went out (the caller is done); 0 = a LAND back onto the item's own square went out first and the caller goes on with the
@@ -31168,6 +32151,19 @@ int HdHeldDrop(unsigned int holdId, const ItEntry& src, const ItEntry& cur, int 
     }
     else HdLandBack(holdId, curMine == 0 ? 1 : 0, (curMine == 0 && cur.kind == kKindBox) ? std::string(cur.boxKey) : std::string());
     return coophold::HeldDropCallerNext(road);
+}
+/* The drop, into a container, of units held off a stack this game writes by now (splitOurs): the old writer ends its hold (HdHeldDrop's keep LAND, noted
+   for a refused one), and the row becomes the own held split's, so ItOwnSplitDrop takes the drop like any units off this game's own stack
+   (its own container: an ordinary move; another game's: a give). That stack's count is owed - nothing was sent from here while it was
+   the other game's. An own split's row standing then is replaced (one item on the cursor at a time): its later drop is an ordinary add. */
+void HdSplitBecomesOwn(const ItEntry& cur, unsigned int dstUid, int dstMine, int dstBox, int merged)
+{
+    if (g_splitPend.used == 0) return;
+    if (g_splitPend.hdHold != 0) HdHeldDrop(g_splitPend.hdHold, g_splitPend.re, cur, dstMine, dstBox, merged, 0, 1, dstUid);
+    std::memcpy(&g_ownSplitHeld.re, &g_splitPend.re, sizeof(ItEntry));
+    g_ownSplitHeld.cloneItem = g_splitPend.cloneItem; g_ownSplitHeld.uid = g_splitPend.uid; g_ownSplitHeld.used = 1;
+    ItOwnSplitCount(g_splitPend.re, g_splitPend.uid);
+    g_splitPend.used = 0; g_splitPend.cloneItem = 0;
 }
 int HdBoxPending(const char* key)   /* ItBoxHasPendingMoves: a P109 answer waits while a HOLD / LAND on this box is open */
 {
@@ -31701,7 +32697,7 @@ void HdServeHold(const ItemRequestMsg& r, unsigned int fromPeer, ItemConfirmMsg*
     HdHold& h = g_hdHold[hi];
     h = HdHold();
     h.used = 1; h.peer = fromPeer; h.slot = r.holdSlot; h.id = r.id; h.isBox = isBox; h.key = r.ownerBoxKey; h.boxId = r.ownerBoxId; h.uid = r.ownerUid;
-    h.section = r.ownerSection; h.x = r.ownerX; h.y = r.ownerY; h.units = want; h.whole = (q <= want) ? 1 : 0; h.escrow = kept;
+    h.section = r.ownerSection; h.x = r.ownerX; h.y = r.ownerY; h.units = want; h.asked = r.quantity; h.whole = (q <= want) ? 1 : 0; h.escrow = kept;
     h.lineHas = 1; h.lineAsker = lnAsker; h.lineMe = lnMe;
     std::memcpy(&g_hdHoldFe[hi], &fe, sizeof(ItEntry));
     if (h.whole != 0) HdPublish(hi, 1, h.section, h.x, h.y, want, r.id);
@@ -31752,7 +32748,7 @@ int P139ListAtPod(::InventorySection* sec, void* item, int x, int y, void** row,
         if (item == 0 || ItIntPod(item, kItemWidth, &ew) == 0 || ew <= 0) ew = 1;
         if (item == 0 || ItIntPod(item, kItemHeight, &eh) == 0 || eh <= 0) eh = 1;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return -1;
+        if (ItSecOver(sec, si.size())) return -1;
         *rows = (int)si.size(); *hits = 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
@@ -32124,29 +33120,47 @@ void HdServeLand(const ItemRequestMsg& r, unsigned int fromPeer, ItemConfirmMsg*
     if (r.holdHow == coophold::kHowGround)
     {   /* F2629: the asker's player let the held item go over open ground and the asker made no ground item - it goes on the ground at
            the box here where the plain game's spill puts it, on the one drop road (ItBoxSpillDrop: the building's own drop 0x54DBA0,
-           announced as this game's own spill, so every game hears one ground add). Not placed (no position read, no ground code) or a character's hold: served as a LAND onto
-           the hold's own square instead (never lost; the asker re-asks the box on the answer) */
+           announced as this game's own spill, so every game hears one ground add). Not placed (no position read, no ground code): served as a LAND onto
+           the hold's own square instead (never lost; the asker re-asks the box on the answer). T-1224: a character's hold - on the
+           ground at its feet, by its own drop */
+        const int gleft = coophold::GroundUnitsLeft(h.units, h.asked, r.quantity);
+        if (gleft != h.units && h.escrow != 0 && ItWriteIntPod(h.escrow, kItemQuantity, gleft) != 0)
+        {   /* T-1224: the asker's character took the others by a give before the rest was dropped: they are in its inventory */
+            HdSay(who + ": x" + N((long long)gleft) + " of the hold's x" + N((long long)h.units) + " goes down - a give put the others into the asker's inventory");
+            h.units = gleft;
+        }
         void* gbld = 0;
         float gpos[3] = { 0.0f, 0.0f, 0.0f };
-        const int gd = (h.isBox != 0 && h.escrow != 0 && HdWriter(1, h.key, 0, &gbld) != 0 && gbld != 0 && ItBoxPosPod(gbld, gpos) != 0)
+        int gd = (h.isBox != 0 && h.escrow != 0 && HdWriter(1, h.key, 0, &gbld) != 0 && gbld != 0 && ItBoxPosPod(gbld, gpos) != 0)
                        ? ItBoxSpillDrop(h.escrow, gpos, gbld) : 0;
+        ::Character* const gch = (h.isBox == 0 && h.escrow != 0 && ItObj(FindSpawned(h.uid))) ? FindSpawned(h.uid) : 0;
+        if (gch != 0) gd = ItShowDropAtFeetPod((void*)ItInventoryOf(gch), h.escrow);   /* T-1224: a body's item - that body's own drop */
         const int gnext = coophold::GroundDropNext(gd);
-        if (coophold::GroundLandServe(h.isBox, gnext) == coophold::kGlGround)
+        if (coophold::GroundLandServe(gnext) == coophold::kGlGround)
         {
             ++g_hdG[kHdGServed];
             cf->ok = 1; cf->quantity = h.units; cf->landHas = 1; cf->landWhere = coophold::kWhereGround; cf->landX = h.x; cf->landY = h.y;
             HdCfFields(cf, g_hdHoldFe[hi]);
-            BoxRecMark(h.key);   /* the box's contents changed for good - its record is owed */
-            HdSay(who + " -> the GROUND at box '" + h.key + "': '" + std::string(g_hdHoldFe[hi].baseSid) + "' x" + N((long long)h.units)
+            if (h.isBox != 0) BoxRecMark(h.key);   /* the box's contents changed for good - its record is owed */
+            HdSay(who + " -> the GROUND at " + (h.isBox != 0 ? "box '" + h.key + "'" : "the feet of character " + N((long long)h.uid)) + ": '" + std::string(g_hdHoldFe[hi].baseSid) + "' x" + N((long long)h.units)
                   + (gnext == coophold::kGdEndedFault ? std::string(" - the drop FAULTED: the hold ends (it may be on the ground; never put back)")
                                                       : std::string(" - the one drop road announces it to every game")));
-            HdLineSettle(h, hovrec::kStGrounded, "its ground land put the item on the ground at the box");
+            HdLineSettle(h, hovrec::kStGrounded, h.isBox != 0 ? "its ground land put the item on the ground at the box" : "its ground land put the item at the character's feet");
             h = HdHold();
             return;
         }
         ++g_hdG[kHdGServedBack];
-        HdSay(who + " - a ground land NOT placed on the ground here (" + std::string(h.isBox != 0 ? "no position read or no ground code" : "a character's hold")
-              + ") - served as a land onto its own square");
+        HdSay(who + " - a ground land NOT placed on the ground here (no position read or no ground code) - "
+              + (h.isBox != 0 ? "served as a land onto its own square" : "back into the character by the end order"));
+        if (h.isBox == 0)
+        {   /* T-1224: the asker's copy of the body does not show the item, so the put-back is published untagged (HdPutBack: its own square,
+               its stack, any free square; no room - an animal takes none - kept, then the ground again after kHdKeptGroundMs) */
+            cf->ok = 1; cf->quantity = h.units; cf->landHas = 1; cf->landX = h.x; cf->landY = h.y;
+            HdCfFields(cf, g_hdHoldFe[hi]);
+            const int pb = HdPutBack(hi, 1, "its ground land was not placed", 0, endorder::kRoadLandRefused);
+            cf->landWhere = (pb == 1) ? coophold::kWhereOld : ((pb == 2) ? coophold::kWhereGround : coophold::kWhereKept);
+            return;
+        }
         ItemRequestMsg back = r;
         back.holdHow = (h.whole != 0) ? coophold::kHowPlaced : coophold::kHowBack;
         back.takerSection = h.section; back.takerX = h.x; back.takerY = h.y;
@@ -32703,6 +33717,7 @@ void HdEdge(const char* edge)
         }
     }
     g_hdQ.clear();
+    for (int k = 0; k < kHdGrLeftCap; ++k) g_hdGrLeft[k].item = 0;   /* this world's objects: never looked for in the next one */
     for (int k = 0; k < kHdClearedCap; ++k) g_hdCleared[k] = HdCleared();   /* the asker's re-clear rows go with its other rows */
     if (n != 0 || ground != 0 || kept != 0 || rows != 0)
         HdSay("[ITEMS] holds handed back at " + std::string(edge) + ": " + N((long long)n) + " (on the ground at a character's feet or a faulted drop: "
@@ -33193,7 +34208,7 @@ void ItBagNestDrain(const int* idx, int n, int* consumed, const unsigned int* ui
             const std::string k(key);
             int queued = 0;
             if (k.empty()) ++g_fillKeyless;
-            else if (g_fillDirty.size() < kFillDirtyCap || g_fillDirty.count(k) != 0) { g_fillDirty.insert(std::make_pair(k, ItFillDirty())); queued = 1; }
+            else if (g_fillDirty.size() < kFillDirtyCap || g_fillDirty.count(k) != 0) { ItFillDirty& fd = g_fillDirty[k]; fd.answer = 0; fd.unreadGo = 1; queued = 1; }
             else ++g_fillDirtyFull;
             ++g_bagNestPushed;
             if (queued != 0)
@@ -33343,7 +34358,7 @@ void ItP145BoxDropSay(const ItEntry& e)
        game writes and that can be named, and not a shop's stock (shop trades keep the trade intercept's road, exactly as before).
        Otherwise the record is dropped, and a source stack this game writes has its count published (ItRcDropRow);
      - the destination's changes in the window are taken only when they are of the clicked item's record; each is LISTED against its
-       object (op 0 its count, op 2 its rise) and each object is read live. A change that cannot be listed (not a gain, inside a pack)
+       object (op 0 its count, op 2 its rise) and each object is read live. A change that cannot be listed (not a gain)
        or whose object cannot be read is NOT marked handled: it keeps its old road. A row has at most kRcPieceCap calls, one unit and
        at most one object each, so every object of a row can be listed;
      - the source's op 1 of the clicked object itself (the last unit leaving as itself); a stack's units ring nothing on the source.
@@ -33360,9 +34375,10 @@ struct ItRcPiece { void* obj; char section[kSecCap]; int x, y, gain, now, ok; };
 struct ItRcGiveJob { int road; int pieces; int verdict; unsigned int srcUid, dstUid, theirUid; long srcSeq; int backTaken, published;
                      ItRcGiveRow row; ItEntry dstTpl; ItRcPiece pc[kRcPieceCap]; int entN; int entK[kRcEntCap]; int entP[kRcEntCap]; };
 ItRcGiveJob g_rcJob[kRcRowCap + kRcNetCap];
-/* 1 = the change is in the container `side` names (a box by its key, a character by its pointer). */
+/* 1 = the change is in the container `side` names (a box by its key, a character by its pointer; in a pack of theirs: that pack). */
 int ItRcSameSide(const ItEntry& e, const ItEntry& side)
 {
+    if (ItRcSamePack(e, side) == 0) return 0;
     if (side.kind == kKindBox) return (e.kind == kKindBox && std::strcmp(e.boxKey, side.boxKey) == 0) ? 1 : 0;
     return (e.kind == kKindChar && e.ch == side.ch) ? 1 : 0;
 }
@@ -33537,7 +34553,7 @@ int ItRcGiveJobBuild(int j, const ItRcGiveRow& r, const int* idx, int n, int* co
         ++entries;
         if (firstK < 0) firstK = k;
         if (jb.entN >= kRcEntCap
-            || rcgive::AddEntry(pc, &pieces, kRcPieceCap, ob, e.op, e.quantity, e.qtyBefore, e.bagPath.has) == 0) { ++uncounted; continue; }
+            || rcgive::AddEntry(pc, &pieces, kRcPieceCap, ob, e.op, e.quantity, e.qtyBefore, rcgive::PackUncounted(r.net, e.bagPath.has)) == 0) { ++uncounted; continue; }
         for (int p = 0; p < pieces; ++p) if (pc[p].obj == ob) pi = p;
         if (jb.entN == 0) std::memcpy(&jb.dstTpl, &e, sizeof(ItEntry));   /* the destination as the hooks address it */
         ItRcPiece& rp = jb.pc[pi];
@@ -33574,10 +34590,24 @@ void ItRcGiveDrainPass(const int* idx, int n, int* consumed, int* first)
     for (int j = 0; j < kRcRowCap; ++j)
     {
         ItRcGiveRow& r = g_rcRow[j];
+        r.dropped = 0;
         if (r.used == 0) continue;
         r.used = 0;
-        if (ItRcGiveJobBuild(j, r, idx, n, consumed, first, 0) != 1) ItRcDropRow(r);
+        if (ItRcGiveJobBuild(j, r, idx, n, consumed, first, 0) != 1) { ItRcDropRow(r); r.dropped = 1; }
     }
+}
+/* The click row dropped in this drain whose units the box change `be` is (rcgive::OriginIsTheRow; sid: the change's item), or -1. A unit
+   off a stack leaves as a copy no change of the stack names, so the row is all that ties it to its character. */
+int ItRcDroppedOrigin(const ItEntry& be, const char* sid)
+{
+    for (int j = 0; j < kRcRowCap; ++j)
+    {
+        const ItRcGiveRow& r = g_rcRow[j];
+        if (r.dropped == 0) continue;
+        if (rcgive::OriginIsTheRow(r.dropped, r.give, tradecharge::SeqInWindow((unsigned long)be.seq, (unsigned long)r.lo, (unsigned long)r.hi),
+                                   ItRcSameSide(be, r.dst), (sid[0] != 0 && std::strcmp(sid, r.fe.baseSid) == 0) ? 1 : 0) != 0) return j;
+    }
+    return -1;
 }
 /* ================ T-1079 fold 3: THE NET - A MOVE NO OTHER ROAD PAIRED, PAIRED BY ITEM RECORD, UNIT COUNT AND THE ENGINE'S OBJECT TIES ================
    MAIN THREAD, after every pairing pass of the drain. side[k] (rcgive::NetSideOf; -1 not judged - never counted, never touched);
@@ -33843,7 +34873,8 @@ std::string ItRcHead(const ItRcGiveJob& jb)
            + ": '" + std::string(r.fe.baseSid) + "' x"
            + N((long long)r.units) + (r.give != 0 ? " from uid " + N((long long)r.ourUid) + " into " + other
                                                   : " from " + other + " onto uid " + N((long long)r.ourUid))
-           + " (source cell " + std::string(r.section) + " " + N((long long)r.x) + "," + N((long long)r.y) + ")";
+           + " (source cell " + std::string(r.section) + " " + N((long long)r.x) + "," + N((long long)r.y)
+           + std::string(r.src.bagPath.has != 0 ? " inside a pack" : "") + ")" + std::string(r.dst.bagPath.has != 0 ? " (into a pack)" : "");
 }
 /* Piece p's changes the send loop has not yet sent - the current one (the run is called at its turn, before its own handled check)
    and every later one - go back to their old road (they were marked handled at the pass). */
@@ -33966,7 +34997,9 @@ int ItRcMoveBack(ItRcGiveJob& jb, int p, int want, int* consumed, int curK, cons
     }
     if (it != 0 && ours != 0 && sinv != 0)
     {
-        const int dropped = ItShowDropAtFeetPod((void*)sinv, it);
+        /* the drop is asked of the character's own inventory: a pack's has no feet to drop at */
+        void* const feet = (r.src.bagPath.has == 0) ? (void*)sinv : (ItObj(sc) ? (void*)ItInventoryOf(sc) : 0);
+        const int dropped = ItShowDropAtFeetPod(feet, it);
         if (dropped == 1)
         {
             ++g_rcGiveN[kRcGround];
@@ -34235,7 +35268,7 @@ int ItDragMergedTake(const ItEntry& src, unsigned int srcUid, const ItEntry& dst
             um.section = std::string(dst.section);
             ItAddressDeferredRemove(um, dst, dstUid);
             if (ItNetSendMove(um)) { ++g_sent; if (halvesConsumed == 0) ++g_undoPublishedAdd; }
-            else ++g_sendFailed;
+            else { ++g_sendFailed; ItSendFailedSay("an undone move", um); }
             coop::StoreMarkSquadDirtyByUid(dstUid, coop::kHbCauseItem);
         }
     }
@@ -34278,6 +35311,17 @@ int ItDragMergedTake(const ItEntry& src, unsigned int srcUid, const ItEntry& dst
         DebugLog(head + ": the request road stopped before its own step - the split stands as the undo, nothing was asked");
     return 1;
 }
+/* The row's source object is gone now (rcgive::SourceGone): read at each piece's turn. The object's address is compared, never read. */
+int ItRcSourceGone(const ItRcGiveRow& r, unsigned int srcUid)
+{
+    ItEntry h;
+    ItRcSourceEntry(r, 3, r.item, &h);
+    ::Character* c = 0; ::Inventory* inv = 0;
+    ::InventorySection* sec = ItHalfResolve(h, srcUid, &c, &inv);
+    void* at = 0;
+    const int read = (sec != 0 && ItSlotInSectionWhy(sec, r.x, r.y) == 1 && ItGetAtPod(sec, r.x, r.y, &at) == 1) ? 1 : 0;
+    return rcgive::SourceGone(r.net, r.gone, read, (at == r.item) ? 1 : 0);
+}
 /* MAIN THREAD, the send loop's turn (curK) of the row's first entry in this drain. */
 void ItRcGiveRun(int j, int* consumed, int curK)
 {
@@ -34291,7 +35335,7 @@ void ItRcGiveRun(int j, int* consumed, int curK)
     if (road != rcgive::kPair) return;
     if (r.net == 0) ++g_rcGiveN[(r.give != 0) ? kRcGive : kRcTake];   /* a net row was counted when its job was accepted (netPaired) */
     const std::string head = ItRcHead(jb);
-    ItRcSay(head + (r.gone != 0 ? " (the whole stack)" : " (off a stack that stays)") + ", " + N((long long)jb.pieces)
+    ItRcSay(head + (ItRcSourceGone(r, jb.srcUid) != 0 ? " (the whole stack)" : " (off a stack that stays)") + ", " + N((long long)jb.pieces)
              + " object(s) in the destination - paired by record and units; the other game is asked, as for a drag (rcGive "
              + std::string(r.give != 0 ? "give" : "take") + ")");
     static ItEntry s_d;
@@ -34303,7 +35347,7 @@ void ItRcGiveRun(int j, int* consumed, int curK)
             ::InventorySection* ls = 0; ::Inventory* li = 0;
             if (ItRcPieceEntry(jb, p, &s_d, &ls, &li) != 0) { jb.pc[p].obj = s_d.item; jb.pc[p].now = s_d.quantity; jb.pc[p].x = s_d.x; jb.pc[p].y = s_d.y; }
         }
-        const int pr = rcgive::PieceRoad(r.give, r.gone, rp.now, rp.gain);
+        const int pr = rcgive::PieceRoad(r.give, ItRcSourceGone(r, jb.srcUid), rp.now, rp.gain);
         const std::string ph = head + " - piece " + N((long long)p);
         if (pr == rcgive::kPrMergedTake)
         {   /* a take onto our own stack that held units before, with their object gone: only the gained units are split off and put
@@ -34494,6 +35538,7 @@ void ItemsTickDrain()
     static int s_box[kRing], s_addr[kRing];
     static int s_own[kRing], s_ownSlot[kRing];   /* inv4: the verdict came from the owner rung, and its slot */
     static int s_hd[kRing];   /* P105 build 2: a one-tick move inside one container another game writes - the ADD's index (HOLD + LAND) */
+    static int s_toCursor[kRing];   /* 1 = a removal this drain staged as the cursor's held row (HdMergedAt's toCursor) */
     static int s_ownPick[kRing];   /* an own pickup's removal, sent at its own turn in the send loop: 1 = g_heldPend's, 2 = the staged row's */
     static int s_putNo[kRing];     /* 1 = a whole item put into a box whose world copy holds items this game cannot make: refused here */
     /* bag23 part 2 (inv3 phase 3): pack moves become moves on the pack's PARENT, with the path - lazily, only when one is here */
@@ -34503,7 +35548,7 @@ void ItemsTickDrain()
         const ItEntry& ce = g_ring[idx[c0]];
         s_uid[c0] = ItPlaus(ce.ch) ? FindSpawnedUid(ce.ch) : 0;
         s_mine[c0] = (s_uid[c0] != 0 && net::IsUidMine(s_uid[c0])) ? 1 : 0;
-        s_pair[c0] = -1; s_consumed[c0] = 0; s_hd[c0] = -1; s_ownPick[c0] = 0;
+        s_pair[c0] = -1; s_consumed[c0] = 0; s_hd[c0] = -1; s_ownPick[c0] = 0; s_toCursor[c0] = 0;
         s_box[c0] = ItBoxVerdict(ce);
         s_own[c0] = g_ownVerdictByOwner; s_ownSlot[c0] = g_ownVerdictSlot;
         s_putNo[c0] = 0;
@@ -34605,6 +35650,9 @@ void ItemsTickDrain()
             splitMerge = h2; break;
         }
     }
+    /* the stack those units came off is this game's by now, read once for this drain: the drop is an own split's (HdSplitBecomesOwn) */
+    const int splitOurs = (splitAdd >= 0 && ItSplitSrcMine(g_splitPend.re, g_splitPend.uid) != 0) ? 1 : 0;
+    if (splitOurs != 0) splitMerge = -1;
     /* THE OWN HELD SPLIT'S PARTNER: the ADD carrying the clone of units lifted off our own stack, wherever it landed - ItOwnSplitDrop
        decides its road at its turn in the send loop (another game's container: the give road; ours: an ordinary move of ours) */
     int ownSplitAdd = -1;
@@ -34654,6 +35702,7 @@ void ItemsTickDrain()
             if (c2 == heldAdd || c2 == splitAdd || c2 == ownSplitAdd) continue;   // spoken for by a drag already in progress
             const ItEntry& ae = g_ring[idx[c2]];
             if (ae.op != 0 || ae.item != re.item || s_addr[c2] == 0) continue;
+            if (ae.buyer != 0) continue;   /* bought and paid: the shop's side publishes its own removal, the box's side is a put of the buyer's */
             if (s_mine[c2] == s_mine[c1])   // both ours, or neither: E22a's gate already decides it
             {   /* P105 build 2: NEITHER, inside one container another game writes - a one-tick move, sent below as HOLD + LAND */
                 if (hdOne < 0 && HdOneTickOk(re, ae, s_mine[c1], s_box[c1], s_box[c2], s_uid[c1], s_uid[c2]) != 0) hdOne = c2;
@@ -34676,8 +35725,11 @@ void ItemsTickDrain()
         /* E35 (P7k) fold 1: a facade-derived removal is never parked in the held slot. That machinery is
            for an item sitting on the cursor between two drains; this one is half of a purchase the engine
            completes inside a single call, and an unpaired one is dropped in the send loop below. */
+        /* T-1224: an item its body dropped before this drain, the drop not run here, takes no held row: its HOLD and its ground LAND go now.
+           An item lifted in the frame that let the standing row's item go is staged behind that row, which ends in this drain. */
+        else if (s_mine[c1] == 0 && re.kind == kKindChar && HdDroppedUnseen(re.item) != 0) { s_consumed[c1] = 1; HdDroppedLand(re, s_uid[c1], s_box[c1]); }
         else if (re.item != 0 && re.shopFacade == 0 && ItHeldReadyFor(re.item)
-                 && (g_heldPend.used == 0 || (heldAdd >= 0 && stageUsed == 0)))
+                 && (g_heldPend.used == 0 || (stageUsed == 0 && (heldAdd >= 0 || ItHeldLive() != g_heldPend.re.item))))
         {
             // review-p6b HIGH-1(b): when the standing row is about to be consumed in THIS drain, the new one
             // is staged rather than refused. Nothing else changes - the same fields, the same counter.
@@ -34693,6 +35745,8 @@ void ItemsTickDrain()
             slot->hdHold = HdParkHold(slot->re, slot->uid, slot->box, slot->mine);   /* P105 build 2: out of a container another game writes - HOLD */
             slot->pubAtPick = 0;
             slot->recHoldSaid = 0; slot->recHoldAt = 0;
+            slot->restOfStack = 0;
+            s_toCursor[c1] = 1;
             if (ownpick::PublishAtPickup(slot->mine, (slot->hdHold != 0) ? 1 : 0) != 0) s_ownPick[c1] = (slot == &stage) ? 2 : 1;   /* out of a container this game writes */
             g_bjHeldPick[(slot == &stage) ? 1 : 0] = BoxJrnHeldPick();
             if (slot->re.kind == kKindBox && slot->box == kBoxMine && slot->mine != 0) BoxJrnLedPick(slot->re, (slot == &stage) ? 1 : 0);   /* T-1346 fold 2 */
@@ -34774,7 +35828,7 @@ void ItemsTickDrain()
     /* P105 build 2: the engine's merge at a held drop (15.3) - its halves belong to the drop and are consumed here */
     int hdMergeHeld = 0, hdMergeSplit = 0;
     if (heldAdd >= 0 && g_heldPend.used != 0 && g_heldPend.hdHold != 0) hdMergeHeld = HdMergedAt(idx, n, s_consumed, heldAdd);
-    if (splitAdd >= 0 && splitMerge < 0 && g_splitPend.used != 0 && g_splitPend.hdHold != 0) hdMergeSplit = HdMergedAt(idx, n, s_consumed, splitAdd);
+    if (splitAdd >= 0 && splitMerge < 0 && splitOurs == 0 && g_splitPend.used != 0 && g_splitPend.hdHold != 0) hdMergeSplit = HdMergedAt(idx, n, s_consumed, splitAdd);
     /* A CLAMP-AND-SWAP TAKE's rest the engine handed back into a container another game writes (decomp_714990 :607, found at the drop:
        g_sdBackAt): that ADD belongs to the drop - the take's road asks only for the placed units and the writer's copy keeps the rest (or
        puts it back itself) - so it is consumed here, never a lone change of that box (BoxLoneNote) nor a move of its own. Only when the
@@ -34812,15 +35866,35 @@ void ItemsTickDrain()
     }
     /* The same merge at a GIVE (15.3): our item dropped onto a matching stack in a container another game writes - its halves belong
        to the drop, and ItCrossTransfer's put-back then takes back only what we carried and rebuilds that stack (ownpick::MergedGiveSplit).
-       The held drop's, and a same-drain pair's (indexed by its REMOVE). */
+       The held drop's, and a same-drain pair's (indexed by its REMOVE). restItem: the stack's object, when its rest went onto the
+       cursor - that held row is marked (HdRestAsSplit). Units off our own stack the same (ownMerge), and units off a stack that is ours by
+       now (turnMerge; into our own container it is only read for the keep's note - the engine's moves there publish as our own). */
     int giveMergeHeld = 0;
+    void* restItem = 0;
     if (heldAdd >= 0 && g_heldPend.used != 0 && g_heldPend.hdHold == 0 && g_heldPend.mine != 0 && s_mine[heldAdd] == 0)
-        giveMergeHeld = HdMergedAt(idx, n, s_consumed, heldAdd);
+        giveMergeHeld = HdMergedAt(idx, n, s_consumed, heldAdd, s_toCursor, &restItem);
     static int s_giveMerge[kRing];
     for (int g0 = 0; g0 < n; ++g0) s_giveMerge[g0] = 0;
     for (int g1 = 0; g1 < n; ++g1)
         if (s_pair[g1] >= 0 && g_ring[idx[g1]].op == 1 && s_mine[g1] != 0 && s_mine[s_pair[g1]] == 0)
-            s_giveMerge[g1] = HdMergedAt(idx, n, s_consumed, s_pair[g1]);
+            s_giveMerge[g1] = HdMergedAt(idx, n, s_consumed, s_pair[g1], s_toCursor, &restItem);
+    int ownMerge = 0, turnMerge = 0;
+    if (ownSplitAdd >= 0 && g_ownSplitHeld.used != 0
+        && ownpick::SplitDropRoad(ItSplitSrcMine(g_ownSplitHeld.re, g_ownSplitHeld.uid), (s_mine[ownSplitAdd] != 0 || g_ring[idx[ownSplitAdd]].buyer != 0) ? 1 : 0,
+                                  s_addr[ownSplitAdd]) == ownpick::kSdGive)
+        ownMerge = HdMergedAt(idx, n, s_consumed, ownSplitAdd, s_toCursor, &restItem);
+    if (splitOurs != 0 && s_mine[splitAdd] == 0) turnMerge = HdMergedAt(idx, n, s_consumed, splitAdd, s_toCursor, &restItem);
+    else if (splitOurs != 0)
+    {
+        static int s_read[kRing];
+        std::memcpy(s_read, s_consumed, n * sizeof(int));
+        turnMerge = HdMergedAt(idx, n, s_read, splitAdd);
+    }
+    if (restItem != 0)
+    {
+        if (stageUsed != 0 && stage.re.item == restItem) stage.restOfStack = 1;
+        else if (g_heldPend.used != 0 && g_heldPend.re.item == restItem) g_heldPend.restOfStack = 1;
+    }
     /* A same-drain TAKE dropped on a matching stack we already held: the carried object holds more units than were carried (read live,
        before anything is undone), so the removal of our stack and the fold into the carried object belong to the drop - consumed here,
        and ItDragMergedTake leaves our units where they are. A drop that did not merge (a swap included) consumes nothing. */
@@ -34937,7 +36011,7 @@ void ItemsTickDrain()
     for (int k = 0; k < n; ++k)
     {
         const ItEntry& e = g_ring[idx[k]];
-        s_netSkip[k] = rcgive::NetSkip(s_consumed[k], (s_pair[k] >= 0) ? 1 : 0, (s_hd[k] >= 0) ? 1 : 0, (s_t1[k] != cooptake1::kT1Drop) ? 1 : 0,
+        s_netSkip[k] = rcgive::NetSkip((s_consumed[k] != 0 || e.buyer != 0) ? 1 : 0, (s_pair[k] >= 0) ? 1 : 0, (s_hd[k] >= 0) ? 1 : 0, (s_t1[k] != cooptake1::kT1Drop) ? 1 : 0,
                                        (k == heldAdd || k == splitAdd || k == ownSplitAdd || k == splitMerge) ? 1 : 0, e.shopFacade,
                                        (e.kind == kKindBag) ? 1 : 0, (s_addr[k] == 0) ? 1 : 0);
         s_netSide[k] = rcgive::NetSideOf((e.kind == kKindBox) ? 1 : 0, (e.kind == kKindChar) ? 1 : 0, (s_box[k] == kBoxHeld) ? 1 : 0,
@@ -34952,7 +36026,7 @@ void ItemsTickDrain()
         const int a0 = s_letGo[g0];
         if (a0 < 0 || rcgive::LetGoRestore(1, s_consumed[g0], s_consumed[a0]) == 0 || s_pair[g0] >= 0) continue;
         s_pair[g0] = a0; s_consumed[a0] = 1;
-        s_giveMerge[g0] = HdMergedAt(idx, n, s_consumed, a0);
+        s_giveMerge[g0] = HdMergedAt(idx, n, s_consumed, a0, s_toCursor);   /* its rest's row was marked above, before the let-go */
         ++g_rcGiveN[kRcNetLetGoBack];
     }
     /* bag23 fold (review R3) pass: AN OP-0 ADD OF A PACK CARRIES THE PACK'S ROWS AS THEY ARE NOW. ItOp0BagRows reads them live in
@@ -34982,13 +36056,14 @@ void ItemsTickDrain()
     /* T-1346: THE ORIGIN OF A MOVE OF A PLAYER'S BOX THIS GAME WRITES, OR (T-1603) ANOTHER GAME WRITES - a lone change this game asks
        that writer for - the character of this game it is tied to in this drain: an object
        landing (op 0) or a stack's rise (op 2, the object merged in) - that object's removal off the character, the object a split of the
-       character's stack handed back, the item held on the cursor (g_heldPend) or the units lifted off its own stack (g_ownSplitHeld); an
+       character's stack handed back, the item held on the cursor (g_heldPend), the units lifted off its own stack (g_ownSplitHeld) or
+       the right-click whose row was dropped in this drain (ItRcDroppedOrigin); an
        object out (op 1) - its add onto the character; a split (op 3) - the new object's add or merge onto the character. Read here,
        before the send loop frees the ring's slots; noted at the move's own turn (BoxJrnLedNote). A move tied to none (a restock, a craft,
        ore, another box) has no origin. A drop held from a box onto a character is noted at its drop (the held pair below). */
     static unsigned int s_src[kRing];
     static char s_srcSec[kRing][kSecCap];
-    static char s_srcSid[kRing][kSidCap];
+    static char s_srcSid[kRing][kSidCap];   /* the item's record id: the box entry's own, else its source's (ItNameOf) */
     for (int k0 = 0; k0 < n; ++k0)
     {
         s_src[k0] = 0; s_srcSec[k0][0] = 0; s_srcSid[k0][0] = 0;
@@ -34996,6 +36071,13 @@ void ItemsTickDrain()
         if (be.kind != kKindBox || be.shopFacade != 0 || be.fill != 0) continue;
         if ((s_box[k0] != kBoxMine || s_mine[k0] == 0)
             && (s_box[k0] != kBoxHeld || BoxMoveIsPlayerBox(std::string(be.boxKey, strnlen(be.boxKey, kBoxKeyCap))) == 0)) continue;
+        if (be.buyer != 0)
+        {   /* bought into the box: its origin is the character that paid, so a put the writer refuses is made again there */
+            s_src[k0] = be.buyer;
+            ItNameInto(s_srcSid[k0], be);
+            continue;
+        }
+        ItNameInto(s_srcSid[k0], be);
         void* tie = 0;
         int out = 0;
         if (be.op == 0) tie = be.item;
@@ -35012,7 +36094,7 @@ void ItemsTickDrain()
             if (hit == 0) continue;
             s_src[k0] = s_uid[c];
             std::strncpy(s_srcSec[k0], ce.section, kSecCap - 1); s_srcSec[k0][kSecCap - 1] = 0;
-            if (ce.fields != 0) { std::strncpy(s_srcSid[k0], ce.baseSid, kSidCap - 1); s_srcSid[k0][kSidCap - 1] = 0; }
+            ItNameInto(s_srcSid[k0], ce);
         }
         if (s_src[k0] != 0 || out != 0) continue;
         if (g_heldPend.used != 0 && g_heldPend.re.item == tie && g_heldPend.re.kind != kKindBox && g_heldPend.re.kind != kKindBag
@@ -35020,12 +36102,23 @@ void ItemsTickDrain()
         {
             s_src[k0] = g_heldPend.uid;
             std::strncpy(s_srcSec[k0], g_heldPend.re.section, kSecCap - 1); s_srcSec[k0][kSecCap - 1] = 0;
+            ItNameInto(s_srcSid[k0], g_heldPend.re);
         }
         else if (g_ownSplitHeld.used != 0 && g_ownSplitHeld.cloneItem == tie && g_ownSplitHeld.re.kind != kKindBox && g_ownSplitHeld.re.kind != kKindBag
                  && g_ownSplitHeld.uid != 0 && net::IsUidMine(g_ownSplitHeld.uid))
         {
             s_src[k0] = g_ownSplitHeld.uid;
             std::strncpy(s_srcSec[k0], g_ownSplitHeld.re.section, kSecCap - 1); s_srcSec[k0][kSecCap - 1] = 0;
+            ItNameInto(s_srcSid[k0], g_ownSplitHeld.re);
+        }
+        else
+        {   /* a right-click's unit off a stack: the click's own row, dropped in this drain because the box is not another game's */
+            const int rj = ItRcDroppedOrigin(be, s_srcSid[k0]);
+            if (rj >= 0)
+            {
+                s_src[k0] = g_rcRow[rj].ourUid;
+                std::strncpy(s_srcSec[k0], g_rcRow[rj].section, kSecCap - 1); s_srcSec[k0][kSecCap - 1] = 0;
+            }
         }
     }
     for (int k = 0; k < n; ++k)
@@ -35096,17 +36189,19 @@ void ItemsTickDrain()
         if (s_hd[k] >= 0) { HdOneTick(cur, g_ring[idx[s_hd[k]]], s_uid[k]); continue; }   /* P105 build 2: HOLD + LAND (the ADD's slot is freed at its own turn) */   /* loot2c: a registered research copy never reaches the wire (lootInjectLeak) */
         /* units lifted off our own stack and dropped into a container another game writes: the give road (ownpick::SplitDropRoad);
            dropped into our own, the ADD goes on down the ordinary road below */
-        if (k == ownSplitAdd && g_ownSplitHeld.used != 0 && g_ownSplitHeld.re.kind == kKindBox && cur.kind != kKindBox && cur.kind != kKindBag
+        const int ownEnd = ((k == ownSplitAdd && g_ownSplitHeld.used != 0) || (splitOurs != 0 && k == splitAdd)) ? 1 : 0;
+        if (ownEnd != 0 && k == splitAdd) HdSplitBecomesOwn(cur, s_uid[k], s_mine[k], s_box[k], turnMerge);
+        if (ownEnd != 0 && g_ownSplitHeld.used != 0 && g_ownSplitHeld.re.kind == kKindBox && cur.kind != kKindBox && cur.kind != kKindBag
             && s_mine[k] != 0 && s_uid[k] != 0 && ItBoxVerdict(g_ownSplitHeld.re) == kBoxMine)
             BoxJrnLedNote(std::string(g_ownSplitHeld.re.boxKey, strnlen(g_ownSplitHeld.re.boxKey, kBoxKeyCap)), s_uid[k], cur.section, g_ownSplitHeld.re,
-                          -g_ownSplitHeld.re.quantity, 3, cur.fields != 0 ? cur.baseSid : "");   /* T-1346: units split off a box stack onto a character */
-        if (k == ownSplitAdd && ItOwnSplitDrop(cur, s_uid[k], s_mine[k], s_addr[k], s_box[k]) != 0) continue;
+                          -g_ownSplitHeld.re.quantity, 3, ItNameOf(cur));   /* T-1346: units split off a box stack onto a character */
+        if (ownEnd != 0 && ItOwnSplitDrop(cur, s_uid[k], s_mine[k], s_addr[k], s_box[k], (k == splitAdd) ? turnMerge : ownMerge) != 0) continue;
         // E22b-3: the ADD that ends a STACK drag. The held split is its other half, and because only splits
         // off stacks this game does NOT write are ever held, an ADD on an inventory we DO write is a TAKE -
         // of the units the engine actually moved, read back off the original by the fifth hook rather than
         // assumed to be 1. An ADD anywhere else is the ghost moving its own unit between its own containers:
         // nothing to undo, nobody to ask, and E22a drops that traffic anyway.
-        if (k == splitAdd)
+        if (k == splitAdd && splitOurs == 0)
         {
             ItSplitPend sp; std::memcpy(&sp, &g_splitPend, sizeof(ItSplitPend));
             g_splitPend.used = 0; g_splitPend.cloneItem = 0;
@@ -35258,7 +36353,7 @@ void ItemsTickDrain()
                 if (hdNext == 1) continue;
                 if (hdNext == 2) hdCommit = hp.hdHold;
             }
-            if (s_mine[k] != hp.mine)
+            if (s_mine[k] != hp.mine && cur.buyer == 0)   /* a caravan's item bought into a box another game writes is no transfer: paid already */
             {
                 const int hdir = (hp.mine == 0) ? 0 : 1;   // source not ours -> TAKE; source ours -> GIVE
                 DebugLog("[ITEMS] held paired " + std::string(hdir == 0 ? "TAKE" : "GIVE") + " from uid="
@@ -35299,7 +36394,7 @@ void ItemsTickDrain()
             if (hp.mine != 0 && s_mine[k] != 0) BoxJrnFromPair(hp.re, hp.uid, cur, s_uid[k]);   /* a drag between a player's box this game writes and its character */
             if (hp.mine != 0 && s_mine[k] != 0 && hp.re.kind == kKindBox && hp.box == kBoxMine && cur.kind != kKindBox && cur.kind != kKindBag && s_uid[k] != 0)
                 BoxJrnLedNote(std::string(hp.re.boxKey, strnlen(hp.re.boxKey, kBoxKeyCap)), s_uid[k], cur.section, hp.re, -hp.re.quantity, 1,
-                              cur.fields != 0 ? cur.baseSid : "",
+                              ItNameOf(cur),
                               (g_bjHeldPick[0].item == hp.re.item && g_bjHeldPick[0].seq == hp.re.seq) ? &g_bjHeldPick[0] : 0);   /* T-1346: an item held out of the box, dropped on a character - matched at its pickup (fold 2) */
             // SAME OWNER - an ordinary drag inside inventories on one side of the line. Nothing is reverted and
             // nothing is requested, but the remove we suppressed IS news if the character is ours, so it is
@@ -35429,6 +36524,7 @@ void ItemsTickDrain()
                 if (ItNetSendMove(m))
                 {
                     ++g_sent; ++g_boxRung;
+                    if (cur.op == 0) GrcHoldBoxed(cur.item, cur.baseSid, cur.boxPos, cur.quantity);
                     /* P110 (log only): a take from a box this game writes by the area rule (s_own 0: not the owner rung) - the
                        note says whether its owner is another player. Taker: the take-one's ADD, else this drain's ADD of the same
                        object onto a character (a whole-stack drag); a split's new object names no taker. qty: op 2 the units the
@@ -35483,7 +36579,7 @@ void ItemsTickDrain()
                              + " " + N((long long)cur.x) + "," + N((long long)cur.y) + " op=" + N((long long)cur.op)
                              + " - this game holds that patch of map, so it is the writer");
                 }
-                else ++g_sendFailed;
+                else { ++g_sendFailed; ItSendFailedSay("a box change", m); }
             }
             else if (v == kBoxHeld && s_t1[k] == cooptake1::kT1Consume)   /* par1 (parity P1): an AI take-one, used where it was taken */
                 ItTakeOneConsume(cur, (s_t1Add[k] >= 0) ? s_uid[s_t1Add[k]] : 0, (s_t1Add[k] >= 0) ? &g_ring[idx[s_t1Add[k]]] : 0);
@@ -35611,7 +36707,7 @@ void ItemsTickDrain()
            surviving stack's real slot, or drop it - never publish an absolute quantity against (0,0). */
         if (ItMergeQtyFix(m, cur, uid) < 0) continue;
         ItOp0BagRows(cur, &m);   /* bag23 part 1: an ADD of a pack carries its contents */
-        if (ItNetSendMove(m)) ++g_sent; else ++g_sendFailed;
+        if (ItNetSendMove(m)) ++g_sent; else { ++g_sendFailed; ItSendFailedSay("a character change", m); }
         coop::StoreMarkSquadDirtyByUid(uid, coop::kHbCauseItem);   /* E47-S2: the owner's group changed - publish inside the 2 s gap */
     }
     g_sendTicketHave = 0;   /* re-check F1604 (2): the send loop is over - a later send in this tick has no ring ticket */
@@ -35620,9 +36716,11 @@ void ItemsTickDrain()
        still on the cursor and leaves it standing. */
     if (stageUsed != 0)
     {
+        ItHeldRelease();   /* a standing row whose item is off the cursor ends first (its LAND, its removal) */
         if (g_heldPend.used == 0) { std::memcpy(&g_heldPend, &stage, sizeof(ItHeldPend)); g_bjHeldPick[0] = g_bjHeldPick[1]; }   /* T-1346 fold 2: its pickup's match with it */
         else ++g_heldStageLost;
     }
+    HdRestAsSplit();
     SdLeftInstall();   /* T-1417 (D1): a split drop's leftover becomes held - after the put-back and the placed count went out */
     /* E22b-2: the held remove's release test, run every tick whether or not the ring had anything, and AFTER
        the pairing above so an add that arrived in this very drain is never missed by it. */
@@ -35721,7 +36819,7 @@ void ItemsWorldTeardown()
        resolve could compare against. `g_boxCachePurgePending` is cleared because the cache it names is now
        empty; a deactivation during the teardown raises it again. */
     g_boxWalkN = 0;
-    g_boxWalkListGen = -1;
+    g_boxWalkListGen = -1; g_boxWalkStamp = 0; g_boxWalkedWorld = 0; ++g_boxWalkSerial;   /* the next world's lookups start with a walk */
     g_bldGoneN = 0; g_bldGoneNext = 0;   /* T-609 fold 1 (F5): the dismantled-building ring names the world that is going - a new world's
                                             building at a reused address is not kept out of its walks */
     ::InterlockedIncrement64(&g_boxWalkGen);
@@ -35729,6 +36827,7 @@ void ItemsWorldTeardown()
     g_leverDestroyedItem = 0;   /* review-p6d M-4: it names an object in the world that is going */
     ItParityWorldTeardown();    /* par1: the furniture registry and every parity queue name that world too */
     g_nearMissSaid.clear();   /* T-879 F: the next world writes each box key's NEAR MISS line afresh */
+    g_putBodies.clear();   /* LOG ONLY */
     g_driftSwept.clear(); g_driftSaid.clear(); g_driftRepeatSaid.clear();   /* T-172 tear: the next world's copies are swept and logged afresh */
     DebugLog("[ITEMS] world teardown: the item-move ring and every pending item request are forgotten");
 }
@@ -35856,7 +36955,7 @@ static int ItDriftClearCell(::Inventory* inv, ::InventorySection* sec, ::Item* i
             if (o != 0 && o != item) ItDriftNoteOcc(occ, &n, 64, o);
         }
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-    if (si.size() <= 4096)
+    if (!ItSecOver(sec, si.size()))
         for (size_t k = 0; k < si.size(); ++k)
         {
             ::Item* r = si[k].item;
@@ -36578,8 +37677,20 @@ struct ItMoveRecvWatch
         stage = 3; sec = s;
         if (on != 0) { before = ItCellQty(s, m.x, m.y); if (m.op != 0) descBeforeOk = ItCellDesc(s, m.x, m.y, &descBefore); }
     }
+    /* LOG ONLY: a character's move. Shown before it came (stage 1 with a HOLD / LAND, stage 3 a split) counts as landed. */
+    void BodyEnd()
+    {
+        const int landed = (stage == 1 || stage == 3 || (stage >= 4 && ok != 0)) ? 1 : 0;
+        if (landed == 0 && m.op == 0) ++g_bodyAddsNotLanded;
+        if (!PutBodyIs(m.uid)) return;
+        const char* why = "the move did not take on this copy";
+        if (stage == 0) why = "that game does not own this character";
+        else if (stage == 2) why = (FindSpawned(m.uid) == 0) ? "no copy of this character here" : "the copy's inventory, that section or pack of it, or the item's type was not found";
+        PutBodyCopySay(m, net::PlayerSlotOfKey(peer), landed, why);
+    }
     ~ItMoveRecvWatch()
     {
+        if (m.uid != 0) { BodyEnd(); return; }
         if (on == 0 || GrIsGroundKey(m.boxKey.c_str()) != 0) return;
         static const char* const kWhy[kMoveWhyN] = { "senderNotWriter (that game neither owns nor writes it)", "keyUnresolved (the box is not loaded here)",
             "noInventory", "posFault (the box's position was not read)", "bothWriters (this game holds the box's area too)", "bagNoPath (no such pack here)",
@@ -36685,6 +37796,7 @@ void ApplyItemMove(const ItemMoveMsg& m, unsigned int fromPeer)
     desc[0] = 0;
     if (m.uid == 0)
     {
+        const long long notLoaded0 = g_boxKeyNotLoaded;
         void* b = ItBoxResolve(m.boxKey.c_str());
         if (b == 0)
         {
@@ -36693,13 +37805,12 @@ void ApplyItemMove(const ItemMoveMsg& m, unsigned int fromPeer)
             // changes hands (containers.md: the write unit is the whole zone, at unload).
             ++g_keyUnresolved;
             if (ItBoxSayForKey(m.boxKey.c_str()) != 0)
-                DebugLog("[ITEMS] box unresolved '" + m.boxKey + "': no building in this game's loaded zones"
-                         " answers to that POSITION KEY - the move was not applied. This"
-                         " line used to say 'carries that instance id', a comparison since deleted -"
-                         " the key is a base record, a sector and a rounded position, and nothing here reads"
-                         " an instance id. The [ITEMS] box key NEAR MISS line beside this one carries the"
-                         " inputs: how many buildings were in the sector, how many were within a tenth on"
-                         " x/z, and the nearest candidate's own key.");
+                DebugLog("[ITEMS] box unresolved '" + m.boxKey + "': "
+                         + (g_boxKeyNotLoaded != notLoaded0 ? std::string("not loaded here (no building of its area is loaded)")
+                            : g_boxLastVerdict == kObjKeyNone ? std::string("its area is loaded, but no building there answers to its position key")
+                            : g_boxLastVerdict == kObjKeyAmbiguous ? std::string("more than one building answers to its position key")
+                            : "its building was not found (verdict " + N((long long)g_boxLastVerdict) + ")")
+                         + " - the move was not applied (keyUnresolved=" + N(g_keyUnresolved) + ")");
             return;
         }
         inv = ItBoxInventory(b);
@@ -36878,7 +37989,7 @@ static void ItBagReqRelocate(ItemRequestMsg* r)
         if (ItBaseSidPod(at, sid, kSidCap) != 0 && r->ownerBag.sid == sid) return;   /* still there */
     }
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-    if (si.size() > 4096) return;
+    if (ItSecOver(sec, si.size())) return;
     int shadowed = 0, shX = -1, shY = -1;   /* cell1 */
     for (size_t k = 0; k < si.size(); ++k)
     {
@@ -37587,6 +38698,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
     /* mmo6: THE OWNER SIDE OF A GIVE - the item was built on our character, so its squad is a hand-over's too (ledger IN, then
        write-now). mmo1b marked only a TAKE's owner (ApplyItemPlaced); a give's owner hears nothing further when it stands. */
     if (ok != 0 && r.dir == 1 && r.ownerUid != 0) ItOwnHandOver(r.ownerUid, r.baseSid.c_str(), r.quantity, coop::kHandIn, r.id, 1, coop::kHandOwner, fromPeer, 1);
+    if (ok != 0 && r.dir == 1 && r.trade == 0) PutBodyNote(r.ownerUid);   /* LOG ONLY: another player put items into this game's character */
     if (ok != 0 && r.dir == 1)   /* T-889 step 2 (A4): the GIVE owner's in line; T-932: a merge's line names the stack's size before and after */
         HovOwnerIn(r, fromPeer, c, landedX, landedY, (gfull.end == coopgive::kFeMerged) ? gfull.pre : 0, (gfull.end == coopgive::kFeMerged) ? gfull.got : 0);
     if (ok != 0 && r.dir == 0 && kept != 0)
@@ -37603,6 +38715,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
             if (r.holdId != 0u && HdHoldFind(fromPeer, r.holdId) < 0) HdLineReturned(fromPeer, r.holdId);   /* the hold's line, when it did not become this commit's */
         }
     }
+    if (ok != 0 && r.dir == 0 && r.ownerUid != 0) GrcHoldGiven(cf.baseSid.c_str(), cf.quantity > 0 ? cf.quantity : r.quantity);
     if (r.holdId != 0u && r.dir == 0) { if (ok != 0) HdRestRekey(fromPeer, r.holdId); else HdRestUndo(fromPeer, r.holdId); }   /* F2434: the rest moves only after this commit's line */
     if (r.holdId != 0u && r.dir == 0) HdCommitAnsKeep(r, fromPeer, cf);   /* a repeat is answered with this - until its row's rollback turns it returned
                                                                                   (HdAnsRolledBack), or its line ended returned (HdCommitRepeat) */
@@ -37625,6 +38738,7 @@ static void ItOwnHandOver(unsigned int uid, const char* sid, int qty, int dirIn,
     if (uid == 0 || !coop::OwnWriterOn()) return;
     /* mmo6 (e47-mmo-design.md 1.3): a COMPLETED hand-over's ledger line comes BEFORE the squad's write-now mark */
     if (completed != 0) coop::OwnHandOverLedger(uid, sid, qty, dirIn, msgId, (haveFrom != 0) ? net::PlayerSlotOfKey(fromPeer) : net::ItemAskedSlot(msgId), role);   /* M7b slice 2: the real other game - the asker (owner side) or the game the request was asked of (requester side) */
+    if (completed != 0 && dirIn == coop::kHandOut && role == coop::kHandRequester) GrcHoldGiven(sid, qty);
     ::Character* c = FindSpawned(uid);
     if (ItObj(c)) coop::OwnMarkCharDirtyNow((void*)c);
 }
@@ -37652,7 +38766,7 @@ static void* ItGiveMergeTarget(::InventorySection* sec, void* built, const ItEnt
     *roomOut = 0;
     void* best = 0;
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-    if (si.size() > 4096) return 0;
+    if (ItSecOver(sec, si.size())) return 0;
     for (size_t k = 0; k < si.size(); ++k)
     {
         void* const it = (void*)si[k].item;
@@ -38437,8 +39551,8 @@ long long g_shopFitStackShort = 0, g_shopRetryAnyWindow = 0, g_shopLateSettled =
 long long g_shopCarSent = 0, g_shopCarHeldHere = 0, g_shopCarHeld = 0, g_shopCarHoldRefused = 0, g_shopCarRefusedGate = 0;
 long long g_shopCarRefreshQueued = 0, g_shopCarRefreshChurn = 0;
 /* T-450 (shopFold2 tail): a buy refused although free cells had room (not for all n); a room test that met an unreadable inventory,
-   section or limit; a confirmed buy's remainder dropped at the buyer's feet; that drop faulted */
-long long g_shopFitCellShort = 0, g_shopFitUnread = 0, g_shopBoughtFeet = 0, g_shopBoughtFeetFault = 0;
+   section or limit; a bought item with no room on arrival, refunded and given back to the shop (ShopNoRoomCancel) */
+long long g_shopFitCellShort = 0, g_shopFitUnread = 0, g_shopArriveNoRoom = 0;
 long long g_shopShiftLowered = 0;   /* T-1618 (F2626): Shift buys asked for fewer units than the stack - the units that fit and are affordable */
 long long g_shopAskedShort = 0;   /* T-1618 review fold 1: buys refused for room only because units already asked (no answer yet) take it */
 
@@ -38714,6 +39828,20 @@ void* PtTownAtPod(const float* pos, int* step)
         return 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *step = -1; return 0; }
+}
+/* the PlayerInterface and its faction; 0 = unread */
+void* PtPlayerIfacePod(void** faction)
+{
+    *faction = 0;
+    if (g_base == 0 || kPtPlayerIfaceRva == 0) return 0;
+    __try
+    {
+        void* const pi = *(void* const*)(g_base + kPtPlayerIfaceRva);
+        if (!ItPlaus(pi)) return 0;
+        *faction = *(void* const*)((const char*)pi + kPtIfaceFaction);
+        return pi;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *faction = 0; return 0; }
 }
 std::string PtSidWords(void* obj)
 {
@@ -39157,8 +40285,11 @@ int ShopItemAt(void* inv, const void* sectionStr, int x, int y, void** itemOut, 
    the section's name and the square the engine's own drop would have used (ShopDropTargetAt). has 0 = none (a right-click buy, or
    a drag whose square did not read is refused at the drop): the confirmed item then goes anywhere in the character's inventory. Re-checked live at the
    confirmation (ShopLandBought) - the pointer is only compared until ShopInvLeadsTo has found it again from the buyer. */
-struct ShopDropTarget { int has; void* inv; char sec[kSecCap]; int x, y; void* gui; int noFit; };   /* noFit 1: 0x74B380 refused the square (the drop is refused) */   /* gui: the drop window (the swap's source window; compared, never called, until found open again) */
-void ShopTgtClear(ShopDropTarget* t) { t->has = 0; t->inv = 0; t->sec[0] = 0; t->x = 0; t->y = 0; t->gui = 0; t->noFit = 0; }
+struct ShopDropTarget { int has; void* inv; char sec[kSecCap]; int x, y; void* gui; int noFit; char boxKey[kBoxKeyCap]; };   /* noFit 1: 0x74B380 refused the square (the drop is refused) */   /* gui: the drop window (the swap's source window; compared, never called, until found open again) */
+void ShopTgtClear(ShopDropTarget* t) { t->has = 0; t->inv = 0; t->sec[0] = 0; t->x = 0; t->y = 0; t->gui = 0; t->noFit = 0; t->boxKey[0] = 0; }
+/* boxKey: a trade with a player's box - a buy goes into that box, a sale's refused units go back into it. The box is found again by this key
+   each time and its writer, its record and this player's use of it are asked again; 0 = it cannot take the item now. */
+::Inventory* ShopTgtBoxInv(const ShopDropTarget& t);
 /* ---- the requester's pending shop trades ---- */
 struct ShopPend
 {
@@ -39440,7 +40571,7 @@ void ShopCollectStacks(const std::vector<void*>& stockInvs, const coopshop::Desc
             ::InventorySection* sec = it->second;
             if (!ItObj(sec)) continue;
             const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-            if (si.size() > 4096) continue;
+            if (ItSecOver(sec, si.size())) continue;
             for (size_t k = 0; k < si.size(); ++k)
             {
                 void* item = (void*)si[k].item;
@@ -39541,7 +40672,7 @@ int ShopBuyerRoom(::Inventory* inv, void* item, const coopshop::Desc& want, int 
             else *cellRoom = coopshop::RoomAdd(*cellRoom, coopshop::CellRoom(cells, per));
         }
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { *unread = 1; continue; }
+        if (ItSecOver(sec, si.size())) { *unread = 1; continue; }
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* mine = (void*)si[k].item;
@@ -39939,7 +41070,8 @@ void ShopRefreshWindow(const ShopPend& p, const ItemConfirmMsg* cf, int ok, ::Ch
 }
 /* THE REQUESTER'S SETTLEMENT (coopshop::Settle). ok 1 = the holder applied it; cf the holder's answer (0 on a lapse / send failure). */
 /* fold 2 (LOW 11): returns 1 when a give-back (the buy's refund / the sale's escrow back) FAILED - the lapse keeps that, and the
-   escrow pointer is then left in the row (not cleared) so a late ok can still settle it. */
+   escrow pointer is then left in the row (not cleared) so a late ok can still settle it. An ok buy with no room on arrival, or one that
+   could not be built, is settled as a refusal and answers coopshop::kSettledNoRoom: its caller asks the holder to undo the trade instead of acking it. */
 /* T-1549: A BUY LANDS WHERE IT WAS DROPPED. The buyer's own game is the only writer of its inventory, so the square remembered at the
    drop is validated here, live, at the confirmation (established practice: the client names the slot, the authority over that
    inventory checks it at commit, else stores it automatically). Every add is the engine's own (_addItem through ItPlacePod, the merge
@@ -39970,7 +41102,7 @@ int ShopInvLeadsTo(void* inv, void* mine)
                 ::InventorySection* sec = it->second;
                 if (!ItObj(sec)) continue;
                 const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-                if (si.size() > 4096) continue;
+                if (ItSecOver(sec, si.size())) continue;
                 for (size_t k = 0; k < si.size(); ++k)
                 {
                     void* item = (void*)si[k].item;
@@ -40235,8 +41367,8 @@ int ShopDropWindowOpen(const ShopDropTarget& t)
     return (found != 0 && ItGuiInventoryCall(t.gui, &inv) != 0 && inv == t.inv) ? 1 : 0;
 }
 
-/* MAIN THREAD. THE CONFIRMED BUY'S INVENTORY STEPS (coopshop::LandRoad, inventory steps only - the settle's feet and kept steps
-   follow, as before). Answers as ItAddAnywhereCount: 1 every unit placed (the object may be gone - merged whole and destroyed, or
+/* MAIN THREAD. THE CONFIRMED BUY'S INVENTORY STEPS (coopshop::LandRoad, inventory steps only - the settle's kept step
+   follows). Answers as ItAddAnywhereCount: 1 every unit placed (the object may be gone - merged whole and destroyed, or
    absorbed by the engine's add); 0 the rest refused (*placedOut = the units placed; the object alive, holding the rest); -1 an add
    faulted (left as it is); -2 the quantity did not read before anything was tried. *words = the steps that took units ("target",
    "merge+own", ...). */
@@ -40246,7 +41378,9 @@ int ShopLandBought(const ShopDropTarget& t, void* mine, ::Inventory* own, void* 
     words->clear();
     int q0 = 0;
     if (item == 0 || ItIntPod(item, kItemQuantity, &q0) == 0 || q0 < 1) return -2;
-    const int leads = (t.has != 0) ? ShopInvLeadsTo(t.inv, mine) : 0;
+    const ItBoxBoughtMark bought(t.boxKey, FindSpawnedUid(mine));   /* a box's changes below carry the buyer */
+    const int leads = (t.has == 0) ? 0 : (t.boxKey[0] != 0) ? ((ShopTgtBoxInv(t) == (::Inventory*)t.inv) ? 1 : 0) : ShopInvLeadsTo(t.inv, mine);
+    if (t.boxKey[0] != 0 && leads != 0) ++g_boxTradeN[kBtLanded];
     ::InventorySection* const sec = (leads != 0) ? ShopSecByName(t.inv, t.sec) : 0;
     void* occ = 0;
     int occX = -1, occY = -1, absorbed = 0;   /* absorbed: the old stack's units a merge moved into the bought object (coopshop::LandPlaced) */
@@ -40256,6 +41390,7 @@ int ShopLandBought(const ShopDropTarget& t, void* mine, ::Inventory* own, void* 
         under = ShopUnderOf(sec, item, t.x, t.y, &occ, &occX, &occY);
     }
     if (keptRetry != 0) under = coopshop::KeptRetryUnder(under);   /* no drop now: never a merge or a swap */
+    if (t.boxKey[0] != 0) under = coopshop::KeptRetryUnder(under);   /* a box's item is never swapped onto the cursor: the engine's own add merges */
     int road[coopshop::kLandRoadCap];
     const int steps = coopshop::LandRoad(t.has, leads, (sec != 0) ? 1 : 0, under, (leads != 0 && t.inv == (void*)own) ? 1 : 0, 1, road);
     int left = q0;
@@ -40309,6 +41444,20 @@ int ShopLandBought(const ShopDropTarget& t, void* mine, ::Inventory* own, void* 
     *placedOut = coopshop::LandPlaced(q0, left, absorbed);
     return (left <= 0) ? 1 : 0;
 }
+/* THE ARRIVED BUY'S ROOM for all n units, asked before anything is placed: the click's own test (ShopBuyerRoom of each inventory the
+   item is offered to, coopshop::BuyFitTwo) - the character's own, and beside it the box or the worn pack it was dropped into while the
+   landing still reaches that (ShopLandBought's own test; a box that filled up leaves the character's own room). `item`: the bought object, in no inventory yet. What does not read counts no room. Read only. */
+int ShopArriveFit(const ShopDropTarget& t, void* mine, ::Inventory* own, void* item, const coopshop::Desc& want, int n)
+{
+    const int second = (t.has == 0 || t.inv == 0 || t.inv == (void*)own) ? 0
+                       : (t.boxKey[0] != 0) ? ((ShopTgtBoxInv(t) == (::Inventory*)t.inv) ? 1 : 0) : ShopInvLeadsTo(t.inv, mine);
+    int cells = 0, room = 0, unread = 0, tgtCells = 0, tgtRoom = 0, tgtUnread = 0, tgtRead = 0;
+    const int read = ShopBuyerRoom(own, item, want, n, &cells, &room, &unread);
+    if (second != 0)
+        tgtRead = ShopBuyerRoom((::Inventory*)t.inv, item, want, n, &tgtCells, &tgtRoom, &tgtUnread);
+    if (unread != 0 || tgtUnread != 0) ++g_shopFitUnread;
+    return coopshop::BuyFitTwo(read, cells, room, tgtRead, tgtCells, tgtRoom, n);
+}
 void ShopHeldDrain(const char* why);   /* T-1618 re-check: below ShopFindStack - the held buys asked */
 int g_shopHeldDue = 0;   /* T-1618 re-check: a row settled - the held buys are asked once the walk or handler that settled it is done (ShopHeldDrainDue) */
 int ShopPendSaveTakeOut(ShopPend* p);   /* a save hold taken out first (below) */
@@ -40325,11 +41474,9 @@ int ShopSettle(ShopPend* p, int ok, const ItemConfirmMsg* cf, const char* why, i
     ::Character* mine = FindSpawned(p->mineUid);
     if (!ItObj(mine)) mine = 0;
     std::string did;
-    int gbf = 0;   /* fold 2 (LOW 11): 1 = the give-back failed */
+    int gbf = 0;   /* fold 2 (LOW 11): 1 = the give-back failed; coopshop::kSettledNoRoom = no room on arrival */
     if ((act & coopshop::kActCreate) != 0 && cf != 0)
     {
-        /* the holder's own numbers settle it: a different price than reserved is squared with the purse (counted - never expected) */
-        if (cf->shop.price != p->price && mine != 0) { ItPursePay(mine, cf->shop.price - p->price); ++g_shopCfMismatch; }
         ItemMoveMsg mm;
         mm.baseSid = cf->baseSid; mm.companySid = cf->companySid; mm.materialSid = cf->materialSid; mm.colorSid = cf->colorSid;
         mm.quality = cf->quality; mm.charges = cf->charges; mm.functionKind = cf->functionKind; mm.level = cf->level; mm.unique = cf->unique;
@@ -40342,64 +41489,72 @@ int ShopSettle(ShopPend* p, int ok, const ItemConfirmMsg* cf, const char* why, i
         int buyUnits = 0;   /* T-447 leftover 1: the units the pack took, also when it refused the rest (the kept object holds only the rest) */
         /* T-1549: where it was dropped first (the square, that section, that window), then the character's own inventory */
         std::string landWords;
-        const int added = (it != 0 && inv != 0) ? ShopLandBought(p->tgt, (void*)mine, inv, (void*)it, &buyUnits, &landWords, 0) : 0;
+        const int fit = (it != 0 && inv != 0) ? ShopArriveFit(p->tgt, (void*)mine, inv, (void*)it, ShopDescOfMove(mm), mm.quantity) : coopshop::kFitNoRoom;
+        const int added = (fit == coopshop::kFitSend) ? ShopLandBought(p->tgt, (void*)mine, inv, (void*)it, &buyUnits, &landWords, 0) : 0;
+        int unitsLeft = -1;   /* read only while the object is surely alive (a landed one may be merged away) */
+        if (it != 0 && added == 0 && ItIntPod((void*)it, kItemQuantity, &unitsLeft) == 0) unitsLeft = -1;
+        int noRoom = coopshop::ArriveRefund((it != 0) ? 1 : 0, (inv != 0) ? 1 : 0, p->held, fit, added, buyUnits, mm.quantity, unitsLeft);
+        if (noRoom != 0 && ItPursePay(mine, -p->price) != 1)
+        {   /* the money could not go back: the trade stands, and a built item is kept for the buyer below */
+            noRoom = 0;
+            ++g_shopRefundFailed;
+            ErrorLog("[SHOP] " + ShopPendWords(*p) + (it != 0 ? ": no room on arrival, and the reservation could NOT be given back - the bought item is kept instead"
+                                                              : ": the bought item was not built, and the reservation could NOT be given back"));
+        }
+        /* the holder's own numbers settle it: a different price than reserved is squared with the purse (counted - never expected) */
+        if (noRoom == 0 && cf->shop.price != p->price && mine != 0) { ItPursePay(mine, cf->shop.price - p->price); ++g_shopCfMismatch; }
         const std::string landPre = " landed=" + landWords + (landWords.empty() ? std::string() : std::string("+"));   /* the steps that took units */
-        if (added == 1) did += " created n=" + N((long long)mm.quantity) + " landed=" + landWords;
+        if (noRoom != 0)
+        {   /* owner decision 1333: nothing was placed, the money is back, and the caller asks the shop's game to take the trade back
+               (ShopNoRoomCancel), so the item is in the shop again and nowhere else. The engine's own "No room" is shown for a full pack only */
+            ok = 0; forcedRefusal = 1; gbf = coopshop::kSettledNoRoom;
+            ++g_shopRefunded;
+            if (it != 0)
+            {
+                ItDestroyPod((void*)it, "a bought item with no room on arrival: the money went back, the shop takes the item back");
+                ++g_shopArriveNoRoom;
+                did += " noRoomOnArrival n=" + N((long long)mm.quantity) + " refunded=" + N((long long)p->price);
+                ShopShowResultPod(coopshop::kTrNoRoom);
+            }
+            else
+            {
+                ++g_shopCreateFailed;
+                did += " notBuiltOnArrival n=" + N((long long)mm.quantity) + " refunded=" + N((long long)p->price);
+                ErrorLog("[SHOP] confirm " + ShopPendWords(*p) + ": the bought item could NOT be built from the holder's description"
+                         " - the money went back and the shop's game is asked to take the item back. Counted shopCf createFailed.");
+            }
+        }
+        else if (added == 1) did += " created n=" + N((long long)mm.quantity) + " landed=" + landWords;
         else if (it == 0)
         {
             ++g_shopCreateFailed;
             ErrorLog("[SHOP] confirm " + ShopPendWords(*p) + ": the bought item could NOT be built from the holder's description"
                      " - the holder removed it and was paid. Counted shopCf createFailed.");
         }
-        else if (added == -1)   /* T-447 review 6 / T-450: -2 (the quantity unreadable, nothing tried) goes below like a refusal -
-                                   to the buyer's feet first, KEPT only when the ground does not take it */
+        else if (added == -1)   /* T-447 review 6 / T-450: -2 (the quantity unreadable, nothing tried) is KEPT below */
         {
             ++g_shopAddFault;   /* the add faulted part-way: the object's state is unknown - neither destroyed nor re-added */
             ErrorLog("[SHOP] confirm " + ShopPendWords(*p) + ": the pack's add FAULTED - the bought item is left as it is. Counted shopKept addFault.");
         }
         else
         {
-            /* HIGH 1 fold / T-450: the pack did not take (the rest of) it. The room test counts room for ALL n units, so a remainder
-               here means one of: the inventory changed between the test and the confirm; the test over-counted (a check the engine's
-               add makes that the count does not model); a merge onto a matching stack took less than the count's stack room; or (-2)
-               the quantity did not read. The remainder goes AT THE BUYER'S FEET through the engine's own drop (T-447's
-               rule for a sale's escrow remainder: ItShowDropAtFeetPod, the ground road announces it); only when the ground does not take
-               it either is it KEPT, never destroyed - it goes into the pack as soon as it fits, and the engine's own "No room"
-               (result 2) says why it is not there yet */
+            /* KEPT, never destroyed and never put on the ground: the buyer is not here now (no inventory and no purse to give the money back
+               to), the money could not go back, the quantity did not read (-2), or the pack took a PART of a stack the room test had
+               counted whole - the holder's undo takes back a whole trade only, and the units placed are the buyer's already, so the rest
+               is still his. It goes into the pack as soon as it fits; the engine's own "No room" (result 2) says why it is not there yet */
             const std::string partWords = (buyUnits > 0 ? "the rest of the bought stack (it took " + N((long long)buyUnits) + " of " + N((long long)mm.quantity) + " units)"
                                                         : std::string("the bought item"));
             const std::string whatWords = (added == -2) ? ("the quantity of " + partWords + " could not be read (nothing was added)")
                                                         : ("the pack did not take " + partWords);   /* review 3 */
-            const int fd = (inv != 0) ? ItShowDropAtFeetPod((void*)inv, (void*)it) : 0;   /* 1 dropped, 0 not (or no character here), -1 faulted */
-            if (fd == 1)
-            {
-                ++g_shopBoughtFeet;
-                did += " boughtFeet n=" + N((long long)(mm.quantity - buyUnits)) + (buyUnits > 0 ? " placed=" + N((long long)buyUnits) : std::string())
-                       + landPre + "feet";
-                DebugLog("[SHOP] confirm " + ShopPendWords(*p) + ": " + whatWords
-                         + " - dropped at the buyer's feet. Counted shopFold2 boughtFeet.");
-            }
-            else if (fd < 0)
-            {   /* the drop FAULTED - where the object is now is unknown, so it is never touched again (not kept, not retried, not destroyed) */
-                ++g_shopBoughtFeetFault;
-                did += " boughtFeetFault";
-                ErrorLog("[SHOP] confirm " + ShopPendWords(*p) + ": " + whatWords + " and the engine's drop at the"
-                         " buyer's feet FAULTED - it is left where that left it and never touched again. Counted shopFold2 boughtFeetFault.");
-            }
-            else
-            {
-                ShopKept k; k.mineUid = p->mineUid; k.item = (void*)it; k.lastTry = ::GetTickCount(); k.id = p->id;
-                k.tgt = p->tgt;   /* T-1549: the retry tries the drop square first */
-                g_shopKept.push_back(k);
-                ++g_shopKeptForPack;
-                ShopShowResultPod(coopshop::kTrNoRoom);
-                did += " keptForPack n=" + N((long long)(mm.quantity - buyUnits)) + (buyUnits > 0 ? " placed=" + N((long long)buyUnits) : std::string())
-                       + landPre + "kept";
-                DebugLog("[SHOP] confirm " + ShopPendWords(*p) + ": " + whatWords
-                         + (inv != 0 ? std::string(" and the ground did not take it") : std::string(" and the buyer is not here to drop it"))
-                         + " - it is KEPT (not destroyed) and"
-                         " goes into the pack as soon as it fits (kept=" + N((long long)g_shopKept.size()) + ")");
-            }
+            ShopKept k; k.mineUid = p->mineUid; k.item = (void*)it; k.lastTry = ::GetTickCount(); k.id = p->id;
+            k.tgt = p->tgt;   /* T-1549: the retry tries the drop square first */
+            g_shopKept.push_back(k);
+            ++g_shopKeptForPack;
+            ShopShowResultPod(coopshop::kTrNoRoom);
+            did += " keptForPack n=" + N((long long)(mm.quantity - buyUnits)) + (buyUnits > 0 ? " placed=" + N((long long)buyUnits) : std::string())
+                   + landPre + "kept";
+            DebugLog("[SHOP] confirm " + ShopPendWords(*p) + ": " + (inv != 0 ? whatWords : std::string("the buyer is not here"))
+                     + " - it is KEPT (not destroyed) and goes into the pack as soon as it fits (kept=" + N((long long)g_shopKept.size()) + ")");
         }
     }
     if ((act & coopshop::kActRefund) != 0)
@@ -40445,7 +41600,20 @@ int ShopSettle(ShopPend* p, int ok, const ItemConfirmMsg* cf, const char* why, i
     {
         ::Inventory* inv = (mine != 0) ? ItInventoryOf(mine) : 0;
         int backU = 0;   /* T-447 review 1/2: the units the pack took - it may take part of the stack and refuse the rest */
-        const int ab = (inv != 0) ? ItAddAnywhereCount(inv, p->escrow, &backU) : 0;
+        int ab = 0;
+        if (p->tgt.boxKey[0] != 0)
+        {   /* sold straight out of a box: back into it first, as this seller's put */
+            const ItBoxBoughtMark back(p->tgt.boxKey, p->mineUid);
+            ::Inventory* const boxInv = ShopTgtBoxInv(p->tgt);
+            if (boxInv != 0) ab = ItAddAnywhereCount(boxInv, p->escrow, &backU);
+        }
+        if (ab != 1 && ab != -1)
+        {
+            const int inBox = (backU > 0) ? backU : 0;
+            backU = 0;
+            ab = (inv != 0) ? ItAddAnywhereCount(inv, p->escrow, &backU) : 0;
+            backU += inBox;
+        }
         int fd = 0;      /* the engine's drop at the seller's feet (CapPutBack's order): 1 dropped, 0 not (or no character here), -1 faulted */
         if (ab != 1 && ab != -1 && inv != 0) fd = ItShowDropAtFeetPod((void*)inv, p->escrow);
         if (ab == 1) { ++g_shopEscrowBack; did += " escrowBack"; p->escrow = 0; }
@@ -40562,6 +41730,7 @@ const ShopCancelInfo* ShopDoneInfoOf(unsigned int id)
 }
 ShopCancelInfo ShopCancelInfoOf(const ShopPend* p);   /* beside the pending rows' requests, below */
 int ShopPendSettleElsewhere(ShopPend* p, const char* why);   /* below */
+void ShopNoRoomCancel(unsigned int id);   /* below ShopSendAck */
 int ShopDoneHas(unsigned int id, int* ok)
 {
     if (id == 0) return 0;
@@ -40796,9 +41965,10 @@ int ShopPendSettleLocal(ShopPend* p, const char* why)
         const unsigned int id = p->id;
         DebugLog(head + " and its record has it applied (n=" + N((long long)o.n) + " move=" + N((long long)o.move) + ") - settled as the trade (names "
                  + N((long long)cf.shop.pieces.size()) + " counter(s) with no numbers)");
-        ShopSettle(p, 1, &cf, "a holder applied it (this game's own record, as the holder of the shop's area)");
-        ShopDoneNote(id, 1, &info);
-        if (!net::ItemAskedGameGone(id)) ShopSendAck(id);   /* the game asked, still reachable, drops its applied row */
+        const int trade = coopshop::SettledAsTrade(1, ShopSettle(p, 1, &cf, "a holder applied it (this game's own record, as the holder of the shop's area)"));
+        ShopDoneNote(id, trade, &info);
+        if (trade == 0) ShopNoRoomCancel(id);
+        else if (!net::ItemAskedGameGone(id)) ShopSendAck(id);   /* the game asked, still reachable, drops its applied row */
         return 1;
     }
     if (o.v == coopshop::kSoMarker)
@@ -41157,6 +42327,24 @@ void ShopSendAck(unsigned int id)
         ErrorLog("[SHOP] the ack of shop request " + N((long long)id) + " could NOT be sent - the holder keeps its record. Counted shopRec ackUnsent.");
     }
 }
+/* A BUY THE HOLDER APPLIED THAT FOUND NO ROOM HERE, or could not be built (ShopSettle answered coopshop::kSettledNoRoom): the holder takes the whole trade back -
+   a home shop's by the kept cancel to the holder of its area, a caravan's by the revoke to the game asked. After ShopDoneNote (the
+   cancel names what was noted), never after an ack: the holder's applied record is what it undoes. MAIN THREAD. */
+void ShopNoRoomCancel(unsigned int id)
+{
+    if (ShopCancelRoute(id, "the arrived buy was refunded, shop request") != 0) return;
+    if (net::SendShopTail(id, ShopEpoch(), coopshop::kTailRevoke))
+    {
+        ++g_shopLateRevokeSent;
+        DebugLog("[SHOP] the arrived buy was refunded, shop request " + N((long long)id) + " - a revoke was sent: the holder undoes its own halves");
+    }
+    else
+    {
+        ++g_shopLateRevokeUnsent;
+        ErrorLog("[SHOP] the arrived buy was refunded, shop request " + N((long long)id) + ": the revoke could NOT be sent - the two games are one trade"
+                 " apart. Counted shopLate revokeUnsent.");
+    }
+}
 /* MAIN THREAD, from ApplyItemConfirm first: 1 = the answer was to a shop request of ours (settled or late), 0 = not ours. */
 int ShopPendConfirm(const ItemConfirmMsg& cf)
 {
@@ -41179,9 +42367,9 @@ int ShopPendConfirm(const ItemConfirmMsg& cf)
                     ++g_shopLateSettled;
                     ShopPend row = g_shopLapsedRow[i];
                     row.used = 1;
-                    ShopSettle(&row, 1, &cf, "a late ok after the lapse's give-back failed: settled as the trade");
-                    ShopSendAck(cf.id);
-                    ShopDoneNote(cf.id, 1);   /* T-1007 (J2): settled as the trade - a further ok is acked, never revoked */
+                    const int trade = coopshop::SettledAsTrade(1, ShopSettle(&row, 1, &cf, "a late ok after the lapse's give-back failed: settled as the trade"));
+                    ShopDoneNote(cf.id, trade);   /* T-1007 (J2): settled as the trade - a further ok is acked, never revoked */
+                    if (trade != 0) ShopSendAck(cf.id); else ShopNoRoomCancel(cf.id);
                 }
                 else if (late == coopshop::kLateRevoke)
                 {
@@ -41233,11 +42421,12 @@ int ShopPendConfirm(const ItemConfirmMsg& cf)
     const int pStock = p->stock;   /* T-1007 (J2) */
     const ShopCancelInfo doneInfo = ShopCancelInfoOf(p);   /* what a later cancel of it names */
     if (ok != 0) ++g_shopCfOk; else ++g_shopCfRefused;
-    ShopSettle(p, ok, &cf, ok != 0 ? "the holder applied it" : "the holder refused it");
-    if (ok != 0) ShopSendAck(cf.id);   /* fold 2 (MED 2): the holder keeps its applied record until this ack */
+    const int trade = coopshop::SettledAsTrade(ok, ShopSettle(p, ok, &cf, ok != 0 ? "the holder applied it" : "the holder refused it"));
+    if (trade != 0) ShopSendAck(cf.id);   /* fold 2 (MED 2): the holder keeps its applied record until this ack */
     if (ok == 0 && cf.shop.show != 0) ShopShowResultPod(cf.shop.show);   /* the engine's own text only */
     if (ok == 0 && cf.shop.show == 0) ShopCaravanRefused(pStock == coopshop::kStockCaravan ? kCarRefHolder : -1, 0, cf.id);   /* T-1007 (J2): not the holder, busy */
-    ShopDoneNote(cf.id, ok, &doneInfo);   /* T-1007 (J2) */
+    ShopDoneNote(cf.id, trade, &doneInfo);   /* T-1007 (J2) */
+    if (ok != 0 && trade == 0) ShopNoRoomCancel(cf.id);
     return 1;
 }
 
@@ -41461,7 +42650,7 @@ int ShopSendTrade(const ShopSendArgs& args, int* mark)
            buyer's inventory took it; asked here of the display copy without adding it (coopshop::BuyFit: the free placements x the
            stack limit, plus every matching stack's room, must take ALL n). The right-click (I1) and the drag (I3) both ask it here. */
         int fitCells = 0, fitRoom = 0, fitUnread = 0;
-        ::Inventory* const fitOwn = ItInventoryOf((::Character*)a.mine);
+        ::Inventory* const fitOwn = (a.tgt.boxKey[0] != 0) ? ShopTgtBoxInv(a.tgt) : ItInventoryOf((::Character*)a.mine);   /* a buy into a box: the box's room */
         const int fitRead = ShopBuyerRoom(fitOwn, a.item, ShopDescOfEntry(be), a.n, &fitCells, &fitRoom, &fitUnread);
         /* T-1549: the drop window's inventory (a pack the buyer carries) is where the confirmed item goes first - its room counts too */
         int tgtCells = 0, tgtRoom = 0, tgtUnread = 0, tgtRead = 0;
@@ -41554,6 +42743,7 @@ int ShopSendTrade(const ShopSendArgs& args, int* mark)
         void* esc = ShopRemovePod(a.srcInv, a.item, (a.n >= a.q) ? -1 : a.n);   /* NOT behind the guard: the pack's removal is published */
         if (esc == 0) { ++g_shopIcUnreadable; return coopshop::kTrQuiet; }
         p->escrow = esc; p->held = 1;
+        p->tgt = a.tgt;   /* sold straight out of a box: where a refusal puts the units back */
     }
     p->id = g_reqNextId++;
     if (g_reqNextId == 0) g_reqNextId = 1;
@@ -41693,6 +42883,30 @@ int ShopInterceptRClick(void* gui, int* ret, const void* sectionStr, int x, int 
     }
     unsigned int mineUid = 0;
     void* mine = ItChargeMineOfGui((dir == 0) ? sendingTo : gui, &mineUid);
+    ShopDropTarget boxTgt; ShopTgtClear(&boxTgt);
+    if (mine == 0)
+    {   /* a player's box on the other side: the trade is the character's whose window is open */
+        ItBoxSide bs;
+        if (ItBoxSideOf((dir == 0) ? sendingTo : gui, &bs) != 0)
+        {
+            const int way = (dir == 0) ? ItBoxBuyWay(bs, gate, (bs.ch != 0) ? 1 : 0, 1) : ItBoxSaleWay(bs, gate, item);
+            if (way == coopshop::kBoxTradeTakeFirst)
+            {
+                (void)ItBoxTakeFirst(bs, gui, st, item, sectionStr, x, y);
+                g_shopLastClick = ck;   /* answered: the engine's second-window retry of it is quiet */
+                *ret = coopshop::kTrQuiet;
+                return 1;
+            }
+            if (way == coopshop::kBoxTradeAsk)
+            {
+                mine = bs.ch; mineUid = bs.uid;
+                std::memcpy(boxTgt.boxKey, bs.e.boxKey, kBoxKeyCap); boxTgt.boxKey[kBoxKeyCap - 1] = 0;
+                boxTgt.inv = bs.inv; boxTgt.x = -1; boxTgt.y = -1;
+                boxTgt.has = (dir == 0) ? 1 : 0;   /* a right-click names no square: anywhere in the box */
+            }
+            else ++g_boxTradeN[kBtRefused];
+        }
+    }
     const unsigned int keeperUid = (keeper != 0) ? FindSpawnedUid(keeper) : 0;
     char sid[kSidCap]; sid[0] = 0;
     ItBaseSidPod(item, sid, kSidCap);
@@ -41712,8 +42926,10 @@ int ShopInterceptRClick(void* gui, int* ret, const void* sectionStr, int x, int 
     sa.soundGui = gui; sa.srcInv = srcInv; sa.item = item; sa.mine = mine; sa.st = st; sa.shopInv = shopInv; sa.keeper = keeper;
     sa.mineUid = mineUid; sa.keeperUid = keeperUid; sa.hk = hk; sa.sid = sid; sa.caravan = sg.caravan;   /* T-1 B5 */
     sa.rangeTo = sendingTo;   /* T-1618 re-check: a held click asks the range again at its turn */
+    sa.tgt = boxTgt;
     int mark = 0;
     *ret = ShopSendTrade(sa, &mark);
+    if (mark == 1 && boxTgt.boxKey[0] != 0) ++g_boxTradeN[(dir == 0) ? kBtAskBuy : kBtAskSale];
     /* MED 8 fold: the key is remembered only once a request is SENT; fold 2 (LOW 10): or the cannot-afford notice was shown, so the
        engine's second-window retry of it is the quiet dedupe - shown once */
     if (mark != 0) g_shopLastClick = coopshop::KeyAfter(g_shopLastClick, ck, 1);
@@ -41935,7 +43151,7 @@ void* ShopCarItemOf(const std::vector<void*>& invs, const std::string& desc)
             ::InventorySection* sec = it->second;
             if (!ItObj(sec)) continue;
             const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-            if (si.size() > 4096) continue;
+            if (ItSecOver(sec, si.size())) continue;
             for (size_t k = 0; k < si.size(); ++k)
             {
                 std::string dk;
@@ -42138,6 +43354,7 @@ int ShopAffordPod(void* item, int money, int side, int* out)
    head at map +8, a node's left / parent / right at +0 / +8 / +0x10, its key at +0x18, the record at +0x20, the nil flag at +0x51.
    *out = the record's byte at `off`; 1 = found. MAIN THREAD (the GUI's map). */
 const size_t kWinRecSide = 10;   /* the side flag: 0x714990 passes the source's to slot 0x298 (:449) and its answer + 3 (:472) */
+const size_t kFacPotOff = 0x80;  /* Faction: its Ownerships, the purse UseableStuff::takeMoney 0x54DAD0 pays for a building with no shopkeeper */
 int ShopWinRecFlagPod(void* gui, size_t off, int* out)
 {
     *out = -1;
@@ -42182,6 +43399,112 @@ int ShopGuiMoneyPod(void* gui, int* out)
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *out = -1; return 0; }
+}
+/* T-1571: the side flag of a window's record set to `v`, the old value in *was. 1 = set; a window with no record is left alone (the walk
+   of ShopWinRecFlagPod, which never inserts). */
+int ShopWinRecSideSetPod(void* gui, int v, int* was)
+{
+    if (ShopWinRecFlagPod(gui, kWinRecSide, was) == 0) return 0;
+    __try
+    {
+        char* node = *(char* const*)(*(char* const*)((const char*)(g_base + kInvGuiRecordMapRva) + 8) + 8);
+        for (int step = 0; step < 64 && ItPlaus(node) && node[0x51] == 0; ++step)
+        {
+            void* const key = *(void* const*)(node + 0x18);
+            if (key == gui) { node[0x20 + kWinRecSide] = (char)v; return 1; }
+            node = *(char* const*)(node + (((uintptr_t)key < (uintptr_t)gui) ? 0x10 : 0));
+        }
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* T-1571: before the engine's move from `srcGui` into `dstGui` (a right-click names the item by its cell, a drop by the cursor's object).
+   1 = this player's own sale (coopshop::BoxSaleOurs), g_boxSale filled for ItBoxSaleRClick / ItBoxSalePlace. -1 = refused before the
+   engine runs (coopshop::BoxSaleRefused, or a purse or window record that does not read): nothing is paid and nothing moves. 0 = no such
+   sale. A single-player game writes every box itself. */
+int ItBoxSalePlan(void* srcGui, void* dstGui, void* item, const void* sectionStr, int x, int y)
+{
+    if (ItOnMainThread() == 0 || g_boxSale.on != 0 || ItApplying()) return 0;
+    void* dstInv = 0; void* srcInv = 0;
+    if (ItGuiInventoryCall(dstGui, &dstInv) == 0) return 0;
+    void* const st = ShopTraderOfInv(dstInv);
+    void* fac = 0; void* from = 0; void* to = 0;
+    const int takeFirst = ItBoxSaleFirst(st, srcGui, item, sectionStr, x, y);
+    if (takeFirst != 0) return takeFirst;   /* a box another game writes: answered by the take, sold at its writer's yes */
+    ItEntry e;
+    if (st == 0 || ItRcSide(srcGui, &e, &srcInv) == 0 || e.kind != kKindBox || !ItPlaus(e.box) || PolicyMoneyFreeBox(e.box, &fac) == 0) return 0;
+    const int click = (item == 0) ? 1 : 0;
+    char sec[kSecCap]; sec[0] = 0;
+    if (click != 0 && ShopItemAt(srcInv, sectionStr, x, y, &item, sec) == 0) return 0;
+    ShopGateRes g; ShopGateOf(st, &g);
+    if (g.gate != coopshop::kGateHeldHere) return 0;
+    int fn = kItemFuncMoney;
+    ItIntPod(item, kItemFunction, &fn);
+    ::Faction* const mine = LocalPlayerFaction();
+    const int boxHere = (RoleIsSingle() || ItBoxVerdict(e) == kBoxMine) ? 1 : 0;
+    const int cats = (fn == kItemFuncMoney) ? 1 : 0;
+    const int ready = (StoreTradeCallHookOn() != 0 && mine != 0 && ItPlaus(fac) && ItPtrPod(fac, kFacPotOff, &from) != 0 && ItPtrPod(mine, kFacPotOff, &to) != 0
+                       && ItPlaus(from) && ItPlaus(to) && ShopWinRecFlagPod(srcGui, kWinRecSide, &g_boxSale.was) != 0) ? 1 : 0;
+    std::memcpy(g_boxSale.key, e.boxKey, kBoxKeyCap); g_boxSale.key[kBoxKeyCap - 1] = 0;
+    ShopGuiMoneyPod(dstGui, &g_boxSale.shopBefore);
+    if (coopshop::BoxSaleRefused(1, g.gate, boxHere, cats) || ready == 0)
+    {
+        ++g_boxSaleN[3];
+        if (click != 0)
+        {   /* the engine offers a refused click to its next window in the same frame: answered as the same click (ShopInterceptRClick) */
+            const coopshop::ClickKey ck = { (unsigned long long)(uintptr_t)srcGui, coopshop::SecHash(sec), x, y, g_shopFrame };
+            g_shopLastClick = ck;
+        }
+        if (const int sw_qd = QuietLogDecide(&s_rlBoxSaleNo, "[SHOP] box sale refused", 0, 0))
+            RateLogOut(sw_qd, "[SHOP] box sale refused before the engine ran: " + std::string(click != 0 ? "right-click" : "drag") + " from "
+                     + std::string(g_boxSale.key) + " (a teammate's or a rock) into a shop held here - "
+                     + std::string(cats != 0 ? "cats are not sold" : boxHere == 0 ? "another game writes that box" : "a purse or the window's record did not read")
+                     + "; nothing paid, nothing moved; the shop's purse " + N((long long)g_boxSale.shopBefore));
+        return -1;
+    }
+    g_boxSale.paid = 0; g_boxSale.potFrom = from; g_boxSale.potTo = to; g_boxSale.srcGui = srcGui; g_boxSale.dstGui = dstGui;
+    return 1;
+}
+/* For the length of the engine's call the source window's record says "the player's", as this player's own box's does, so the engine
+   prices the item as the player's, and ShopSalePot pays this player's purse. Both are put back however the call ends. */
+void ItBoxSaleOn()
+{
+    int was = 0;
+    ShopWinRecSideSetPod(g_boxSale.srcGui, 1, &was);
+    g_boxSale.on = 1;
+    ++g_boxSaleN[0];
+}
+void ItBoxSaleOff()
+{
+    int was = 0;
+    g_boxSale.on = 0;
+    ShopWinRecSideSetPod(g_boxSale.srcGui, g_boxSale.was, &was);
+}
+int* ItBoxSaleRClick(void* gui, int* ret, const void* sectionStr, int x, int y, void* sendingTo, char thieveryChecks, char first)
+{
+    int* r = ret;
+    ItBoxSaleOn();
+    __try { r = orig_rclickTrade(gui, ret, sectionStr, x, y, sendingTo, thieveryChecks, first); }
+    __finally { ItBoxSaleOff(); }
+    return r;
+}
+char ItBoxSalePlace(void* gui, void* sectionStr, void* point)
+{
+    char r = 0;
+    ItBoxSaleOn();
+    __try { r = orig_guiPlace(gui, sectionStr, point); }
+    __finally { ItBoxSaleOff(); }
+    return r;
+}
+void ItBoxSaleTell(int planned)
+{
+    if (planned <= 0 || g_boxSale.paid == 0) return;   /* no such sale, or the engine refused it */
+    int shopAfter = -1;
+    ShopGuiMoneyPod(g_boxSale.dstGui, &shopAfter);
+    if (const int sw_qd = QuietLogDecide(&s_rlBoxSale, "[SHOP] box sale", 0, 0))
+        RateLogOut(sw_qd, "[SHOP] box sale: from " + std::string(g_boxSale.key) + " (a teammate's or a rock) into a shop held here - paid "
+                 + N((long long)g_boxSale.paid) + " to this player's purse; the shop's purse " + N((long long)g_boxSale.shopBefore) + " -> "
+                 + N((long long)shopAfter));
 }
 /* A by-value std::string argument the callee owns (MSVC x64: the caller passes its copy's address; the callee destroys it) - left as
    the original's own exits leave it (decomp_714990 :672-679, decomp_712dd0 :37-42: the buffer freed, the string empty). Same CRT. */
@@ -42265,6 +43588,13 @@ int SdBackScan(void* inv, void* item, char* secOut, int cap, int* x, int* y)
         return 1;
     }
     return 0;
+}
+/* SdBackScan under its own guard: 1 found, 0 in no section, -1 it did not read. MAIN THREAD. */
+int SdBackScanPod(void* inv, void* item, char* secOut, int cap, int* x, int* y)
+{
+    if (!ItPlaus(inv)) return -1;
+    __try { return SdBackScan(inv, item, secOut, cap, x, y); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { secOut[0] = 0; *x = -1; *y = -1; return -1; }
 }
 /* the drop's leftover in its source: the source window's inventory (its own accessor), the leftover found there by its pointer, in the
    section the cursor came from (secName), and its count. Under the guard. 1 = found there (*x, *y, *q filled). MAIN THREAD, in the drop
@@ -42391,8 +43721,9 @@ void* ShopSectionNamed(void* inv, const void* sectionStr, char* secName)
     return 0;
 }
 /* After a put-back the object may have merged into a stack: the stack of exactly `want` (and, on a sale, the same owner mark) with at
-   least n units - `prefer` (the object that went back) when it is still there. */
-void* ShopFindStack(void* inv, const coopshop::Desc& want, int n, void* prefer, const coopmark::OwnerId* wantOwner, int* qOut)
+   least n units - `prefer` (the object that went back) when it is still there. worn 0: anything but `prefer` only out of a section that
+   takes any item. */
+void* ShopFindStack(void* inv, const coopshop::Desc& want, int n, void* prefer, const coopmark::OwnerId* wantOwner, int* qOut, int worn = 1)
 {
     *qOut = 0;
     if (!ItObj(inv)) return 0;
@@ -42404,10 +43735,13 @@ void* ShopFindStack(void* inv, const coopshop::Desc& want, int n, void* prefer, 
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
+        int type = -1;
+        const int general = (worn != 0 || (ItIntPod(sec, kSecTypeOff, &type) != 0 && type == coopshop::kSecTypeAnyItem)) ? 1 : 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
+            if (coopshop::ErrandMaySell((prefer != 0 && item == prefer) ? 1 : 0, general) == 0) continue;
             char cs[kSidCap]; cs[0] = 0; int iq = 0;
             if (!ItObj(item) || ItBaseSidPod(item, cs, kSidCap) == 0 || want.baseSid != cs || ItIntPod(item, kItemQuantity, &iq) == 0 || iq < n) continue;
             ItEntry fe; ItClear(&fe);
@@ -42563,6 +43897,385 @@ void ShopPickupDone(int guarded)
     g_shopDrag.item = live;
     if (live != 0) ++g_shopDragPickGuarded;
     else { g_shopDrag.st = 0; g_shopDrag.shopInv = 0; }
+}
+/* ================= A PLAYER'S BOX AS ONE SIDE OF A SHOP TRADE =================
+   A buy where the shop runs here is the engine's own, with the buyer named for that call as the one a trade on the box asks for money
+   (UseableStuff::callbackOwner, which its getMoney and takeMoney ask before the box's faction). A buy or a sale where another game runs the
+   shop is asked of that game (ShopSendTrade), the box in the place of the character's own window. A sale out of a box another game writes is
+   the ordinary take to the character first; the units are sold from the bag once that game said yes. MAIN THREAD throughout. */
+struct ItBoxPayer { void* box; void* ch; unsigned int hand[5], was[5]; int purse; };
+ItBoxPayer g_boxPayer = { 0 };
+struct ItBoxErrand
+{
+    char key[kBoxKeyCap]; char sid[kSidCap];
+    unsigned int uid, at;   /* at: the last time it moved on */
+    void* st;               /* the shop's ShopTrader, compared */
+    long gen;               /* g_twOpenGen at the take */
+    int asked, ready;       /* coopshop::ErrandDo */
+    coopshop::Desc want; coopmark::OwnerId own;
+    std::vector<void*> got; /* the units that arrived, by object - compared with what the bag holds, never read through */
+};
+std::vector<ItBoxErrand> g_boxErrands;
+const size_t kBoxErrandCap = 8;
+/* does the object's own function in `slot` run `target` - the slot may hold a jump to it */
+int ItSlotRunsPod(void* obj, size_t slot, const void* target)
+{
+    __try
+    {
+        if (!ItPlaus(obj) || target == 0) return 0;
+        const char* p = *(const char* const*)(*(const char* const*)obj + slot);
+        for (int i = 0; i < 4 && ItPlaus(p); ++i)
+        {
+            if ((const void*)p == target) return 1;
+            if (*(const unsigned char*)p != 0xE9) return 0;
+            p = p + 5 + *(const int*)(p + 1);
+        }
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int ItHandWritePod(void* obj, size_t off, const unsigned int* w5)
+{
+    __try { for (int i = 0; i < 5; ++i) ((unsigned int*)((char*)obj + off))[i] = w5[i]; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the character of this game whose own window is open (want 0 = the first one; its pack's window does not count), its uid and window */
+void* ItOpenCharacter(unsigned int want, unsigned int* uid, void** guiOut)
+{
+    *uid = 0; *guiOut = 0;
+    void* guis[64];
+    const int n = ClkRecordGuis(guis, 64);
+    for (int i = 0; i < n; ++i)
+    {
+        unsigned int u = 0;
+        void* inv = 0;
+        void* const c = ItChargeMineOfGui(guis[i], &u);
+        if (c == 0 || (want != 0 && u != want) || ItGuiInventoryCall(guis[i], &inv) == 0 || inv != (void*)ItInventoryOf((::Character*)c)) continue;
+        *uid = u; *guiOut = guis[i];
+        return c;
+    }
+    return 0;
+}
+int ItBoxSideOfInv(void* inv, ItBoxSide* s)
+{
+    std::memset(s, 0, sizeof(*s));
+    if (ItOnMainThread() == 0 || !ItPlaus(inv)) return 0;
+    int why = kOwnUnknown;
+    ItOwnerOf(inv, &why);
+    if (why != kOwnBuilding || ItAddressee(inv, &s->e) == 0 || s->e.kind != kKindBox || !ItPlaus(s->e.box) || s->e.boxKey[0] == 0) return 0;
+    s->inv = inv;
+    void* fac = 0;
+    s->ours = (PolicyMoneyFreeBox(s->e.box, &fac) != 0) ? 2 : ((fac != 0 && fac == (void*)LocalPlayerFaction()) ? 1 : 0);
+    const int v = ItBoxVerdict(s->e);
+    s->here = (RoleIsSingle() || v == kBoxMine) ? 1 : 0;
+    s->elsewhere = (s->here == 0 && v == kBoxHeld) ? 1 : 0;
+    const std::string key(s->e.boxKey, strnlen(s->e.boxKey, kBoxKeyCap));
+    s->record = (s->elsewhere != 0 && BoxMoveIsPlayerBox(key) != 0 && BoxLoneBaseKnown(key) != 0) ? 1 : 0;
+    s->allowed = BoxAccessAllowed(s->e.box, 0, true) ? 1 : 0;
+    s->ch = ItOpenCharacter(0, &s->uid, &s->chGui);
+    return 1;
+}
+int ItBoxSideOf(void* gui, ItBoxSide* s)
+{
+    void* inv = 0;
+    std::memset(s, 0, sizeof(*s));
+    return (gui != 0 && ItGuiInventoryCall(gui, &inv) != 0) ? ItBoxSideOfInv(inv, s) : 0;
+}
+/* coopshop::BoxBuyDo for that box; a box whose world copy holds items this game cannot make takes nothing (player 1: the player's own
+   click, which says so as every other put into it does) */
+int ItBoxBuyWay(const ItBoxSide& s, int gate, int buyer, int player)
+{
+    const int cant = (s.ours != 0 && BoxPutRefusedCantMake(s.e.boxKey, "buy", player) != 0) ? 1 : 0;
+    return coopshop::BoxBuyDo(gate, s.ours, s.here, s.elsewhere, s.record, (s.allowed != 0 && cant == 0) ? 1 : 0, buyer);
+}
+int ItBoxSaleWay(const ItBoxSide& s, int gate, void* item)
+{
+    int fn = kItemFuncMoney;
+    ItIntPod(item, kItemFunction, &fn);
+    return coopshop::BoxSaleDo(gate, s.ours, s.here, s.elsewhere, s.allowed, (s.ch != 0) ? 1 : 0, (fn == kItemFuncMoney) ? 1 : 0);
+}
+::Inventory* ShopTgtBoxInv(const ShopDropTarget& t)
+{
+    if (t.boxKey[0] == 0) return 0;
+    void* const b = ItBoxResolve(t.boxKey);
+    ::Inventory* const inv = (b != 0) ? ItBoxInventory(b) : 0;
+    ItBoxSide s;
+    if (inv == 0 || ItBoxSideOfInv((void*)inv, &s) == 0) return 0;
+    return (ItBoxBuyWay(s, coopshop::kGateIntercept, 1, 0) == coopshop::kBoxTradeAsk) ? inv : 0;   /* the character is known; its window may be closed by now */
+}
+void ItBoxTradeRefused(const char* what, const ItBoxSide& s, const std::string& why)
+{
+    ++g_boxTradeN[kBtRefused];
+    if (const int sw_qd = QuietLogDecide(&s_rlBoxTrade, "[SHOP] box trade refused", 0, 0))
+        RateLogOut(sw_qd, "[SHOP] box trade refused before anything was paid or moved: " + std::string(what) + " " + std::string(s.e.boxKey) + " - " + why);
+}
+std::string ItBoxSideWords(const ItBoxSide& s)
+{
+    return "ours=" + N((long long)s.ours) + " writer=" + std::string(s.here != 0 ? "here" : (s.elsewhere != 0 ? "another game" : "not known"))
+         + " record=" + N((long long)s.record) + " allowed=" + N((long long)s.allowed) + " character=" + N((long long)s.uid);
+}
+/* Before the engine's move out of a shop held here into a player's box: 1 = planned (g_boxPayer filled for the wrappers below), -1 =
+   refused before the engine runs, 0 = no such buy, or the engine's own trade already charges this player. */
+int ItBoxBuyPlan(void* srcGui, void* dstGui)
+{
+    if (ItOnMainThread() == 0 || g_boxBought.on != 0 || ItApplying() || RoleIsSingle()) return 0;
+    void* srcInv = 0;
+    void* const st = (ItGuiInventoryCall(srcGui, &srcInv) != 0) ? ShopTraderOfInv(srcInv) : 0;
+    ItBoxSide s;
+    if (st == 0 || ItBoxSideOf(dstGui, &s) == 0) return 0;
+    ShopGateRes g; ShopGateOf(st, &g);
+    if (g.gate != coopshop::kGateHeldHere) return 0;
+    const int way = ItBoxBuyWay(s, g.gate, (s.ch != 0) ? 1 : 0, 1);
+    if (way == coopshop::kBoxTradeEngine) return 0;
+    if (way != coopshop::kBoxTradeNamed) { ItBoxTradeRefused("a buy into", s, ItBoxSideWords(s)); return -1; }
+    ItBoxPayer p;
+    std::memset(&p, 0, sizeof(p));
+    p.box = s.e.box; p.ch = s.ch;
+    const void* const pays = (kUseableTakeMoneyRva != 0) ? (const void*)(g_base + (uintptr_t)kUseableTakeMoneyRva) : 0;
+    if (ItSlotRunsPod(p.box, (size_t)kVtRootTakeMoney, pays) == 0 || ItRawHandAtPod(p.ch, kRootHandFields, p.hand) == 0
+        || p.hand[0] != coopmark::kHandTypeCharacter || ItRawHandAtPod(p.box, kUsCallbackOwner + kHandType, p.was) == 0)
+    {
+        if (s.ours == 1 && s.here != 0) return 0;   /* the box's owner is this player: the engine's own charge is right */
+        ItBoxTradeRefused("a buy into", s, "the buyer could not be named on the box");
+        return -1;
+    }
+    ItPurseRead(p.ch, &p.purse);
+    std::memcpy(g_boxBought.key, s.e.boxKey, kBoxKeyCap); g_boxBought.key[kBoxKeyCap - 1] = 0;
+    g_boxBought.uid = s.uid;
+    g_boxPayer = p;
+    return 1;
+}
+/* For the length of the engine's call the box names the buyer, and the box's changes carry its uid. Both end however the call ends. */
+void ItBoxBuyOff();
+/* 1 = named; 0 = the name could not be written: what stood there is put back and the engine is not called - it would charge the box's owner */
+int ItBoxBuyOn()
+{
+    if (ItHandWritePod(g_boxPayer.box, kUsCallbackOwner + kHandType, g_boxPayer.hand) == 0)
+    {
+        ItBoxBuyOff();
+        g_boxPayer.box = 0;   /* no buy to tell of */
+        ++g_boxTradeN[kBtRefused];
+        return 0;
+    }
+    g_boxBought.on = 1;
+    ++g_boxTradeN[kBtNamed];
+    return 1;
+}
+void ItBoxBuyOff()
+{
+    ItHandWritePod(g_boxPayer.box, kUsCallbackOwner + kHandType, g_boxPayer.was);
+    g_boxBought.on = 0;
+}
+int* ItBoxBuyRClick(void* gui, int* ret, const void* sectionStr, int x, int y, void* sendingTo, char thieveryChecks, char first)
+{
+    int* r = ret;
+    if (ItBoxBuyOn() == 0)
+    {
+        if (ret != 0) ret[0] = kRcRefusedResult;
+        return ret;
+    }
+    __try { r = orig_rclickTrade(gui, ret, sectionStr, x, y, sendingTo, thieveryChecks, first); }
+    __finally { ItBoxBuyOff(); }
+    return r;
+}
+char ItBoxBuyPlace(void* gui, void* sectionStr, void* point)
+{
+    char r = 0;
+    if (ItBoxBuyOn() == 0) { ShopFreeByValueStr(sectionStr); return 0; }   /* the engine's own answer to a refused drop: it stays on the cursor */
+    __try { r = orig_guiPlace(gui, sectionStr, point); }
+    __finally { ItBoxBuyOff(); }
+    return r;
+}
+void ItBoxBuyTell(int planned)
+{
+    if (planned <= 0 || g_boxPayer.box == 0) return;
+    int after = 0;
+    ItPurseRead(g_boxPayer.ch, &after);
+    if (const int sw_qd = QuietLogDecide(&s_rlBoxTrade, "[SHOP] box buy", 0, 0))
+        RateLogOut(sw_qd, "[SHOP] box buy: into " + std::string(g_boxBought.key) + " from a shop held here, paid by character "
+                 + N((long long)g_boxBought.uid) + " - its purse " + N((long long)g_boxPayer.purse) + " -> " + N((long long)after));
+}
+/* THE TAKE BEFORE A SALE: the item of the box's window `boxGui` (a right-click names its square, a drag is on the cursor) to the character
+   whose window is open, by the roads such a take always takes; its units are sold when the box's writer says yes (ItBoxErrandYes). Room for
+   all of them is asked before anything moves. 1 = a take was made. */
+int ItBoxTakeFirst(const ItBoxSide& s, void* boxGui, void* st, void* item, const void* sectionStr, int x, int y)
+{
+    int q = 0;
+    ItEntry fe; ItClear(&fe);
+    ::Inventory* const bag = ItInventoryOf((::Character*)s.ch);
+    if (bag == 0 || ItIntPod(item, kItemQuantity, &q) == 0 || q < 1 || ItReadFields(item, &fe) != 1)
+    { ItBoxTradeRefused("a sale out of", s, "the item or the character's inventory did not read"); return 0; }
+    if (g_boxErrands.size() >= kBoxErrandCap) { ItBoxTradeRefused("a sale out of", s, "too many sales wait for an answer"); return 0; }
+    const int n = (sectionStr != 0) ? coopshop::Units(q, ShopAllFlagPod()) : q;
+    int cells = 0, stacks = 0, unread = 0;
+    ItBoxErrand b;
+    b.want = ShopDescOfEntry(fe);
+    const int read = ShopBuyerRoom(bag, item, b.want, n, &cells, &stacks, &unread);
+    if (n < 1 || coopshop::BuyFit(read, cells, stacks, n) == coopshop::kFitNoRoom)
+    {
+        ShopShowResultPod(coopshop::kTrNoRoom);
+        ItBoxTradeRefused("a sale out of", s, "no room in the character's bag for " + N((long long)n));
+        return 0;
+    }
+    std::memcpy(b.key, s.e.boxKey, kBoxKeyCap); b.key[kBoxKeyCap - 1] = 0;
+    std::memcpy(b.sid, fe.baseSid, kSidCap); b.sid[kSidCap - 1] = 0;
+    ItOwnerTranslate(fe.ownerRaw, fe.ownerHave, &b.own, 0);   /* book 0: a comparison, not a send */
+    b.uid = s.uid; b.st = st; b.gen = (long)::InterlockedCompareExchange(&g_twOpenGen, 0, 0);
+    b.asked = 0; b.ready = 0; b.at = ::GetTickCount();
+    int res[8] = { 0 };
+    if (sectionStr == 0)
+    {   /* let go over the character, as a portrait drop: the engine's caller empties the cursor after a give */
+        if (detour_mouseGive(boxGui, item, s.ch) != 0) 
+        {
+            b.asked = n;
+            if (ItHeldLive() == item) P105ClearPod();
+            ItHeldMarkSettle(heldmark::kRoadReleaseNoWindow);
+        }
+    }
+    else
+    {   /* one unit a click, as the plain game's Shift loop: it ends at the first click that moves nothing */
+        while (b.asked < n)
+        {
+            res[0] = -1;
+            detour_rclickTrade(boxGui, res, sectionStr, x, y, s.chGui, (char)1, (char)((b.asked == 0) ? 1 : 0));
+            if (res[0] != 0) break;
+            ++b.asked;
+        }
+    }
+    if (b.asked == 0)
+    {
+        if (res[0] > 0 && res[0] != coopshop::kTrQuiet) ShopShowResultPod(res[0]);   /* the engine's own answer to the take */
+        ItBoxTradeRefused("a sale out of", s, "the take was refused (result " + N((long long)res[0]) + ")");
+        return 0;
+    }
+    g_boxErrands.push_back(b);
+    ++g_boxTradeN[kBtTakeFirst];
+    DebugLog("[SHOP] box sale by take: " + std::string(b.sid) + " x" + N((long long)b.asked) + " out of " + std::string(b.key)
+             + " (another game writes it) to character " + N((long long)b.uid) + " - sold when that game says yes");
+    return 1;
+}
+/* From ItBoxSalePlan, the shop held here: a sale out of a player's box another game writes. -1 = answered here (the take, or a refusal),
+   0 = not this road (the box is written here, or it is a teammate's box the plan refuses itself). */
+int ItBoxSaleFirst(void* st, void* boxGui, void* item, const void* sectionStr, int x, int y)
+{
+    ItBoxSide s;
+    char sec[kSecCap]; sec[0] = 0;
+    if (st == 0 || RoleIsSingle() || ItBoxSideOf(boxGui, &s) == 0 || s.here != 0) return 0;
+    if (item == 0 && ShopItemAt(s.inv, sectionStr, x, y, &item, sec) == 0) return 0;
+    ShopGateRes g; ShopGateOf(st, &g);
+    if (g.gate != coopshop::kGateHeldHere) return 0;
+    const int way = ItBoxSaleWay(s, g.gate, item);
+    if (way == coopshop::kBoxTradeTakeFirst) (void)ItBoxTakeFirst(s, boxGui, st, item, sectionStr, x, y);
+    else if (way != coopshop::kBoxTradeRefuse || s.ours == 2) return 0;
+    else ItBoxTradeRefused("a sale out of", s, ItBoxSideWords(s));
+    if (sectionStr != 0)
+    {   /* the engine offers a refused click to its next window in the same frame: answered as the same click (ShopInterceptRClick) */
+        const coopshop::ClickKey ck = { (unsigned long long)(uintptr_t)boxGui, coopshop::SecHash(sec), x, y, g_shopFrame };
+        g_shopLastClick = ck;
+    }
+    return -1;
+}
+/* the writer said yes to a take of `units` and they are in the character's bag */
+void ItBoxErrandYes(const char* boxKey, unsigned int uid, const char* sid, int units, void* arrived)
+{
+    for (size_t i = 0; i < g_boxErrands.size() && units > 0; ++i)
+    {
+        ItBoxErrand& b = g_boxErrands[i];
+        if (b.uid != uid || std::strncmp(b.key, boxKey, kBoxKeyCap) != 0 || std::strncmp(b.sid, sid, kSidCap) != 0) continue;
+        const int took = coopshop::ErrandYes(units, &b.asked, &b.ready);
+        if (took > 0) { b.at = ::GetTickCount(); if (arrived != 0) b.got.push_back(arrived); }
+        units -= took;
+    }
+}
+/* the same for a unit that stood in the bag before the yes: named by its square, in a section that takes any item only (a worn item there
+   could be another one by now) */
+void ItBoxErrandYesAt(const char* boxKey, unsigned int uid, const char* sid, int units, const char* section, int x, int y)
+{
+    void* at = 0;
+    if (!g_boxErrands.empty() && section != 0)
+    {
+        ::Character* const c = FindSpawned(uid);
+        ::Inventory* const bag = ItObj(c) ? ItInventoryOf(c) : 0;
+        ::InventorySection* const sec = (bag != 0) ? ShopSecByName((void*)bag, section) : 0;
+        int type = -1;
+        char is[kSidCap]; is[0] = 0;
+        if (sec == 0 || ItIntPod(sec, kSecTypeOff, &type) == 0 || type != coopshop::kSecTypeAnyItem || ItSlotInSectionWhy(sec, x, y) != 1
+            || ItGetAtPod(sec, x, y, &at) != 1 || !ItObj(at) || ItBaseSidPod(at, is, kSidCap) == 0 || std::strncmp(is, sid, kSidCap) != 0) at = 0;
+    }
+    ItBoxErrandYes(boxKey, uid, sid, units, at);
+}
+/* one unit (or a single item) from the bag into the shop, as the player's own right-click: the unit that arrived, else one like it that is
+   not worn (coopshop::ErrandMaySell). 1 = sold, or asked of the shop's game */
+int ItBoxErrandSell(ItBoxErrand& b, void* ch, void* chGui, void* shopGui)
+{
+    int fq = 0, x = -1, y = -1;
+    char sec[kSecCap]; sec[0] = 0;
+    ::Inventory* const bag = ItInventoryOf((::Character*)ch);
+    void* const got = b.got.empty() ? 0 : b.got.back();
+    void* const item = ShopFindStack((void*)bag, b.want, 1, got, &b.own, &fq, 0);
+    if (item == 0 || SdBackScan((void*)bag, item, sec, kSecCap, &x, &y) == 0) return 0;
+    const std::string section(sec);
+    const unsigned int asked = g_shopLatestReqId;
+    int res[8] = { 0 };
+    res[0] = -1;
+    const int shift = ShopAllFlagSwap(0);   /* a Shift key still held would sell the whole stack */
+    detour_rclickTrade(chGui, res, (const void*)&section, x, y, shopGui, (char)1, (char)1);
+    if (shift >= 0) ShopAllFlagSwap(shift);
+    if (res[0] == 0 || g_shopLatestReqId != asked)
+    {
+        if (!b.got.empty() && (item != got || fq <= 1)) b.got.pop_back();   /* the whole object went, or it is not in the bag */
+        return 1;
+    }
+    if (res[0] > 0 && res[0] != coopshop::kTrQuiet) ShopShowResultPod(res[0]);   /* the engine's own answer to a click that sold nothing */
+    return 0;
+}
+void ItBoxErrandTick()
+{
+    if (g_boxErrands.empty() || ItOnMainThread() == 0 || StoreTearingDown() != 0) return;
+    int rows = 0;
+    for (int i = 0; i < kShopPendCap; ++i) if (g_shopPend[i].used != 0) ++rows;
+    for (size_t i = 0; i < g_boxErrands.size(); )
+    {
+        ItBoxErrand& b = g_boxErrands[i];
+        void* guis[64];
+        void* shopGui = 0; void* chGui = 0; unsigned int u = 0;
+        const int n = (b.gen == (long)::InterlockedCompareExchange(&g_twOpenGen, 0, 0)) ? ClkRecordGuis(guis, 64) : 0;
+        for (int k = 0; k < n && shopGui == 0; ++k)
+        {
+            void* inv = 0;
+            if (ItGuiInventoryCall(guis[k], &inv) != 0 && ShopTraderOfInv(inv) == b.st) shopGui = guis[k];
+        }
+        void* const ch = (shopGui != 0) ? ItOpenCharacter(b.uid, &u, &chGui) : 0;
+        const int go = coopshop::ErrandDo((ch != 0) ? 1 : 0, b.ready, b.asked, (unsigned int)(::GetTickCount() - b.at), (rows >= kShopPendCap / 2) ? 1 : 0);
+        if (go == coopshop::kErrandWait) { ++i; continue; }
+        if (go == coopshop::kErrandSell && ItBoxErrandSell(b, ch, chGui, shopGui) != 0)
+        {
+            --b.ready; b.at = ::GetTickCount();
+            ++g_boxTradeN[kBtSold];
+            if (b.ready <= 0 && b.asked <= 0) g_boxErrands.erase(g_boxErrands.begin() + (std::ptrdiff_t)i);
+            return;   /* one sale a tick: a second click of the same square in one frame reads as the same click */
+        }
+        if (b.ready > 0 || b.asked > 0)
+        {
+            ++g_boxTradeN[kBtKept];
+            DebugLog("[SHOP] box sale by take ended: " + std::string(b.sid) + " - " + N((long long)b.ready) + " unit(s) the writer gave stay in the bag of character "
+                     + N((long long)b.uid) + ", " + N((long long)b.asked) + " had no yes (" + std::string(go == coopshop::kErrandSell ? "the shop did not take one"
+                     : (ch == 0 ? "the shop's window or the character's is closed" : "nothing heard")) + ")");
+        }
+        g_boxErrands.erase(g_boxErrands.begin() + (std::ptrdiff_t)i);
+    }
+}
+/* T-1571: a refused box sale by drag ends as a drop on a shop another game holds: the item goes back to the window it came from and the
+   engine's drop does not run. With no put-back to call it stays on the cursor. Always 0, the engine's own answer to a refused drop. */
+char ItBoxSalePutBack(void* sectionStr)
+{
+    if (ItHeldLive() == 0 || ShopReturnPod(ShopMousePod(), 0) != 0)   /* an empty cursor has nothing to put back */
+    {
+        ShopDragTrackCursor();
+        if (ItHeldLive() == 0) { ::InterlockedExchange(&g_itHeld.ready, 0); g_itHeld.item = 0; }
+    }
+    ShopFreeByValueStr(sectionStr);
+    return 0;
 }
 char ShopGuardedPlace(void* gui, void* sectionStr, void* point)
 {
@@ -42825,7 +44538,8 @@ struct LootRel
     int giveTried, giveRefused;
     char giveR;
     void* giveCh;            /* the give's target when it is a character */
-    int inGive, inPutBack, dropped;
+    int giveLeft;            /* its units after the give */
+    int inGive, inPutBack, dropped, unseen;   /* unseen: that drop was not run here (HdBodyDropSkip) */
     void* dropper;
 };
 LootRel g_lootRel;
@@ -42953,6 +44667,7 @@ int LootRelGiveBegin(void* item, void* target)
     ++r.inGive;
     return 1;
 }
+std::string LootRelUnseen() { return (g_lootRel.unseen != 0) ? std::string(" - NOT run on this game: the game that runs the body drops it") : std::string(); }
 std::string LootRelGiveText()
 {
     const LootRel& r = g_lootRel;
@@ -42968,6 +44683,7 @@ void LootRelGiveEnd(void* item, int refused, char res)
     if (r.inGive > 0) --r.inGive;
     if (item == 0 || item != r.item) return;
     r.giveRefused = refused; r.giveR = res;
+    if (ItIntPod(item, kItemQuantity, &r.giveLeft) == 0) r.giveLeft = 0;
     if (refused == 0 && res != 0)
         LootRelEmit(LootRelGiveText() + " - into its inventory" + (r.dropped != 0 ? ", and a drop by " + LootRelWho(r.dropper) + " ran inside it" : std::string()));
     else if (ItHeldLive() != item)
@@ -42997,9 +44713,17 @@ void LootRelPutBackEnd(void* gui, void* item)
     void* const owner = LootRelCharOfGui(gui);
     std::string t = (r.giveTried != 0) ? LootRelGiveText() + ", then " : std::string();
     t += "put-back into the window of " + LootRelWho(owner) + " (0x70CC90): ";
-    if (r.dropped != 0) t += "its adds failed - DROPPED on the ground by " + LootRelWho(r.dropper);
-    else if (owner != 0 && ItCcInOwnInv(owner, item) != 0) t += "filed back in that inventory";
-    else t += "not listed in that window owner's inventory afterwards, no drop seen";
+    if (r.dropped != 0) t += "its adds failed - DROPPED on the ground by " + LootRelWho(r.dropper) + LootRelUnseen();
+    else
+    {   /* the window's own inventory, every section of it, worn slots included, by the item's address */
+        void* inv = 0;
+        char sec[kSecCap]; sec[0] = 0;
+        int x = -1, y = -1;
+        const int in = (ItGuiInventoryCall(gui, &inv) != 0) ? SdBackScanPod(inv, item, sec, kSecCap, &x, &y) : -1;
+        if (in == 1) t += "filed back in that inventory, section '" + std::string(sec) + "' at " + N((long long)x) + "," + N((long long)y);
+        else if (in == 0) t += "in no section afterwards: merged into a stack, or gone";
+        else t += "that inventory did not read afterwards";
+    }
     LootRelEmit(t);
 }
 /* GrCharDrop, before the engine's drop. Off the main thread nothing is read. */
@@ -43012,7 +44736,40 @@ void LootRelDrop(void* self, void* item)
     if (ItHeldLive() != item) return;
     LootRelRoom(0);
     LootRelEmit(((r.giveTried != 0) ? LootRelGiveText() + ", then " : std::string()) + "dropped on the ground by " + LootRelWho(self)
-                + " (its own drop of the cursor item - no put-back ran)");
+                + " (its own drop of the cursor item - no put-back ran)" + LootRelUnseen());
+}
+/* T-1224: AN ITEM LIFTED OUT OF A BODY ANOTHER GAME RUNS, DROPPED BY THAT BODY (GrCharDrop, before the engine's drop; MAIN THREAD): the let-go
+   outside the windows, or the drop inside the put-back whose adds failed. 1 = the drop is not run here, so no second pile is made: the item
+   is in no inventory and off the cursor after the engine's release, its row ends in the drain (HdCursorEnded -> HdLandBack: ONE ground
+   LAND) and the game that runs the body drops it for every player; this game's object is destroyed unseen (HdGrLeftTick). A refused hold's
+   put-back that ends here drops nothing either: its row is closed and no LAND goes. An item of a pack on that body has no hold and is not
+   this road's. */
+int HdBodyDropSkip(void* self, void* item)
+{
+    if (ItOnMainThread() == 0 || self == 0 || item == 0 || ItHeldLive() != item) return 0;   /* both roads clear the cursor (0x70CE50) after the drop */
+    const unsigned int uid = FindSpawnedUid(self);
+    if (uid == 0 || net::IsUidMine(uid)) return 0;
+    unsigned int hold = 0u;
+    int fresh = 0, units = 0;
+    if (g_heldPend.used != 0 && g_heldPend.re.item == item)
+    {
+        hold = (g_heldPend.uid == uid) ? g_heldPend.hdHold : 0u;
+        if (g_heldPend.uid == uid && g_heldPend.mine == 0 && hold == 0u && g_heldPend.re.bagPath.has == 0) fresh = 1;   /* no hold could be opened: it stays that body's on its game (this game's own lift, its body handed over since, is dropped here) */
+    }
+    else if (g_splitPend.used != 0 && g_splitPend.cloneItem == item) hold = (g_splitPend.uid == uid) ? g_splitPend.hdHold : 0u;
+    else if (g_lootRel.item == item && g_lootRel.body == self) fresh = 1;   /* the whole stack, lifted since the last drain */
+    else if (g_itSplit.ready != 0 && g_itSplit.cloneItem == item && g_itSplit.re.kind == kKindChar && g_itSplit.re.ch == self) fresh = 1;   /* units off it */
+    const int h = (hold != 0u) ? HdAskFind(hold) : -1;
+    const int held = (h >= 0 && g_hdAsk[h].kind == 0 && g_hdAsk[h].rq.ownerUid == uid) ? 1 : 0;
+    if (ItIntPod(item, kItemQuantity, &units) == 0) units = 0;
+    if (coophold::BodyDropUnseen(0, held, held != 0 ? g_hdAsk[h].rq.quantity : 0, fresh, units,
+                                 (g_lootRel.item == item && g_lootRel.giveTried != 0 && g_lootRel.giveLeft == units
+                                  && g_lootRel.giveCh != 0 && net::IsUidMine(FindSpawnedUid(g_lootRel.giveCh))) ? 1 : 0) == 0) return 0;
+    HdGrLeftPut(item);
+    if (g_lootRel.item == item) g_lootRel.unseen = 1;
+    DebugLog("[ITEMS] body drop NOT run here: x" + N((long long)units) + " out of character " + N((long long)uid) + " that another game runs ("
+             + (held != 0 ? "hold " + N((long long)hold) : std::string("no hold open yet")) + ") - no ground item made; that game drops it for every player");
+    return 1;
 }
 /* The detour's body. A put-back of the tracked copy ends it: the item is in a window again, not on the cursor (L1: part 2's return
    hook forgot it there; 0x70D000 clears the cursor right after this call). */
@@ -43085,17 +44842,37 @@ int ShopInterceptPlace(void* gui, void* sectionStr, void* point, char* rOut)
     ShopGateRes dg; dg.gate = coopshop::kGateOriginal; dg.keeper = 0; dg.hk[0] = 0; dg.caravan = 0;
     if (dstSt != 0) ShopGateOf(dstSt, &dg);
     unsigned int dstUid = 0, srcUid = 0;
-    void* const dstMine = ItChargeMineOfGui(gui, &dstUid);
-    void* const srcMine = (srcGui != 0) ? ItChargeMineOfGui(srcGui, &srcUid) : 0;
+    void* dstMine = ItChargeMineOfGui(gui, &dstUid);
+    void* srcMine = (srcGui != 0) ? ItChargeMineOfGui(srcGui, &srcUid) : 0;
+    /* a player's box on the other side: the trade is the character's whose window is open */
+    int dstBox = 0, srcBox = 0;
+    ItBoxSide bs;
+    if (copy != 0 && dstMine == 0 && ItBoxSideOf(gui, &bs) != 0)
+    {
+        if (ItBoxBuyWay(bs, cg.gate, (bs.ch != 0) ? 1 : 0, 1) == coopshop::kBoxTradeAsk) { dstBox = 1; dstMine = bs.ch; dstUid = bs.uid; }
+    }
+    else if (copy == 0 && srcMine == 0 && srcGui != 0 && ItBoxSideOf(srcGui, &bs) != 0)
+    {
+        const int way = ItBoxSaleWay(bs, dg.gate, held);
+        if (way == coopshop::kBoxTradeAsk) { srcBox = 1; srcMine = bs.ch; srcUid = bs.uid; }
+        else if (way == coopshop::kBoxTradeTakeFirst) srcBox = 2;
+    }
     int forMoney = -1;
     if (srcGui != 0) ItTradingForMoneyPair(srcGui, gui, &forMoney);
     const int sameShop = (copy != 0 && dstInv != 0 && dstInv == g_shopDrag.shopInv) ? 1 : 0;
-    int route = coopshop::DropRoute(copy, sameShop, cg.gate, dg.gate, (dstMine != 0) ? 1 : 0, (srcMine != 0) ? 1 : 0, forMoney);
+    int route = coopshop::DropRoute(copy, sameShop, cg.gate, dg.gate, (dstMine != 0 && dstBox == 0) ? 1 : 0, (srcMine != 0 && srcBox == 0) ? 1 : 0,
+                                    forMoney, dstBox, srcBox);
     /* TEST-ONLY refusehere (as I1): a trade this game would send is refused before anything moves */
     if (route == coopshop::kDropBuy && ItRefuseHere(tradecharge::kGateNoHolder, 1) != 0) route = coopshop::kDropReturnGuarded;
     if (route == coopshop::kDropSell && ItRefuseHere(tradecharge::kGateNoHolder, 1) != 0) route = coopshop::kDropReturnPlain;
     if (route == coopshop::kDropOriginal) return 0;
     if (route == coopshop::kDropGuardedOriginal) { ++g_shopDragSameShop; return 2; }
+    if (route == coopshop::kDropTakeFirst)
+    {
+        (void)ItBoxTakeFirst(bs, srcGui, dstSt, held, 0, -1, -1);
+        (void)ItBoxSalePutBack(sectionStr);   /* what is still on the cursor goes back to the box */
+        return 1;
+    }
     if (route == coopshop::kDropReturnGuarded || route == coopshop::kDropReturnPlain)
     {
         const int guarded = (route == coopshop::kDropReturnGuarded) ? 1 : 0;
@@ -43121,6 +44898,7 @@ int ShopInterceptPlace(void* gui, void* sectionStr, void* point, char* rOut)
     /* T-1549: a buy's drop square, read while the copy is still on the cursor (its footprint) - the confirmed item goes there first */
     ShopDropTarget tgt; ShopTgtClear(&tgt);
     if (buy != 0) ShopDropTargetAt(gui, dstInv, dstSec, secName, held, point, &tgt);
+    if (dstBox != 0 || srcBox == 1) { std::memcpy(tgt.boxKey, bs.e.boxKey, kBoxKeyCap); tgt.boxKey[kBoxKeyCap - 1] = 0; }
     /* T-1549 (owner 2118): the drop's own checks on that square, read while the copy is still on the cursor, in the drop's order -
        the container test (coopshop::DropContainerRule, :130-143), the square (coopshop::DropCellRule, decomp_714990 :148-160), the wear test (coopshop::DropWearRule, :162-176), then the cover
        list and the two locks (coopshop::DropCoverRule, :193-261). The game's drag lands on that square or is refused: a square, list or lock that does not read refuses, never the
@@ -43167,6 +44945,7 @@ int ShopInterceptPlace(void* gui, void* sectionStr, void* point, char* rOut)
     int purse = -1;
     int srcSide = -1;
     ShopWinRecFlagPod(srcGui, kWinRecSide, &srcSide);
+    srcSide = coopshop::DragSide(srcBox, srcSide);   /* a teammate's box: its window's flag is not the player's, the sale is */
     if (buy != 0) { if (ItPurseRead(dstMine, &purse) == 0) purse = -1; }
     else ShopGuiMoneyPod(gui, &purse);
     if (purse < 0 || srcSide < 0 || ShopAffordPod(held, purse, srcSide, &afford) == 0) { afford = -1; ++g_shopDragAffordUnread; }
@@ -43254,15 +45033,16 @@ int ShopInterceptPlace(void* gui, void* sectionStr, void* point, char* rOut)
     sa.st = (buy != 0) ? copySt : dstSt;
     sa.shopInv = (buy != 0) ? backInv : dstInv; sa.keeper = (buy != 0) ? cg.keeper : dg.keeper; sa.keeperUid = keeperUid;
     sa.hk = (buy != 0) ? cg.hk : dg.hk; sa.sid = sid; sa.caravan = (buy != 0) ? cg.caravan : dg.caravan;   /* T-1 B5 */
-    if (buy != 0) sa.tgt = tgt;
+    sa.tgt = tgt;   /* a sale's names only the box it is sold out of */
     int mark = 0;
     const int res = ShopSendTrade(sa, &mark);
+    if (mark == 1 && tgt.boxKey[0] != 0) ++g_boxTradeN[(buy != 0) ? kBtAskBuy : kBtAskSale];
     if (mark == 1) { if (buy != 0) ++g_shopDragBuy; else ++g_shopDragSell; } else if (mark != 3) ++g_shopDragNotSent;   /* 3: held (T-1618 re-check) */
     if (res == coopshop::kTrNoRoom) ShopShowResultPod(coopshop::kTrNoRoom);   /* the right-click hands 2 to the engine, which shows it */
     DebugLog("[SHOP] drag " + std::string(buy != 0 ? "BUY" : "SALE") + " intercepted at the drop: n=" + N((long long)n) + " of " + N((long long)q)
              + " (stackMax=" + N((long long)stackMax) + " afford=" + N((long long)afford) + ") item=" + std::string(sid) + " price=" + N((long long)price)
              + (buy != 0 ? (tgt.has != 0 ? " target=" + std::string(tgt.sec) + ":" + N((long long)tgt.x) + "," + N((long long)tgt.y)
-                                          + (tgt.inv != ItInventoryOf((::Character*)dstMine) ? std::string(" (pack)") : std::string())
+                                          + (tgt.boxKey[0] != 0 ? std::string(" (box)") : tgt.inv != ItInventoryOf((::Character*)dstMine) ? std::string(" (pack)") : std::string())
                                           + " covered=" + N((long long)coverN)
                                          : " target=none (read " + N(g_shopDropTgt[0]) + " unread " + N(g_shopDropTgt[1]) + " fault " + N(g_shopDropTgt[2]) + ")")
                          : std::string())
@@ -43290,14 +45070,14 @@ const size_t kShopAnsweredCap = 256;
 long long g_shopRepeatAnswered = 0;
 /* T-1007 (J3): THE HOLDER'S ACKED LIST - requests finished by the asker's ack or revoke, {asker slot, epoch, id}, 1024 kept (the
    oldest overwritten). A re-send in transit arrives within seconds of the ack; 1024 later acks cover far more than that. */
-struct ShopAckedRec { unsigned int peerSlot, epoch, id; };
+struct ShopAckedRec { unsigned int peerSlot, epoch, id; int revoked; };   /* revoked: ended by the asker's revoke (ShopRevokeApplied) */
 std::vector<ShopAckedRec> g_shopAcked;
 size_t g_shopAckedNext = 0;
 const size_t kShopAckedCap = 1024;
 long long g_shopRepeatAcked = 0;
-void ShopAckedNote(unsigned int peerSlot, unsigned int epoch, unsigned int id)
+void ShopAckedNote(unsigned int peerSlot, unsigned int epoch, unsigned int id, int revoked = 0)
 {
-    ShopAckedRec a; a.peerSlot = peerSlot; a.epoch = epoch; a.id = id;
+    ShopAckedRec a; a.peerSlot = peerSlot; a.epoch = epoch; a.id = id; a.revoked = revoked;
     if (g_shopAcked.size() < kShopAckedCap) { g_shopAcked.push_back(a); return; }
     g_shopAcked[g_shopAckedNext] = a;
     g_shopAckedNext = (g_shopAckedNext + 1) % kShopAckedCap;
@@ -44134,7 +45914,7 @@ std::string NpcBuyDetail()
            + N(g_nbHoldRevokeIgnored) + "," + N((long long)g_buyTries) + " npcBuy2[noBudget,noRoom,notOnCounter,budgetShort,orphanAcked,orphanOther,holdFree]="
            + N(g_nbNotSent[coopinv::kNbNoBudget]) + "," + N(g_nbNotSent[coopinv::kNbNoRoom]) + "," + N(g_nbNotSent[coopinv::kNbNotOnCounter]) + ","
            + N(g_nbBudgetShort) + "," + N(g_nbOrphanAcked) + "," + N(g_nbOrphanOther) + "," + N(g_nbHoldFree)
-           + " buyLearnUnread=" + N(g_buyLearnUnread) + " ownKeyEvicted=" + N(g_ownKeyEvicted) + ShopHeldDetail();
+           + " buyLearnUnread=" + N(g_buyLearnUnread) + " ownKeysKept=" + N((long long)g_ownKeyRec.size()) + ShopHeldDetail();
 }
 
 std::string ShopInterceptDetail()
@@ -44152,6 +45932,9 @@ std::string ShopInterceptDetail()
            + N(g_shopEscrowFeet) + "," + N(g_shopEscrowShort) + "," + N(g_shopEscrowKept) + "," + N(g_shopEscrowDropFault) + ","
            + N(g_shopEscrowQtyFault) + "," + N(g_shopHoldQtyUnread)
            + " shopShadow[match,mismatch,unmeasured]=" + N(g_shopShadowMatch) + "," + N(g_shopShadowMismatch) + "," + N(g_shopShadowUnmeasured)
+           + " boxSale[begun,paid,cats,refused]=" + N(g_boxSaleN[0]) + "," + N(g_boxSaleN[1]) + "," + N(g_boxSaleN[2]) + "," + N(g_boxSaleN[3])
+           + " boxTrade[named,askBuy,askSale,takeFirst,soldAfterYes,kept,refused,landed]=" + N(g_boxTradeN[0]) + "," + N(g_boxTradeN[1]) + "," + N(g_boxTradeN[2])
+           + "," + N(g_boxTradeN[3]) + "," + N(g_boxTradeN[4]) + "," + N(g_boxTradeN[5]) + "," + N(g_boxTradeN[6]) + "," + N(g_boxTradeN[7])
            + " shopOpen[traderNoHome]=" + N(g_openTraderNoHome)
            + " shopFold[fitNoRoom,keptForPack,keptIntoPack,keptLost,addFault,rebuildDeferred,rebuildLate,rebuildDropped,holdRefresh]="
            + N(g_shopFitNoRoom) + "," + N(g_shopKeptForPack) + "," + N(g_shopKeptIntoPack) + "," + N(g_shopKeptLost) + "," + N(g_shopAddFault) + ","
@@ -44183,9 +45966,9 @@ std::string ShopInterceptDetail()
            + " shopUndo2[undoShort,undoUnpaid,undoKept,undoKeptFiled,undoKeptLost,undoOwnerSkip,undoBackSource,undoBackOther]="
            + N(g_shopUndoShort) + "," + N(g_shopUndoUnpaid) + "," + N(g_shopUndoKeptCount) + "," + N(g_shopUndoKeptFiled) + ","
            + N(g_shopUndoKeptLost) + "," + N(g_shopUndoOwnerSkip) + "," + N(g_shopUndoBackSource) + "," + N(g_shopUndoBackOther)
-           + " shopFold2[fitStackShort,retryAnyWindow,lateSettled,keptTeardownMsg,fitCellShort,fitUnread,boughtFeet,boughtFeetFault]="
+           + " shopFold2[fitStackShort,retryAnyWindow,lateSettled,keptTeardownMsg,fitCellShort,fitUnread,arriveNoRoom]="
            + N(g_shopFitStackShort) + "," + N(g_shopRetryAnyWindow) + "," + N(g_shopLateSettled) + "," + N(g_shopKeptTeardownMsg) + ","
-           + N(g_shopFitCellShort) + "," + N(g_shopFitUnread) + "," + N(g_shopBoughtFeet) + "," + N(g_shopBoughtFeetFault)   /* T-450 */
+           + N(g_shopFitCellShort) + "," + N(g_shopFitUnread) + "," + N(g_shopArriveNoRoom)   /* T-450 */
            + " shopShift[lowered,askedShort]=" + N(g_shopShiftLowered) + "," + N(g_shopAskedShort)   /* T-1618 */
            + " shopHeld[kept,asked,dropped,full,teardown]=" + N(g_shopHeldKept) + "," + N(g_shopHeldAsked) + "," + N(g_shopHeldDropped) + ","
            + N(g_shopHeldFull) + "," + N(g_shopHeldTeardown)   /* T-1618 re-check */
@@ -44538,13 +46321,16 @@ int ShopUndoRow(const ShopApplied& a, unsigned int id, unsigned int fromPeer, co
    (ItKeeperPaySquad +price; short = that half stays done, counted); SALE - the filed units of exactly that item are removed from
    the pieces (chain order) and destroyed, and the keeper is refunded (a gift, it cannot be refused). The home must still be held
    here (T-1 B5: or the caravan's packs, by the request's own rule - ShopStockResolve). fold 2 (MED 2): reached only through the shop tail (ApplyShopTail) - kind 1 the ACK drops the record (ackRecv), kind 0 the
-   revoke undoes it; either finding no record {peer, epoch, id} is counted (ackMissed / revokeMissed). Always 1. MAIN THREAD. */
+   revoke undoes it; either finding no record {peer, epoch, id} is counted (ackMissed / revokeMissed), except a further revoke of one revoked here before. Always 1. MAIN THREAD. */
 int ShopRevokeApplied(unsigned int id, unsigned int fromPeer, unsigned int epoch, int kind)
 {
     size_t at = g_shopApplied.size();
     for (size_t i = 0; i < g_shopApplied.size(); ++i)
         if (coopshop::SameRecord(g_shopApplied[i].peerSlot, g_shopApplied[i].epoch, g_shopApplied[i].id, ShopPeerSlotKey(fromPeer), epoch, id) != 0) { at = i; break; }   /* T-1007 (J3): by the asker's slot */
-    const int act = coopshop::RecordOnTail(at != g_shopApplied.size() ? 1 : 0, kind);
+    int before = 0;   /* a revoke of it was handled here already */
+    for (size_t i = 0; i < g_shopAcked.size() && before == 0; ++i)
+        if (g_shopAcked[i].revoked != 0 && coopshop::SameRecord(g_shopAcked[i].peerSlot, g_shopAcked[i].epoch, g_shopAcked[i].id, ShopPeerSlotKey(fromPeer), epoch, id) != 0) before = 1;
+    const int act = coopshop::RecordOnTail(at != g_shopApplied.size() ? 1 : 0, kind, before);
     if (act == coopshop::kRecAckDrop)
     {
         ++g_shopAckRecv;
@@ -44561,6 +46347,11 @@ int ShopRevokeApplied(unsigned int id, unsigned int fromPeer, unsigned int epoch
                  + " found no applied record. Counted shopRec ackMissed.");
         return 1;
     }
+    if (act == coopshop::kRecRevokeAgain)
+    {
+        DebugLog("[SHOP] holder: a further shop REVOKE for id=" + N((long long)id) + " peer=" + N((long long)fromPeer) + " - handled already, nothing more to do");
+        return 1;
+    }
     if (act == coopshop::kRecRevokeMissed)
     {
         ++g_shopRevokeMissed;
@@ -44569,7 +46360,7 @@ int ShopRevokeApplied(unsigned int id, unsigned int fromPeer, unsigned int epoch
         return 1;
     }
     const ShopApplied a = g_shopApplied[at];
-    ShopAckedNote(a.peerSlot, a.epoch, a.id);   /* T-1007 (J3): revoked - finished, a late re-send is never applied */
+    ShopAckedNote(a.peerSlot, a.epoch, a.id, 1);   /* T-1007 (J3): revoked - finished, a late re-send is never applied */
     g_shopApplied.erase(g_shopApplied.begin() + (std::ptrdiff_t)at);
     if (a.stock == coopshop::kStockNpcBuy)
     {   /* T-608: an NPC purchase is never undone (its buyer acks every OK, late or not) - a revoke of one is refused and said */
@@ -44724,6 +46515,7 @@ void ShopWorldTeardown()
         DebugLog("[SHOP] world teardown: " + N((long long)g_shopHeld.size()) + " held buy(s) dropped with the world - nothing moved, nothing sent");
         g_shopHeld.clear();
     }
+    g_boxErrands.clear();   /* they name this world's windows; the units stay where the takes left them */
     g_shopDrag.item = 0; g_shopDrag.st = 0; g_shopDrag.shopInv = 0;   /* T-164 part 2: a remembered copy never outlives the world */
     int waitDropped = 0;
     for (int i = 0; i < kShopPendCap; ++i)
@@ -45206,6 +46998,7 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
         return;
     }
 
+    if (p.dir != 0 && p.trade == 0 && p.ghostIsBox == 0) PutBodyNote(p.ghostUid);   /* LOG ONLY: this game's player put items into another game's character */
     /* par1 (parity P1): a confirmed CONSUME places nothing - the unit was used where it was taken; the ok lets the writer
        destroy the unit it holds, and its own take has already published the box's loss. */
     /* review-par1 fold F3: the writer removes whatever sits at the named cell, so the confirm's base sid (what it actually took)
@@ -45258,6 +47051,7 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
     }
 
     int ok = 0;
+    void* arrived = 0;   /* a take: the object the yes made on our side, 0 not known */
     const char* giveMiss = 0;   /* T-1182: a GIVE whose own copy was not removed - which step said no (the revoke line) */
     if (p.dir == 0)
     {
@@ -45283,7 +47077,10 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
         }
         /* T-889 step 2 (A4), fold 3 (F2), fold 4 (G1): the taker's in line BEFORE the item is on this game (refused: nothing placed), the
            add, then its placed step - one road, shared with the late take (ItLateTakePlace) */
+        void* cellWas = 0;
+        const int cellRead = (ItSlotInSectionWhy(sec, p.localX, p.localY) == 1 && ItGetAtPod(sec, p.localX, p.localY, &cellWas) == 1) ? 1 : 0;
         ok = HovTakerAddLined(p, cf, c, sec, &mm, (p.showMerge != 0) ? 1 : 0, 0, inv);   /* T-164 (owner 212), T-1611: units dropped onto our own stack, or a take on a road the plain game merges, join our matching stack */
+        if (ok == 0 || cellRead == 0 || ItGetAtPod(sec, p.localX, p.localY, &arrived) != 1 || arrived == cellWas) arrived = 0;   /* a new object at its square is the unit itself */
     }
     else
     {
@@ -45311,6 +47108,8 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
             if (ok == 0) giveMiss = "taking our put-back stack: nothing of that record at our square (or it would not come out)";
         }
     }
+    if (ok != 0 && p.dir == 0 && p.ghostIsBox != 0 && p.localIsBox == 0)   /* a take sold when the writer says yes: sold from the bag at the next tick */
+        ItBoxErrandYes(p.ghostBoxKey, p.mineUid, p.baseSid, cf.quantity > 0 ? cf.quantity : p.quantity, arrived);
     if (ok != 0) ++g_reqConfirmed; else ++g_reqConfirmFailed;
     if (p.localIsBox != 0)   /* T-164 211 */
     {
@@ -45959,7 +47758,7 @@ static std::string ItBoxMoveBody(const std::string& arg)
                + N((long long)dstV) + " (1 = this game holds it, 2 = the other game does); nothing moved";
     /* the item: the first in the source's general grid with that record, whose cell answers it */
     const Ogre::vector< ::InventorySection::SectionItem>::type& si = srcSec->items;
-    if (si.size() > 4096) return "error itemtest boxmove: the source grid lists an implausible number of items";
+    if (ItSecOver(srcSec, si.size())) return "error itemtest boxmove: the source grid lists an implausible number of items";
     void* item = 0;
     int ix = -1, iy = -1;
     int seen = 0, sidHits = 0;   /* T-164 211 fold 3: readable entries, and those with the wanted record */
@@ -46308,6 +48107,8 @@ std::string ItemsDetail()
          + " itemsSeen[add,remove,qty,split,pickup,place]=" + N(g_seenAdd) + "," + N(g_seenRem) + "," + N(g_seenQty) + "," + N(g_seenSplit) + "," + N(g_seenPickup) + "," + N(g_seenPlace)
          + " itemsGate[ownerNotCharInclBoxesAndFacades,qtyNoDelta,notSplit,echoSkipped,queued]=" + N(g_ownerNotChar) + "," + N(g_qtyNoDelta) + "," + N(g_notSplit) + "," + N(g_echoSkipped) + "," + N(g_queued)
          + " itemsDrain[badChar,noUid,notMine,sendFailed]=" + N(g_drainBadChar) + "," + N(g_drainNoUid) + "," + N(g_drainNotMine) + "," + N(g_sendFailed)
+         + " putBodies[noted,ownChanges,ownersLanded,ownersNotLanded]=" + N((long long)g_putBodies.size()) + "," + N(g_putBodyOwn) + "," + N(g_putBodyLanded) + "," + N(g_putBodyNotLanded)
+         + " bodyAddsNotLanded=" + N(g_bodyAddsNotLanded)
          /* P7i (T233 section 3f): the two arms that make the four counters above readable as zeros. Non-zero here with
             the drain and every itemBox counter at 0 is "a lone game moved items and this mod did nothing about
             it", which is decision 43 working; zero in BOTH with a populated world is "the hooks never fired",
@@ -46433,10 +48234,10 @@ std::string ItemsDetail()
          + N(g_ownUnknown) + "," + N(g_handbackAsked) + "," + N(g_handbackDeferred) + "," + N(g_handbackAnswered) + ","
          + N(g_handbackEndedGone + g_handbackEndedLink) + "," + N(g_handbackServed)
          + " itemOwner4[viaRecord,recordVsEngine]=" + N(g_ownViaRecord) + "," + N(g_ownRecordVsEngine)
-         + " itemOwner3[staleDeferred,offMainWait,noBoxWait,handbackNoArrival,handbackSkipFlap,handbackServeRefused,handbackEvicted,handbackCapFull]="
+         + " itemOwner3[staleDeferred,offMainWait,noBoxWait,handbackNoArrival,handbackSkipFlap,handbackServeRefused,handbackKept]="
          + N(g_ownStaleDeferred) + "," + N((long long)g_ownOffMainWait) + "," + N((long long)g_ownNoBoxWait) + ","
          + N(g_handbackNoArrival) + "," + N(g_handbackSkipFlap) + "," + N(g_handbackServeRefused) + ","
-         + N(g_handbackEvicted) + "," + N(g_handbackCapFull)   /* inv4b */
+         + N((long long)g_ownHandback.size())
          + " ownerArrive[asked,answered,applied,endedWriterGone,endedLinkLost]=" + N(g_handbackAsked) + "," + N(g_handbackAnswered) + ","
          + N(g_handbackApplied) + "," + N(g_handbackEndedGone) + "," + N(g_handbackEndedLink)
          + " ownerArrive2[sweeps,sweepBoxes,lateAnswers]=" + N(g_arriveSweeps) + "," + N(g_arriveSweepBoxes) + "," + N(g_arriveLate)   /* inv7d */
@@ -46602,6 +48403,8 @@ std::string ItemsDetail()
             that was repeated; `genUnsettled` is one that was refused after two torn attempts, and whenever it
             is non-zero the two counters above inherit it - some of those refusals were live buildings. */
          + " itemBoxWalkP7q[boxWalkGenMoved,boxWalkGenUnsettled]=" + N(g_boxWalkGenMoved) + "," + N(g_boxWalkGenUnsettled)
+         + " itemBoxLook[walks,walksKept,walksSkipped,buildings,furnRows]=" + N(g_boxResolveWalks) + "," + N(g_boxWalksKept) + "," + N(g_boxWalksSkipped)
+         + "," + N((long long)g_boxWalkN) + "," + N((long long)g_furnN)
          + " buildingGone[calls,dropped,filtered,offMain,notDismantled]=" + N(g_bldGoneCalls) + "," + N(g_bldGoneDropped) + "," + N(g_bldGoneFiltered) + "," + N((long long)g_bldGoneOffMain) + "," + N((long long)g_bldGoneNotDismantled)
          /* P7a. `mergePublishedAtSlot` / `mergeUnresolved` are the SENDER'S half of the wrong-cell merge fix
             and `applyQtySidMismatch` the RECEIVER'S; `purseRefunded` / `purseRefundFailed` are the money put
@@ -46841,14 +48644,21 @@ void* ObjectByPositionKeyHint(const char* key, void* hint)
             const char* hintKey = (poskey::WireForm(key, hintWire, kBoxKeyCap) == 2) ? hintWire : key;   /* the wire form, as ItBoxResolve */
             if (ItBoxKeyBuildMode(hint, again, kBoxKeyCap, 0, 1, 1) != 0 && std::strcmp(again, hintKey) == 0)
             {
-                const int wn = ItBoxWalkForLiveness();
-                for (int w = 0; w < wn; ++w)
-                    if (g_boxWalkList[w] == hint) { g_boxLastVerdict = kObjKeyFound; return hint; }
+                if (ItBoxWalkHas(hint) != 0) { g_boxLastVerdict = kObjKeyFound; return hint; }
                 if (ItFurnLive(hint) != 0) { g_boxLastVerdict = kObjKeyFound; return hint; }
             }
         }
     }
     return ItBoxResolve(key);
+}
+/* declared in items.h: the same, for a caller that asks again later whatever the answer */
+void* ObjectByPositionKeyKept(const char* key, void* hint)
+{
+    const int was = g_boxKeptDenies;
+    g_boxKeptDenies = 1;
+    void* const b = ObjectByPositionKeyHint(key, hint);
+    g_boxKeptDenies = was;
+    return b;
 }
 /* build1-e (recheck-build1d F2): declared in items.h - why the last ObjectByPositionKey returned what it did. MAIN THREAD. */
 /* T-392 fold (review H1): the resolver's key cap, for a caller that must build keys the resolver's walk will match byte for
@@ -47226,8 +49036,19 @@ void ItemsBuildingGone(void* b, int gone)
         const int n0 = g_boxWalkN;
         g_boxWalkN = walkdrop::WalkListDrop(g_boxWalkList, g_boxWalkN, b);
         g_bldGoneDropped += (long long)(n0 - g_boxWalkN);
+        if (n0 != g_boxWalkN) { g_boxWalkHoles = 1; ++g_boxWalkSerial; }
     }
+    else g_boxWalkStamp = 0;   /* an earlier generation's list still names it, and so does the engine: that list is not taken up again */
     walkdrop::GoneAdd(g_bldGoneRows, walkdrop::kGoneCap, &g_bldGoneN, &g_bldGoneNext, b, g_bldGoneDrain);
+}
+/* declared in items.h: the kept list ends too - it was made while the address was left out */
+void ItemsBuildingMade(void* b)
+{
+    if (b == 0 || ItOnMainThread() == 0 || walkdrop::GoneForget(g_bldGoneRows, g_bldGoneN, b) == 0) return;
+    g_boxWalkListGen = -1;
+    ++g_boxWalkSerial;
+    static int s_said = 0;
+    if (++s_said <= 40) DebugLog("[ITEMS] a new building stands at the address of one just taken down - listed from now on (" + N((long long)s_said) + ", the first 40)");
 }
 long long ZoneTornGen() { return g_grZoneTornGen; }   /* one more each time a zone is taken apart (either thread) */
 int InteriorPieceIds(void* outer, unsigned int* ids, int cap, int* listed, int* truncated, int* torn)
@@ -47319,12 +49140,7 @@ int AreaVerdictForDoorSettled(const float* pos)
 int ObjectStillActive(void* obj)
 {
     if (obj == 0) return 0;
-    {
-        const int n = ItBoxWalkForLiveness();
-        int i;
-        for (i = 0; i < n; ++i) if (g_boxWalkList[i] == obj) return 1;
-    }
-    return 0;
+    return ItBoxWalkHas(obj);
 }
 /* E45 (P8o, T236g).  Declared in items.h, where the whole justification is.  ONE more reader of the
    box road's own liveness list and not a second copy of it (lesson 11): membership answers "is this
@@ -47426,6 +49242,7 @@ int GrZoneLoadedAt(const float* pos)
 }
 int g_parityMismatchLines = 0;
 int g_parityPollNow = 1;   /* read the active-zone set on the next tick, not after the 1 s cadence (world start, teardown) */
+unsigned int g_parityPolls = 1;   /* the zone polls run so far (about one a second) */
 /* review-par1 6b: THE ASKER'S SWAPS HAVE A PER-TICK BUDGET. At most kParitySwapBoxBudget boxes or kParitySwapItemBudget
    answered items per tick (always at least one box); the rest wait in g_parityApplyQ, in arrival order, and are counted
    `parityDeferredBudget`. A queued answer that an ITEM_MOVE for the same box overtakes (ApplyItemMove marks it) is no longer
@@ -47443,7 +49260,6 @@ const int kParityScanAfterTicks = 2;     /* a sector is listed on its 2nd drain 
 const int kParityVerdictTicks = 3600;    /* drains a wait for a settled verdict runs before it is counted: an arrival keeps waiting and says so (T-1268); a fill push's or ground listing's wait ends */
 const size_t kParityServeCap = 8192;
 const size_t kParityDeferCap = 256;
-const int kParityRefCap = 8192;
 struct ItParitySector
 {
     int ticks; int scanned; std::vector<std::string> keys;
@@ -47457,7 +49273,18 @@ unsigned char g_parityZoneNow[4096];                /* the active-zone set at th
 int g_parityHolderSeen[4096];                       /* T-1587 (F2575; review fold): per active sector, what its catch-up decided or a settled map drain saw last (cooppar::ParitySeenCode: nothing, mine, or the holder named) */
 unsigned int g_parityHeldMapSeq = 0;                /* T-1587 (F2575): the area map number ItParityMapHolderDrain read last */
 long long g_parityMapRequeued = 0;                  /* T-1587 (F2575): sectors queued for the catch-up again by a map naming another holder */
-struct ItParityAsk { cooppar::ParityBoxRow row; unsigned int asker; };   /* M7b slice 2: a row asked of us and the game that asked it */
+struct ItParityAsk   /* M7b slice 2: a row asked of us and the game that asked it */
+{
+    cooppar::ParityBoxRow row; unsigned int asker;
+    DWORD askedAt;  /* when the row in hand was asked */
+    int waiting; DWORD waitAt; unsigned int waitSeq; int waitPic;   /* its box's writer could not be told at the last look (ItParityServeWriter): since when (0 never), the area map number and the picture of that look */
+    int away;       /* cooppar::ParityServeAwayNext */
+    ItParityAsk() : asker(0), askedAt(0), waiting(0), waitAt(0), waitSeq(0), waitPic(0), away(0) {}
+};
+long long g_pswStarted = 0, g_pswAnswered = 0, g_pswContents = 0, g_pswEqual = 0, g_pswNotHolder = 0, g_pswEnded = 0, g_pswAskerGone = 0;   /* rows that waited for their box's writer */
+static swlogbudget::Gate s_rlParityServeWaits;      /* [PARITY] serve WAITS */
+static swlogbudget::Gate s_rlParityServeWaited;     /* [PARITY] serve ANSWERED after waiting */
+static swlogbudget::Gate s_rlParityServeWaitEnds;   /* [PARITY] serve wait ENDED */
 std::deque<ItParityAsk> g_parityServeQ;   /* holder: rows asked of us */
 std::map<std::string, ItParityAsk> g_parityServeRow;   /* one waiting entry per box and asker (ServeQueueStep): the latest row asked */
 std::string ItParityServeKey(const ItParityAsk& q) { return N((long long)q.asker) + "|" + N((long long)q.row.kind) + "|" + q.row.key; }
@@ -47500,7 +49327,7 @@ int g_parityNoScratchLines = 0, g_parityAddRefusedLines = 0, g_parityNoScratchLo
    of the other games' loaded areas does not show there (ItParityFillPush). A record ends when that map shows the game there
    (ItParityAskersCatchUp), when that game's link ends (ItParityForgetAsker) and at world teardown. */
 std::map<int, std::map<unsigned int, int> > g_paritySecAskers;
-ItParityBoxRef g_parityRefs[kParityRefCap];
+growlist::GrowList<ItParityBoxRef> g_parityRefs;
 /* P94 (owner decision 219, 2026-09-30; it replaces parity3's "Loot fetched on open" of 2026-09-26): A BOX'S CONTENTS ARE SENT
    TO EVERY GAME THAT HAS ITS AREA LOADED WHEN THE AREA LOADS, AND KEPT IN STEP AFTER. The arrival ask (a sector's arrival lists
    its non-player boxes and asks the holder, ItParityTick) and the fill push (the holder's finished fill sends each dirty box
@@ -47529,8 +49356,32 @@ std::map<std::string, ItOpenedBox> g_parityOpened;      /* every box opened here
 std::set<std::string> g_snapRecvKeys;
 long long g_snapRecvOverflow = 0;
 const size_t kSnapRecvCap = 65536;
+/* asker: THE BOXES WHOSE WRITER ANSWERED 'UNREADABLE' (box key -> record id): their contents are still owed to this game. A record of
+   the box that arrives, or a push of it this game refuses, asks for it again (ItUnreadRecordIn, ParityNoteBox; the re-ask list does the
+   asking). A row ends when the box's contents are here (ItSnapRecvNote), when its area leaves this game (the area's next arrival asks for
+   every box), when the box is not found here, and at world teardown. MAIN THREAD. */
+std::map<std::string, std::string> g_parityOwedBox;
+const size_t kParityOwedCap = 1024;
+long long g_parityOwedFull = 0, g_parityOwedAsked = 0;
+void ItUnreadOwe(const std::string& key)
+{
+    if (BoxMoveIsPlayerBox(key) != 0) return;   /* a player's box follows its record only */
+    if (g_parityOwedBox.size() >= kParityOwedCap && g_parityOwedBox.count(key) == 0) { ++g_parityOwedFull; return; }
+    g_parityOwedBox[key] = BoxRecIdForKey(key, 0);
+}
+/* from the zone poll, after an area left: the rows of areas not active here now go */
+void ItUnreadOwedAway(const unsigned char* active)
+{
+    for (std::map<std::string, std::string>::iterator it = g_parityOwedBox.begin(); it != g_parityOwedBox.end(); )
+    {
+        ItBoxKeyParts p;
+        const int on = (ItBoxKeyParse(it->first.c_str(), &p) != 0 && p.sx >= 0 && p.sx < 64 && p.sy >= 0 && p.sy < 64 && active[p.sx * 64 + p.sy] != 0) ? 1 : 0;
+        if (on != 0) ++it; else g_parityOwedBox.erase(it++);
+    }
+}
 void ItSnapRecvNote(const std::string& key)
 {
+    g_parityOwedBox.erase(key);
     if (g_snapRecvKeys.size() < kSnapRecvCap || g_snapRecvKeys.count(key) != 0) g_snapRecvKeys.insert(key); else ++g_snapRecvOverflow;
     g_parityClosedReaskN.erase(key);   /* fold 1 (F2): its contents arrived - a later deferral starts a fresh re-ask count */
 }
@@ -47757,7 +49608,7 @@ int ItParityDigest(::Inventory* inv, unsigned int* digest, long long* count, lon
         char secName[kItBoxNameCap]; secName[0] = 0;   /* names as long as a box record carries: the check after a lay reads what was laid */
         if (ItStrPod(&it->first, secName, kItBoxNameCap) == 0) { ++*unread; continue; }
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { ++*unread; continue; }
+        if (ItSecOver(sec, si.size())) { ++*unread; continue; }
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -47775,6 +49626,173 @@ int ItParityDigest(::Inventory* inv, unsigned int* digest, long long* count, lon
     }
     return 1;
 }
+/* ---- WHY A BOX COULD NOT BE READ WHOLE (ItParityContents answered 0), and what waits for it ----
+   One release line names the box, the section, the item, its base record, the field that failed, that field's bytes read again now, and
+   what the read was for; at most coopbrec::kBuSayCap lines per box and field, and none while the same failure goes on (coopbrec::
+   BoxUnreadSay). MAIN THREAD. */
+struct ItUnreadSaid { int lines; int on; ItUnreadSaid() : lines(0), on(0) {} };
+std::map<std::string, ItUnreadSaid> g_boxUnreadSaid;   /* box key | field name */
+const size_t kUnreadSaidCap = 1024u;
+long long g_boxUnread = 0, g_boxUnreadUnsaid = 0, g_boxUnreadWaits = 0, g_boxUnreadPushOwed = 0;
+int g_unreadAny = 0;                       /* a read failed in this world */
+std::string g_unreadKey;                   /* the box ItParityContentsFor reads now ("" = a caller that does not say) */
+int g_unreadRoad = coopbrec::kUrOther;     /* and what for */
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `boxtest unread` (BoxTestUnread), by box key. until 0: the next read for an answer, the record write or a push fails; else
+   every such read fails until this tick. road: only a read for this (coopbrec::kUr*; kUrOther = any of the three; kUrWork = a crafting
+   bench's work alone, asked by BoxRecReadFor once its contents have read) */
+struct ItUnreadArm { DWORD until; int road; ItUnreadArm() : until(0), road(coopbrec::kUrOther) {} };
+std::map<std::string, ItUnreadArm> g_boxUnreadArm;
+int ItUnreadArmTake(::Inventory* inv)
+{
+    if (g_unreadRoad == coopbrec::kUrOther || ItOnMainThread() == 0) return 0;
+    for (std::map<std::string, ItUnreadArm>::iterator it = g_boxUnreadArm.begin(); it != g_boxUnreadArm.end(); ++it)
+    {
+        void* b = ItBoxResolve(it->first.c_str());
+        if (b == 0 || ItBoxInventory(b) != inv) continue;
+        const std::string key = it->first;
+        const DWORD until = it->second.until;
+        if (until != 0 && (long)(::GetTickCount() - until) >= 0)
+        {
+            g_boxUnreadArm.erase(it);
+            DebugLog("[BOXREC] TEST-ONLY boxtest unread " + key + ": HOLD ENDED - this read goes as usual (for=" + coopbrec::BoxUnreadRoadName(g_unreadRoad) + ")");
+            return 0;
+        }
+        if (it->second.road != coopbrec::kUrOther && it->second.road != g_unreadRoad) return 0;
+        if (until == 0) g_boxUnreadArm.erase(it);
+        DebugLog("[BOXREC] TEST-ONLY boxtest unread " + key + ": FIRED - this read answers unreadable" + (until == 0 ? " once" : " (hold)")
+                 + " (for=" + coopbrec::BoxUnreadRoadName(g_unreadRoad) + ")");
+        return 1;
+    }
+    return 0;
+}
+#endif   /* SW_DEV_BUILD - boxtest unread */
+/* the bytes of `field` of item, read again now ("unreadable" when they fault); n = the count, code or pointer the caller had for a
+   field that is none of the item's own */
+std::string ItUnreadRaw(const void* item, int field, long long n)
+{
+    int a = 0, b = 0;
+    void* p = 0; void* q = 0;
+    char hex[40]; hex[0] = 0;
+    std::string bad("unreadable");
+    if (field == coopbrec::kUfQuality) return ItIntPod(item, kItemQuality, &a) != 0 ? ItH((unsigned int)a) : bad;
+    if (field == coopbrec::kUfCharges) return ItIntPod(item, kItemCharges, &a) != 0 ? ItH((unsigned int)a) : bad;
+    if (field == coopbrec::kUfFunction) return ItIntPod(item, kItemFunction, &a) != 0 ? N((long long)a) : bad;
+    if (field == coopbrec::kUfUnique) return ItBytePod(item, kItemUnique, &a) != 0 ? N((long long)a) : bad;
+    if (field == coopbrec::kUfQuantity) return ItIntPod(item, kItemQuantity, &a) != 0 ? N((long long)a) : bad;
+    if (field == coopbrec::kUfCell) return (ItIntPod(item, kItemX, &a) != 0 && ItIntPod(item, kItemY, &b) != 0) ? N((long long)a) + "," + N((long long)b) : bad;
+    if (field == coopbrec::kUfItem) { _snprintf_s(hex, sizeof(hex), _TRUNCATE, "0x%I64X", (unsigned long long)n); return hex; }
+    if (field == coopbrec::kUfRecord)
+    {
+        if (ItPtrPod(item, kObjData, &p) == 0) return bad;
+        _snprintf_s(hex, sizeof(hex), _TRUNCATE, "0x%I64X", (unsigned long long)(uintptr_t)p);
+        return hex;
+    }
+    if (field == coopbrec::kUfLevel)
+    {
+        if (ItPtrPod(item, 0, &p) == 0 || !ItPlaus(p) || ItPtrPod(p, (size_t)kVtGetLevel, &q) == 0) return bad;
+        _snprintf_s(hex, sizeof(hex), _TRUNCATE, "getter 0x%I64X", (unsigned long long)(uintptr_t)q);
+        return hex;
+    }
+    if (field == coopbrec::kUfBaseName)
+    {
+        size_t len = 0;
+        if (ItPtrPod(item, kObjData, &p) == 0 || !ItPlaus(p) || ItStrSizePod((const char*)p + kGdStringId, &len) == 0) return bad;
+        return "length " + N((long long)len);
+    }
+    if (field == coopbrec::kUfPack) return std::string(ItBagWhyName((int)n));
+    return N(n);
+}
+/* one failing return of ItParityContents; always 0 */
+int ItUnreadFail(::Inventory* inv, const char* section, int index, const void* item, int field, long long n)
+{
+    if (ItOnMainThread() == 0) return 0;
+    ++g_boxUnread;
+    g_unreadAny = 1;
+    std::string key = g_unreadKey;
+    if (key.empty())
+    {   /* a caller that names no box: the key of the building the inventory belongs to */
+        void* o = 0;
+        char k[kBoxKeyCap]; k[0] = 0;
+        if (ItPtrPod(inv, kInvOwner, &o) != 0 && ItPlaus(o) && ItBoxKeyBuild(o, k, kBoxKeyCap, 0, 3) != 0) key = k; else key = "(no key)";
+    }
+    const std::string sayKey = key + "|" + coopbrec::BoxUnreadFieldName(field);
+    if (g_boxUnreadSaid.size() >= kUnreadSaidCap && g_boxUnreadSaid.count(sayKey) == 0) { ++g_boxUnreadUnsaid; return 0; }
+    ItUnreadSaid& s = g_boxUnreadSaid[sayKey];
+    const int say = coopbrec::BoxUnreadSay(s.on, s.lines);
+    s.on = 1;
+    if (say == 0) { ++g_boxUnreadUnsaid; return 0; }
+    ++s.lines;
+    char base[kItBoxNameCap]; base[0] = 0;
+    if (item == 0 || ItBaseSidWhy(item, base, kItBoxNameCap) != 1) base[0] = 0;
+    DebugLog("[BOXREC] unread box=" + key + " for=" + coopbrec::BoxUnreadRoadName(g_unreadRoad) + " section='" + std::string(section != 0 ? section : "") + "' item="
+             + N((long long)index) + " base='" + std::string(base) + "' field=" + coopbrec::BoxUnreadFieldName(field) + " raw=" + ItUnreadRaw(item, field, n)
+             + " - the box could not be read whole (line " + N((long long)s.lines) + " of at most " + N((long long)coopbrec::kBuSayCap) + " for this box and field; boxUnread="
+             + N(g_boxUnread) + ")");
+    return 0;
+}
+/* the failed push of `key` may read now (ItParityFillPush looks at it at the next zone poll) */
+void ItUnreadPushGo(const std::string& key)
+{
+    std::map<std::string, ItFillDirty>::iterator f = g_fillDirty.find(key);
+    if (f != g_fillDirty.end() && f->second.unreadTries != 0) f->second.unreadGo = coopbrec::kBuGoEvent;
+}
+/* 1 = a push of the box waits, so the safety net (InvNetBoxOne) leaves the box to it. Not once the push's quick tries are used up: that
+   wait may be long, and a change no hook saw must still be found meanwhile (coopbrec::BoxUnreadPushBlocksNet) */
+int ItUnreadPushBlocksNet(const std::string& key)
+{
+    std::map<std::string, ItFillDirty>::const_iterator f = g_fillDirty.find(key);
+    if (f == g_fillDirty.end()) return 0;
+    return coopbrec::BoxUnreadPushBlocksNet(f->second.unreadTries, f->second.unreadGo);
+}
+/* the area save of sector index sec reads its owed boxes: the failed pushes there are tried once more */
+void ItUnreadSaveGo(int sec)
+{
+    if (g_unreadAny == 0) return;
+    for (std::map<std::string, ItFillDirty>::iterator f = g_fillDirty.begin(); f != g_fillDirty.end(); ++f)
+    {
+        ItBoxKeyParts p;
+        if (f->second.unreadTries != 0 && ItBoxKeyParse(f->first.c_str(), &p) != 0 && p.sx * 64 + p.sy == sec) f->second.unreadGo = 1;
+    }
+}
+/* this game writes the box and could not read it for an answer: its whole contents are owed to the asking game as a push */
+void ItUnreadPushOwe(const std::string& key)
+{
+    if (BoxMoveIsPlayerBox(key) != 0 || g_fillDirty.count(key) != 0) return;   /* a player's box follows its record only; a push of it waits already */
+    if (g_fillDirty.size() >= kFillDirtyCap) { ++g_fillDirtyFull; return; }
+    ItFillDirty& fd = g_fillDirty[key];
+    fd.answer = 1; fd.unreadTries = 1; fd.unreadPoll = g_parityPolls;
+    ++g_boxUnreadPushOwed;
+}
+void BoxRecUnreadGo(const std::string& key);   /* the same for the box's record write (defined beside BoxRecMark) */
+void BoxRecUnreadOffer(coopbrec::BoxUnreadTurn* turn);   /* every box whose owed record write, or its writer's look, waits so (defined there too) */
+/* MAIN THREAD, each zone poll: the turns of the boxes whose push or record write waits after its quick tries (coopbrec::BoxUnreadTurn).
+   One box: its push and its write, whichever wait - a push may stay unreadable (its own size limit) while the record could be written. The
+   world-box pass of the same second (BoxRecTick) and the pushes of this tick (ItParityFillPush) do the reading */
+std::string g_unreadTurnKey;   /* the box that had the last turn */
+long long g_boxUnreadTurns = 0;
+void ItUnreadTurn()
+{
+    if (g_unreadAny == 0 || coopbrec::BoxUnreadTurnDue(g_parityPolls) == 0) return;
+    coopbrec::BoxUnreadTurn turn(g_unreadTurnKey);
+    for (std::map<std::string, ItFillDirty>::const_iterator f = g_fillDirty.begin(); f != g_fillDirty.end(); ++f)
+        if (coopbrec::BoxUnreadReads(f->second.unreadTries, 1, f->second.unreadGo, 0) == 0) turn.Offer(f->first);
+    BoxRecUnreadOffer(&turn);
+    if (turn.Next().empty()) return;
+    g_unreadTurnKey = turn.Next();
+    ++g_boxUnreadTurns;
+    std::map<std::string, ItFillDirty>::iterator f = g_fillDirty.find(g_unreadTurnKey);
+    if (f != g_fillDirty.end() && coopbrec::BoxUnreadReads(f->second.unreadTries, 1, f->second.unreadGo, 0) == 0) f->second.unreadGo = coopbrec::kBuGoTurn;
+    BoxRecUnreadGo(g_unreadTurnKey);
+}
+void ItBoxReadWell(const std::string& key)
+{
+    if (g_unreadAny == 0) return;
+    const std::string pre = key + "|";
+    for (std::map<std::string, ItUnreadSaid>::iterator s = g_boxUnreadSaid.lower_bound(pre); s != g_boxUnreadSaid.end() && s->first.compare(0, pre.size(), pre) == 0; ++s) s->second.on = 0;
+    ItUnreadPushGo(key);
+    BoxRecUnreadGo(key);
+}
 /* MAIN THREAD, holder. The whole contents, read live: the ITEM_MOVE add fields (ItReadFields, the drain's own reader) plus
    section / x / y / quantity. 1 read; 0 an item would not read, or the box is over cooppar::kParityMaxItems. */
 /* *secUnread (may be 0): the sections whose pointer did not read - skipped, as every caller has always had it; ItKeptBoxCount
@@ -47786,9 +49804,12 @@ int ItParityContents(::Inventory* inv, std::vector<cooppar::ParityItem>* out, in
 {
     out->clear();
     if (secUnread != 0) *secUnread = 0;
-    if (!ItObj(inv)) return 0;
+    if (!ItObj(inv)) return ItUnreadFail(inv, "", -1, 0, coopbrec::kUfInventory, 0);
+#ifdef SW_DEV_BUILD
+    if (!g_boxUnreadArm.empty() && ItUnreadArmTake(inv) != 0) return ItUnreadFail(inv, "", -1, 0, coopbrec::kUfLever, 0);   /* TEST-ONLY `boxtest unread` */
+#endif
     const ItSecMap& secs = *(const ItSecMap*)((char*)inv + 0x28);
-    if (secs.size() > 64) return 0;
+    if (secs.size() > 64) return ItUnreadFail(inv, "", -1, 0, coopbrec::kUfSections, (long long)secs.size());
     static ItEntry e;
     static ItBoxNames nm;
     const coopbag::BagLimits boxBag = coopbrec::BoxBagLimits();
@@ -47797,18 +49818,21 @@ int ItParityContents(::Inventory* inv, std::vector<cooppar::ParityItem>* out, in
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) { if (secUnread != 0) ++*secUnread; continue; }
         char secName[kItBoxNameCap]; secName[0] = 0;
-        if (ItStrPod(&it->first, secName, boxRec != 0 ? kItBoxNameCap : kSecCap) == 0) return 0;
+        if (ItStrPod(&it->first, secName, boxRec != 0 ? kItBoxNameCap : kSecCap) == 0) return ItUnreadFail(inv, "", -1, 0, coopbrec::kUfSectionName, 0);
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return ItUnreadFail(inv, secName, -1, 0, coopbrec::kUfSectionItems, (long long)si.size());
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
             int q = 0, cx = -1, cy = -1;
             ItClear(&e);
-            if (!ItPlaus(item)) return 0;
-            const int rf = ItReadFields(item, &e, boxRec != 0 ? &nm : 0);
-            if ((rf != 1 && (boxRec == 0 || rf != 3)) || ItIntPod(item, kItemQuantity, &q) == 0 || ItItemCellPod(item, &cx, &cy) == 0) return 0;
-            if (boxRec == 0 && out->size() >= (size_t)cooppar::kParityMaxItems) return 0;
+            if (!ItPlaus(item)) return ItUnreadFail(inv, secName, (int)k, 0, coopbrec::kUfItem, (long long)(uintptr_t)item);
+            int failAt = coopbrec::kUfNone;
+            const int rf = ItReadFields(item, &e, boxRec != 0 ? &nm : 0, &failAt);
+            if (rf != 1 && (boxRec == 0 || rf != 3)) return ItUnreadFail(inv, secName, (int)k, item, failAt, 0);
+            if (ItIntPod(item, kItemQuantity, &q) == 0) return ItUnreadFail(inv, secName, (int)k, item, coopbrec::kUfQuantity, 0);
+            if (ItItemCellPod(item, &cx, &cy) == 0) return ItUnreadFail(inv, secName, (int)k, item, coopbrec::kUfCell, 0);
+            if (boxRec == 0 && out->size() >= (size_t)cooppar::kParityMaxItems) return ItUnreadFail(inv, secName, (int)k, item, coopbrec::kUfItemCount, (long long)out->size());
             cooppar::ParityItem p;
             p.section = secName; p.x = cx; p.y = cy; p.quantity = q;   /* bag23 fix: the item's own cell (+0xDC/+0xE0), never SectionItem x,y */
             if (boxRec != 0) { p.baseSid = nm.base; p.companySid = nm.company; p.materialSid = nm.material; p.colorSid = nm.color; }
@@ -47821,12 +49845,28 @@ int ItParityContents(::Inventory* inv, std::vector<cooppar::ParityItem>* out, in
                    Contents that cannot travel whole make the box unreadable for this answer - refused, never truncated. */
                 std::vector<coopbag::BagRow> br;
                 int bw = 0;   /* T-1579 T3636 fold: coopbag::kBagReadParity - an over-long item refuses the box whole (the swap would lose it) */
-                if (rf == 1 && ItBagRowsOf(item, &br, &bw, boxRec != 0 ? &boxBag : 0) < 0) return 0;
+                if (rf == 1 && ItBagRowsOf(item, &br, &bw, boxRec != 0 ? &boxBag : 0) < 0) return ItUnreadFail(inv, secName, (int)k, item, coopbrec::kUfPack, (long long)bw);
                 if (!br.empty()) { g_parityBagRows += (long long)br.size(); out->back().bag.swap(br); }
             }
         }
     }
     return 1;
+}
+/* the same read with its box and its purpose named (coopbrec::kUr*), for the line a failed read writes */
+int ItParityContentsFor(int road, const std::string& key, ::Inventory* inv, std::vector<cooppar::ParityItem>* out, int boxRec)
+{
+    g_unreadKey = key; g_unreadRoad = road;
+    const int r = ItParityContents(inv, out, 0, boxRec);
+    g_unreadKey.clear(); g_unreadRoad = coopbrec::kUrOther;
+    return r;
+}
+/* MAIN THREAD, the box's writer: what every message that carries a box's whole contents (an answer, a push) holds beside the items read from
+   it, as its stored record does: a unit held for a sale not decided is still on the counter for the others (T-965), and the rows this game
+   keeps aside go along, so the other game never lays the box without them. b: the box */
+void ItParityContentsWhole(const std::string& key, void* b, std::vector<cooppar::ParityItem>* items)
+{
+    ShopHeldInto(key, items);
+    BoxAsideAppend(BoxRecIdForKey(key, b), items);
 }
 /* lever2 (TEST LEVER ONLY): the farm's own box - operate 0xE59A0 makes its crops into the farm's inventory (vt+0x160) -
    counted for `buildtest farm`. Read only. */
@@ -47899,18 +49939,19 @@ const unsigned char* ItParityAskSecFill()
    live furniture registry rows; the default (kPbLegacy) leaves every player box out (0.2). kPbAsk leaves this game's own player
    boxes out and lists another player's, a shared or an unresolved owner's box only when its writer is the game that holds the
    area (T-823) - decided only for a box in a sector `askSec` names (fold 3; none when askSec is 0). */
-int ItParityBoxes(ItParityBoxRef* out, int cap, long long* playerSkipped, long long* keyless, int mode = 0, const unsigned char* askSec = 0)
+int ItParityBoxes(growlist::GrowList<ItParityBoxRef>* out, long long* playerSkipped, long long* keyless, int mode = 0, const unsigned char* askSec = 0)
 {
     int n = 0;
     const int wn = ItBoxWalkForLiveness();
-    for (int i = 0; i < wn && n < cap; ++i)
+    if (growlist::GrowRoom(out, 0, wn) == 0) return 0;   /* no memory for the list: no box this time */
+    for (int i = 0; i < wn; ++i)
     {
         void* b = g_boxWalkList[i];
         if (ItBoxInventory(b) == 0) continue;
         int cls = coopown::kOwnNone;
         const int sk = ItParityBoxSkip(b, mode, &cls);
         if (sk == coopown::kPaLeave) { ++*playerSkipped; continue; }
-        ItParityBoxRef& r = out[n];
+        ItParityBoxRef& r = out->at[n];
         ItBoxKeyParts parts;
         r.key[0] = 0;
         if (ItBoxKeyBuild(b, r.key, kBoxKeyCap, &parts, 0) == 0) { ++*keyless; continue; }
@@ -47920,7 +49961,7 @@ int ItParityBoxes(ItParityBoxRef* out, int cap, long long* playerSkipped, long l
     }
     ItFurnEnsure();
     if (ItFurnValid() != 0)
-        for (int f = 0; f < g_furnN && n < cap; ++f)
+        for (int f = 0; f < g_furnN; ++f)
         {
             const ItFurnRow& row = g_furn[f];
             if (ItFurnRowLive(row) == 0) continue;
@@ -47929,7 +49970,8 @@ int ItParityBoxes(ItParityBoxRef* out, int cap, long long* playerSkipped, long l
             if (sk == coopown::kPaLeave) { ++*playerSkipped; continue; }
             if (sk == coopown::kPaByWriter && (ItParityAskSecOn(askSec, row.parts.sx, row.parts.sy) == 0 || ItParityAskPlayerBox(row.b, row.key, cls) == 0))
             { ++*playerSkipped; continue; }   /* T-823; fold 3: decided only in an asked sector */
-            ItParityBoxRef& r = out[n];
+            if (growlist::GrowRoom(out, n, n + 1) == 0) break;
+            ItParityBoxRef& r = out->at[n];
             std::memcpy(r.key, row.key, kBoxKeyCap);
             r.b = row.b; r.sx = row.parts.sx; r.sy = row.parts.sy; r.furn = 1; r.pl = (sk == coopown::kPaByWriter) ? 1 : 0; ++n;
         }
@@ -47997,7 +50039,7 @@ int ShopInvUnitsByType(void* inv, shopwin::UnitsByType* out)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) return 0;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             std::string dk;
@@ -48044,7 +50086,7 @@ int ShopFacadeUnits(void* facade, shopwin::UnitsByType* win, shopwin::UnitsByTyp
         ::InventorySection* sec = (::InventorySection*)secs[i];
         if (!ItObj(sec)) return 0;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             std::string dk;
@@ -48194,7 +50236,7 @@ void ShopWinDump(void* facade, const char* caller, const char* phase, int ev)
                 ::InventorySection* sec = it->second;
                 if (!ItObj(sec)) continue;
                 const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-                if (si.size() > 4096) continue;
+                if (ItSecOver(sec, si.size())) continue;
                 for (size_t k = 0; k < si.size(); ++k)
                 {
                     ++total;
@@ -48266,8 +50308,8 @@ void ItParitySendReq(int sx, int sy, const std::vector<cooppar::ParityBoxRow>& r
         else ++g_paritySendFailed;
     }
     if (ground == 0) return;
-    /* the ground listing goes as a REQ of its own with no box rows: a full box REQ and a listing together could pass the road's
-       message limit (kLiveInnerMax) and both would be lost */
+    /* the ground listing goes as a REQ of its own with no box rows: a full box REQ and a listing together hold later
+       live messages back for long, and a refusal of one would lose both */
     cooppar::ParityReq r; r.sx = sx; r.sy = sy; r.kind = kind;
     r.ground = 1; r.groundKeys = *ground; r.groundLeft = groundLeft;
     std::vector<char> b;
@@ -48472,6 +50514,22 @@ void ItParityDefer(const std::string& key)
     ++g_parityDeferred;
     if (g_parityDeferKeys.size() < kParityDeferCap) g_parityDeferKeys.insert(key); else ++g_parityQueueFull;
 }
+/* MAIN THREAD, from BoxRecordArrive: a newer record of box `id` (its writer's key of it: recKey; mine = this game wrote it) is kept. A box
+   owed to this game after an 'unreadable' answer (g_parityOwedBox) is asked for again: its writer could read it for that record */
+void ItUnreadRecordIn(const std::string& id, const std::string& recKey, int mine)
+{
+    if (g_parityOwedBox.empty()) return;
+    std::map<std::string, std::string>::iterator it = g_parityOwedBox.find(recKey);
+    if (it == g_parityOwedBox.end())
+        for (it = g_parityOwedBox.begin(); it != g_parityOwedBox.end() && it->second != id; ) ++it;
+    if (it == g_parityOwedBox.end()) return;
+    const std::string key = it->first;
+    void* b = ItBoxResolve(key.c_str());
+    if (coopbrec::BoxUnreadRecordIn(mine, (b != 0 && ItBoxInventory(b) != 0) ? 1 : 0) != coopbrec::kBuRecAsk) { g_parityOwedBox.erase(it); return; }
+    g_parityClosedReaskN.erase(key);   /* a new need: earlier unanswered re-asks of the box do not drop this one */
+    ItParityDefer(key);
+    ++g_parityOwedAsked;
+}
 /* T-608 / T-534 (F1042: no re-ask followed a drop, parityReq flat for minutes). The dropped box goes on the re-ask list; step 3 of
    ItParityTick asks its writer once this game's own moves on it are out, at most once per box per 5 s (coopinv::ReaskDue), and the
    writer's answer overwrites our copy. A key already on the list is asked once. MAIN THREAD (the drain). */
@@ -48572,6 +50630,7 @@ void ItWaitBoxDrain()
             if (g_fillDirty.size() >= kFillDirtyCap && g_fillDirty.count(key) == 0)
             { ++g_waitBoxPushFull; ItWaitBoxSay(key, "this game is named its holder; the fill push's list is full - it stays listed for the next map"); ++it; continue; }
             ItFillDirty& fd = g_fillDirty[key];   /* the fill push sends its whole contents to the other games (ItParityFillPush, read live again there) */
+            fd.answer = 0; fd.unreadGo = 1;
             if (it->second != 0) fd.restock = 1;   /* T-1268 fold: a restock listed while it waited keeps its mark */
             ++g_waitBoxPushed;
             /* T-1533 (F2389): the release also WRITES the box's change to the world server, not only the fill push to the other games:
@@ -48779,7 +50838,7 @@ int ItParitySwap(::Inventory* inv, const cooppar::ParityBox& a, std::vector<int>
             char secName[kItBoxNameCap]; secName[0] = 0;   /* a section a box record names is never left out of the removal */
             if (ItStrPod(&it->first, secName, kItBoxNameCap) == 0) continue;
             const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-            if (si.size() > 4096) continue;
+            if (ItSecOver(sec, si.size())) continue;
             for (size_t k = 0; k < si.size(); ++k)
             {
                 int cx = -1, cy = -1;   /* bag23 fix: the item's own cell (+0xDC/+0xE0) - op 1 below removes BY CELL; unreadable = nothing removed yet, refused */
@@ -49027,7 +51086,7 @@ int ItResearchLift(void* b, ::Inventory* inv, const std::string& key, const char
         char secName[kSecCap]; secName[0] = 0;
         if (ItStrPod(&it->first, secName, kSecCap) == 0) { ++g_lootLiftUnreadable; return 0; }
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { ++g_lootLiftUnreadable; return 0; }
+        if (ItSecOver(sec, si.size())) { ++g_lootLiftUnreadable; return 0; }
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -49099,7 +51158,7 @@ int ItResearchApplyPend(const std::string& tkey, ItLiftPend& p)
         m.uid = 0; m.op = 1; m.section = sl.sec; m.x = sl.x; m.y = sl.y; m.boxKey = p.boxKey;
         if (ItApplyMoveTo(inv, sec, 0, m, "research lift") == 0) { ++g_lootLiftRemoveFailed; continue; }
         ++removed;
-        if (ItNetSendMove(m)) { ++published; ++g_liftPublished; ++g_sent; } else { ++g_liftPublishFailed; ++g_sendFailed; }
+        if (ItNetSendMove(m)) { ++published; ++g_liftPublished; ++g_sent; } else { ++g_liftPublishFailed; ++g_sendFailed; ItSendFailedSay("a research item taken out", m); }
     }
     g_lootLifted += removed;
     if (removed > 0) BoxRecMark(p.boxKey);   /* the lift took items out of the box: its writer writes it */
@@ -49331,12 +51390,15 @@ long long ItParityServe(const cooppar::ParityBoxRow& row, unsigned int asker)   
     { a.status = cooppar::kParityStatusNotHolder; ++g_parityServeNotHolder; ItParityPullRefusedSay(row, "answered not holder", pullV, pullByO, neverRecv); }
     else if (neverRecv != 0)   /* P94 / P109: a new holder never answers for a box it never received */
     { a.status = cooppar::kParityStatusUnreadable; ++g_parityAnswerNeverReceived; ItParityNeverRecvSay(row.key, 0); }
-    else if (ItParityContents(inv, &a.items) == 0)
-    { a.items.clear(); a.status = cooppar::kParityStatusUnreadable; ++g_parityServeUnreadable; ItParityPullRefusedSay(row, "its contents could not be read", pullV, pullByO, neverRecv); }
+    else if (ItParityContentsFor(coopbrec::kUrAnswer, row.key, inv, &a.items, 0) == 0)
+    {
+        a.items.clear(); a.status = cooppar::kParityStatusUnreadable; ++g_parityServeUnreadable; ItParityPullRefusedSay(row, "its contents could not be read", pullV, pullByO, neverRecv);
+        if (pullServe == 0) ItUnreadPushOwe(row.key);   /* this game writes the box: the contents go to the asking game once they can be read */
+    }
     else
     {
-        ShopHeldInto(row.key, &a.items);   /* T-965: a unit held for a sale not decided is still on the counter for the others, as its stored record has it */
-        BoxAsideAppend(BoxRecIdForKey(row.key, b), &a.items);   /* the rows this game keeps aside go with the answer, as with every write: the asker never lays the box without them */
+        ItBoxReadWell(row.key);
+        ItParityContentsWhole(row.key, b, &a.items);
         a.digest = cooppar::ParityDigestOf(a.items);
         if (a.digest == row.digest && a.items.size() == (size_t)row.items)
         { a.status = cooppar::kParityStatusEqual; a.items.clear(); ++g_parityServeEqual; }
@@ -49357,6 +51419,38 @@ long long ItParityServe(const cooppar::ParityBoxRow& row, unsigned int asker)   
     if (neverRecv != 0 && a.status == cooppar::kParityStatusUnreadable && cooppar::ParityPullOnRefusal(row.kind) != 0)
         ItParityPullOne(row.key, net::PlayerSlotOfKey(net::PlayerKeyNow(asker)), 0);   /* T-1268 (F1053 (3)): from the game that asked */
     return (long long)a.items.size();
+}
+/* MAIN THREAD, before ItParityServe: does this row get its answer now (cooppar::ParityServeWriterStep)? A box not found here, or with no
+   position, is answered as it is. `now` = this look's tick count; *v = the writer verdict read (-99 none). */
+int ItParityServeWriter(ItParityAsk* q, DWORD now, int* v)
+{
+    *v = -99;
+    void* b = ItBoxResolve(q->row.key.c_str());
+    if (b == 0 || ItBoxInventory(b) == 0) return cooppar::kPswDecide;
+    float pos[3]; pos[0] = 0; pos[1] = 0; pos[2] = 0;
+    if (ItBoxPosPod(b, pos) == 0) return cooppar::kPswDecide;
+    *v = ItBoxWriterDecide(b, pos, q->row.key.c_str(), kAreaForBox, 0, "serve");
+    const int fresh = (StoreAreaPictureVerdict() == kPicFresh) ? 1 : 0;
+    const int settled = cooppar::ParityVerdictSettled(0, *v == kBoxUnowned ? 1 : 0, *v == kBoxNoAnswer ? 1 : 0, *v == kBoxNoNotebook ? 1 : 0);
+    int sx = -1, sy = -1, loaded = -1;
+    if (ItemKeySector(q->row.key, &sx, &sy) != 0) { Sector s; s.x = sx; s.y = sy; loaded = SlotMapLoadedTS(s, net::PlayerSlotOfKey(q->asker)); }
+    q->away = cooppar::ParityServeAwayNext(q->away, fresh, loaded);
+    /* a pull that waited ends at the asker's own limit: it has gone on to its next game (ItParityPullLive). A row outlives this game's own
+       link: the answer goes by the asker's player slot, and a repeat of the question replaces it */
+    const int pullLate = (q->row.kind == cooppar::kParityAskPull && q->waitAt != 0 && (DWORD)(now - q->askedAt) >= (DWORD)kOpenAskLostMs) ? 1 : 0;
+    return cooppar::ParityServeWriterStep(fresh, (*v == kBoxMine) ? 1 : 0, settled, q->away, pullLate);
+}
+const char* ItParityServeWhy(int v)
+{
+    return v == kBoxUnowned ? "nobody is named yet" : v == kBoxNoNotebook ? "no fresh area map since the world server was away" : v == kBoxNoAnswer ? "no answer"
+         : "the area map is an old one";
+}
+/* REPORT: the rows waiting now */
+long long ItParityServeWaitingNow()
+{
+    long long n = 0;
+    for (size_t i = 0; i < g_parityServeQ.size(); ++i) if (g_parityServeQ[i].waiting != 0) ++n;
+    return n;
 }
 /* MAIN THREAD, holder: game `fromPeer` asked for sector (sx, sy) - it has that sector loaded now. Recorded under its player
    key (net::PlayerKeyNow), so the same game asking by both roads is one record. */
@@ -49464,6 +51558,14 @@ void ItParityForgetAsker(int slot)
     for (std::list<ItGrCatchAsk>::iterator q = g_grCatchQ.begin(); q != g_grCatchQ.end(); )
     {
         if (slot >= 0 && q->slot == slot) g_grCatchQ.erase(q++); else ++q;
+    }
+    /* and its box rows that wait for their box's writer */
+    for (std::deque<ItParityAsk>::iterator w = g_parityServeQ.begin(); slot >= 0 && w != g_parityServeQ.end(); )
+    {
+        if (w->waiting == 0 || net::PlayerSlotOfKey(w->asker) != slot) { ++w; continue; }
+        g_parityServeRow.erase(ItParityServeKey(*w));
+        w = g_parityServeQ.erase(w);
+        ++g_pswAskerGone;
     }
 }
 /* MAIN THREAD, holder, where the fill push reads the map (peerState = PeerSectorLoadedTS(sct)): a record ends once this
@@ -49794,7 +51896,7 @@ void ParityNoteReq(const char* p, size_t n, unsigned int fromPeer)
     long long qrep = 0;
     for (size_t i = 0; i < r.boxes.size(); ++i)
     {
-        ItParityAsk q; q.row = r.boxes[i]; q.asker = fromPeer;   /* M7b slice 2 */
+        ItParityAsk q; q.row = r.boxes[i]; q.asker = fromPeer; q.askedAt = ::GetTickCount();   /* M7b slice 2 */
         /* one entry per box and asker: a repeat replaces the row waiting (its newer digest) and adds nothing; the cap counts distinct boxes */
         const std::string sk = ItParityServeKey(q);
         std::map<std::string, ItParityAsk>::iterator w = g_parityServeRow.find(sk);
@@ -49915,6 +52017,26 @@ std::string ShopStaleCommand(int secs)
              " window's ask and its answers, every other answer and every other message go on as before");
     return "ok shoptest stale " + N((long long)secs) + ": the holder's pushed shop-counter updates are held here " + N((long long)secs) + " s, then applied in order";
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (shoptest win price): the price multiplier of the squad `trader` stands in (Platoon::priceMultWhenITrade, the one the engine's
+   0x710B20 reads) set to `v`, the old value in *was. 1 = set. */
+static int ShopTraderMultSwapPod(void* trader, float v, float* was)
+{
+    const size_t kPlatoonPriceMult = 0xE8;
+    if (!ItPlaus(trader)) return 0;
+    __try
+    {
+        const char* ap = *(const char* const*)((const char*)trader + kCharPlatoonPtr);
+        if (!ItPlaus(ap)) return 0;
+        char* pl = *(char* const*)(ap + kApMe);
+        if (!ItPlaus(pl)) return 0;
+        *was = *(float*)(pl + kPlatoonPriceMult);
+        *(float*)(pl + kPlatoonPriceMult) = v;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+#endif
 /* T-1451 TEST LEVER: `shoptest win <buy|sell> [sid=<text>] [qual=<1-100>] [stack]` - ONE trade in the trade window `buytest keeper <...> hold=<s>` holds
    open, through the player's own right-click (RClickAutoTrade 0x713150, BtSellAfterOpen's road), WITHOUT opening or closing the window,
    so a run can watch the window's items keep their places across trades. buy: the first non-money item of the window's grid; sell: the
@@ -49973,10 +52095,10 @@ std::string ShopWinTest(const std::string& args)
         }
         else bad = 1;
     }
-    if (dir == "list" && tok.size() != 1) bad = 1;
+    if ((dir == "list" || dir == "price") && tok.size() != 1) bad = 1;
     if ((atMode != 0 || unitsMin > 0 || allFlag != 0) && dir != "buy") bad = 1;
-    if ((dir != "buy" && dir != "sell" && dir != "list") || bad != 0)
-        return "error shoptest win usage: shoptest win <buy|sell> [sid=<text>|sid=lastbuy] [qual=<1-100>] [stack] | buy [at=<x>,<y>|at=last] [min=<n>] [all] | list";
+    if ((dir != "buy" && dir != "sell" && dir != "list" && dir != "price") || bad != 0)
+        return "error shoptest win usage: shoptest win <buy|sell> [sid=<text>|sid=lastbuy] [qual=<1-100>] [stack] | buy [at=<x>,<y>|at=last] [min=<n>] [all] | list | price (DEV build)";
     if (sidWant == "lastbuy") { if (g_shopLastBuySid.empty()) return "error shoptest win: sid=lastbuy - no buy settled yet"; sidWant = g_shopLastBuySid; }
     if (atMode == 2 && g_swAtHave == 0) return "error shoptest win buy at=last: no shoptest win buy has clicked a square yet";
     const int held = (g_btHold.active != 0) ? 1 : 0;   /* a buytest hold, else the window the last packbuytest open left */
@@ -49993,6 +52115,46 @@ std::string ShopWinTest(const std::string& args)
     if (own != 0) ItInventoryGuiPod(own, &gOwn);
     if (gShop == 0 || ItSameWindow(gShop, facade) == 0 || gOwn == 0 || ItSameWindow(gOwn, own) == 0 || gShop == gOwn)
         return "error shoptest win: the shop window and the buyer's window are not both open";
+    if (dir == "price")
+    {
+#ifdef SW_DEV_BUILD
+        /* the dearest item's unit price as the window stands, and with the trader's price multiplier at 1.0 and at 2.0 for that one read
+           (then put back): twice the price at 2.0 = the engine finds the open shop; the same price = it does not */
+        ShopGateRes pg; ShopGateOf(ShopTraderOfInv(facade), &pg);
+        void* best = 0; int bestQ = 0, now = -1, at1 = -1, at2 = -1;
+        const ItSecMap& pm = *(const ItSecMap*)((char*)facade + 0x28);
+        if (pm.size() > 64) return "error shoptest win price: the shop window's section map does not read";
+        for (ItSecMap::const_iterator it = pm.begin(); it != pm.end(); ++it)
+        {
+            if (!ItObj(it->second)) continue;
+            const Ogre::vector< ::InventorySection::SectionItem>::type& si = it->second->items;
+            for (size_t k = 0; k < si.size() && k < 4096; ++k)
+            {
+                void* const c = (void*)si[k].item;
+                int fn = 0, q = 0, u = -1;
+                if (!ItObj(c) || ItIntPod(c, kItemFunction, &fn) == 0 || fn == kItemFunctionMoney || ItIntPod(c, kItemQuantity, &q) == 0) continue;
+                if (ShopUnitPricePod(c, 0, q, &u) != 0 && u > now) { best = c; bestQ = q; now = u; }
+            }
+        }
+        if (best == 0) return "error shoptest win price: no item of the shop window has a price";
+        float was = 0.0f, prev = 0.0f;
+        if (ShopTraderMultSwapPod(pg.keeper, 1.0f, &was) == 0) return "error shoptest win price: the trader's squad does not read";
+        const long long found0 = PolicyMoneyTraderFound();
+        ShopUnitPricePod(best, 0, bestQ, &at1);
+        ShopTraderMultSwapPod(pg.keeper, 2.0f, &prev);
+        ShopUnitPricePod(best, 0, bestQ, &at2);
+        ShopTraderMultSwapPod(pg.keeper, was, &prev);
+        char ps[kSidCap]; ps[0] = 0;
+        ItBaseSidPod(best, ps, kSidCap);
+        char mt[32]; std::sprintf(mt, "%.3f", (double)was);
+        const std::string pl = "shoptest win price item=" + std::string(ps) + " traderMult=" + std::string(mt) + " price=" + N((long long)now) + " at1=" + N((long long)at1)
+                               + " at2=" + N((long long)at2) + " traderFound=+" + N(PolicyMoneyTraderFound() - found0);
+        DebugLog("[SHOPTEST] " + pl);
+        return "ok " + pl;
+#else
+        return "error shoptest win price: a DEV build only";
+#endif
+    }
     if (dir == "list")
     {   /* read only: every item of the shop window, each section's in square order */
         std::string s;
@@ -50190,6 +52352,7 @@ void ParityNoteBox(const char* p, size_t n, unsigned int fromPeer)
             ErrorLog("[PARITY] <- PARITY_BOX key=" + a.key + " from player " + N((long long)net::PlayerSlotOfKey(fromPeer)) + " REFUSED - that game"
                      " neither holds the box's area nor owns the box; the writer's next push or parity answer re-bases it (parityBoxNotWriter "
                      + N(g_parityBoxNotWriter) + ")");
+        if (g_parityOwedBox.count(a.key) != 0) ItParityDefer(a.key);   /* its contents are still owed to this game: the writer is asked again */
         return;
     }
     {   /* T-823 fold 3 / fold 4: the answer to a player-box row of an arrival ask, by kind - counted once it passed the writer check */
@@ -50238,7 +52401,7 @@ void ParityNoteBox(const char* p, size_t n, unsigned int fromPeer)
     }
     if (a.status == cooppar::kParityStatusEqual) { ++g_parityAllEqual; return; }
     if (a.status == cooppar::kParityStatusNotFound) { ++g_parityHolderMissing; return; }
-    if (a.status == cooppar::kParityStatusUnreadable) { ++g_parityHolderMissing; ++g_parityAnsUnreadable; return; }
+    if (a.status == cooppar::kParityStatusUnreadable) { ++g_parityHolderMissing; ++g_parityAnsUnreadable; ItUnreadOwe(a.key); return; }
     if (a.status == cooppar::kParityStatusNotHolder) { ++g_parityAnsNotHolder; return; }
     /* review-par1 6b: over this tick's budget, or behind answers already waiting - queue it, in order. */
     if (!g_parityApplyQ.empty() || ItParityBudgetLeft(a) == 0)
@@ -50333,7 +52496,7 @@ int ItHandbackDims(::Inventory* inv, std::vector<int>* w, std::vector<int>* h)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -50926,7 +53089,7 @@ std::string BoxOpenCommand(const std::string& arg)
     if (opener == 0 || ItBoxPosPod(opener, cp) == 0) return "error boxopen: no player-faction character with a uid this game owns";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, pbMode);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, pbMode);
     std::vector<std::pair<float, std::string> > cand;
     for (int r = 0; r < rn; ++r)
     {
@@ -51502,7 +53665,7 @@ int ItLootLocate(::Inventory* inv, void* item, std::string* secOut, int* x, int*
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             if ((void*)si[k].item != item) continue;
@@ -51646,7 +53809,7 @@ int ItLootRouteGive(const ItEntry& fe, unsigned int farUid, int verdict, int kin
         std::memcpy(&feBooked, &fe, sizeof(ItEntry)); feBooked.ownerBooked = 1;
         ItMsgFromEntry(feBooked, &a);
         a.uid = meUid; a.op = 0; a.section = secName; a.x = lx; a.y = ly; a.quantity = fe.quantity > 0 ? fe.quantity : 1;
-        if (!a.baseSid.empty() && ItNetSendMove(a)) ++g_sent; else ++g_sendFailed;
+        if (!a.baseSid.empty() && ItNetSendMove(a)) ++g_sent; else { ++g_sendFailed; ItSendFailedSay("a looted item into the pack", a, a.baseSid.empty() ? 1 : 0); }
     }
     return out;
 }
@@ -51743,7 +53906,7 @@ int ItLootWatchPublish(int i, const std::string& key, const std::string& secName
     a.uid = 0; a.op = 0; a.section = secName; a.x = x; a.y = y; a.quantity = q; a.boxKey = key;
     a.baseSid = e.baseSid; a.companySid = e.companySid; a.materialSid = e.materialSid; a.colorSid = e.colorSid;
     a.quality = e.quality; a.charges = e.charges; a.functionKind = e.functionKind; a.level = e.level; a.unique = e.unique;
-    if (!ItNetSendMove(a)) { ++g_sendFailed; return 0; }
+    if (!ItNetSendMove(a)) { ++g_sendFailed; ItSendFailedSay("a looted item into the box", a); return 0; }
     ++g_sent; ++g_lootMaterialisedHolder;
     return 1;
 }
@@ -52336,7 +54499,7 @@ std::string BoxTakeCommand(const std::string& arg)
     if (opener == 0 || ItBoxPosPod(opener, cp) == 0) return "error boxtake: no player-faction character with a uid this game owns";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl);
     std::vector<std::pair<float, std::string> > cand;
     for (int r = 0; r < rn; ++r)
     {
@@ -52449,7 +54612,7 @@ int ItIsStolenPod(void* item, int* s0, int* s1)
     *x = -1; *y = -1; sidOut[0] = 0;
     if (!ItObj(sec)) return 0;
     const Ogre::vector< ::InventorySection::SectionItem>::type& ps = sec->items;
-    if (ps.size() > 4096) return 0;
+    if (ItSecOver(sec, ps.size())) return 0;
     for (int pass = 0; pass < 2; ++pass)
         for (size_t k = 0; k < ps.size(); ++k)
         {
@@ -52473,7 +54636,7 @@ int ItIsStolenPod(void* item, int* s0, int* s1)
     *x = -1; *y = -1;
     if (!ItObj(sec)) return 0;
     const Ogre::vector< ::InventorySection::SectionItem>::type& ps = sec->items;
-    if (ps.size() > 4096) return 0;
+    if (ItSecOver(sec, ps.size())) return 0;
     ::Item* found = 0;
     for (size_t k = 0; k < ps.size(); ++k)
     {
@@ -52499,7 +54662,7 @@ int ItObjSectionOf(::Inventory* inv, const ::Item* item, char* secOut, int* x, i
         ::InventorySection* sec = si->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& ps = sec->items;
-        if (ps.size() > 4096) continue;
+        if (ItSecOver(sec, ps.size())) continue;
         for (size_t k = 0; k < ps.size(); ++k)
             if (ps[k].item == item)
             {
@@ -52527,7 +54690,7 @@ std::string ItemTestStealCommand(const std::string& arg)
     if (opener == 0 || ItBoxPosPod(opener, cp) == 0) return "error itemtest steal: no player-faction character with a uid this game owns";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl);
     std::vector<std::pair<float, int> > cand;
     for (int r = 0; r < rn; ++r)
     {
@@ -52688,7 +54851,7 @@ typedef char (*ItRcLevFlagFn)(void* clicked, void* other);   /* 0x710B70 */
     *x = -1; *y = -1; sidOut[0] = 0;
     if (!ItObj(sec)) return 0;
     const Ogre::vector< ::InventorySection::SectionItem>::type& ps = sec->items;
-    if (ps.size() > 4096) return 0;
+    if (ItSecOver(sec, ps.size())) return 0;
     for (size_t k = 0; k < ps.size(); ++k)
     {
         ::Item* it = ps[k].item;
@@ -52936,7 +55099,7 @@ std::string ItemTestRcGiveCommand(const std::string& arg)
     {
         long long ps = 0, kl = 0;
         g_furnTriedGen = -1;
-        const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);
+        const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);
         int hits = 0;
         pick.clear();
         for (int r = 0; r < rn; ++r)
@@ -53051,7 +55214,7 @@ std::string ItemTestLClickCommand(const std::string& arg)
     if (ItParityCursorBusy() != 0) return "error itemtest lclick: something is on the cursor";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);
     int hits = 0;
     std::string key;
     for (int r = 0; r < rn; ++r)
@@ -53117,7 +55280,7 @@ std::string ItemTestBFacCommand(const std::string& arg)
     if (StoreTearingDown() != 0) return "error itemtest bfac: the engine is tearing the world down - try again";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);
     int hits = 0;
     std::string key;
     for (int r = 0; r < rn; ++r)
@@ -53330,7 +55493,7 @@ std::string ItemTestStackGiveCommand(const std::string& arg)
     if (ItParityCursorBusy() != 0) return "error itemtest stackgive: something is on the cursor";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);
     int hits = 0;
     std::string key;
     for (int r = 0; r < rn; ++r)
@@ -53407,7 +55570,7 @@ std::string BoxBurstPutStep(const std::string& keyPart, const std::string& sidWa
     if (!why.empty()) { DebugLog(head + ": REFUSED - " + why + " (TEST-ONLY)"); return "error put: " + why; }
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);
     int hits = 0;
     std::string key;
     for (int r = 0; r < rn; ++r)
@@ -53426,7 +55589,7 @@ std::string BoxBurstPutStep(const std::string& keyPart, const std::string& sidWa
     int x = -1, y = -1, q0 = 0;
     float ql = -1.0f;
     char sid[kSidCap]; sid[0] = 0;
-    if (why.empty() && ItObj(sec) && sec->items.size() <= 4096)
+    if (why.empty() && ItObj(sec) && !ItSecOver(sec, sec->items.size()))
     {
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
         for (size_t k = 0; k < si.size() && it == 0; ++k)
@@ -53492,7 +55655,7 @@ std::string ItemTestStolenCommand(const std::string& who)
         char snm[kSecCap]; snm[0] = 0;
         ItSecNameInto((const char*)sec + kSecName, snm);
         const Ogre::vector< ::InventorySection::SectionItem>::type& ps = sec->items;
-        if (ps.size() > 4096) continue;
+        if (ItSecOver(sec, ps.size())) continue;
         for (size_t k = 0; k < ps.size(); ++k)
         {
             ::Item* item = ps[k].item;
@@ -53563,7 +55726,7 @@ int ItMarkFindIn(::InventorySection* sec, const std::string& want, int anySid, :
 {
     if (!ItObj(sec)) return 0;
     const Ogre::vector< ::InventorySection::SectionItem>::type& ps = sec->items;
-    if (ps.size() > 4096) return 0;
+    if (ItSecOver(sec, ps.size())) return 0;
     for (size_t k = 0; k < ps.size(); ++k)
     {
         ::Item* cand = ps[k].item;
@@ -53832,7 +55995,7 @@ std::string ItemTestMarkCommand(const std::string& arg)
     {
         where = "box";
         long long ps = 0, kl = 0;
-        const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbLegacy);
+        const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbLegacy);
         std::vector<std::pair<float, int> > cand;
         for (int r = 0; r < rn; ++r)
         {
@@ -54025,7 +56188,7 @@ void ItOwnerArriveTick()
     }
     if (due == 0) return;
     long long ps = 0, kl = 0;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbOwn);   /* only boxes this game owns */
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbOwn);   /* only boxes this game owns */
     for (int r = 0; r < rn; ++r)
     {
         const int sx = g_parityRefs[r].sx, sy = g_parityRefs[r].sy;
@@ -54111,7 +56274,8 @@ void ItParityTick()
     const unsigned int nowMs = ::GetTickCount();
     if (forcePoll != 0 || g_parityPollNow != 0 || (unsigned int)(nowMs - s_lastPoll) >= 1000u)
     {
-        s_lastPoll = nowMs; g_parityPollNow = 0; polledNow = 1;
+        s_lastPoll = nowMs; g_parityPollNow = 0; polledNow = 1; ++g_parityPolls;
+        ItUnreadTurn();   /* one box that could not be read has its turn */
         static int zx[64], zy[64];
         static unsigned char now[4096];
         const int zn = ActiveZoneSectors(zx, zy, 64);
@@ -54125,7 +56289,7 @@ void ItParityTick()
                 if (now[s] != 0 && g_parityZoneNow[s] == 0) { if (kParityArrivalAsks != 0) g_parityPending[s] = ItParitySector(); g_furnDirty = 1; }   /* P94 (owner 219): an arrival lists its boxes and asks their holder */
                 else if (now[s] == 0 && g_parityZoneNow[s] != 0) { g_parityPending.erase(s); g_grCatchWait.erase(s); g_parityPullSecDone[s] = 0; g_parityHolderSeen[s] = cooppar::kSeenNone; left = 1; }
             }
-            if (left != 0) g_parityRetryN.clear();
+            if (left != 0) { g_parityRetryN.clear(); ItUnreadOwedAway(now); }
             std::memcpy(g_parityZoneNow, now, sizeof(now));
             /* the ground settle record: cleared for every sector not active here; one ground walk per poll while an active
                sector's ground is not settled yet (cooppar::GroundSettleStep). A walk cut at its cap counts nothing, and with that
@@ -54137,6 +56301,7 @@ void ItParityTick()
                 const unsigned char secWas = g_grSecLoaded[s];
                 g_grSecLoaded[s] = (now[s] != 0) ? (unsigned char)GrSectorLoadedNow(s) : (unsigned char)0;
                 if (secWas != 0 && g_grSecLoaded[s] == 0) ++g_grSecAwaySeq[s];   /* T-1533 (F2381 B): a box copy read before this is a pre-put-away copy */
+                if (secWas != 0 && g_grSecLoaded[s] == 0) coop::SpotAreaAway(s);   /* its restored shelf items not judged yet: the next load restores them anew */
                 if (g_grSecLoaded[s] == 0) { g_grSecLoadedAt[s] = 0; g_grSettledAt[s] = 0; }   /* T-1429 s16: log-only times */
                 else if (g_grSecLoadedAt[s] == 0) g_grSecLoadedAt[s] = (nowMs != 0) ? (DWORD)nowMs : 1;
                 if (now[s] == 0 || g_grSecLoaded[s] == 0)
@@ -54196,7 +56361,7 @@ void ItParityTick()
             if (needScan != 0)
             {
                 long long ps = 0, kl = 0;
-                rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAsk, ItParityAskSecFill());   /* inv4: no box of this game's own in the arrival ask; T-823: another player's when its writer holds the area */
+                rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAsk, ItParityAskSecFill());   /* inv4: no box of this game's own in the arrival ask; T-823: another player's when its writer holds the area */
                 refsTick = 1;
                 for (std::map<int, ItParitySector>::iterator it = g_parityPending.begin(); it != g_parityPending.end(); ++it)
                 {
@@ -54226,8 +56391,10 @@ void ItParityTick()
                 const int v = ItAreaVerdictAt(pos, kAreaForBox);
                 /* T-1268 fold 1 (review L1): 'nobody holds it yet' waits for the naming like no answer. T-1268 (F1053 (2), decision 1556):
                    the wait has no end but the naming (or the sector leaving) - one past kParityVerdictTicks drains is counted and said
-                   once (`longWait`), never marked: the normal rule below decides from the real naming */
-                const int settledV = cooppar::ParityVerdictSettled(StoreAreaPictureVerdict() == kPicLoading ? 1 : 0, v == kBoxUnowned ? 1 : 0, v == kBoxNoAnswer ? 1 : 0, 0);
+                   once (`longWait`), never marked: the normal rule below decides from the real naming. 'No notebook' waits the same way: on a
+                   new link the arrival can come before the first area map, while the last map is an old one - dropped then, the sector would
+                   never be compared, because the map that follows names the holder it had before (ParityMapRequeue) */
+                const int settledV = cooppar::ParityVerdictSettled(StoreAreaPictureVerdict() == kPicLoading ? 1 : 0, v == kBoxUnowned ? 1 : 0, v == kBoxNoAnswer ? 1 : 0, v == kBoxNoNotebook ? 1 : 0);
                 const int step = cooppar::ParityArrivalStep(settledV, ps.ticks, kParityVerdictTicks, ps.longSaid);
                 if (step != cooppar::kParityArrDecide)
                 {
@@ -54236,7 +56403,7 @@ void ItParityTick()
                         ps.longSaid = 1; ++g_parityLongWait;
                         if (const int sw_qd = QuietLogDecide(&s_rlParityLongWait, "[PARITY] arrival sector", 0, 0))
                             RateLogOut(sw_qd, "[PARITY] arrival sector=" + N((long long)(it->first / 64)) + "," + N((long long)(it->first % 64)) + " has waited "
-                                     + N((long long)ps.ticks) + " drains for its holder to be named (" + std::string(v == kBoxUnowned ? "nobody named yet" : v == kBoxNoAnswer ? "no answer" : "loading") + ") - it keeps"
+                                     + N((long long)ps.ticks) + " drains for its holder to be named (" + std::string(v == kBoxUnowned ? "nobody named yet" : v == kBoxNoAnswer ? "no answer" : v == kBoxNoNotebook ? "no fresh area map" : "loading") + ") - it keeps"
                                      " waiting; nothing is marked (parityAsk longWait)");
                     }
                     ++it;
@@ -54256,7 +56423,7 @@ void ItParityTick()
                     /* T-823 fold 3: re-listed at send time whatever the scan found - the scan (the sector's 2nd drain) can come before a
                        player box's writer is known, so a sector holding only player boxes listed none; an empty sector still sends only
                        the existing ground ask (no rows) */
-                    if (refsTick == 0) { long long ps2 = 0, kl2 = 0; rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps2, &kl2, kPbAsk, ItParityAskSecFill()); refsTick = 1; }
+                    if (refsTick == 0) { long long ps2 = 0, kl2 = 0; rn = ItParityBoxes(&g_parityRefs, &ps2, &kl2, kPbAsk, ItParityAskSecFill()); refsTick = 1; }
                     const int sx = it->first / 64, sy = it->first % 64;
                     std::vector<cooppar::ParityBoxRow> rows;
                     for (int r = 0; r < rn; ++r)
@@ -54355,7 +56522,7 @@ void ItParityTick()
                 ItFurnEnsure();
                 if (ItFurnValid() == 0) break;
                 long long ps3 = 0, kl3 = 0;
-                refs = ItParityBoxes(g_parityRefs, kParityRefCap, &ps3, &kl3, kPbAsk);   /* T-823 fold 3: no sector filter - this game holds these sectors, so no player box would be listed; none is decided */
+                refs = ItParityBoxes(&g_parityRefs, &ps3, &kl3, kPbAsk);   /* T-823 fold 3: no sector filter - this game holds these sectors, so no player box would be listed; none is decided */
             }
             g_parityPullSecDone[sct] = 1; ++g_parityPullSectors;
             for (int r = 0; r < refs; ++r)
@@ -54410,7 +56577,7 @@ void ItParityTick()
         {
             void* b = ItBoxResolve(it->c_str());
             ::Inventory* inv = (b != 0) ? ItBoxInventory(b) : 0;
-            if (inv == 0) { g_parityDeferKeys.erase(it++); continue; }
+            if (inv == 0) { g_parityOwedBox.erase(*it); g_parityDeferKeys.erase(it++); continue; }
             if (g_parityNoScratchKeys.count(*it) != 0) { g_parityDeferKeys.erase(it++); continue; }   /* its answer is held: step 3a asks it */
             const int shown = ItParityShown(inv);   /* fold 3b: a counter counts as shown while its shop window is open */
             if (shown != 0 && cursorBusy != 0) { ++it; continue; }
@@ -54497,6 +56664,10 @@ void ItParityWorldTeardown()
     ItOwnKeyReset();   /* inv4b: the per-key owner records and hand-backs name the world that is going */
     g_parityPollNow = 1;
     g_fillDirty.clear();   /* par2: the dirty boxes name the world that is going */
+    g_parityOwedBox.clear(); g_boxUnreadSaid.clear(); g_unreadAny = 0; g_unreadTurnKey.clear();   /* so do the boxes that could not be read */
+#ifdef SW_DEV_BUILD
+    g_boxUnreadArm.clear();
+#endif
     std::memset(g_parityWasNonHolder, 0, sizeof(g_parityWasNonHolder)); g_parityFilledHere.clear();   /* P94 / P109 */
     std::memset(g_parityOwnedHere, 0, sizeof(g_parityOwnedHere)); std::memset(g_parityPullSecDone, 0, sizeof(g_parityPullSecDone)); g_parityPull.clear();   /* P109 */
     g_waitBoxes.clear(); g_waitBoxSeq = 0;   /* T-1268: the boxes waiting for a naming name the world that is going */
@@ -54526,7 +56697,8 @@ void ItParityWorldTeardown()
      held    -> a non-holder's own fill never counts: the holder is asked again through the PAR-1 ask (`fillAsked`), unless
                 the sector's arrival ask is still to come and will carry the live digest anyway (`fillAskCovered`).
      loading, no answer or no notebook -> waits, up to kParityVerdictTicks drains, then the wait list (`fillGaveUp`).
-   Recurrence: a push that is lost, or a box that could not be read, is repaired by the next first-sight ask. */
+   A box that could not be read keeps its row (coopbrec::BoxUnreadReads says when it is read again). Recurrence: a push that is lost is
+   repaired by the next first-sight ask. */
 long long g_parityPushed = 0, g_parityPushItems = 0, g_parityPushNoPeer = 0, g_parityPushHeldBack = 0, g_parityPushGone = 0,
           g_parityPushPlayer = 0, g_parityPushUnreadable = 0, g_parityPushWaitFill = 0, g_parityPushUnowned = 0,
           g_parityFillAsked = 0, g_parityFillAskCovered = 0, g_parityFillGaveUp = 0, g_parityPushPeerStale = 0,
@@ -54534,12 +56706,12 @@ long long g_parityPushed = 0, g_parityPushItems = 0, g_parityPushNoPeer = 0, g_p
 int g_parityPushLines = 0;
 long long g_parityPushToAsker = 0;   /* fill pushes sent, addressed, to games that asked for the sector (the map did not show them there) */
 int g_parityPushAskerLines = 0, g_parityPushDropPasses = 0;
-/* P94: a dirty box that ends WITHOUT a push (gone, gave up, not mine, never received (fold 1), peer not loaded, unreadable, send failed, or a non-holder's
+/* P94: a dirty box that ends WITHOUT a push (gone, gave up, not mine, never received (fold 1), peer not loaded, send failed, or a non-holder's
    fill asked of the holder) forgets its inv2a baseline, as the drop did under parity3 - the safety net must not publish the
    fill as moves; its next visit takes a fresh baseline and the peer's next arrival or open ask repairs its copy. */
 void ItFillDirtyForget(std::map<std::string, ItFillDirty>::iterator at)
 {
-    InvNetForget(0, at->first);
+    if (at->second.answer == 0) InvNetForget(0, at->first);   /* a failed answer's row changed nothing in the box */
     g_fillDirty.erase(at);
 }
 void ItParityFillPush(int* answered, long long* itemsSent)
@@ -54549,12 +56721,23 @@ void ItParityFillPush(int* answered, long long* itemsSent)
     std::map<std::pair<int, int>, long long> pushDropBySec;   /* this pass's drops with no asker, per sector (the DROPPED line) */
     for (std::map<std::string, ItFillDirty>::iterator it = g_fillDirty.begin(); it != g_fillDirty.end(); )
     {
+        if (it->second.unreadTries != 0)
+        {   /* a box that could not be read: looked at once a zone poll */
+            if (it->second.unreadPoll == g_parityPolls) { ++it; continue; }
+            it->second.unreadPoll = g_parityPolls;
+        }
         const std::string key = it->first;
         void* b = ItBoxResolve(key.c_str());
         ::Inventory* inv = (b != 0) ? ItBoxInventory(b) : 0;
         float pos[3]; pos[0] = 0; pos[1] = 0; pos[2] = 0;
         if (inv == 0 || ItBoxPosPod(b, pos) == 0) { ++g_parityPushGone; ItFillDirtyForget(it++); continue; }
         const int v = ItBoxWriterAt(b, pos, key.c_str());   /* inv4 site 7: my own box pushes, another player's asks its owner */
+        if (it->second.answer != 0 && (v != kBoxMine || StoreAreaPictureVerdict() == kPicLoading))
+        {   /* a failed answer's row is owed by the box's writer only: it waits while no writer is known, and ends when another game writes the
+               box (that game answers for itself). Nothing in the box changed, so it never goes on the wait list */
+            if (v == kBoxHeld) ItFillDirtyForget(it++); else ++it;
+            continue;
+        }
         if (cooppar::FillPushWaits(StoreAreaPictureVerdict() == kPicLoading ? 1 : 0, v == kBoxNoAnswer ? 1 : 0, v == kBoxNoNotebook ? 1 : 0) != 0)
         {   /* T-1268 fold (review MED 2): past the limit the box goes on the wait list (the next area map decides it), never dropped.
                Fold 2: no notebook (the world-server link down) waits the same way - it was dropped before */
@@ -54603,17 +56786,31 @@ void ItParityFillPush(int* answered, long long* itemsSent)
         if (pushTarget == cooppar::kParityPushWait)
         {
             ++g_parityPushPeerStale;
-            if (cooppar::FillWaitStep(++it->second.ticks, kParityVerdictTicks) == cooppar::kFillWaitList)   /* T-1268 fold (review MED 2): listed, never dropped */
+            if (it->second.answer == 0 && cooppar::FillWaitStep(++it->second.ticks, kParityVerdictTicks) == cooppar::kFillWaitList)   /* T-1268 fold (review MED 2): listed, never dropped */
             { ++g_parityFillGaveUp; ItWaitBoxNote(key.c_str(), kWaitFromFillWait, it->second.restock); ItFillDirtyForget(it++); }
             else ++it;
             continue;
         }
         if (*answered >= kParityServeBudget || *itemsSent >= kParityServeItemBudget) break;   /* the rest go next drain */
+        if (coopbrec::BoxUnreadReads(it->second.unreadTries, 1, it->second.unreadGo, 0) == 0) { ++it; continue; }   /* it could not be read: until its contents change, its area is saved, another read of it goes well or its turn comes */
         if (ItBoxHasPendingMoves(b, key.c_str()) != 0) { ++g_parityPushHeldBack; ++it; continue; }
         if (ItLootBeforePublishRead(key, kLootWhyPush) < 0) { ++g_parityPushHeldBack; ++it; continue; }   /* loot2c fold (review 2g): copies out before the contents are read for a push */
         cooppar::ParityBox a;
         a.key = key; a.status = cooppar::kParityStatusContents;
-        if (ItParityContents(inv, &a.items) == 0) { ++g_parityPushUnreadable; ItFillDirtyForget(it++); continue; }
+        if (ItParityContentsFor(coopbrec::kUrPush, key, inv, &a.items, 0) == 0)
+        {   /* the push stays owed, for a box no player owns */
+            ++g_parityPushUnreadable;
+            if (BoxMoveIsPlayerBox(key) != 0) { ItFillDirtyForget(it++); continue; }
+            it->second.unreadTries = coopbrec::BoxUnreadTriesAfter(it->second.unreadTries, 1);
+            const int unreadGoWas = it->second.unreadGo;
+            it->second.unreadGo = 0; it->second.unreadPoll = g_parityPolls;
+            if (coopbrec::BoxUnreadNetAfresh(it->second.answer, it->second.unreadTries, unreadGoWas) != 0)
+                InvNetForget(0, key);   /* the safety net looks at the box again from here (ItUnreadPushBlocksNet): it starts from the box as it is at each such failed read, so a fill, a later one too, never goes as loose moves */
+            ++it;
+            continue;
+        }
+        ItBoxReadWell(key);
+        if (BoxMoveIsPlayerBox(key) == 0) ItParityContentsWhole(key, b, &a.items);   /* a player's box follows its record, which holds them */
         a.digest = cooppar::ParityDigestOf(a.items);
         std::vector<char> bytes;
         if (!cooppar::EncodeParityBox(&bytes, a)) { ++g_paritySendFailed; ItFillDirtyForget(it++); continue; }
@@ -54766,18 +56963,56 @@ void ItParityAfterDrain()
     const size_t start = g_parityServeQ.size();
     int answered = 0;
     long long itemsSent = 0;
+    const DWORD srvNow = ::GetTickCount();
+    const unsigned int srvSeq = AreaMapApplySeqTS();
+    const int srvPic = StoreAreaPictureVerdict();
+    long long waitsNew = 0, waitedDone = 0, waitedMs = 0, waitEnds = 0;
+    std::string waitsKey, waitedKey, endsKey;
+    int waitsV = -99, endsV = -99, waitLooks = 0;
+    const int kServeWaitLooks = 64;   /* waiting rows looked at in one tick: a new map does not have all of them resolved in one frame */
     for (size_t s = 0; s < start && answered < kParityServeBudget && itemsSent < kParityServeItemBudget; ++s)
     {
         ItParityAsk q = g_parityServeQ.front();
         g_parityServeQ.pop_front();
-        {   /* the latest row asked for this box by this asker (a repeat replaced it while it waited) */
+        /* a row whose box's writer could not be told goes to the back unread until an area map arrives: it takes nothing of the budget */
+        if (cooppar::ParityServeLookNow(q.waiting, q.waitSeq, srvSeq, q.waitPic, srvPic) == 0 || (q.waiting != 0 && waitLooks >= kServeWaitLooks)) { g_parityServeQ.push_back(q); continue; }
+        if (q.waiting != 0) ++waitLooks;
+        {   /* the latest row asked for this box by this asker (a repeat replaced it while it waited); the wait stays this entry's */
             std::map<std::string, ItParityAsk>::iterator w = g_parityServeRow.find(ItParityServeKey(q));
-            if (w != g_parityServeRow.end()) { q = w->second; g_parityServeRow.erase(w); }
+            if (w != g_parityServeRow.end()) { q.row = w->second.row; q.askedAt = w->second.askedAt; g_parityServeRow.erase(w); }
         }
+        int wv = -99;
+        const int step = ItParityServeWriter(&q, srvNow, &wv);
+        if (step == cooppar::kPswEnd) { ++g_pswEnded; ++waitEnds; endsKey = q.row.key; endsV = wv; continue; }
+        if (step == cooppar::kPswWait)
+        {
+            if (q.waitAt == 0) { q.waitAt = (srvNow != 0) ? srvNow : 1; ++g_pswStarted; if (waitsNew++ == 0) { waitsKey = q.row.key; waitsV = wv; } }
+            q.waiting = 1; q.waitSeq = srvSeq; q.waitPic = srvPic;
+            g_parityServeQ.push_back(q); g_parityServeRow[ItParityServeKey(q)] = q;
+            continue;
+        }
+        q.waiting = 0;
+        const long long wasContents = g_parityServed, wasEqual = g_parityServeEqual, wasNotHolder = g_parityServeNotHolder;
         const long long sent = ItParityServe(q.row, q.asker);   /* M7b slice 2: answered back to the game that asked */
         if (sent < 0) { g_parityServeQ.push_back(q); g_parityServeRow[ItParityServeKey(q)] = q; ++g_parityServeHeldBack; continue; }
         ++answered; itemsSent += sent;
+        if (q.waitAt != 0)
+        {
+            ++g_pswAnswered; ++waitedDone; waitedKey = q.row.key;
+            g_pswContents += g_parityServed - wasContents; g_pswEqual += g_parityServeEqual - wasEqual; g_pswNotHolder += g_parityServeNotHolder - wasNotHolder;
+            const long long ms = (long long)(unsigned int)(srvNow - q.waitAt);
+            if (ms > waitedMs) waitedMs = ms;
+        }
     }
+    if (waitsNew != 0)
+        SW_RATELOG(s_rlParityServeWaits, "[PARITY] serve WAITS", 0, 0, "[PARITY] serve WAITS boxes=" + N(waitsNew) + " first=" + waitsKey + " - this game cannot tell who writes them yet ("
+                   + std::string(ItParityServeWhy(waitsV)) + "): answered when its area map is there (parityServeWait started=" + N(g_pswStarted) + ")");
+    if (waitedDone != 0)
+        SW_RATELOG(s_rlParityServeWaited, "[PARITY] serve ANSWERED after waiting", 0, 0, "[PARITY] serve ANSWERED after waiting boxes=" + N(waitedDone) + " last=" + waitedKey + " longestMs=" + N(waitedMs)
+                   + " parityServeWait[started,answered,contents,equal,notHolder]=" + N(g_pswStarted) + "," + N(g_pswAnswered) + "," + N(g_pswContents) + "," + N(g_pswEqual) + "," + N(g_pswNotHolder));
+    if (waitEnds != 0)
+        SW_RATELOG(s_rlParityServeWaitEnds, "[PARITY] serve wait ENDED", 0, 0, "[PARITY] serve wait ENDED boxes=" + N(waitEnds) + " last=" + endsKey + " (" + std::string(ItParityServeWhy(endsV))
+                   + ") - nothing sent: the asker no longer has the area, or it asks another game by now (parityServeWait ended=" + N(g_pswEnded) + ")");
     if (kParityFillPushes != 0) ItParityFillPush(&answered, &itemsSent);   /* par2 / P94 (owner 219): the dirty boxes of finished fills, inside the same budget */
     else if (!g_fillDirty.empty() && ::InterlockedCompareExchange(&g_fillsActive, 0, 0) == 0)   /* the push switched off (0) only */
     {
@@ -54853,6 +57088,39 @@ std::string InvNetKey(unsigned int uid, const std::string& boxKey)
 {
     return (uid != 0) ? ("c" + N((long long)uid)) : ("b" + boxKey);
 }
+/* LOG ONLY, MAIN THREAD: the bolts of the type `bolt` (a GameData) the character carries, a carried pack's included; -1 = not read */
+int ItBoltsCarried(::Character* c, const void* bolt)
+{
+    ::Inventory* inv = (c != 0 && bolt != 0) ? ItInventoryOf(c) : 0;
+    if (!ItObj(inv)) return -1;
+    int n = 0;
+    for (int pass = 0; pass < 2 && ItObj(inv); ++pass)
+    {
+        const ItSecMap& secs = *(const ItSecMap*)((char*)inv + 0x28);
+        if (secs.size() > 64) break;
+        for (ItSecMap::const_iterator it = secs.begin(); it != secs.end(); ++it)
+        {
+            ::InventorySection* sec = it->second;
+            if (!ItObj(sec)) continue;
+            const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
+            if (ItSecOver(sec, si.size())) continue;
+            for (size_t k = 0; k < si.size(); ++k)
+            {
+                void* const item = (void*)si[k].item;
+                void* gd = 0; int q = 0; float uses = 0.0f;
+                if (!ItPlaus(item) || ItPtrPod(item, kObjData, &gd) == 0 || gd != bolt) continue;
+                ItIntPod(item, kItemQuantity, &q);
+                ItFloatPod(item, kItemCharges, &uses);
+                n += blindlines::BoltRounds(q, uses);
+            }
+        }
+        if (pass != 0) break;
+        std::string ps; int px = -1, py = -1; void* bi = 0;
+        void* const pack = ItBagFirstPack(inv, &ps, &px, &py);
+        inv = (pack != 0 && ItBagInvPod(pack, &bi) != 0) ? (::Inventory*)bi : 0;
+    }
+    return n;
+}
 /* THE ONE ITEM_MOVE SENDER of this file: the send, then the baseline follows what went out. */
 bool ItNetSendMove(const ItemMoveMsg& mIn)
 {
@@ -54877,6 +57145,7 @@ bool ItNetSendMove(const ItemMoveMsg& mIn)
     if (m.uid == 0 && !m.boxKey.empty() && m.boxSeq == 0u && GrIsGroundKey(m.boxKey.c_str()) == 0)
     { numbered = m; numbered.boxSeq = BoxSeqNext(m.boxKey); numbered.boxLaunch = BoxSeqLaunch(); sp = &numbered; ++g_boxSeqSent; }
     const bool ok = net::SendItemMove(*sp);
+    if (PutBodyIs(m.uid)) PutBodyOwnSay(m, ok);   /* LOG ONLY */
 #ifdef SW_DEV_BUILD
     // PROBE-START: P190 - a weapon move, or a move in a weapon section, of a player character as it goes out
     P190MoveSent(m, ok ? 1 : 0);
@@ -54949,7 +57218,7 @@ int InvNetRead(::Inventory* inv, std::vector<coopinv::Slot>* out)
         char secName[kItBoxNameCap]; secName[0] = 0;   /* names as long as a box record carries */
         if (ItStrPod(&it->first, secName, kItBoxNameCap) == 0) return 0;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -55426,7 +57695,7 @@ int InvNetBoxOne(const InvNetBoxRef& r)
        registry), then its key is rebuilt so a reused address cannot stand in for another box. */
     void* b = r.b;
     bool live = false;
-    { const int wn = ItBoxWalkForLiveness(); for (int w = 0; w < wn; ++w) if (g_boxWalkList[w] == b) { live = true; break; } }
+    if (ItBoxWalkHas(b) != 0) live = true;
     if (!live && b != 0 && ItFurnLive(b) != 0) live = true;
     if (live)
     {
@@ -55448,7 +57717,7 @@ int InvNetBoxOne(const InvNetBoxRef& r)
     ::Inventory* inv = ItBoxInventory(b);
     if (inv == 0) { ++g_invNetUnreadable; return 0; }
     if (ItBoxHasPendingMoves(b, r.key.c_str()) != 0 || ItParityKeyBusy(r.key) != 0 || ItResearchPendingFor(r.key) != 0
-        || g_fillDirty.count(r.key) != 0)
+        || ItUnreadPushBlocksNet(r.key) != 0)
     { ++g_invNetSkippedPending; return 0; }
     if (ItParityCursorBusy() != 0 && ItParityShown(inv) != 0) { ++g_invNetSkippedOpen; return 0; }
     if (BoxIsPlayerBoxAt(b, r.key) != 0)
@@ -55480,7 +57749,7 @@ int InvNetBoxStep(unsigned int now)
         if (!g_invNetBoxes.empty()) ++g_invNetBoxCycles;
         g_invNetBoxes.clear();
         long long ps = 0, kl = 0;
-        const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);   /* inv4: every box; InvNetBoxOne asks the writer */
+        const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);   /* inv4: every box; InvNetBoxOne asks the writer */
         for (int i = 0; i < rn; ++i)
         {
             InvNetBoxRef r; r.b = g_parityRefs[i].b; r.key = g_parityRefs[i].key;
@@ -55564,7 +57833,7 @@ std::string ItemTestTakeOneCommand(const std::string& arg)
     if (cinv == 0) return "error itemtest takeone: the taker has no readable inventory";
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, pbMode);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, pbMode);
     std::vector<std::pair<float, int> > cand;
     for (int r = 0; r < rn; ++r)
     {
@@ -55668,6 +57937,7 @@ std::string InvNetReportLine()
          + N((long long)g_takeGateLines) + "," + N((long long)g_takeGateSaidFull)
          + " takeGate2[refusedOffMain,unreadAllowed,mateAllowed,repeatInMinute,maxPerBoxMinute]=" + N((long long)g_takeGateRefusedOff) + ","   /* T-969 fold 2 */
          + N((long long)g_takeGateUnread) + "," + N((long long)g_takeGateMate) + "," + N((long long)g_takeGateRepeat) + "," + N((long long)g_takeGateMaxPerMin)
+         + " takeGateWindow=" + N((long long)g_takeGateWindow)   /* T-1370 */
          + " boxOwnAway[takes,lines]=" + N(g_boxOwnAwayTakes) + "," + N(g_boxOwnAwayLines)   /* P110 */
          + " boxOrigin[indoor,lines]=" + N(g_t966Indoor) + "," + N(g_t966Lines)   /* T-966 */
          + " dropReask[lone,ownerLone,notOurTaker,noTaker,npcBuy,queued,waiting,listFull]="   /* T-608 / T-534 */
@@ -55710,6 +57980,17 @@ void ItemsTick()
     InvNetTick();          /* inv2a: the safety net - after the drain and the parity answers, so nothing it compares is still in flight */
     ItOwnParkTick();       /* stolen marks waiting for their owner: this frame's fresh items parked, then the parked ones tried */
     ItOwnRepointTick();    /* stolen marks naming a rebuilt body moved to its new body's hand */
+}
+/* MAIN THREAD (store.cpp TitleReturnSeen, the world still standing and the link up): the item moves rung since the last tick are published
+   now, as the next tick would have - no tick comes before the world goes, and a squad with an unpublished move is not written
+   (ItemsCharUnpublished). Returns the moves still in the queue, -1 = not drained (the engine cannot be written). */
+int ItemsDrainNow()
+{
+    if (ItOnMainThread() == 0 || EngineWritesBlocked() || StoreTearingDown() != 0) return -1;
+    ItemsTickDrain();
+    int left = 0;
+    for (int i = 0; i < kRing; ++i) if (::InterlockedCompareExchange(&g_ring[i].ready, 0, 0) != 0) ++left;
+    return left;
 }
 /* TEST-ONLY `boxdigest ... marks`: each item of a box, and each row of a pack in it, that carries a uniform, a crafter or a stolen mark,
    with them - read-only, at most kDigestMarkLines lines a call */
@@ -55780,7 +58061,7 @@ std::string ItBoxItemsWords(::Inventory* inv, const std::string& sid, long long*
                 ::InventorySection* sec = it->second;
                 if (!ItObj(sec)) { ++unread; continue; }
                 const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-                if (si.size() > 4096) { ++unread; continue; }
+                if (ItSecOver(sec, si.size())) { ++unread; continue; }
                 for (size_t k = 0; k < si.size(); ++k)
                 {
                     void* itm = (void*)si[k].item;
@@ -55943,9 +58224,9 @@ int ItBenchesOwnedBy(void* const* facs, int nf, ItBenchKeepFn keep, void* ctx, i
     int n = 0;
     if (StoreTearingDown() != 0 || facs == 0 || nf <= 0 || cap <= 0 || keep == 0) return 0;
     std::vector<void*> kept;   /* each object once (a building can also be a furniture row) */
-    static void* list[kBoxWalkCap];
-    const int nb = LoadedBuildings(list, kBoxWalkCap, 0);
-    std::vector<void*> cand(list, list + (nb > 0 ? nb : 0));
+    static BuildingList list;
+    const int nb = LoadedBuildings(&list, 0);
+    std::vector<void*> cand(list.at, list.at + (nb > 0 ? nb : 0));
     ItFurnEnsure();
     if (ItFurnValid() != 0)
         for (int f = 0; f < g_furnN; ++f) if (ItFurnRowLive(g_furn[f]) != 0) cand.push_back(g_furn[f].b);
@@ -55978,9 +58259,9 @@ void* ItBenchByKey(const std::string& key, int* several)
 {
     if (several != 0) *several = 0;
     if (key.empty() || StoreTearingDown() != 0) return 0;
-    static void* list[kBoxWalkCap];
-    const int nb = LoadedBuildings(list, kBoxWalkCap, 0);
-    std::vector<void*> cand(list, list + (nb > 0 ? nb : 0));
+    static BuildingList list;
+    const int nb = LoadedBuildings(&list, 0);
+    std::vector<void*> cand(list.at, list.at + (nb > 0 ? nb : 0));
     ItFurnEnsure();
     if (ItFurnValid() != 0)
         for (int f = 0; f < g_furnN; ++f) if (ItFurnRowLive(g_furn[f]) != 0) cand.push_back(g_furn[f].b);
@@ -56214,7 +58495,7 @@ std::string BoxDigestCommand(const std::string& argIn)
     if (StoreTearingDown() != 0) return "error boxdigest: the engine is tearing the world down - try again";
     long long playerSkipped = 0, keyless = 0;
     g_furnTriedGen = -1;   /* the verb may build the registry even when this drain already tried */
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &playerSkipped, &keyless, withPlayers != 0 ? kPbAll : kPbLegacy);
+    const int rn = ItParityBoxes(&g_parityRefs, &playerSkipped, &keyless, withPlayers != 0 ? kPbAll : kPbLegacy);
     long long boxes = 0, items = 0, flat = 0, furn = 0, unread = 0, unwalkable = 0;
     long long openedEqual = 0, openedDifferent = 0, openedUnanswered = 0, openedLocal = 0;   /* parity3 */
     long long openedOld = 0;   /* T-964: the answer predates a move the other game made since - not counted as different */
@@ -56282,13 +58563,17 @@ long long g_restockNowArmed = 0, g_restockNowRuns = 0, g_restockNowCounters = 0,
    sector arm: a squad this game does not run is refused and counted (`refusedNotWriter`, `refusedUnrun`). */
 const float kRestockWanderNear = 2000.0f;
 int g_restockNowWander = 0;
+double g_restockNowWanderAhead = 0.0;   /* > 0 = `restocknow wander near <hours>`: no restock, a homeless trader squad's timer becomes now + this */
 long long g_restockNowWanderArmed = 0, g_restockNowWanderRuns = 0, g_restockNowWanderSquads = 0, g_restockNowWanderRan = 0,
           g_restockNowWanderRefusedNotWriter = 0, g_restockNowWanderRefusedUnrun = 0, g_restockNowWanderFar = 0;
 long long g_restockNowWanderRefusedSplit = 0;   /* T-1 B2 fold: refused because the wearers are split / partly unrun */
 std::string RestockNowCommand(const std::string& arg)
 {
-    if (arg == "wander near")
+    if (arg == "wander near" || arg.compare(0, 12, "wander near ") == 0)
     {   /* T-1 B2 */
+        const double ahead = (arg.size() > 12) ? std::atof(arg.c_str() + 12) : 0.0;
+        if (arg.size() > 12 && !(ahead > 0.0 && ahead <= 10000.0)) return "error restocknow: usage restocknow wander near [<hours ahead, up to 10000>]";
+        g_restockNowWanderAhead = ahead;
         if (g_base == 0 || orig_refreshInventory == 0) return "error restocknow: the refreshInventory hook is not installed";
         /* T-1 B2 fold (review F8): the waits counter is shared with the sector arm - a sector arm already waiting keeps its count */
         g_restockNowWander = 1; if (g_restockNowSector < 0) g_restockNowWaits = 0;
@@ -56329,6 +58614,7 @@ void RestockNowWanderRun()
     if (TlSquads(mineF, &squads) == 0) { DebugLog("[PARITY] restocknow wander near MISSED reason=no world or implausible character count"); return; }
     RefreshInventoryFn refresh = (RefreshInventoryFn)(g_base + kRefreshInventoryRva);   /* the hooked entry: our gate runs first */
     long long nearN = 0, farN = 0, noPos = 0, homed = 0, ran = 0, refusedNotWriter = 0, refusedUnrun = 0, refusedSplit = 0;
+    long long planted = 0, notByTimer = 0;
     for (size_t k = 0; k < squads.size(); ++k)
     {
         void* ap = squads[k].ap;
@@ -56350,6 +58636,23 @@ void RestockNowWanderRun()
             else ++refusedNotWriter;
             continue;
         }
+        if (g_restockNowWanderAhead > 0.0)
+        {
+            /* planted only where the engine fills the packs by this timer: a trader squad without a home (WanderFarTimerHeal) */
+            static const char* const kWhy[] = { "has a home", "no leader", "trader flag unread", "not a trader", "homeless trader", "home unread" };
+            void* pl = 0; double at = 0.0, before = 0.0;
+            if (ItPtrPod(ap, kApPlatoon, &pl) == 0 || !ItPlaus(pl) || ShopClockNow(&at) == 0 || ItDoublePod(pl, kPlatoonRefresh, &before) == 0) continue;
+            float hx = 0.0f, hz = 0.0f;
+            ItTraderHomePos(ap, pl, ld, &hx, &hz);   /* asked now: a squad just made has no answer kept yet */
+            const int why = ItThWhyOf(ap);
+            const bool put = why == kThWhyNoHome && ItWriteDoublePod(pl, kPlatoonRefresh, at + g_restockNowWanderAhead) != 0;
+            if (put) ++planted; else ++notByTimer;
+            DebugLog("[PARITY] restocknow wander near squad=" + StoreWorldIdOf(pl) + " leader=" + N((long long)FindSpawnedUid((::Character*)ld))
+                     + " why=" + N((long long)why) + " (" + std::string(why >= kThWhyOk && why <= kThWhyHomeUnread ? kWhy[why] : "not asked") + ") before=" + ShopD(before)
+                     + " now=" + ShopD(at) + " period=" + ShopD(ShopPeriodOfSquad(pl))
+                     + (put ? " planted timer=" + ShopD(at + g_restockNowWanderAhead) : std::string(" NOT planted")));
+            continue;
+        }
         { ItOwnRestockMark mark; refresh(ap, 1); }   /* the test command's own forced restock: past the set-up restock rule */
         ++ran;
     }
@@ -56359,7 +58662,7 @@ void RestockNowWanderRun()
              + " refusedNotWriter=" + N(refusedNotWriter) + " refusedUnrun=" + N(refusedUnrun) + " refusedSplit=" + N(refusedSplit)
              + " far=" + N(farN) + " noPos=" + N(noPos)
              + " homed=" + N(homed) + " packsNoted=" + N((long long)g_wanderPacks.size())
-             + " resendPending=" + N((long long)g_wanderResendUids.size()));
+             + " resendPending=" + N((long long)g_wanderResendUids.size()) + (g_restockNowWanderAhead > 0.0 ? " planted=" + N(planted) + " notPlanted=" + N(notByTimer) : std::string()));
 }
 void RestockNowDrain()
 {
@@ -56381,7 +58684,7 @@ void RestockNowDrain()
     g_restockNowSector = -1;
     ++g_restockNowRuns;
     long long ps = 0, kl = 0;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl);
     std::vector<void*> aps;
     long long counters = 0, noSquad = 0, ran = 0, refused = 0;
     for (int r = 0; r < rn; ++r)
@@ -56779,6 +59082,8 @@ std::string ItParity2Report()
         + " parityNoScratch[held,reasked,lost,gone]=" + N(g_parityNoScratchHeld) + "," + N(g_parityNoScratchReasked) + ","
         + N(g_parityNoScratchLost) + "," + N(g_parityNoScratchGone)
         + " parityFillAsk[asked,sectorAskPendingToo]=" + N(g_parityFillAsked) + "," + N(g_parityFillAskCovered)
+        + " boxUnread[reads,unsaid,writeWaits,pushOwed,owedNow,owedAsked,owedFull,turns]=" + N(g_boxUnread) + "," + N(g_boxUnreadUnsaid) + "," + N(g_boxUnreadWaits) + ","
+        + N(g_boxUnreadPushOwed) + "," + N((long long)g_parityOwedBox.size()) + "," + N(g_parityOwedAsked) + "," + N(g_parityOwedFull) + "," + N(g_boxUnreadTurns)
         /* review-parity2 nit: `calls` = refreshInventory calls the lever made through the gate, not restocks that happened */
         + " restockNow[armed,runs,counters,squads,calls,refusedNotHolder,noSquad,gaveUp]="
         + N(g_restockNowArmed) + "," + N(g_restockNowRuns) + "," + N(g_restockNowCounters) + "," + N(g_restockNowSquads) + ","
@@ -57180,6 +59485,8 @@ void ReportParity()
              + N(g_waitBoxFromFillWait)   /* T-1268 (F1053 (1)); fold (review MED 1 / MED 2) */
              + " parityBudget[queuedNow,staleReasked,serveHeldBack,relinks]=" + N((long long)g_parityApplyQ.size()) + ","
              + N(g_parityStaleReasked) + "," + N(g_parityServeHeldBack) + "," + N(g_parityRelinks)
+             + " parityServeWait[started,answered,contents,equal,notHolder,ended,askerGone,now]=" + N(g_pswStarted) + "," + N(g_pswAnswered) + "," + N(g_pswContents) + ","
+             + N(g_pswEqual) + "," + N(g_pswNotHolder) + "," + N(g_pswEnded) + "," + N(g_pswAskerGone) + "," + N(ItParityServeWaitingNow())
              + " furnRowGone=" + N(g_furnRowGone)
              + " furn[rows,valid,builds,torn,parents,pieces,inFlat,unresolved,noInventory,noKey,cut,resolveHits,cacheHits]="
              + N((long long)g_furnN) + "," + N((long long)ItFurnValid()) + "," + N(g_furnBuilds) + "," + N(g_furnTorn) + ","
@@ -57569,20 +59876,43 @@ void* CapHandCharPod(const void* hand)
     __try { return ((CapHandCharFn)g_capHandChar)(hand); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-/* ANY THREAD: the uid a hand names - 0 the empty hand, kCapOwnerUnknown unreadable or a character no game replicates; *ch (may be
-   0) the character it resolves to, 0 when none */
+/* ANY THREAD: the squad (Platoon*, awake or asleep) a SQUAD hand names; 0 for any other hand, or when none is found */
+void* CapHandSquadPod(const void* ownerHand)
+{
+    int t = -1;
+    void* pl = 0;
+    if (ownerHand == 0 || ItIntPod(ownerHand, kHandType, &t) == 0 || t != coopslave::kSlaveHandSquad) return 0;
+    return (ItHandObjPod((const hand*)ownerHand, 2, &pl) != 0 && ItPlaus(pl)) ? pl : 0;
+}
+/* the five words of a squad's own hand (Platoon, a RootObjectBase: its handle at +0x58), once the engine's own lookup finds that squad
+   by them. false = not a squad hand, or it names another object. */
+bool CapSquadHandWords(void* platoon, unsigned int* w5)
+{
+    if (!ItPlaus(platoon)) return false;
+    for (int i = 0; i < 5; ++i)
+    {
+        int v = 0;
+        if (ItIntPod(platoon, kObjHandleIds + (size_t)i * 4, &v) == 0) return false;
+        w5[i] = (unsigned int)v;
+    }
+    if (w5[0] != (unsigned int)coopslave::kSlaveHandSquad) return false;
+    const hand h = ItHandFromRaw(w5);
+    return CapHandSquadPod(&h) == platoon;
+}
+/* ANY THREAD: the uid a slave-owner hand is named by (slavewire.h SlaveOwnerUidOf) - a squad by its leader; 0 the empty hand,
+   kCapOwnerUnknown unreadable or somebody no uid names here; *ch (may be 0) the person named, 0 when none */
 void CapHandUidPod(const void* hand, unsigned int* uid, void** ch)
 {
     *uid = kCapOwnerUnknown;
     if (ch != 0) *ch = 0;
     int t = -1;
     if (hand == 0 || ItIntPod(hand, kHandType, &t) == 0) return;
-    if (t == kItemTypeNull) { *uid = 0; return; }
-    void* oc = CapHandCharPod(hand);
-    if (oc == 0) return;
+    void* const squad = CapHandSquadPod(hand);
+    void* const oc = (t == coopslave::kSlaveHandSquad) ? (squad != 0 ? (void*)SquadOwnerLeaderOf(squad) : 0)
+                   : (t == kItemTypeNull ? 0 : CapHandCharPod(hand));
     if (ch != 0) *ch = oc;
-    const unsigned int u = FindSpawnedUid(oc);
-    if (u != 0) *uid = u;
+    const unsigned int u = (oc != 0) ? FindSpawnedUid(oc) : 0;
+    *uid = coopslave::SlaveOwnerUidOf(t, u, u);
 }
 
 // PROBE-START: P362 - T-1557 (T3326, 2026-12-05): which engine call changes a slave's owner on a game that does not own the slave, from
@@ -57793,6 +60123,12 @@ void detour_capOwner(void* c, void* hand)   /* H5, ANY THREAD */
     if (oldChar != 0 && ::GetCurrentThreadId() == (DWORD)StoreMainThreadId())
     {
         const std::string id = coop::SquadRecordIdOf((::Character*)oldChar);
+        if (id.size() <= cooprison::kPrisonMaxKey) _snprintf_s(squad, sizeof(squad), _TRUNCATE, "%s", id.c_str());
+    }
+    else if (oldChar == 0 && ::GetCurrentThreadId() == (DWORD)StoreMainThreadId())
+    {   /* the owner squad sleeps, or nobody of it can be named: its own record id */
+        void* const pl = CapHandSquadPod((const char*)c + kCapOwnerHandOff);
+        const std::string id = (pl != 0) ? StoreRecordIdOf(pl) : std::string();
         if (id.size() <= cooprison::kPrisonMaxKey) _snprintf_s(squad, sizeof(squad), _TRUNCATE, "%s", id.c_str());
     }
     if (!SlaveOwnerAskAtChange(c, uid, oldOwner, squad[0] != 0, newOwner)) { g_capOwnerOrig(c, hand); return; }   // no ask will go: run, as before
@@ -58785,18 +61121,18 @@ void CaptureNoteState(unsigned int uid, int want)
     g_capRec[rec].flags |= coopcapture::kCapFlagState;
 }
 
-/* MAIN THREAD: the slave-owner hand's replicated uid - 0 names nobody, 0xFFFFFFFF not a replicated character / unreadable.
-   P11 f3 (M8): hand::getCharacter (0x35B052's own read of +0x328) + FindSpawnedUid - no walk over the character list per MSG_SLAVE. */
+/* ANY THREAD: the uid a character's slave-owner hand is named by (CapHandUidPod: a squad by its leader) - 0 nobody, 0xFFFFFFFF unreadable
+   or an owner no uid names here now. The message, the squad record and every comparison of a slave's owner read it here. */
 unsigned int CaptureOwnerUidOf(const void* c)
 {
-    if (c == 0 || !ItObj(c)) return kCapOwnerUnknown;
-    int t = 0;
-    if (ItIntPod((const char*)c + kP11OwnerHand, kHandType, &t) == 0) return kCapOwnerUnknown;
-    if (t == kItemTypeNull) return 0;
-    void* oc = 0;
-    if (CapOwnerHandCharPod(const_cast<void*>(c), &oc) != 1 || oc == 0) return kCapOwnerUnknown;
-    const unsigned int u = FindSpawnedUid(oc);
-    return (u != 0) ? u : kCapOwnerUnknown;
+    unsigned int u = kCapOwnerUnknown;
+    if (c != 0 && ItObj(c)) CapHandUidPod((const char*)c + kP11OwnerHand, &u, 0);
+    return u;
+}
+/* ANY THREAD: the squad (Platoon*) a character's slave-owner hand names, awake or asleep; 0 when it names a character or nobody */
+void* SlaveOwnerSquadOf(const void* c)
+{
+    return (c != 0 && ItObj(c)) ? CapHandSquadPod((const char*)c + kP11OwnerHand) : 0;
 }
 
 /* T-1557 (slaveblock.h): the chained mark (Character +0x320, setChainedMode's first write) - 1 / 0, -1 unread. ANY THREAD */
@@ -58810,19 +61146,26 @@ int CaptureChainedOf(const void* c)
    `ownerUid` here - through the engine's own Character::changeSlaveOwner 0x32E3F0, which also takes the slave out of the old owner's
    Ownerships slave set and puts it in the new owner's (decomp_32e3f0). Never the empty owner: ownerUid 0 / unknown is refused. The H5
    detour passes the call through (g_capApplyTid); the slave mark then sends MSG_SLAVE with the owner to every copy and marks the record.
-   *wasOwner the uid the hand named before. 1 done, 0 not. MAIN THREAD (the slave tick). */
-int SlaveRestoreOwnerOwn(unsigned int uid, void* c, unsigned int ownerUid, unsigned int* wasOwner)
+   *wasOwner the uid the hand named before. asSquad: the hand names that person's SQUAD (a caged slave's owner, as setPrisonMode sets it);
+   while it does not stand here with a hand of its own nothing is set. slavewire.h kOwnerSet*: 1 done, 0 not, 2 the squad is still owed.
+   MAIN THREAD (the slave tick). */
+int SlaveRestoreOwnerOwn(unsigned int uid, void* c, unsigned int ownerUid, unsigned int* wasOwner, bool asSquad)
 {
     if (wasOwner != 0) *wasOwner = 0;
     if (uid == 0 || !ItObj(c) || ownerUid == 0 || ownerUid == kCapOwnerUnknown || !net::IsUidMine(uid)) return 0;
     if (wasOwner != 0) *wasOwner = CaptureOwnerUidOf(c);
     ::Character* oc = FindSpawned(ownerUid);
     if (!ItObj(oc)) return 0;
+    void* pl = 0;
+    unsigned int sw[5] = { 0, 0, 0, 0, 0 };
+    const bool squad = asSquad && SquadMemberLive(oc, &pl) == 1 && CapSquadHandWords(pl, sw);
+    if (coopslave::OwnerSetHow(asSquad, squad) == coopslave::kOwnerSetOwed) return coopslave::kOwnerSetOwed;
+    hand sh = ItHandFromRaw(sw);
     __declspec(align(16)) unsigned char hbuf[kCapHandBytes];
     std::memset(hbuf, 0, sizeof(hbuf));
-    if (CapHandBuildPod(hbuf, oc) != 1) return 0;
+    if (!squad && CapHandBuildPod(hbuf, oc) != 1) return 0;
     ::InterlockedExchange(&g_capApplyTid, (LONG)::GetCurrentThreadId());
-    const int o = CapOwnerCallPod(c, hbuf);
+    const int o = CapOwnerCallPod(c, squad ? (void*)&sh : (void*)hbuf);
     ::InterlockedExchange(&g_capApplyTid, 0);
     if (o != 1) return 0;
     SlaveMarkDirtyAny(uid);
@@ -58994,31 +61337,40 @@ int CaptureApplyOwnerToCopy(unsigned int uid, ::Character* c, unsigned int owner
 {
     if (ownerUid == kCapOwnerUnknown || !ItObj(c)) return 0;
     const unsigned int cur = CaptureOwnerUidOf(c);
-    if (cur == ownerUid) { ++g_capCopyOwnerSame; return 1; }
+    void* const handSquad = SlaveOwnerSquadOf(c);
+    void* toldSquad = 0;
+    if (ownerUid != 0) { ::Character* const told = FindSpawned(ownerUid); if (!ItObj(told) || SquadMemberLive(told, &toldSquad) != 1) toldSquad = 0; }
+    unsigned int sw[5] = { 0, 0, 0, 0, 0 };
+    const bool squadHere = toldSquad != 0 && SlaveToldSquadAnyThread(uid) && CapSquadHandWords(toldSquad, sw);
+    const int how = coopslave::CopyOwnerDecide(cur, ownerUid, handSquad != 0, toldSquad != 0 && toldSquad == handSquad, squadHere);
+    if (how == coopslave::kCopyOwnerStands) { ++g_capCopyOwnerSame; return 1; }
+    hand sh = ItHandFromRaw(sw);
     ::Character* oc = 0;
     if (ownerUid != 0) { oc = FindSpawned(ownerUid); if (!ItObj(oc)) { ++g_capCopyOwnerAbsent; return 0; } }
     __declspec(align(16)) unsigned char hbuf[kCapHandBytes];
     std::memset(hbuf, 0, sizeof(hbuf));
-    if (CapHandBuildPod(hbuf, oc) != 1) { ++g_capCopyOwnerFailed; return 0; }
+    if (how != coopslave::kCopyOwnerSetSquad && CapHandBuildPod(hbuf, oc) != 1) { ++g_capCopyOwnerFailed; return 0; }
     ::InterlockedExchange(&g_capApplyTid, (LONG)::GetCurrentThreadId());
-    const int o = CapOwnerCallPod(c, hbuf);
+    const int o = CapOwnerCallPod(c, how == coopslave::kCopyOwnerSetSquad ? (void*)&sh : (void*)hbuf);
     ::InterlockedExchange(&g_capApplyTid, 0);
     if (o != 1) { ++g_capCopyOwnerFailed; return 0; }
     ++g_capCopyOwnerApplied;
     if (const int sw_qd = QuietLogDecide(&s_rlCapOwnerLogged, "[SLAVE]", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_capOwnerLogged;
-        RateLogOut(sw_qd, "[SLAVE] <- uid=" + N((long long)uid) + " ownerUid=" + N((long long)ownerUid) + " (copy's owner was "
+        RateLogOut(sw_qd, "[SLAVE] <- uid=" + N((long long)uid) + " ownerUid=" + N((long long)ownerUid) + (how == coopslave::kCopyOwnerSetSquad ? " as its squad" : "") + " (copy's owner was "
                  + N((long long)cur) + ", reads " + N((long long)CaptureOwnerUidOf(c)) + " after changeSlaveOwner at the safe point)");
     }
     return 1;
 }
 
-/* MAIN THREAD: the record id (the id every game shares - T-1557 review F2) of the squad of the character the slave-owner hand names
+/* MAIN THREAD: the record id (the id every game shares) of the squad the slave-owner hand names, or of the squad of the character it names
    ("" none or unreadable) */
 std::string CaptureOwnerSquadOf(const void* c)
 {
     if (c == 0 || !ItObj(c)) return std::string();
+    void* const pl = SlaveOwnerSquadOf(c);
+    if (pl != 0) return StoreRecordIdOf(pl);
     void* oc = 0;
     if (CapOwnerHandCharPod(const_cast<void*>(c), &oc) != 1 || oc == 0) return std::string();
     return coop::SquadRecordIdOf((::Character*)oc);
@@ -60004,6 +62356,7 @@ std::string P105OpenCharacter(unsigned int uid)
     Ogre::Vector3 op, cp;
     if (SafeReadPosition(opener, &op) && SafeReadPosition(c, &cp))
     {
+        FallenPlaceNow(c, &cp);   /* measured to where the body lies */
         const float dx = op.x - cp.x, dz = op.z - cp.z, d = std::sqrt(dx * dx + dz * dz);
         if (d > 1000.0f)
             return "error cursortest open: opener uid " + openerUid + " stands " + N((long long)(d + 0.5f)) + " units from character uid " + who
@@ -60054,10 +62407,10 @@ int P105BoxArg(const std::string& w, std::string* key, std::string* note)
         ::Character* opener = ItBoxOpenOpener();
         Ogre::Vector3 op;
         if (opener == 0 || !SafeReadPosition(opener, &op)) { *note = "'" + w + "': no player-faction character with a uid this game owns to measure from"; return -1; }
-        static void* list[kBoxWalkCap];
+        static BuildingList list;
         int zones = 0;
-        const int n = LoadedBuildings(list, kBoxWalkCap, &zones);
-        std::vector<void*> cand(list, list + (n > 0 ? n : 0));
+        const int n = LoadedBuildings(&list, &zones);
+        std::vector<void*> cand(list.at, list.at + (n > 0 ? n : 0));
         ItFurnEnsure();   /* a piece inside a building is on the furniture list only */
         if (ItFurnValid() != 0)
             for (int f = 0; f < g_furnN; ++f) if (ItFurnRowLive(g_furn[f]) != 0) cand.push_back(g_furn[f].b);
@@ -60123,7 +62476,7 @@ int P105ShopFind(::Inventory* inv, const std::string& want, std::string* secName
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t j = 0; j < si.size(); ++j)
         {
             void* item = (void*)si[j].item;
@@ -60144,6 +62497,69 @@ int P105ShopFind(::Inventory* inv, const std::string& want, std::string* secName
                     : "no shop item has the record sid '" + sid + "' (" + N((long long)seen) + " items on the shop side)";
     return 0;
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY: `cursortest rclick pack sid:<baseSid>|#<k> <boxKey|placed|copyof:<sid>> [all]` - A PLAYER'S RIGHT-CLICK ON AN ITEM IN THE
+   GRID OF THE BACKPACK `me` WEARS, WHILE THAT BOX'S WINDOW IS OPEN. The engine's click 0x713E50 asks 0x70D100 for the window of
+   another owner than the pack's carrier - with the carrier's, its pack's and one box's windows open that is the box - and calls 0x713D60
+   (pack window, section, cell, box window, thievery checks on). Its loop is made here as decomp_713d60 has it: 0x713150 at its HOOKED
+   entry with the sound flag on, and with shift held (`all`) again with the flag off until the answer is not OK. One call moves one unit
+   off a stack, or the last one as the object itself; the engine's section add picks the place in the box (a matching stack with room, or
+   a free square). Nothing is drained here: the next frame's ItemsTick does it with the window open, as in play. The pack's window is
+   the one the engine opened with its carrier's (0x6E6080 -> 0x70D550, `cursortest open <boxKey>`): none is opened here. */
+std::string P105RClickPack(const std::vector<std::string>& tok, void* cur0)
+{
+    const std::string head = "cursortest rclick pack";
+    const int all = (tok.size() == 5 && tok[4] == "all") ? 1 : 0;
+    if (tok.size() != 4 && all == 0) return "error " + head + " usage: " + head + " sid:<baseSid>|#<k> <boxKey|placed|copyof:<sid>> [all]";
+    if (cur0 != 0) return "error " + head + ": something is on the cursor (" + P105ItemDesc(cur0) + ")";
+    std::string key = tok[3], bk, bn;
+    const int br = P105BoxArg(tok[3], &bk, &bn);
+    if (br < 0) return "error " + head + ": " + bn;
+    if (br > 0) { key = bk; g_p105BoxArgNote = bn; }
+    void* const b = ItBoxResolve(key.c_str());
+    if (b == 0) return "error " + head + ": no loaded box has the key " + key;
+    const std::string toDesc = "box '" + key + "' (verdict " + N((long long)ItBoxMoveVerdict(b, key)) + ")";
+    ::Inventory* const bi = ItBoxInventory(b);
+    void* const toGui = (bi != 0) ? P105WindowOf(bi) : 0;
+    if (toGui == 0) return "error " + head + ": no open window shows " + toDesc + " (cursortest open <boxKey> first)";
+    std::string packDesc;
+    ::Inventory* const pi = P105Container("mypack", &packDesc);
+    if (pi == 0) return "error " + head + ": " + packDesc;
+    void* const packGui = P105WindowOf(pi);
+    if (packGui == 0) return "error " + head + ": no open window shows " + packDesc + " (the engine opens it with its carrier's window: wear the pack, then cursortest open <boxKey>)";
+    std::string sn, why;
+    int x = -1, y = -1;
+    if (P105ShopFind(pi, tok[2], &sn, &x, &y, &why) == 0) return "error " + head + ": no item " + tok[2] + " in " + packDesc + " (the finder shared with `pick shop` says: " + why + ")";
+    ::InventorySection* const sec = pi->getSection(sn);
+    void* it = 0;
+    if (!ItObj(sec) || ItSlotInSectionWhy(sec, x, y) != 1 || ItGetAtPod(sec, x, y, &it) == 0 || !ItObj(it))
+        return "error " + head + ": nothing at " + sn + " " + N((long long)x) + "," + N((long long)y) + " of " + packDesc;
+    char sid[kSidCap]; sid[0] = 0;
+    ItBaseSidPod(it, sid, kSidCap);
+    int q0 = 0;
+    if (ItIntPod(it, kItemQuantity, &q0) == 0 || q0 <= 0) return "error " + head + ": the count of the item at " + sn + " did not read";
+    const std::string what = P105ItemDesc(it);   /* read before the call: a merged object is destroyed */
+    const std::string boxWas = ItBoxItemsWords(bi, sid, 0, 0);
+    int res = -1, first = -1, calls = 0, called = 1;
+    for (int i = 0; i < 1000; ++i)
+    {
+        called = ItRClickAutoTradeFirstPod(packGui, (const void*)&sn, x, y, toGui, (i == 0) ? 1 : 0, &res);
+        ++calls;
+        if (i == 0) first = res;
+        if (called == 0 || res != 0 || all == 0) break;
+    }
+    void* at = 0;
+    int q1 = 0;
+    const int still = (ItSlotInSectionWhy(sec, x, y) == 1 && ItGetAtPod(sec, x, y, &at) == 1 && at == it) ? 1 : 0;
+    if (still != 0 && ItIntPod(it, kItemQuantity, &q1) == 0) q1 = q0;
+    const int units = (called == 0) ? 0 : q0 - q1;
+    const std::string line = packDesc + " " + sn + " " + N((long long)x) + "," + N((long long)y) + " item=" + what + (all != 0 ? " shift" : " one click")
+        + " into " + toDesc + " units=" + N((long long)units) + " pack stack " + N((long long)q0) + "->" + (still != 0 ? N((long long)q1) : std::string("gone"))
+        + " calls=" + N((long long)calls) + " tradeResult=" + N((long long)first) + " (" + (called != 0 ? std::string(ItTradeResultWords(first)) : std::string("the call faulted"))
+        + ") lastResult=" + N((long long)res) + " box before:" + boxWas + " box after:" + ItBoxItemsWords(bi, sid, 0, 0);
+    return std::string((called != 0 && units > 0) ? "ok " : "error ") + head + " " + line;
+}
+#endif
 std::string P105CursorBody(const std::string& arg)
 {
     std::vector<std::string> tok = P105Tokens(arg);
@@ -60153,14 +62569,14 @@ std::string P105CursorBody(const std::string& arg)
                               " | pick shop sid:<baseSid>|#<k> [all]"
                               " | drop <boxKey|placed|copyof:<sid>|me|peer|shop|mypack|uid|name:<Name>|deadname:<Name>> <section> <x> <y> [merge]|free | back | list"
                               " | square <boxKey|placed|copyof:<sid>|me|peer|uid|name:<Name>|deadname:<Name>> <section> <x> <y>"
-                              " | hover <boxKey|placed|copyof:<sid>> | ground [x y] | give <me|uid> (DEV build)   ('_' = a space in <Name>;"
+                              " | hover <boxKey|placed|copyof:<sid>> | rclick <boxKey|placed|copyof:<sid>> <section> <x> <y> (DEV build) | rclick shop sid:<baseSid>|#<k> <boxKey|placed|copyof:<sid>> (DEV build) | ground [x y] | give <me|uid> (DEV build)   ('_' = a space in <Name>;"
                               " placed = the piece the last buildtest place made here, copyof:<sid> = the nearest loaded copy of that record)";
     if (tok.empty()) return usage;
     if (g_base == 0) return "error cursortest: not installed";
     if (ItOnMainThread() == 0) return "error cursortest: not on the main thread";
     if (StoreTearingDown() != 0) return "error cursortest: the engine is tearing the world down - try again";
     const std::string v = tok[0];
-    if ((v == "open" || v == "pick" || v == "drop" || v == "square" || v == "hover") && tok.size() >= 2)
+    if ((v == "open" || v == "pick" || v == "drop" || v == "rclick" || v == "square" || v == "hover") && tok.size() >= 2)
     {   /* T-609 (T1367): `placed` / `copyof:<sid>` -> the piece's key, before anything else reads tok[1] */
         std::string bk, bn;
         const int br = P105BoxArg(tok[1], &bk, &bn);
@@ -60409,6 +62825,44 @@ std::string P105CursorBody(const std::string& arg)
         if (called == 0 || cur1 != 0) return "error cursortest back: " + was + " called=" + N((long long)called) + " cursorAfter=" + P105ItemDesc(cur1);
         return "ok cursortest back: " + was + " put back by the engine's own return (MouseInventory::returnItem) cursorAfter=empty";
     }
+#ifdef SW_DEV_BUILD
+    if (v == "rclick")
+    {   /* TEST-ONLY: the engine's right-click on that square of an open box window, sent to the open trade window's shop side */
+        if (tok.size() >= 2 && tok[1] == "pack") return P105RClickPack(tok, cur0);   /* out of the worn backpack's grid into the open box */
+        void* toGui = 0;
+        std::string toDesc = "the shop";
+        if (tok.size() == 4 && tok[1] == "shop")
+        {   /* `rclick shop sid:<baseSid>|#<k> <box>`: that shop item sent to the box's open window */
+            std::string bk, bn, sn, why;
+            int fx = 0, fy = 0;
+            if (P105BoxArg(tok[3], &bk, &bn) > 0) tok[3] = bk;
+            ::Inventory* const bi = P105Container(tok[3], &toDesc);
+            toGui = (bi != 0) ? P105WindowOf(bi) : 0;
+            if (toGui == 0) return "error cursortest rclick: no open window shows " + toDesc;
+            if (P105ShopFind((::Inventory*)ItShopFacadeInventory(), tok[2], &sn, &fx, &fy, &why) == 0) return "error cursortest rclick shop " + tok[2] + ": " + why;
+            tok.resize(5); tok[2] = sn; tok[3] = N((long long)fx); tok[4] = N((long long)fy);
+        }
+        if (tok.size() != 5) return usage;
+        if (cur0 != 0) return "error cursortest rclick: something is on the cursor (" + P105ItemDesc(cur0) + ")";
+        ::Inventory* inv = 0; void* gui = 0; ::InventorySection* sec = 0;
+        int x = 0, y = 0, left = 0, top = 0, sw = 0, sh = 0;
+        std::string desc, sd;
+        const std::string bad = P105Aim(tok, "rclick", &inv, &gui, &sec, &x, &y, &left, &top, &sw, &sh, &desc);
+        if (!bad.empty()) return bad;
+        ::Inventory* const si = P105Container("shop", &sd);
+        void* const sg = (toGui != 0) ? toGui : (si != 0) ? P105WindowOf(si) : 0;
+        if (sg == 0) return "error cursortest rclick: no trade window shows the shop side";
+        void* it = 0;
+        if (ItGetAtPod(sec, x, y, &it) == 0 || !ItObj(it)) return "error cursortest rclick: nothing at " + tok[2] + " " + N((long long)x) + "," + N((long long)y) + " of " + desc;
+        const std::string what = P105ItemDesc(it);
+        int res = -1;
+        const int called = ItRClickAutoTradePod(gui, (const void*)&tok[2], x, y, sg, &res);
+        ItemsTick();   /* drained while the window is still open, as shoptest win */
+        const std::string line = desc + " " + tok[2] + " " + N((long long)x) + "," + N((long long)y) + " item=" + what + " into " + toDesc + " tradeResult=" + N((long long)res)
+                               + " (" + (called != 0 ? std::string(ItTradeResultWords(res)) : std::string("the call faulted")) + ")";
+        return std::string(called != 0 ? "ok" : "error") + " cursortest rclick " + line;
+    }
+#endif
     if (v == "pick")
     {
         std::string shopFound;   /* T-1549 TEST-ONLY: `pick shop sid:<baseSid>|#<k> [all]` -> `pick shop <section> <x> <y> [all]` */
@@ -60473,6 +62927,24 @@ std::string P105CursorBody(const std::string& arg)
         const int dropMerge = (tok.size() == 6 && tok[5] == "merge") ? 1 : 0;
         if (tok.size() != 5 && dropFree == 0 && dropMerge == 0) return usage;
         if (cur0 == 0) return "error cursortest drop: nothing is on the cursor";
+#ifdef SW_DEV_BUILD
+        if (dropFree != 0 && tok[1] == "shop" && tok[2] == "auto")
+        {   /* TEST-ONLY `drop shop auto free`: the first section of the trade window's shop side with a free square for the carried item */
+            std::string sd;
+            ::Inventory* const si = P105Container("shop", &sd);
+            if (si == 0) return "error cursortest drop: " + sd;
+            const ItSecMap& sm = *(const ItSecMap*)((char*)si + 0x28);
+            if (sm.size() > 64) return "error cursortest drop: the shop side's section list did not read";
+            std::string found;
+            for (ItSecMap::const_iterator it = sm.begin(); it != sm.end() && found.empty(); ++it)
+            {
+                int fx = -1, fy = -1;
+                if (ItObj(it->second) && ItFirstFreeSlot(it->second, cur0, &fx, &fy) != 0 && fx >= 0 && fy >= 0) found = it->first;
+            }
+            if (found.empty()) return "error cursortest drop: no section of the shop side has a free square for " + P105ItemDesc(cur0);
+            tok[2] = found;
+        }
+#endif
         std::vector<std::string> aim(tok);
         if (dropFree != 0) { aim[3] = "0"; aim.push_back("0"); }
         ::Inventory* inv = 0; void* gui = 0; ::InventorySection* sec = 0;
@@ -60705,7 +63177,7 @@ const size_t kSnapCharCap = 20000;
 struct SnapArm { int armed; std::string tag; double target; DWORD armedAt; unsigned int detailUid; };
 SnapArm g_snapArm = { 0, std::string(), -1.0, 0, 0u };
 std::deque<std::string> g_snapOut;
-ItParityBoxRef g_snapRefs[kParityRefCap];
+growlist::GrowList<ItParityBoxRef> g_snapRefs;
 long long g_snapTaken = 0;
 long long g_snapCopySkipped = 0;   /* snap1 fold (review-snap1): research copies the other games were never told of, left out */
 
@@ -60748,7 +63220,7 @@ void SnapInvRows(::Inventory* inv, const std::string& prefix, int depth, std::ve
         if (ItStrPod(&it->first, secName, kSecCap) == 0) { ++*unread; continue; }
         const std::string secStr(secName);
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) { ++*unread; continue; }
+        if (ItSecOver(sec, si.size())) { ++*unread; continue; }
         const bool worn = (kit != 0 && depth == 0 && ClothingIsWornSection(secStr));
         for (size_t k = 0; k < si.size(); ++k)
         {
@@ -60832,7 +63304,7 @@ void SnapTake(int late)
     if (refused.empty())
     {
         g_furnTriedGen = -1;   /* boxdigest's own rule: the verb may build the furniture registry even when this drain already tried */
-        const int rn = ItParityBoxes(g_snapRefs, kParityRefCap, &playerSkipped, &keyless);
+        const int rn = ItParityBoxes(&g_snapRefs, &playerSkipped, &keyless);
         for (int r = 0; r < rn; ++r)
         {
             ::Inventory* inv = ItBoxInventory(g_snapRefs[r].b);
@@ -61035,6 +63507,8 @@ long long g_grFromWorldRemoved = 0, g_grFromWorldGaveUp = 0, g_grApplyAdoptSkipp
 struct GrSec { int sx, sy, mine; };
 std::vector<void*> g_grOwnCh;
 std::vector<unsigned int> g_grOwnUid;
+std::vector<void*> g_grHeldCh;   /* those of them in a squad held this load (its record is not written before the next one) */
+long long g_grPickHeldRefused = 0;
 std::vector<GrSec> g_grSec;
 DWORD g_grSnapAt = 0;
 const DWORD kGrSnapEveryMs = 500, kGrSnapFreshMs = 2000;
@@ -61330,6 +63804,13 @@ int GrOwnLocked(void* ch, unsigned int* uid)
     return 0;
 }
 
+/* lock held. 1 = a character of a squad held this load: what it picks up would be lost at the next one. */
+int GrHeldLocked(void* ch)
+{
+    for (size_t i = 0; i < g_grHeldCh.size(); ++i) if (g_grHeldCh[i] == ch) return 1;
+    return 0;
+}
+
 /* ANY THREAD (one guarded read). 1 = the item was made during play: its persist link's type (Item+0x1A0, an int) is 0xB, the value
    every new item starts with (decomp_75f510.txt:43) and the one the area close's item writer skips (decomp_36b710.txt:69-71, saveItems
    with the 'all items' flag 0, as deactivate 0x9FDAB0 calls it) - the game then destroys the item with the area. 0 = another value (an
@@ -61396,7 +63877,9 @@ void GrCharDrop(GpDropItemFn orig, void* self, void* item, int animal)
     }
     /* the dropper's squad is held this load: an item in its own inventory stays there (on the ground the squad's record would still hold it) */
     if (coopown::HeldDropRefused(ItApplying() ? 1 : 0, (wasIn != 0 && !ItApplying()) ? ItCharHeldSquad(self) : 0, wasIn) != 0) return;
+    const int unseen = HdBodyDropSkip(self, item);   /* T-1224: a body another game runs - that game drops it (before the line below clears its record) */
     LootRelDrop(self, item);   /* T-1224: a downed body's lifted item dropped at the release (or inside its put-back) */
+    if (unseen != 0) return;
     orig(self, item);   /* THE ENGINE'S DROP, UNCHANGED - the dropped object itself is now the ground item */
     GrNoteDrop(self, item, coopground::GroundCharDropFrom(animal, wasIn), coopground::kGroundSrcOwn, 0);
 }
@@ -61616,7 +64099,15 @@ void GroundRefundEnd()
     g_grRefundBld = 0;
 }
 
+/* ANY THREAD. The item's own words (groundkey.h ObjId): the same object keeps them while it lies, slides or rolls */
+coopground::ObjId GrObjIdOf(const void* item)
+{
+    unsigned int w5[5] = { 0, 0, 0, 0, 0 };
+    const int ok = (item != 0) ? ItRawHandAtPod(item, kRootHandFields, w5) : 0;
+    return coopground::ObjIdOf(ok, w5);
+}
 int GrSpotLinkedPod(void* item, void** spotOut, unsigned int* handOut);   /* T-1587, beside GrSpotHeld (below) */
+void SrPickNote(void* spot, void* who);   /* beside the spot records (below) */
 void detour_gpPickupBody(void* task, void* ctx)
 {
     int ttype = -1; void* item = 0; int ground = 0, done = 0;
@@ -61632,14 +64123,23 @@ void detour_gpPickupBody(void* task, void* ctx)
         return;
     }
     void* picker = ItPlaus(ctx) ? GrPickerPod(ctx) : 0;
+    const coopground::ObjId obj = GrObjIdOf(item);   /* an item that slid since the last walk still carries its name */
     unsigned int uid = 0;
     GpLock();
     ++g_grPickSeen;
-    e.named = coopgname::NameOfEx(g_grName, item, parts, e.name, (int)sizeof e.name, &e.frozen);   /* the item's shared name, copied under the lock */
+    e.named = coopgname::NameOfEx(g_grName, item, parts, e.name, (int)sizeof e.name, &e.frozen, &obj);   /* the item's shared name, copied under the lock */
     const int sv = GrSecVerdictLocked(parts.sx, parts.sy);
     const int own = GrOwnLocked(picker, &uid);
-    const int claimed = (sv == 1) ? GrClaimLocked(e.key) : 0;   /* review-inv5p1 6: the holder's pickup runs only with the key claimed */
+    const int refused = coopown::HeldTakeRefused(0, GrHeldLocked(picker), 0);
+    if (refused != 0) ++g_grPickHeldRefused;
+    const int claimed = (sv == 1 && refused == 0) ? GrClaimLocked(e.key) : 0;   /* review-inv5p1 6: the holder's pickup runs only with the key claimed */
     GpUnlock();
+    if (refused != 0)
+    {   /* the task ends, nothing is picked up: the same rule as every other item move into such a squad */
+        const int finH = GrFinishTaskPod(ctx);
+        if (finH == 0) { GpLock(); ++g_grPickFinishFault; GpUnlock(); }
+        return;
+    }
     e.who = picker; e.uid = uid;
     e.addr = item;   /* compared only - the name row this item is */
     if (e.named == 0) coopgname::NameCopy(e.name, (int)sizeof e.name, e.key);   /* no shared name: the current key names it, as before */
@@ -61660,6 +64160,7 @@ void detour_gpPickupBody(void* task, void* ctx)
         const int q0 = e.qty;
         e.hold = GrPickHoldTake();   /* P14 fold 1: own squad writes wait for this pickup's ledger entry (released by GrOnGone / GrOnPart); P14 fold 2 (D8): its own token */
         e.spot = GrSpotLinkedPod(item, &e.spotAt, e.spotHand);   /* T-1587: before the pickup - the spot lets the item go at its next update */
+        if (e.spot != 0) SrPickNote(e.spotAt, picker);   /* before the pickup too: the spot's update may run before this event is drained */
         orig_gpPickupBody(task, ctx);
         const int og = GpOnGround(item);
         GpLock();
@@ -61717,6 +64218,7 @@ void detour_gpPickupBody(void* task, void* ctx)
     e.hold = GrPickHoldTake();   /* P14: own squad writes wait for this pickup's ledger entry (GrShowAsk hands it) */
     e.made = GrMadeLivePod(item);   /* before the pickup: a merge into a stack may destroy the object (GrShowAsk adds the map-copy registry) */
     e.spot = GrSpotLinkedPod(item, &e.spotAt, e.spotHand);   /* T-1587: likewise */
+    if (e.spot != 0) SrPickNote(e.spotAt, picker);   /* likewise */
     orig_gpPickupBody(task, ctx);
     const int sog = GpOnGround(item);
     int sq1 = sq0;
@@ -61981,7 +64483,32 @@ std::string GpWho(void* ch)
 int GrIsGroundKey(const char* k) { return (k != 0 && k[0] == 'G' && k[1] == '|') ? 1 : 0; }
 
 // ---- the ground finder (MAIN THREAD) ----
-struct GpRow { void* item; coopground::GroundKeyParts parts; std::string key; int qty; float q; float pos[3]; float d2; };
+struct GpRow { void* item; coopground::GroundKeyParts parts; std::string key; int qty; float q; float pos[3]; float d2; coopground::ObjId obj; };
+long long g_grFollowedPast = 0;   /* names and kept ids that followed their item past the address window (REPORT groundFollow) */
+/* MAIN THREAD, at the end of every ground walk: the shared names and the ids kept apart follow the items the walk saw (groundname.h
+   NameFollowPlan, groundid.h RecIdFollow), so an item that slides keeps its name and id however far it goes. The lock is taken only when
+   a row changes: the pickup detour reads the names under it. */
+void GrFollow(const std::vector<GpRow>& rows)
+{
+    if (rows.empty()) return;
+    if (!g_grRecId.empty())
+        for (size_t i = 0; i < rows.size(); ++i) if (!rows[i].key.empty()) g_grFollowedPast += coopgid::RecIdFollow(&g_grRecId, rows[i].item, rows[i].parts, rows[i].obj);
+    if (g_grName.n == 0) return;
+    std::vector<coopgname::LiveItem> live;
+    live.reserve(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        if (rows[i].key.empty()) continue;
+        coopgname::LiveItem li;
+        li.addr = rows[i].item; li.cur = rows[i].parts; li.qty = rows[i].qty; li.q100 = 0; li.obj = rows[i].obj;
+        live.push_back(li);
+    }
+    std::vector<coopgname::NameChange> ch;
+    int past = 0;
+    if (live.empty() || coopgname::NameFollowPlan(g_grName, &live[0], (int)live.size(), &ch, &past) == 0) return;
+    GpLock(); coopgname::NameApply(&g_grName, &ch[0], (int)ch.size()); GpUnlock();
+    g_grFollowedPast += past;
+}
 /* MAIN THREAD. The ground items within r (horizontal) of cp, keyed. r <= 0 = every loaded ground item. unread (may be 0, T-1039 fold
    1): the zone list / zones LoadedGroundItems could not read, plus the items whose ground state or position could not be read (dropped). */
 int GpCollect(float r, const float* cp, std::vector<GpRow>* rows, int* walked, int* zones, int* trunc, int* unread = 0)
@@ -62004,8 +64531,10 @@ int GpCollect(float r, const float* cp, std::vector<GpRow>* rows, int* walked, i
         std::memset(&row.parts, 0, sizeof row.parts);
         if (GpItemKey(row.item, key, coopground::kGroundKeyCap, &row.parts, &row.qty, &row.q) == 0) { ++g_grListNoKey; key[0] = 0; }
         row.key = key;
+        row.obj = GrObjIdOf(row.item);
         rows->push_back(row);
     }
+    GrFollow(*rows);
     return (int)rows->size();
 }
 /* A STOLEN MARK KEPT THROUGH A REBUILT BODY: the re-point walk (ownreg.h). MAIN THREAD, the end of ItemsTick. */
@@ -62065,7 +64594,7 @@ static int ItOwnInvItemsPod(void* inv, void** out, int cap)
             ::InventorySection* sec = it->second;
             if (!ItObj(sec)) continue;
             const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-            if (si.size() > 4096) continue;
+            if (ItSecOver(sec, si.size())) continue;
             for (size_t k = 0; k < si.size() && n < cap; ++k) out[n++] = (void*)si[k].item;
         }
         return n;
@@ -62247,8 +64776,9 @@ void ItOwnRepointTick()
         if (ItPlaus(chars[k]) && ItPtrPod(chars[k], kCharInventory, &inv) != 0) ItOwnRepointInv(inv, swaps, &moved, 1);
     }
     const int nb = ItBoxWalkForLiveness();   /* the buildings list (LoadedBuildings, guarded per zone); each box's items guarded in ItOwnRepointInv */
-    for (int i = 0; i < nb && i < kBoxWalkCap; ++i)
+    for (int i = 0; i < nb; ++i)
     {
+        if (i >= g_boxWalkN) break;   /* a box's work walked again and the list is shorter now */
         /* Only a building that really has storage: +0x430 is an inventory on storage buildings alone, and walls, doors and
            houses end before it. ItBoxInventory reads it only when the inventory's owner names this building (T3451: an
            unchecked read handed stray memory to the section-map walk and boost's assert dialog stopped the game). */
@@ -62412,7 +64942,8 @@ std::string GrNameOf(void* item)
 {
     coopground::GroundKeyParts p;
     if (GrPartsOf(item, &p, 0) == 0) return std::string();
-    const int i = coopgname::NameAt(g_grName, item, p);
+    const coopground::ObjId obj = GrObjIdOf(item);
+    const int i = coopgname::NameAt(g_grName, item, p, &obj);
     return (i >= 0) ? std::string(g_grName.row[i].name) : std::string();
 }
 /* what names the item to the other games: its shared name, else its current key ("" = unreadable) */
@@ -62421,7 +64952,8 @@ std::string GrIdOf(void* item)
     coopground::GroundKeyParts p;
     std::string k;
     if (GrPartsOf(item, &p, &k) == 0) return std::string();
-    const int i = coopgname::NameAt(g_grName, item, p);
+    const coopground::ObjId obj = GrObjIdOf(item);
+    const int i = coopgname::NameAt(g_grName, item, p, &obj);
     return (i >= 0) ? std::string(g_grName.row[i].name) : k;
 }
 /* The item bound to `name` (freeze 1 = published now: frozen from then on). A frozen name wins over `name`. Returns the name the
@@ -62455,10 +64987,11 @@ std::string GrNameBind(void* item, const std::string& name, int freeze)
     if (name.empty() || GrPartsOf(item, &p, 0) == 0) return name;
     char out[coopground::kGroundKeyCap];
     out[0] = 0;
+    const coopground::ObjId obj = GrObjIdOf(item);
     GpLock();
     const int n0 = g_grName.n;
     const long long d0 = g_grName.dropped;
-    const int i = coopgname::NameBind(&g_grName, item, name.c_str(), p, freeze);
+    const int i = coopgname::NameBind(&g_grName, item, name.c_str(), p, freeze, &obj);
     if (i >= 0) coopgname::NameCopy(out, (int)sizeof out, g_grName.row[i].name);
     const int added = (g_grName.n > n0 || g_grName.dropped > d0) ? 1 : 0;
     GpUnlock();
@@ -62905,6 +65438,7 @@ int GrGoneSeqAfter(const std::string& name, unsigned long seq)
 void GrdStreamNote(const std::string& name, int made);   /* another game's ADD of a map item was taken here (below, beside the camp steps' notes) */
 void GrcGoneRowNote(const std::string& name);   /* T-1429 s16 (F1796 design b), beside the ground record (below): the area's gone row */
 int g_grcGoneMadeHint = 0;   /* T-1429 s16 fold: 1 while a GONE is sent for a stack whose mark as it lay (read before the pickup) was made during play - no gone row */
+std::set<unsigned long long> g_grBackId;   /* the map items that came back to an area whose gone row names them (grounddiff.h BackNote): their rows and messages say made in play */
 int g_grcRemovalRoad = coopgsync::kGsRoadPick;   /* T-1636 (F2637): the road the item now leaving left by (groundsync.h GsRoadWritesGone) - kGsRoadHolderApply while the holder's GONE is applied on a game that does not hold the area: no gone row */
 long long g_grHolderApplyNoRow = 0;   /* T-1636: removals applied from the holder's message that wrote no gone row (REPORT holderApply[noRow]) */
 int g_grcGoneSpotHint = 0;   /* T-1587: 1 while a GONE is sent for an item a shop spot held as the pickup began - its gone row is noted whatever its mark */
@@ -62915,10 +65449,25 @@ void GrcSpotHintSet(int spot, void* at, const unsigned int* hand)
     g_grcGoneSpotHint = spot; g_grcGoneSpotAt = at;
     for (int k = 0; k < 5; ++k) g_grcGoneSpotHand[k] = (hand != 0) ? hand[k] : 0u;
 }
+/* set around the GONE of a pickup by a character here (0 = the item left by another road): who took it, how many units, the item (compared
+   only). Its "taken" mark then waits for the squad record that holds the item (GrcHoldWhole, below) */
+void* g_grcPickWho = 0;
+int g_grcPickQty = 0;
+const void* g_grcPickItem = 0;
+int g_grcPickNamed = 0;   /* the GONE's published-name flag (GrGoneNote) */
+void GrcPickSet(void* who, int qty, const void* item) { g_grcPickWho = who; g_grcPickQty = qty; g_grcPickItem = item; }
+void GrcPartHold(const std::string& name, int units, void* who);   /* units taken off a stack that still lies on ground this game holds (below) */
+int GrcGoneMark(const std::string& name);   /* the slot column of a pickup's GONE: groundsync.h GsGoneSlot while its bag is not stored, else 0 (below) */
+int GrcHoldMark(const std::string& name);   /* the same for the GONE of an item another game lists and this ground lacks (below) */
+void GrcHoldDropped(const void* item, const std::string& name);    /* the item of a waiting pickup lies on this game's ground again, as `name` (below) */
+void GrcHoldRenamed(const void* item, const std::string& name);    /* that item goes by `name` now (below) */
 void GrcBuiltTook(const std::string& name, unsigned int units);   /* beside the ground record (below): an item a record's apply built was picked up - `units` of it, 0 = it is gone from this ground */
+void GrPlaceForget(const std::string& name);   /* beside the ground's apply (below): a place the holder told for this item is owed no more */
 void GrGoneNote(const std::string& name, int named)
 {
+    GrPlaceForget(name);
     GrcBuiltTook(name, 0u);
+    g_grcPickNamed = named;
     GrcGoneRowNote(name);   /* T-1429 s16: the name left this ground in play - the area's next record carries a gone row for it */
     if (!name.empty())
     {
@@ -62953,7 +65502,7 @@ void* GrFindName(const std::string& name, int wantQty, float wantQ, int exactOnl
     {
         if (rows[i].key.empty() || coopground::GroundSidEqual(rows[i].parts.sid, want.sid) == 0) continue;
         coopgname::LiveItem li;
-        li.addr = rows[i].item; li.cur = rows[i].parts; li.qty = rows[i].qty; li.q100 = coopground::GroundQ100(rows[i].q);
+        li.addr = rows[i].item; li.cur = rows[i].parts; li.qty = rows[i].qty; li.q100 = coopground::GroundQ100(rows[i].q); li.obj = rows[i].obj;
         live.push_back(li); at.push_back(i);
     }
     if (live.empty()) return 0;
@@ -63076,8 +65625,12 @@ struct GrRow
     int named;   /* TAKE: 1 = key is a published name, 0 = the bare current key (this game knows no published name for the item) */
     int made;    /* TAKE: the picked stack's made-during-play mark as it lay (GrMadeAt at the ASK) - the rest of the stack left on the
                     ground carries it; what went into an inventory is made */
+    int bagRows; /* TAKE: the stacks inside the picked pack as it went into the inventory; -1 = not a pack, or not read */
+    std::string asked;   /* TAKE: the name the last ask said */
+    std::string at;      /* TAKE: "" or, once an ADD of the item came while it was picked up here (GrAddPicked), the key of the place that ADD said */
+    unsigned int packId[5]; int packIdOk;   /* TAKE: the picked pack's own hand words (1 = the engine's lookup gave that very pack back): it is found by them wherever the player moves it */
     GrRow() : id(0), kind(0), uid(0), qty(0), q(0.0f), sentAt(0), shown(0), took(0), tries(0), inFlight(0), reaskAt(0),
-              capTries(0), afterUnread(0), ownDrop(0), ownSerial(0), busyTries(0), named(0), made(0) {}
+              capTries(0), afterUnread(0), ownDrop(0), ownSerial(0), busyTries(0), named(0), made(0), bagRows(-1), packIdOk(0) { std::memset(packId, 0, sizeof(packId)); }
 };
 std::vector<GrRow> g_grRows;
 
@@ -63191,6 +65744,34 @@ void GrRemPendCancel(void* addr)
         ++i;
     }
 }
+/* MAIN THREAD. The ground item `item` goes by `name` from now on: the same id under the key of the place it lies at now. A removal of it
+   still waiting was its old name's and is called off. */
+void GrRekey(void* item, const std::string& name, int freeze)
+{
+    GpLock(); coopgname::NameForgetAddr(&g_grName, item); GpUnlock();
+    coopgid::RecIdForget(&g_grRecId, item); GrIdLoadForgetAddr(item);
+    GrNameBind(item, name, freeze);
+    coopgname::BuiltRekey(&g_grBuilt, item, name);
+    GrRemPendCancel(item);
+    GrcHoldRenamed(item, name);
+}
+void* GrFindByRecId(const std::string& name, GpRow* rowOut);   /* beside the ground's apply (below) */
+/* MAIN THREAD. The item of `name`'s id among all the ground items loaded here, whatever place its own name says; 0 = none, or no id. The
+   ground is walked only when the name table or the kept record ids know the id */
+void* GrFindIdHere(const std::string& name, GpRow* row)
+{
+    const unsigned long long id = coopgid::NameId(name);
+    if (id == 0) return 0;
+    for (int i = 0; i < coopgname::kNameCap; ++i)
+    {
+        if (g_grName.row[i].used == 0 || g_grName.row[i].addr == 0 || coopground::GroundNameIdOf(g_grName.row[i].name) != id) continue;
+        int nh = coopgname::kHowNone;
+        void* const it = GrFindName(g_grName.row[i].name, 0, 0.0f, 1, &nh, row);
+        if (it != 0 && nh == coopgname::kHowName && coopgid::NameId(GrNameOf(it)) == id) return it;
+    }
+    for (coopgid::RecIdMap::const_iterator r = g_grRecId.begin(); r != g_grRecId.end(); ++r) if (r->second.id == id) return GrFindByRecId(name, row);
+    return 0;
+}
 /* T-1214 review fold 3: MAIN THREAD. A removal for a caller inside an engine update (the spot update): never destroyed there - put
    on the list GroundDrain works (g_grRemPend: re-found by address, claimed, removed; no GROUND GONE on that road). 1 queued, 2 already
    queued, 0 not queued (no key to claim). */
@@ -63238,7 +65819,7 @@ int GrAddMsg(void* item, const std::string& key, int qty, ItemMoveMsg* out)
     GrFieldsToMove(fe, &m);
     m.boxKey = key;
     m.idKind = coopgname::kIdName;   /* an ADD publishes the item's name */
-    m.made = GrMadeOfItem(item);    /* the object's own mark (GrMadeAt) */
+    m.made = coopgdiff::BackMade(g_grBackId, key, GrMadeOfItem(item));    /* the object's own mark (GrMadeAt); a map item that came back: made in play */
     /* items9 (gap 2): the stolen mark lies on the ground with the item (OWN1 on the ADD). */
     ItOwnerTranslate(fe.ownerRaw, fe.ownerHave, &m.owner);
     ItGearOf(fe, &m.gear);   /* the uniform and crafter lie on the ground with it (GEM1 on the ADD) */
@@ -63251,6 +65832,15 @@ int GrAddMsg(void* item, const std::string& key, int qty, ItemMoveMsg* out)
         else if (!m.bag.empty()) ++g_grAddBagCarried;
     }
     GrClearPlayerMarks(&m.owner, &m.bag);   /* decision 396: a player's mark does not lie on the ground */
+    {   /* an item that moved since it was named: the message says where it lies now beside its name, so no game builds it at the old place */
+        coopground::GroundKeyParts np, cur;
+        std::string here;
+        std::memset(&np, 0, sizeof np); std::memset(&cur, 0, sizeof cur);
+        if (coopground::GroundKeyParse(key.c_str(), &np) == 1 && GrPartsOf(item, &cur, &here) != 0 && coopgdiff::OffNamePlace(np, cur) != 0)
+        {
+            m.idKind = coopgname::kIdNameFor; m.idFor = here; m.y = coopgdiff::kPlacedMark;
+        }
+    }
     if (m.owner.kind != 0 || !m.bag.empty())
         DebugLog("[GROUND] ADD key=" + key + " carries stolen=" + N((long long)m.owner.kind) + " bagRows=" + N((long long)m.bag.size())
                  + " (items9; addBagCarried=" + N(g_grAddBagCarried) + " addBagRefused=" + N(g_grAddBagRefused) + ")");
@@ -63278,7 +65868,7 @@ int GrRoadMatch(const GpRow& r, int* byAddrOut)
 {
     if (byAddrOut != 0) *byAddrOut = 0;
     if (r.key.empty()) return -1;
-    const int a = coopgname::NameAt(g_grName, r.item, r.parts);
+    const int a = coopgname::NameAt(g_grName, r.item, r.parts, &r.obj);
     if (a >= 0)
     {
         if (coopground::GroundKeySame(g_grName.row[a].cur, r.parts) == 0)
@@ -63378,7 +65968,7 @@ void GrSendGone(const std::string& key, int qty, void* addr)
     if (forgot != 0) ++g_grRoadRemoved;
     GrGoneNote(key, named);
     ItemMoveMsg m;
-    m.uid = 0; m.op = 1; m.x = 0; m.y = 0; m.quantity = qty;
+    m.uid = 0; m.op = 1; m.x = GrcGoneMark(key); m.y = 0; m.quantity = qty;
     m.boxKey = key;
     m.idKind = (named != 0) ? coopgname::kIdName : coopgname::kIdBare;   /* a published name, or the key of an item no game named */
     if (!net::SendItemMove(m)) ++g_grSendFailGone;
@@ -63398,13 +65988,14 @@ int GrNamedOf(void* addr, const std::string& key)
     GpUnlock();
     return named;
 }
-/* F3: GROUND GONE for an item already removed here (GrRemoveLocal forgot its name row): by its name, with the flag read before */
-void GrSendGoneNamed(const std::string& key, int qty, int named)
+/* F3: GROUND GONE for an item already removed here (GrRemoveLocal forgot its name row): by its name, with the flag read before. slotX: a mark
+   of groundsync.h GsGoneSlot */
+void GrSendGoneNamed(const std::string& key, int qty, int named, int slotX)
 {
     GrcMarkKey(key);
     GrGoneNote(key, named);
     ItemMoveMsg m;
-    m.uid = 0; m.op = 1; m.x = 0; m.y = 0; m.quantity = qty;
+    m.uid = 0; m.op = 1; m.x = slotX; m.y = 0; m.quantity = qty;
     m.boxKey = key;
     m.idKind = (named != 0) ? coopgname::kIdName : coopgname::kIdBare;
     if (!net::SendItemMove(m)) ++g_grSendFailGone;
@@ -63525,7 +66116,7 @@ unsigned int GrUnconfSend(GrUnconf& u, void* item, DWORD now, int* bagRows)
     /* inv5p1b 6: every PUT of this drop carries the first PUT's id - the holder answers a repeat "already done" (no wire change) */
     put.id = u.serial; put.dir = 1; put.ownerUid = 0; put.ownerBoxKey = u.key; put.ownerX = 0; put.ownerY = 0;
     put.quantity = u.qty > 0 ? u.qty : 1; put.takerUid = u.uid; put.takerX = 0; put.takerY = 0;
-    put.made = GrMadeOfItem(item);   /* the holder builds a new item (0xB whatever this one is): the mark travels */
+    put.made = coopgdiff::BackMade(g_grBackId, u.key, GrMadeOfItem(item));   /* the holder builds a new item (0xB whatever this one is): the mark travels */
     put.baseSid = fe.baseSid; put.companySid = fe.companySid; put.materialSid = fe.materialSid; put.colorSid = fe.colorSid;
     put.quality = fe.quality; put.charges = fe.charges; put.functionKind = fe.functionKind; put.level = fe.level; put.unique = fe.unique;
     ItOwnerTranslate(fe.ownerRaw, fe.ownerHave, &put.owner);   /* items9 (gap 2): the PUT's OWN1 block */
@@ -63679,6 +66270,7 @@ void GrOnDropFound(const GrEvent& e, void* item)
     {   /* 3a: the holder's drop - announce it */
         ++g_grDropMine;
         GrNameBind(item, named, 1);   /* the name the ADD publishes, with its id (GrSendAdd binds the same); the ADD carries the object's own mark */
+        GrcHoldDropped(item, named);
         GrSendAdd(item, key, qty);
         DebugLog("[GROUND] " + GrDropWhat(e) + " key=" + key + " " + coopgid::IdText(named) + " qty=" + N((long long)qty) + " -> this game holds the area: GROUND ADD sent");
         return;
@@ -63838,22 +66430,38 @@ void GrDropRetryTick(DWORD now)
         ++i;
     }
 }
+/* MAIN THREAD, both pickup drains: an item a shelf spot held is in the picker's bag - when a squad of this player holds him, its record is
+   written now, not after the 2 s gap between a squad's writes: until it is stored, a game that ends loses the item. Whoever holds the area. */
+static void SrPickWriteNow(const GrEvent& e)
+{
+    std::string key;
+    if (e.spot != 0) (void)coop::OwnSquadKeyOfCharNow(e.who, &key);
+}
 /* MAIN THREAD. A pickup the detour saw complete on this game (3c) - GROUND GONE if this game holds the area. */
 void GrOnGone(const GrEvent& e)
 {
     if (BuildRefundTaken(e.name, e.qty, e.who, 0) != 0) GrPickHoldDrop(e.hold);   /* P14 fold 1: a refund item - the ledger entry to the writer BEFORE the squad write */
     else GrPickHoldPark(e.hold);   /* P14 fold 2 (D5): not handed - the squad writes keep waiting */
+    SrPickWriteNow(e);
     GrMadePickedUp(e.addr, 1);   /* the whole stack went into the picker's inventory: made during play, as the engine makes it */
-    if (ItAreaVerdictAt(e.pos, kAreaForGround) != kBoxMine) { ++g_grPickGoneNotMine; GrNameForgetAddr(e.addr); return; }
+    /* the detour ran this pickup as the holder's own. Only a game named as holder since, or an area nobody holds, takes that back: with the
+       link to the world server failing there is no fresh answer, and the item left this ground all the same - its gone row and the wait for
+       the bag are noted here, the other games compare their ground when the link is back */
+    const int v = ItAreaVerdictAt(e.pos, kAreaForGround);
+    if (coopgsync::GsPickStaysHolders(v == kBoxMine ? 1 : 0, v == kBoxNoAnswer ? 1 : 0, v == kBoxNoNotebook ? 1 : 0) == 0) { ++g_grPickGoneNotMine; GrNameForgetAddr(e.addr); return; }
     GrcSpotHintSet(e.spot, e.spotAt, e.spotHand);   /* T-1587: a spot item's gone row is noted whatever its mark */
+    GrcPickSet(e.who, e.qty, e.addr);
     g_grcGoneMadeHint = (GrMadeAt(e.addr, e.made) == 1) ? 1 : 0; GrSendGone(std::string(e.name), e.qty, e.addr); g_grcGoneMadeHint = 0;   /* by its name; T-1429 s16 fold: a made stack (its mark as it lay) leaves no gone row */
+    GrcPickSet(0, 0, 0);
     GrcSpotHintSet(0, 0, 0);
-    DebugLog("[GROUND] pick by " + GpWho(e.who) + " key=" + std::string(e.key) + " name=" + std::string(e.name) + " -> this game holds the area: GROUND GONE sent");
+    DebugLog("[GROUND] pick by " + GpWho(e.who) + " key=" + std::string(e.key) + " name=" + std::string(e.name) + (v == kBoxMine ? " -> this game holds the area: GROUND GONE sent"
+             : " -> no fresh answer who holds the area, this game did: noted as gone, GROUND GONE sent if the link still takes it"));
 }
 /* P14 fold 1, MAIN THREAD: a partial pickup the detour saw on ground this game holds (the item stays with less) - a ledger escape */
 void GrOnPart(const GrEvent& e)
 {
     if (e.qty > 0) GrcBuiltTook(e.name, (unsigned int)e.qty);   /* a stack a record's apply just built: its row keeps the units still lying */
+    GrcPartHold(std::string(e.name), e.qty, e.who);
     if (BuildRefundTaken(e.name, e.qty, e.who, 0) != 0) GrPickHoldDrop(e.hold);   /* the ledger matches by the name */
     else GrPickHoldPark(e.hold);   /* P14 fold 2 (D5) */
 }
@@ -63876,7 +66484,7 @@ void GrShowTakeBackScan(::Inventory* inv, int top, const char* sid, int wantQ100
         int equip = 0;
         if (top != 0 && ItBytePod(sec, 0xB4, &equip) == 0) equip = 1;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size() && *bestRank != 0; ++k)
         {
             void* cand = (void*)si[k].item;
@@ -63895,6 +66503,246 @@ void GrShowTakeBackScan(::Inventory* inv, int top, const char* sid, int wantQ100
             *best = cand; *bestInv = inv; *bestQty = q; *bestRank = rank;
         }
     }
+}
+/* One pack in the picker's own inventory, or in a pack it wears. `want` set: the item at that address (compared, never read before it is
+   found) - *rows its stacks. `want` 0: a pack of record `sid` and quality `q` that holds `wantRows` stacks. The section, cell and
+   inventory it is in come with it. *others = packs of that record and quality holding another number. 0 = none. */
+struct GrShowPack { ::Inventory* inv; ::InventorySection* sec; int x, y, rows, others; GrShowPack() : inv(0), sec(0), x(-1), y(-1), rows(-1), others(0) {} };
+void* GrShowPackIn(::Inventory* inv, int top, const void* want, const char* sid, int wantQ100, int wantRows, GrShowPack* out)
+{
+    if (!ItObj(inv)) return 0;
+    const ItSecMap& secs = *(const ItSecMap*)((char*)inv + 0x28);
+    if (secs.size() > 64) return 0;
+    std::vector< ::Inventory*> worn;
+    for (ItSecMap::const_iterator it = secs.begin(); it != secs.end(); ++it)
+    {
+        ::InventorySection* sec = it->second;
+        if (!ItObj(sec)) continue;
+        int equip = 0;
+        if (top != 0 && ItBytePod(sec, 0xB4, &equip) == 0) equip = 1;
+        const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
+        for (size_t k = 0; k < si.size(); ++k)
+        {
+            void* cand = (void*)si[k].item;
+            void* bi = 0;
+            if (!ItPlaus(cand) || ItBagInvPod(cand, &bi) == 0 || !ItObj(bi)) continue;
+            if (top != 0 && equip != 0) worn.push_back((::Inventory*)bi);
+            char s[kSidCap];
+            s[0] = 0;
+            float ql = 0.0f;
+            if (want != 0) { if (cand != want) continue; }
+            else if (ItBaseSidPod(cand, s, kSidCap) == 0 || std::strcmp(s, sid) != 0 || ItFloatPod(cand, kItemQuality, &ql) == 0
+                     || coopground::GroundQ100(ql) != wantQ100) continue;
+            std::vector<coopbag::BagRow> rows;
+            int why = 0;
+            const int rd = ItBagRowsOf(cand, &rows, &why);
+            if (want == 0 && (rd < 0 || (int)rows.size() != wantRows)) { ++out->others; continue; }
+            int x = -1, y = -1;
+            ItItemCellPod(cand, &x, &y);
+            out->inv = inv; out->sec = sec; out->x = x; out->y = y; out->rows = (rd < 0) ? -1 : (int)rows.size();
+            return cand;
+        }
+    }
+    for (size_t w = 0; w < worn.size(); ++w)
+    {
+        void* in = GrShowPackIn(worn[w], 0, want, sid, wantQ100, wantRows, out);
+        if (in != 0) return in;
+    }
+    return 0;
+}
+void* GrShowPackFind(void* picker, const void* want, const char* sid, float q, int wantRows, GrShowPack* out)
+{
+    *out = GrShowPack();
+    return (picker != 0) ? GrShowPackIn(ItInventoryOf((::Character*)picker), 1, want, sid, coopground::GroundQ100(q), wantRows, out) : 0;
+}
+/* The picked pack itself, wherever it is on this game now: the engine's own lookup of its hand. 0 = it is no more, or it has none. */
+void* GrShowPackById(const GrRow& row)
+{
+    if (row.packIdOk == 0) return 0;
+    const hand h = ItHandFromRaw(row.packId);
+    void* const pack = ItItemByHandPod(&h);
+    char s[kSidCap];
+    s[0] = 0;
+    return (pack != 0 && ItPlaus(pack) && ItBaseSidPod(pack, s, kSidCap) != 0 && row.sid == s) ? pack : 0;
+}
+/* The picked pack in the picker's inventory: that very object. Only a row without its hand goes by record, quality and stacks. */
+void* GrShowPackNow(const GrRow& row, void* picker, GrShowPack* out)
+{
+    if (row.packIdOk == 0) return GrShowPackFind(picker, 0, row.sid.c_str(), row.q, row.bagRows, out);
+    *out = GrShowPack();
+    void* const pack = GrShowPackById(row);
+    return (pack != 0) ? GrShowPackFind(picker, pack, "", 0.0f, 0, out) : 0;
+}
+/* That very pack taken back out of the picker's inventory (never another of its kind, which may be the player's own full one): down on
+   this game's ground at `groundAt` under the item's name, else destroyed. 1 taken out, 0 not there. */
+int GrShowPackOut(const GrRow& row, void* picker, const float* groundAt, int* faultOut, int* placedOut)
+{
+    GrShowPack at;
+    void* const pack = GrShowPackNow(row, picker, &at);
+    void* out = 0;
+    if (pack == 0) return 0;
+    if (ItTakeOutPod(at.inv, pack, -1, &out) == 0 || !ItPlaus(out)) { *faultOut = 1; return 0; }
+    if (groundAt != 0 && GrActivatePod(out, groundAt) == 1)
+    {
+        GrNameForgetAddr(out);
+        GrNameBind(out, row.key, 1);
+        GrMadeNote(out, row.made);
+        if (placedOut != 0) ++*placedOut;
+        return 1;
+    }
+    if (groundAt != 0) ++g_showGround[29];
+    ItDestroyPod(out, "ground: a pickup that did not stand - its pack goes");
+    return 1;
+}
+/* The pack the holder keeps after such an answer, shown on this game's ground where it lay: the holder's word of it goes to the other
+   games only. Named as the item is, so the next pickup asks for it and a later GONE finds it; never announced as this game's own. */
+void GrShowPackBack(const GrRow& row, void* picker, const ItemConfirmMsg& cf, const float* at, const std::string& tag)
+{
+    ItemMoveMsg mm;
+    mm.baseSid = cf.baseSid; mm.companySid = cf.companySid; mm.materialSid = cf.materialSid; mm.colorSid = cf.colorSid;
+    mm.quality = cf.quality; mm.charges = cf.charges; mm.functionKind = cf.functionKind; mm.level = cf.level; mm.unique = cf.unique;
+    mm.quantity = 1;
+    if (cf.owner.kind != 0) mm.owner = cf.owner;
+    mm.gear = cf.gear;
+    const char* why = "";
+    ::Item* built = (at != 0) ? GrBuild(mm, &cf.bag, (::Character*)picker, &why) : 0;
+    if (built == 0 && at != 0) built = GrBuild(mm, 0, (::Character*)picker, &why);   /* its contents do not go into a pack here: shown without them */
+    if (built == 0 || GrActivatePod(built, at) != 1)
+    {
+        if (built != 0) ItDestroyPod((void*)built, "ground: the holder's pack could not be shown on the ground again");
+        ErrorLog(tag + " - the holder's pack could not be shown on this game's ground again (" + std::string(at == 0 ? "no position" : why) + "); the area's next record lays it");
+        return;
+    }
+    GrNameForgetAddr((void*)built);
+    GrNameBind((void*)built, row.key, 1);
+    GrMadeNote((void*)built, row.made);
+}
+/* MAIN THREAD. The engine's side of coopgshow::LateFill for one granted pickup. The contents go in while the copy is in no inventory
+   (ItBagFill's rule); the add back publishes it with its rows. `why`: what went wrong, for the log. */
+struct GrLateFillOps
+{
+    const GrRow* row; void* picker; const ItemConfirmMsg* cf;
+    GrShowPack at; void* pack; void* out; const char* why; int filled;
+    GrLateFillOps(const GrRow& r, void* p, const ItemConfirmMsg& c) : row(&r), picker(p), cf(&c), pack(0), out(0), why(""), filled(0) {}
+    int Look()
+    {
+        pack = GrShowPackNow(*row, picker, &at);
+        if (pack != 0 && at.rows == 0) return coopgshow::kLfHere;
+        if (pack == 0 && at.others == 0) return coopgshow::kLfAway;
+        why = "the empty pack shown at the pickup has things in it now - it stays";
+        return coopgshow::kLfUsed;
+    }
+    int TakeOut()
+    {
+        if (ItTakeOutPod(at.inv, pack, -1, &out) != 0 && ItPlaus(out)) return 1;
+        why = "the empty pack shown at the pickup could not be taken out to be filled";
+        return 0;
+    }
+    int Fill() { filled = (ItBagFill(out, &cf->bag, (::Character*)picker, 1) != 0) ? 1 : 0; return filled; }
+    int Place()
+    {
+        int placed = (at.x >= 0) ? ItPlacePod(at.sec, out, at.x, at.y, 0) : 0;
+        if (placed == 0) placed = (ItAddAnywherePod(at.sec, 0, out) == 1) ? 1 : 0;
+        if (placed == -1) why = "the filled pack's way back into the inventory FAULTED - left alone";
+        return placed;
+    }
+    void Destroy()
+    {
+        ItDestroyPod(out, "ground: the picked pack's contents could not be put in");
+        why = (filled != 0) ? "the filled pack did not go back into the inventory - that copy is taken away"
+                            : "they could not be put into the pack shown at the pickup - that empty copy is taken away";
+    }
+    /* The copy the player dropped or gave to another of this game's characters before the grant: taken from there while it is still
+       empty. In a box, with another player or on ground another game holds, that place's own game has it by now: it stays. */
+    void TakeAway()
+    {
+        why = "the empty pack shown at the pickup is not in the picker's inventory any more - not found where this game may take it, it stays";
+        void* const it = GrShowPackById(*row);
+        std::vector<coopbag::BagRow> rows;
+        int rw = 0;
+        if (it == 0 || it == ItHeldLive() || ItBagRowsOf(it, &rows, &rw) != 1 || !rows.empty()) return;
+        if (GpOnGround(it) == 1)
+        {
+            float p[3];
+            const std::string nm = GrIdOf(it);
+            if (nm.empty() || ItBoxPosPodRaw(it, p) == 0 || ItAreaVerdictAt(p, kAreaForGround) != kBoxMine) return;
+            const int named = GrNamedOf(it, nm), pend = GrRemPendHas(it);
+            const int gone = GrRemoveLocal(it, "ground: the empty copy of a pack whose full one goes back");
+            if (gone < 0 && pend == 0) GrRemPendCancel(it);   /* not left to a retry that would remove it with no GROUND GONE */
+            if (gone != 1) return;
+            GrSendGoneNamed(nm, 1, named);
+            why = "the empty pack shown at the pickup was dropped - it is taken off the ground";
+            return;
+        }
+        for (int i = 0; i < MirrorCapacity(); ++i)
+        {
+            unsigned int u = 0;
+            ::Character* ch = 0;
+            GrShowPack w;
+            void* gone = 0;
+            if (!MirrorSlot(i, &u, &ch) || u == 0 || !ItObj(ch) || !net::IsUidMine(u) || GrShowPackFind(ch, it, "", 0.0f, 0, &w) == 0) continue;
+            if (ItTakeOutPod(w.inv, it, -1, &gone) == 0 || !ItPlaus(gone)) return;
+            ItDestroyPod(gone, "ground: the empty copy of a pack whose full one goes back");
+            why = "the empty pack shown at the pickup was handed to another character - it is taken away there";
+            return;
+        }
+    }
+};
+/* 1 = PLACED ok=1 (the copy holds everything, or nothing had to go in); 0 = PLACED ok=0: the holder puts its full pack back on the ground */
+int GrShowBagLate(const GrRow& row, void* picker, const ItemConfirmMsg& cf, const std::string& tag)
+{
+    GrLateFillOps o(row, picker, cf);
+    const int ok = coopgshow::LateFill(o, (int)cf.bag.size(), row.bagRows);
+    if (ok == 0)
+        ErrorLog(tag + " GRANTED with " + N((long long)cf.bag.size()) + " bagRows, but " + o.why + ", PLACED ok=0: the holder puts the full pack back on the ground");
+    else if (o.filled != 0)
+        DebugLog(tag + " GRANTED - the pack shown empty at the pickup now holds its " + N((long long)cf.bag.size()) + " bagRows in " + GpWho(picker) + "'s inventory, PLACED ok=1");
+    return ok;
+}
+/* TEST-ONLY `bagtest emptyground <packSid>`: the one pack of that record on this game's ground, where another game holds the area, is
+   shown again as a new empty one of the size its record gives now, under the same name - as a game shows a pack whose contents do not
+   fit there. Refused on ground this game holds: the real pack lies there. */
+std::string ItBagEmptyGroundLever(const std::string& sid)
+{
+    std::vector<GpRow> rows;
+    int walked = 0, zones = 0, trunc = 0, found = 0;
+    size_t at = 0;
+    const float all[3] = { 0.0f, 0.0f, 0.0f };
+    GpCollect(0.0f, all, &rows, &walked, &zones, &trunc);
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        char s[kSidCap];
+        void* bi = 0;
+        s[0] = 0;
+        if (ItBaseSidPod(rows[i].item, s, kSidCap) != 0 && sid == s && ItBagInvPod(rows[i].item, &bi) != 0) { ++found; at = i; }
+    }
+    const std::string head = "[GROUND] bagtest emptyground " + sid;
+    const std::string name = (found == 1) ? GrIdOf(rows[at].item) : std::string();
+    if (name.empty()) { DebugLog(head + " -> " + N((long long)found) + " such pack(s) on this game's ground - one with a name is needed"); return "error bagtest emptyground not one pack"; }
+    if (ItAreaVerdictAt(rows[at].pos, kAreaForGround) == kBoxMine) { DebugLog(head + " -> this game holds that ground - nothing done"); return "error bagtest emptyground holder"; }
+    ::Character* c = 0; unsigned int uid = 0; std::string who; long long hits = 0;
+    ItEntry e; ItClear(&e);
+    const float pos[3] = { rows[at].pos[0], rows[at].pos[1], rows[at].pos[2] };
+    const int made = GrMadeAt(rows[at].item, -1);
+    if (ItLeverPick("me", &c, &uid, &who, &hits) == 0 || ItReadFields(rows[at].item, &e) != 1) { DebugLog(head + " -> no own character, or the pack could not be read"); return "error bagtest emptyground unread"; }
+    ItemMoveMsg mm;
+    mm.baseSid = e.baseSid; mm.companySid = e.companySid; mm.materialSid = e.materialSid; mm.colorSid = e.colorSid;
+    mm.quality = e.quality; mm.charges = e.charges; mm.functionKind = e.functionKind; mm.level = e.level; mm.unique = e.unique;
+    mm.quantity = 1;
+    const char* why = "";
+    ::Item* const fresh = GrBuild(mm, 0, c, &why);
+    if (fresh == 0) { DebugLog(head + " -> no new pack could be made (" + std::string(why) + ")"); return "error bagtest emptyground make"; }
+    if (GrRemoveLocal(rows[at].item, "bagtest emptyground: the shown pack") != 1 || GrActivatePod((void*)fresh, pos) != 1)
+    {
+        ItDestroyPod((void*)fresh, "bagtest emptyground: not shown");
+        DebugLog(head + " -> the shown pack could not be replaced");
+        return "error bagtest emptyground replace";
+    }
+    GrNameForgetAddr((void*)fresh);
+    GrNameBind((void*)fresh, name, 1);
+    GrMadeNote((void*)fresh, made == 1 ? 1 : 0);
+    DebugLog(head + " -> shown EMPTY now, name=" + name + " (another game holds the full pack)");
+    return "ok bagtest emptyground";
 }
 /* Units of base record `sid` taken back out of the picker's inventory and destroyed - the pickup that never happened. p105g-f1-4:
    the stack is chosen by coopgshow::TakeBackRank - the row's quality first, the character's own non-equipment sections before a
@@ -63961,17 +66809,22 @@ int GrShowSendTake(GrRow& row)
         return 0;
     }
     if (row.sentAt != 0) ++g_showGround[6];   /* a re-ask */
-    row.sentAt = now; row.inFlight = 1; row.reaskAt = 0;
+    row.sentAt = now; row.inFlight = 1; row.reaskAt = 0; row.asked = row.key;
     return 1;
 }
+std::map<unsigned long long, std::string> g_grHeldAt;   /* by id: GrRow::at of a pick-up not worked off yet */
 /* The pickup ran here (GrEvent.shown): the ledger now, then GONE (held here after all), nothing (our own unconfirmed drop) or a TAKE. */
 void GrShowAsk(const GrEvent& e)
 {
     const std::string key(e.name);   /* the TAKE, the row and the ledger carry the item's name */
+    std::string heldAt;
+    const std::map<unsigned long long, std::string>::iterator held = g_grHeldAt.find(coopgid::NameId(key));
+    if (held != g_grHeldAt.end()) { heldAt = held->second; g_grHeldAt.erase(held); }
     const int srcMade = GrMadeAt(e.addr, e.made);   /* the stack's mark as it lay: the live read taken before the pickup, and whether that object was listed */
     GrMadePickedUp(e.addr, (e.took >= e.qty || (e.afterUnread != 0 && GrOffGroundSure(e.addr) != 0)) ? 1 : 0);   /* a whole stack went into the inventory: made during play */
     if (BuildRefundTaken(e.name, e.took, e.who, 0) != 0) GrPickHoldDrop(e.hold);   /* P14 (P105g: at pickup time) */
     else GrPickHoldPark(e.hold);
+    SrPickWriteNow(e);
     GrUnconf* u = GrUnconfOf(key);
     const int mine = (ItAreaVerdictAt(e.pos, kAreaForGround) == kBoxMine) ? 1 : 0;
     const int putEver = (u != 0 && u->localOnly == 0 && u->serial != 0) ? 1 : 0;   /* p105g-f1-2 */
@@ -63980,8 +66833,11 @@ void GrShowAsk(const GrEvent& e)
     {
         ++g_showGround[10];
         GrcSpotHintSet(e.spot, e.spotAt, e.spotHand);   /* T-1587: a spot item's gone row is noted whatever its mark */
+        GrcPickSet(e.who, e.qty, e.addr);
         if (e.took >= e.qty) { g_grcGoneMadeHint = (srcMade == 1) ? 1 : 0; GrSendGone(key, e.qty, e.addr); g_grcGoneMadeHint = 0; }   /* T-1429 s16 fold: a made stack leaves no gone row */
+        GrcPickSet(0, 0, 0);
         GrcSpotHintSet(0, 0, 0);
+        if (e.took < e.qty) GrcPartHold(key, e.took, e.who);
         GrcPickedNote(key, e.took);   /* held here before the area's record was applied: that apply builds none of the units taken */
         DebugLog("[GROUND] pick by " + GpWho(e.who) + " name=" + key + " took=" + N((long long)e.took) + " of " + N((long long)e.qty)
                  + " -> this game holds the area after all: " + std::string(e.took >= e.qty ? "GROUND GONE sent" : "a partial pickup, nothing to announce"));
@@ -63999,6 +66855,7 @@ void GrShowAsk(const GrEvent& e)
         if (g_grRows[i].kind == kGrRowTake && g_grRows[i].shown != 0 && g_grRows[i].key == key)
         {   /* a second partial pickup of the same stack: the open TAKE names the whole stack already */
             g_grRows[i].took += e.took;
+            if (!heldAt.empty()) g_grRows[i].at = heldAt;
             if (e.afterUnread != 0) g_grRows[i].afterUnread = 1;   /* p105g-f1-5b */
             ++g_showGround[14];
             DebugLog("[GROUND] pick by " + GpWho(e.who) + " name=" + key + " took=" + N((long long)e.took) + " more - added to the open TAKE " + N((long long)g_grRows[i].id));
@@ -64006,10 +66863,19 @@ void GrShowAsk(const GrEvent& e)
         }
     GrRow row;
     row.kind = kGrRowTake; row.uid = e.uid; row.key = key; row.qty = e.qty; row.q = e.q;
-    row.shown = 1; row.took = e.took; row.sid = std::string(e.sid);
+    row.shown = 1; row.took = e.took; row.sid = std::string(e.sid); row.at = heldAt;
     row.afterUnread = e.afterUnread;   /* p105g-f1-5b */
     row.made = srcMade;   /* the rest of the stack left lying, or rebuilt by the settle, keeps it */
     row.named = (e.named != 0 && e.frozen != 0) ? 1 : 0;
+    {
+        GrShowPack pk;
+        void* const pack = (e.addr != 0) ? GrShowPackFind(GrPickerByUid(e.uid), (const void*)e.addr, "", 0.0f, 0, &pk) : 0;
+        if (pack != 0)
+        {
+            row.bagRows = pk.rows;
+            if (ItRawHandAtPod(pack, kRootHandFields, row.packId) != 0) { const hand h = ItHandFromRaw(row.packId); row.packIdOk = (ItItemByHandPod(&h) == pack) ? 1 : 0; }
+        }
+    }
     if (u != 0)
     {   /* p105g-f1-2: our own unconfirmed drop whose PUT went out (its answer never came, or is still due): asked, and the row keeps
            that it was ours - a "no such item" then stands. A whole pickup leaves nothing of the drop on this game's ground, so its
@@ -64036,6 +66902,8 @@ static void GrSendPlaced(unsigned int id, int ok)
     if (!sent) ++g_grSendFailPlaced;
     ItTakerListNote(id, ok, sent ? 1 : 0, 1);
 }
+int GrPlacedAfterBag(unsigned int id, void* who);   /* 1 = PLACED of that TAKE goes by the squad record that holds the item (below) */
+int GrcHoldAnswered(unsigned int id, int ended);   /* 1 = that TAKE was a waiting pickup's (below); ended 1 = the pickup waits no more */
 /* A request of ours whose answer (ITEM_CONFIRM) the reader refused as unreadable after its id was read. Left alone, our own 10 s
    lapse rolls our side back but the holder never hears from us: a TAKE stays in its escrow for minutes, and a GIVE it built stands
    beside the copy our lapse put back. So the row is settled NOW exactly as ItPendExpire settles a lapse (the refund, what showed at
@@ -64345,7 +67213,7 @@ int GrShowSettle(GrRow row, const ItemConfirmMsg& cf, DWORD now)
     void* picker = GrPickerByUid(row.uid);
     GrUnconf* u = GrUnconfOf(row.key);
     float kp[3];
-    const int havePos = GrKeyPos(row.key, kp);
+    const int havePos = GrKeyPos(row.at.empty() ? row.key : row.at, kp);   /* where it lay, or lies on the holder's ground now */
     const int mine = (havePos != 0 && ItAreaVerdictAt(kp, kAreaForGround) == kBoxMine) ? 1 : 0;
     /* p105g-f1-2: the row's own mark first (our own drop when asked; its PUT row may still be open), then the live list */
     int ownPutOpen = 0;
@@ -64354,14 +67222,33 @@ int GrShowSettle(GrRow row, const ItemConfirmMsg& cf, DWORD now)
     const int ownHere = (row.ownDrop != 0 || u != 0) ? 1 : 0;
     const int ownWaiting = (ownPutOpen != 0 || (u != 0 && u->waiting != 0)) ? 1 : 0;
     const int busy = (cf.ok == 0 && cf.reason == coopground::kGroundReasonBusy) ? 1 : 0;
-    const int act = coopgshow::SettleAction(cf.ok, cf.reason, ownHere, ownWaiting, mine, row.capTries,   /* p105g-f1-5c: capTries */
+    const int unread = (cf.ok == 0 && cf.reason == coopground::kGroundReasonUnreadable) ? 1 : 0;
+    int act = coopgshow::SettleAction(cf.ok, cf.reason, ownHere, ownWaiting, mine, row.capTries,   /* p105g-f1-5c: capTries */
                                             row.busyTries + busy);   /* T-1181: kBusyMax busy answers end it */
     const std::string tag = "[GROUND] TAKE " + N((long long)cf.id) + " name=" + row.key;
+    /* an ADD of the item came while it was picked up, and nothing was built for it (GrAddPicked): a "no" must leave it once, at the holder's place */
+    const int heldAdd = coopgdiff::HeldAnswer(row.at.empty() ? 0 : 1, (act == coopgshow::kSgRemove && cf.reason == coopground::kGroundReasonNotFound) ? 1 : 0,
+                                              act == coopgshow::kSgKeepStop ? 1 : 0, row.asked, row.key);
+    if (heldAdd == coopgdiff::kHeldAsk) act = coopgshow::kSgReask;
+    else if (heldAdd == coopgdiff::kHeldBack) act = coopgshow::kSgRemove;
+    if (act == coopgshow::kSgRemove && row.bagRows == 0)
+    {   /* the pack was empty when it was picked up and the player has put things into it since: they are the only ones - it stays */
+        GrShowPack pk;
+        const int rowsNow = (GrShowPackNow(row, picker, &pk) != 0) ? pk.rows : pk.others;   /* others: counted only for a row without its pack's hand */
+        if (coopgshow::PackKept(row.bagRows, rowsNow) != 0) act = coopgshow::kSgKeepStop;
+    }
+    /* the TAKE of a pickup made while this game held the area: granted, the item is asked for as any other and PLACED waits for the bag */
+    const int ofHold = (act == coopgshow::kSgReask) ? 0 : GrcHoldAnswered(cf.id, (act == coopgshow::kSgGranted || act == coopgshow::kSgRemove) ? 1 : 0);
+    const int isPack = (row.packIdOk != 0 || row.bagRows >= 0) ? 1 : 0;   /* taken back out as that very pack, never as units of its record */
     if (act == coopgshow::kSgGranted)
     {
         ++g_grPickGranted; ++g_showGround[3];
         GrUnconfEraseAt(u);   /* the holder had it after all */
-        GrSendPlaced(cf.id, 1);   /* p105g-f2-2: listed for re-send */
+        const int placedOk = GrShowBagLate(row, picker, cf, tag);
+        /* a whole stack: the holder keeps its item until PLACED, so PLACED waits for the squad record that holds it here */
+        if (placedOk == 0 || coopgshow::GrantRest(cf.quantity > 0 ? cf.quantity : row.qty, row.took) != 0 || GrPlacedAfterBag(cf.id, picker) == 0)
+            GrSendPlaced(cf.id, placedOk);   /* p105g-f2-2: listed for re-send */
+        if (placedOk == 0) { GrShowPackBack(row, picker, cf, havePos != 0 ? kp : 0, tag); return 1; }
         const int rest = coopgshow::GrantRest(cf.quantity > 0 ? cf.quantity : row.qty, row.took);
         if (rest == 0)
         {   /* the whole stack: a copy still lying here under the same key goes - p105g-f1-5b: only after an unreadable after-read in
@@ -64412,8 +67299,9 @@ int GrShowSettle(GrRow row, const ItemConfirmMsg& cf, DWORD now)
                  + ") could NOT be put back on the ground (" + std::string(built == 0 ? bwhy : "activate failed") + ") - counted showGround restMissing");
         return 1;
     }
-    if (act == coopgshow::kSgRemove && busy != 0)
-    {   /* T-1181: the holder answered "busy" kBusyMax times (a claim never released, a kept table never freed) - the pickup ends as a
+    if (act == coopgshow::kSgRemove && (busy != 0 || unread != 0 || heldAdd == coopgdiff::kHeldBack))
+    {   /* T-1181: the holder answered "busy" kBusyMax times (a claim never released, a kept table never freed), or kReaskMax times that it
+           cannot hand the item over (a pack whose contents cannot travel whole) - the pickup ends as a
            GONE ends it, never kept with the picker (that left the item on both games). The holder still has the item on its ground and
            this game's ground lost it at the pickup: the units go back out of the picker ONTO this game's ground where it lay (never
            this game's own drop - nothing is announced), so both games show it there. A partial pickup's rest still lying here stays
@@ -64421,12 +67309,13 @@ int GrShowSettle(GrRow row, const ItemConfirmMsg& cf, DWORD now)
            game's ground then shows that many fewer than the holder's. */
         ++g_showGround[28];
         int fault = 0, placed = 0;
-        const int removed = (picker != 0) ? GrShowRemoveUnits(picker, row.sid.c_str(), row.q, row.took, &fault, havePos != 0 ? kp : 0, row.made, &placed, &row.key) : 0;
+        const int removed = (picker == 0) ? 0 : (isPack != 0) ? GrShowPackOut(row, picker, havePos != 0 ? kp : 0, &fault, &placed)
+                          : GrShowRemoveUnits(picker, row.sid.c_str(), row.q, row.took, &fault, havePos != 0 ? kp : 0, row.made, &placed, &row.key);
         const int shortBy = coopgshow::Shortfall(row.took, removed);
         if (picker == 0) ++g_showGround[19];
         g_showGround[5] += shortBy;
         if (havePos == 0 && removed > 0) g_showGround[29] += removed;   /* no position from the key: destroyed as a GONE destroys them */
-        ErrorLog(tag + " REFUSED busy " + N((long long)coopgshow::kBusyMax) + " times - the pickup ended: " + N((long long)removed) + " of "
+        ErrorLog(tag + " REFUSED " + (busy != 0 ? "busy " + N((long long)coopgshow::kBusyMax) : (unread != 0 ? std::string("reason=4 (the holder cannot hand it over) ") : "reason=" + N((long long)cf.reason) + " ") + N((long long)coopgshow::kReaskMax)) + " times - the pickup ended: " + N((long long)removed) + " of "
                  + N((long long)row.took) + " " + row.sid + " taken back out of " + GpWho(picker) + "'s inventory and " + N((long long)placed)
                  + " put back on this game's ground where it lay (the holder still has it)"
                  + (shortBy > 0 ? "; SHORTFALL " + N((long long)shortBy) + (picker == 0 ? " (the picker is gone)" : " (used, eaten or moved before the answer)") : std::string())
@@ -64437,7 +67326,8 @@ int GrShowSettle(GrRow row, const ItemConfirmMsg& cf, DWORD now)
     {
         ++g_grPickGone; ++g_showGround[4];
         int fault = 0;
-        const int removed = (picker != 0) ? GrShowRemoveUnits(picker, row.sid.c_str(), row.q, row.took, &fault) : 0;   /* p105g-f1-4: + quality */
+        const int removed = (picker == 0) ? 0 : (isPack != 0) ? GrShowPackOut(row, picker, 0, &fault, 0)
+                          : GrShowRemoveUnits(picker, row.sid.c_str(), row.q, row.took, &fault);   /* p105g-f1-4: + quality */
         const int shortBy = coopgshow::Shortfall(row.took, removed);
         if (picker == 0) ++g_showGround[19];
         g_showGround[5] += shortBy;
@@ -64462,7 +67352,13 @@ int GrShowSettle(GrRow row, const ItemConfirmMsg& cf, DWORD now)
     if (act == coopgshow::kSgHeldHere)
     {
         ++g_showGround[10];
-        if (row.took >= row.qty) GrSendGone(row.key, row.qty, 0);
+        if (ofHold == 0)
+        {   /* a waiting pickup's: told and noted when it was made */
+            GrcPickSet(picker, row.qty, 0);
+            if (row.took >= row.qty) GrSendGone(row.key, row.qty, 0);
+            GrcPickSet(0, 0, 0);
+            if (row.took < row.qty) GrcPartHold(row.key, row.took, picker);
+        }
         GrcPickedNote(row.key, row.took);   /* the area's record may still list it: its apply here builds none of the units taken */
         DebugLog(tag + " REFUSED reason=1 and this game holds the area now - the pickup stands" + std::string(row.took >= row.qty ? ", GROUND GONE sent" : ""));
         return 1;
@@ -64655,8 +67551,58 @@ static std::string GrTdCommand(const std::string& arg)
              + N((long long)sec) + " s unprocessed (a re-ask of a held TAKE is held with it), then served in arrival order");
     return "ok groundtest takedelay " + N((long long)sec) + " " + N((long long)cnt);
 }
+int GrcInList(const std::vector<const void*>& v, const void* p);
+void GrdForgetName(const std::string& name);
+int GrcGoneNamed(const std::string& name);   /* beside the ground record (below) */
+std::string GrMoveTo(void* item, const std::string& key, const float* from, const float* to, int* moved);   /* beside the ground's apply (below) */
+/* MAIN THREAD. The item that went by `old` belongs to another area now: the area of `old` is written without it, and with a gone row for it
+   unless `made` says it was surely made during play (an unlisted one is not built back) */
+void GrGoneMoved(const std::string& old, int made = 0)
+{
+    g_grcGoneMadeHint = made;
+    GrGoneNote(old, 1);
+    g_grcGoneMadeHint = 0;
+    GrcMarkKey(old);
+}
+/* MAIN THREAD. An item is put on its area's ground under `name`: a gone row of that area naming it is of a map item that came back */
+void GrBackHere(const std::string& name) { coopgdiff::BackNote(&g_grBackId, name, GrcGoneNamed(name)); }
+/* MAIN THREAD. A PUT of an item this game has already, by its id - its own copy of an item that went over an area's border on the game that
+   PUTs it: that copy takes the PUT's name and place, none is built. 0 = no item of that id here; 1 = served (`*itemOut`); -1 = the copy is
+   being handled, or not listed by the engine yet: refused as busy, the game that PUTs asks again. */
+long long g_grSameIdKept = 0, g_grGoneOldPlace = 0;   /* ground items kept under a new place's name; GONEs of a name their item no longer carries */
+int GrPutSameId(const ItemRequestMsg& r, const float* pos, int qty, void** itemOut)
+{
+    *itemOut = 0;
+    if (coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(r.ownerBoxKey)) != 0) return -1;
+    GpRow row; row.item = 0; row.qty = 0; row.q = 0.0f;
+    void* const it = GrFindIdHere(r.ownerBoxKey, &row);
+    if (it == 0) return 0;
+    std::vector<const void*> skip;
+    GrNameSkipList(&skip, 1);
+    if (GrRemPendHas(it) == 0 && GrcInList(skip, it) != 0) return -1;
+    const std::string had = GrNameOf(it);
+    if (had != r.ownerBoxKey)
+    {
+        int moved = 0;
+        GrMoveTo(it, row.key, row.pos, pos, &moved);
+        if (moved == 0) return -1;
+        if (!had.empty())
+        {
+            float hp[3];
+            const int mine = (GrKeyPos(had, hp) != 0 && ItAreaVerdictAt(hp, kAreaForGround) == kBoxMine) ? 1 : 0;
+            if (mine != 0) GrGoneMoved(had); else GrdForgetName(had);
+        }
+        GrRekey(it, r.ownerBoxKey, 1);
+    }
+    else GrRemPendCancel(it);
+    if (row.qty != qty) ItWriteIntPod(it, kItemQuantity, qty);
+    ++g_grSameIdKept;
+    *itemOut = it;
+    return 1;
+}
 /* MAIN THREAD, from ApplyItemRequest: a TAKE / PUT addressed to the ground (ownerUid 0 + a G| key). The generic checks before it
    (the requester owns the taker uid) have passed. Answers with ITEM_CONFIRM; a granted TAKE keeps the object as an E22b-2 row. */
+int GrcServeNotYet(const std::string& name);   /* beside the ground record (below) */
 void GroundServeRequest(const ItemRequestMsg& r, unsigned int fromPeer)
 {
     ItemConfirmMsg cf;
@@ -64773,8 +67719,18 @@ void GroundServeRequest(const ItemRequestMsg& r, unsigned int fromPeer)
         mm.owner = r.owner;   /* items9 (gap 2): the PUT's stolen mark stays on the holder's ground copy */
         mm.gear = r.gear;   /* the PUT's uniform and crafter stay on the holder's ground copy */
         const char* why = "";
-        ::Item* item = GrBuild(mm, &r.bag, 0, &why);
-        const int act = (item != 0) ? GrActivatePod(item, pos) : 1;
+        void* hadIt = 0;
+        const int sameId = GrPutSameId(r, pos, mm.quantity, &hadIt);
+        if (sameId < 0)
+        {
+            ++g_grServeBusy;
+            cf.reason = coopground::kGroundReasonBusy;
+            if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+            DebugLog("[GROUND] PUT " + N((long long)r.id) + " name=" + r.ownerBoxKey + " refused: this game has that item and is handling it right now (reason 3) - asked again");
+            return;
+        }
+        ::Item* item = (sameId != 0) ? (::Item*)hadIt : GrBuild(mm, &r.bag, 0, &why);
+        const int act = (sameId != 0) ? 1 : (item != 0) ? GrActivatePod(item, pos) : 1;
         if (item == 0 || act != 1)
         {
             ++g_grServePutFailed;
@@ -64783,8 +67739,9 @@ void GroundServeRequest(const ItemRequestMsg& r, unsigned int fromPeer)
             if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
             return;
         }
-        GrForgetAddr(item);   /* ground5 fold 2 (re-check LOW 4): an entry naming this address named a freed object */
+        if (sameId == 0) GrForgetAddr(item);   /* ground5 fold 2 (re-check LOW 4): an entry naming this address named a freed object */
         ++g_grServePutOk;
+        GrBackHere(r.ownerBoxKey);
         GrNameBind(item, r.ownerBoxKey, 1); GrMadeNote((void*)item, r.made);   /* a road item on this game's ground under the DROPPER's name, not this game's re-read key, with the dropper's made-during-play flag */
         {   /* inv5p1b 6: remembered (bounded: 10 min, 512 rows) */
             GrServed sv; sv.peer = fromPeer; sv.serial = r.id; sv.at = ::GetTickCount();
@@ -64797,7 +67754,7 @@ void GroundServeRequest(const ItemRequestMsg& r, unsigned int fromPeer)
         int aq = mm.quantity; ItIntPod(item, kItemQuantity, &aq);
         int awhy = 0;
         const int told = GrSendAddExcept(item, r.ownerBoxKey, aq, fromPeer, 0, &awhy);   /* the other games show it too, under the dropper's name */
-        DebugLog("[GROUND] PUT " + N((long long)r.id) + " name=" + r.ownerBoxKey + " served: the item is on this game's ground (bagRows="
+        DebugLog("[GROUND] PUT " + N((long long)r.id) + " name=" + r.ownerBoxKey + " served: " + std::string(sameId != 0 ? "this game had that item: its copy took the name and place" : "the item is on this game's ground") + " (bagRows="
                  + N((long long)r.bag.size()) + "); GROUND ADD name=" + r.ownerBoxKey + " (current key here " + (ak.empty() ? std::string("<unreadable>") : ak)
                  + ") to the other games: " + GrTellSaid(told, awhy));
         return;
@@ -64812,6 +67769,16 @@ void GroundServeRequest(const ItemRequestMsg& r, unsigned int fromPeer)
        with an id only when this game bound that key to that id (oldName 1, groundname.h NameTextMatch); a bare-key TAKE reaches a named
        item by its exact key or near (after the items carrying no name), never by the text of its name */
     void* item = GrFindName(r.ownerBoxKey, r.quantity, 0.0f, 0, &thow, &trow, tbare, tbare != 0 ? 0 : 1);
+    /* the item went over the border since: it is the other holder's to give, and may be on its way there (a PUT not answered) */
+    if (item != 0 && coopgdiff::GoneIsOld(r.ownerBoxKey, GrNameOf(item)) != 0 && ItAreaVerdictAt(trow.pos, kAreaForGround) != kBoxMine) item = 0;
+    if (item == 0 && GrcServeNotYet(r.ownerBoxKey) != 0)
+    {   /* the area's record lists it and is not applied here yet: the answer waits for that apply (reason 3: the requester asks again) */
+        ++g_grServeBusy;
+        cf.reason = coopground::kGroundReasonBusy;
+        if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+        DebugLog("[GROUND] TAKE " + N((long long)r.id) + " name=" + r.ownerBoxKey + " refused for now (reason 3): the area's record lists it and is not applied here yet");
+        return;
+    }
     if (item == 0)
     {
         const int gh = GrGoneHas(r.ownerBoxKey);
@@ -64835,10 +67802,10 @@ void GroundServeRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                  + std::string(du) + " units from the name)");
     }
     std::string tid = r.ownerBoxKey;   /* what the item is called from here on (kept row, ledger, GONE): the TAKE's id, or the name of the named item a bare key landed on */
-    if (tbare != 0)
+    if (tbare != 0 || coopgdiff::GoneIsOld(r.ownerBoxKey, GrNameOf(item)) != 0)
     {
         const std::string tnm = GrNameOf(item);
-        if (!tnm.empty() && tnm != tid) { tid = tnm; ++g_gnTakeBareNamed; DebugLog("[GROUND] TAKE " + N((long long)r.id) + " bare key=" + r.ownerBoxKey + " landed on the item named " + tnm + " - called by that name from here on"); }
+        if (!tnm.empty() && tnm != tid) { tid = tnm; ++g_gnTakeBareNamed; DebugLog("[GROUND] TAKE " + N((long long)r.id) + " key=" + r.ownerBoxKey + " landed on the item named " + tnm + " - called by that name from here on"); }
     }
     ItEntry fe; ItClear(&fe);
     std::vector<coopbag::BagRow> bag;
@@ -65249,6 +68216,7 @@ long long g_grCatchWorldAdd = 0, g_grCatchWorldHeld = 0, g_grCatchNotSynced = 0;
 int GrcAreaSynced(int s);   /* defined after GrcArea, this namespace: 1 = this holding has applied area s's stored record */
 long long SpServeSpots(const std::vector<GpRow>& rows, const std::vector<size_t>& spotRows, unsigned int asker, long long* cutOut);   /* T-1214, defined before GroundApplyMove (this namespace) */
 void GrdTellBeforeAnswer(int s, const std::vector<GpRow>& rows, int whole);   /* beside the shared-ground compare (below) */
+int GrdCrossed(const std::vector<GpRow>& all);   /* there too: the items that went over an area's border take their new area's name */
 void GrCatchUpServe(int sx, int sy, const std::vector<cooppar::ParityGroundRow>& asked, unsigned int listedLeft, unsigned int asker, int allowGone)
 {
     if (sx < 0 || sx >= 64 || sy < 0 || sy >= 64) { ++g_grCatchRefused; return; }
@@ -65264,6 +68232,7 @@ void GrCatchUpServe(int sx, int sy, const std::vector<cooppar::ParityGroundRow>&
     int walked = 0, zones = 0, trunc = 0;
     GpCollect(0.0f, cpos, &rows, &walked, &zones, &trunc);
     const int whole = (trunc == 0 && walked < 4096) ? 1 : 0;   /* GpCollect's walk holds at most 4096 items */
+    if (whole != 0) GrdCrossed(rows);
     GrdTellBeforeAnswer(sx * 64 + sy, rows, whole);   /* before any name is read below: an item no game was told of has its name, and this answer sends it under that name */
     std::vector<size_t> at;
     std::vector<size_t> spotRows;   /* T-1214: the rows an item spot here holds */
@@ -65311,7 +68280,7 @@ void GrCatchUpServe(int sx, int sy, const std::vector<cooppar::ParityGroundRow>&
         if (coopground::GroundKeyParse(gr.key.c_str(), &gp) != 1 || gp.sx != sx || gp.sy != sy) { ++goneShort; continue; }   /* only the asked sector's keys */
         if ((size_t)(a + g) >= kGrCatchUpCap) { ++cut; ++goneShort; continue; }
         ItemMoveMsg m;
-        m.uid = 0; m.op = 1; m.x = 0; m.y = 0; m.quantity = gr.qty;
+        m.uid = 0; m.op = 1; m.x = GrcHoldMark(gr.key); m.y = 0; m.quantity = gr.qty;
         m.boxKey = gr.key;
         m.idKind = coopgname::kIdName;   /* the asker's own id: its name, or the key of an item it has no name for (a name lookup falls back to it) */
         if (net::SendItemMoveTo(m, asker))
@@ -65348,10 +68317,23 @@ void GrCatchUpServe(int sx, int sy, const std::vector<cooppar::ParityGroundRow>&
         const GpRow& r = rows[at[hi]];
         ItemMoveMsg m;
         if (GrAddMsg(r.item, holder[hi].key, r.qty, &m) == 0) continue;
-        m.idKind = coopgname::kIdNameFor; m.idFor = asked[aj].key;
+        m.idKind = coopgname::kIdNameFor; m.idFor = asked[aj].key; m.y = 0;   /* a naming, never an ADD with a place */
         if (net::SendItemMoveTo(m, asker)) ++nmd; else ++g_grDropSendFailed;
     }
     g_gnCatchNameSent += nmd;
+    for (size_t p = 0; p < pairs.size(); ++p)
+    {   /* the asker's copy of an item that moved since it was named may still lie at the old place: its ADD says the place (GrAddMsg) */
+        const size_t hi = pairs[p].first;
+        if (hi >= hNamed.size() || hNamed[hi] == 0) continue;
+        const GpRow& r = rows[at[hi]];
+        coopground::GroundKeyParts np;
+        std::memset(&np, 0, sizeof np);
+        if (coopground::GroundKeyParse(holder[hi].key.c_str(), &np) != 1 || coopgdiff::OffNamePlace(np, r.parts) == 0) continue;
+        if ((size_t)(a + g + w + nmd) >= kGrCatchUpCap) { ++cut; continue; }
+        ItemMoveMsg m;
+        if (GrAddMsg(r.item, holder[hi].key, r.qty, &m) == 0) continue;
+        if (net::SendItemMoveTo(m, asker)) ++nmd; else ++g_grDropSendFailed;
+    }
     /* T-1214 design D1: every item this holder's spots hold, as a GROUND ADD naming its spot (SPT1) - its own allowance
        (spotsync::kSpotServeCap), apart from the answer's cap, and sent whatever the listing's completeness: the asker never lists a
        spot item, so nothing pairs with one; the asker adopts its own copy of the same item (restored from the area file) by key, and
@@ -65435,7 +68417,7 @@ void GrCatchUpNote(const std::string& key)
 /* MAIN THREAD. T-1561: the item carrying no name, of the sid of `name`'s key, that knows `name`'s id (g_grRecId: read back from its own
    saved record, or kept apart by a record write) - the ADD's adopt by the id, before any key match. A spill still to be removed is never
    returned. 0 = none, or `name` carries no id. */
-void* GrFindByRecId(const std::string& name)
+void* GrFindByRecId(const std::string& name, GpRow* rowOut = 0)
 {
     const unsigned long long wantId = coopground::GroundNameIdOf(name.c_str());
     if (wantId == 0) return 0;
@@ -65450,7 +68432,7 @@ void* GrFindByRecId(const std::string& name)
     {
         if (rows[i].key.empty() || coopground::GroundSidEqual(rows[i].parts.sid, want.sid) == 0) continue;
         if (coopgid::RecIdOf(g_grRecId, rows[i].item, rows[i].parts) != wantId) continue;   /* the one map lookup first */
-        if (coopgname::NameAtAddr(g_grName, rows[i].item) < 0 && GrSpillRemovalPending(rows[i].item) == 0) return rows[i].item;
+        if (coopgname::NameAtAddr(g_grName, rows[i].item) < 0 && GrSpillRemovalPending(rows[i].item) == 0) { if (rowOut != 0) *rowOut = rows[i]; return rows[i].item; }
     }
     return 0;
 }
@@ -65812,7 +68794,8 @@ std::string SpAnnounce(void* spot, const float* sp)
    item. The record spots.<sx>.<sy> holds each changed spot's row. MAIN THREAD throughout.
    - WRITTEN only by the area's holder (the firm 'mine' that rolls), at the engine's own spot events: a spot update that empties the
      spot (SrOnEmptied: its refill time, kept on the world server's clock) and a holder's roll that fills it (SrOnFilled: the item's
-     name). One write in flight per area; rows changed meanwhile are written at its echo (spotrec.h SrKeep).
+     name). One write in flight per area; rows changed meanwhile are written at its echo (spotrec.h SrKeep). An emptied row waits until
+     the record of the squad that took the item is stored on the world server (SrHoldTake, SrHoldTick).
    - LAID by every game at each spot update, before the engine's step (SrLayAt): a row that says the spot is empty until T raises an
      empty spot's refill time to T (never lowers it), so the spot cannot fill before the time the world keeps for it.
    - The holder's roll is withheld while the world server's records of the area are not in, or a kept time could not be laid (no
@@ -65829,6 +68812,55 @@ long long g_srArrived = 0, g_srArriveBad = 0, g_srArriveOld = 0, g_srWritten = 0
 long long g_srHeldTaken = 0, g_srHeldRoll = 0, g_srEmptiedKept = 0, g_srRetried = 0;
 long long g_srRefuseQuiet = 0, g_srMapRetried = 0, g_srMapDropped = 0;   /* not-holder refusals counted, not logged; rows written / dropped at an area map */
 long long g_srFull = 0, g_srNoClock = 0, g_srNoName = 0, g_srFloorLaid = 0, g_srFloorNoClock = 0, g_srRollHeld = 0, g_srEmptied = 0, g_srFilled = 0, g_srLinkGaveUp = 0;
+/* MAIN THREAD: the spots the area's file restored with an item, not judged yet (SpotRestoredNote -> SrRestoredJudge, spotrec.h
+   SrShelfDecide), and the removals judged due, done by SrShelfDrain outside the engine's spot update. REPORT spotShelf[...] */
+static spotrec::SrRestoredMap g_srRestored;
+struct SrShelfDrop { void* spot; float pos[3]; spotrec::SrRestored q; DWORD since; };
+static std::vector<SrShelfDrop> g_srShelfDrop;
+long long g_srShelfNoted = 0, g_srShelfFull = 0, g_srShelfJudged = 0, g_srShelfRemoved = 0, g_srShelfDue = 0, g_srShelfFilled = 0, g_srShelfNoRow = 0;
+long long g_srShelfAway = 0, g_srShelfNewerFile = 0, g_srShelfNotHeld = 0, g_srShelfChanged = 0, g_srShelfGaveUp = 0;
+/* WHO TOOK A SPOT'S ITEM. g_srPick (GpLock, any thread: the pickup's own): the last picker at a spot, noted before the engine's pickup
+   ran; both addresses are compared only. g_srHold (MAIN THREAD): wait number (spotrec.h SrRow.wait) -> the emptied row's area and the
+   squad whose record it waits for. squad 0: a squad of this player (key = its own record, "" not known yet; need: spotrec.h SrBag);
+   squad 1: another squad this game writes (key = its squad record; wrote: spotrec.h SrSquadWrote; stored: that write is stored).
+   REPORT spotHold[...] */
+struct SrPick { void* spot; void* who; };
+const int kSrPickCap = 64;
+static SrPick g_srPick[kSrPickCap];
+static int g_srPickNext = 0;
+long long g_srPickFull = 0;
+struct SrHold
+{
+    std::string area, key; void* who; int squad, stored; unsigned long long need; long long wrote;
+    SrHold() : who(0), squad(0), stored(0), need(0), wrote(0) {}
+};
+static std::map<unsigned int, SrHold> g_srHold;
+static unsigned int g_srHoldNext = 0;
+/* A LOOSE ITEM'S PICKUP WAITING FOR THE BAG (MAIN THREAD): the "taken" mark of its area's record goes only once the squad record that holds
+   the item is stored. BagWait: that record (SrHold: key, squad, need, wrote, stored), since when, and when it was last asked for.
+   GrcHold: one pickup on ground this game holds - d what the area's record keeps of it (groundsync.h GsHeld), s its area, item the
+   object (compared only), named the GONE's published-name flag, told 1 = a write that still lists it went out since the pickup, again
+   the name the object lies under when it was dropped here again (then the mark goes once the area's record lists that name). laid 1 =
+   the world server stored such a write, so a game that takes the area over lays the item out. asked 1 = that game was asked for it, askId
+   that TAKE while it is open. moved not 0 = the item went on from the bag to another player or into a box (no holder is asked for it then),
+   2 = and the other games were told that it is gone for good; 3 = as 2, and it is in a box of its own area.
+   PlacedHold: one whole TAKE granted by
+   another game - its PLACED. REPORT recordGoneHold[...] */
+struct BagWait
+{   /* uid: the picker's, its address may name somebody else later; gone 1 = another squad this game writes no more */
+    SrHold h; DWORD at, askedAt; unsigned int uid; int gone;
+    BagWait() : at(0), askedAt(0), uid(0), gone(0) {}
+};
+struct GrcHold
+{
+    coopgsync::GsHeld d; BagWait w; int s; const void* item; int named, told, laid, asked, moved; unsigned int toldGen, askId; std::string again;
+    GrcHold() : s(-1), item(0), named(0), told(0), laid(0), asked(0), moved(0), toldGen(0), askId(0) {}
+};
+struct PlacedHold { unsigned int id; BagWait w; PlacedHold() : id(0) {} };
+const size_t kGrcHoldCap = 256;
+static std::vector<GrcHold> g_grcHold;
+static std::vector<PlacedHold> g_placedHold;
+long long g_srHoldTaken = 0, g_srHoldReleased = 0, g_srHoldEnded = 0, g_srHoldNobody = 0, g_srHoldOther = 0;
 /* the spot's refill time. No std::string (C2712). 1 read / written, 0 fault */
 static int SrRefillPod(const void* spot, float* v)
 {
@@ -65891,6 +68923,49 @@ static void SrNote(const float* sp, spotrec::SrRow row, const char* what)
         DebugLog("[SPOTREC] " + id + " spot " + SpMarkText(m) + " " + what + (row.state == spotrec::kSrEmpty ? " - refills at world hour " + SrF3(row.refill) : " - holds " + row.name) + SpQuiet(6));
     SrWrite(id, a, sx, sy);
 }
+/* ANY THREAD, detour_gpPickupBody: `who` is about to pick up the item `spot` holds. A full list writes over the oldest note */
+void SrPickNote(void* spot, void* who)
+{
+    GpLock();
+    int at = -1;
+    for (int i = 0; i < kSrPickCap && at < 0; ++i) if (g_srPick[i].spot == spot) at = i;
+    for (int i = 0; i < kSrPickCap && at < 0; ++i) if (g_srPick[i].spot == 0) at = i;
+    if (at < 0) { at = g_srPickNext; g_srPickNext = (g_srPickNext + 1) % kSrPickCap; ++g_srPickFull; }
+    g_srPick[at].spot = spot; g_srPick[at].who = who;
+    GpUnlock();
+}
+/* the picker noted at that spot, taken out; 0 = no pickup of this game's emptied it */
+static void* SrPickTake(void* spot)
+{
+    void* who = 0;
+    GpLock();
+    for (int i = 0; i < kSrPickCap; ++i) if (g_srPick[i].spot == spot) { who = g_srPick[i].who; g_srPick[i].spot = 0; g_srPick[i].who = 0; break; }
+    GpUnlock();
+    return who;
+}
+/* MAIN THREAD: the wait of an emptied row (spotrec.h SrRow.wait), 0 = it may be written at once. It waits for the record of the squad that
+   took the item while this game writes that record. It does not wait when nobody took it here (another game's pick, or the engine or this
+   mod removed the item), nor for another player's character: that player's game writes its own record and is not ended by this game's end,
+   and this game is not told when that record is stored. */
+static unsigned int SrHoldTake(void* spot, const std::string& area)
+{
+    void* const who = SrPickTake(spot);
+    if (who == 0) { ++g_srHoldNobody; return 0u; }
+    SrHold h;
+    h.area = area; h.who = who;
+    if (coop::OwnSquadKeyOfCharNow(who, &h.key) != 0) h.need = coop::OwnSeqReserve();
+    else if (StoreTakerSquad(who, &h.key) != 0) h.squad = 1;
+    else
+    {
+        const unsigned int u = FindSpawnedUid(who);
+        if (u == 0 || !net::IsUidMine(u)) { ++g_srHoldOther; return 0u; }
+        h.key.clear();   /* this game's own, in no squad found now (a new squad, the records writer off): looked for again by SrHoldDone */
+    }
+    if (++g_srHoldNext == 0u) g_srHoldNext = 1u;
+    g_srHold[g_srHoldNext] = h;
+    ++g_srHoldTaken;
+    return g_srHoldNext;
+}
 /* MAIN THREAD, after the engine's spot update emptied the spot (its item gone or taken): the holder keeps the refill time it drew */
 static void SrOnEmptied(void* spot)
 {
@@ -65912,7 +68987,65 @@ static void SrOnEmptied(void* spot)
     row.refill = spotrec::SrEmptiedRefill(held, drawn);
     double localT = 0.0;
     if (row.refill > drawn && spotrec::SrToLocal(row.refill, localNow, sharedNow, &localT) != 0 && SrRefillSetPod(spot, (float)localT) != 0) ++g_srEmptiedKept;
+    row.wait = SrHoldTake(spot, SrIdAt(sp, &sx, &sy));
     SrNote(sp, row, "emptied");
+}
+/* 1 = the world server holds a record made after the pick of the squad the taker is in now. *w: the confirmed write number, for the log */
+static int SrHoldDone(SrHold* h, unsigned long long* w)
+{
+    if (h->squad != 0) return h->stored;
+    std::string key;
+    if (coop::OwnSquadKeyOfCharPeek(h->who, &key) == 0) return 0;
+    if (key != h->key)
+    {   /* found now, or moved to another squad since: that squad's next record is the one that holds the item */
+        if (coop::OwnSquadKeyOfCharNow(h->who, &key) == 0) return 0;
+        h->key = key; h->need = coop::OwnSeqReserve();
+        return 0;
+    }
+    spotrec::SrBag b;
+    b.need = h->need;
+    if (!coop::OwnUpConfirmedW(key, &b.confirmed)) return 0;
+    if (coop::OwnSkipSameSince(key, &b.skipAt, &b.skipRef) == 0) { b.skipAt = 0; b.skipRef = 0; }
+    *w = b.confirmed;
+    return spotrec::SrBagStored(b);
+}
+/* MAIN THREAD, from GroundDrain, each frame (a paused game too): the emptied rows whose taker's record is stored now are written. A wait
+   whose row is gone (written over by a later event at the spot, dropped to the area's new holder) ends with it. */
+static void SrHoldTick()
+{
+    for (std::map<unsigned int, SrHold>::iterator i = g_srHold.begin(); i != g_srHold.end(); )
+    {
+        const std::map<std::string, SrArea>::iterator a = g_srArea.find(i->second.area);
+        if (a == g_srArea.end() || spotrec::SrRowWaits(a->second.k, i->first) == 0) { ++g_srHoldEnded; g_srHold.erase(i++); continue; }
+        unsigned long long w = 0;
+        if (SrHoldDone(&i->second, &w) == 0) { ++i; continue; }
+        spotrec::SrRowRelease(&a->second.k, i->first);
+        ++g_srHoldReleased;
+        /* always said: at most one line a pickup, and the other spot record lines' limit is used up by the rolls of a first visit */
+        DebugLog("[SPOTREC] " + a->first + ": an emptied spot's row may be written - its taker's record " + i->second.key + " is stored on the world server"
+                 + (i->second.squad != 0 ? std::string() : " (W=" + N((long long)w) + ", pick at W=" + N((long long)i->second.need) + ")"));
+        int sx = -1, sy = -1;
+        if (spotrec::SpotRecIdParse(a->first, &sx, &sy) == 1) SrWrite(a->first, a->second, sx, sy);
+        g_srHold.erase(i++);
+    }
+}
+/* MAIN THREAD, store.cpp: a whole write of a squad record, made from the live squad, went out with that stamp */
+void SpotTakerWrote(const std::string& id, long long stamp)
+{
+    for (std::map<unsigned int, SrHold>::iterator i = g_srHold.begin(); i != g_srHold.end(); ++i)
+        if (i->second.squad != 0 && i->second.key == id) spotrec::SrSquadWrote(&i->second.wrote, stamp);
+    for (size_t k = 0; k < g_grcHold.size(); ++k) if (g_grcHold[k].w.h.squad != 0 && g_grcHold[k].w.h.key == id) spotrec::SrSquadWrote(&g_grcHold[k].w.h.wrote, stamp);
+    for (size_t k = 0; k < g_placedHold.size(); ++k) if (g_placedHold[k].w.h.squad != 0 && g_placedHold[k].w.h.key == id) spotrec::SrSquadWrote(&g_placedHold[k].w.h.wrote, stamp);
+}
+/* MAIN THREAD, store.cpp: this game's whole write of a squad record sent with that stamp is stored */
+void SpotTakerStored(const std::string& id, long long stamp)
+{
+    for (std::map<unsigned int, SrHold>::iterator i = g_srHold.begin(); i != g_srHold.end(); ++i)
+        if (i->second.squad != 0 && i->second.key == id && spotrec::SrSquadStored(i->second.wrote, stamp) != 0) i->second.stored = 1;
+    for (size_t k = 0; k < g_grcHold.size(); ++k)
+    { SrHold& h = g_grcHold[k].w.h; if (h.squad != 0 && h.key == id && spotrec::SrSquadStored(h.wrote, stamp) != 0) h.stored = 1; }
+    for (size_t k = 0; k < g_placedHold.size(); ++k)
+    { SrHold& h = g_placedHold[k].w.h; if (h.squad != 0 && h.key == id && spotrec::SrSquadStored(h.wrote, stamp) != 0) h.stored = 1; }
 }
 /* MAIN THREAD, the holder's roll made `name` at the spot */
 static void SrOnFilled(const float* sp, const std::string& name)
@@ -66075,6 +69208,104 @@ void SpotRecLinkNew()
     for (std::map<std::string, SrArea>::iterator i = g_srArea.begin(); i != g_srArea.end(); ++i)
         if (spotrec::SrOnLinkNew(&i->second.k) != 0) ++g_srLinkGaveUp;
 }
+/* MAIN THREAD, store.cpp detour_afSpotLoad: the engine's load-from-save gave this spot an item - its hand words and the refill time that
+   came with it are noted; the spot's next updates judge it (SrRestoredJudge) */
+void SpotRestoredNote(void* spot)
+{
+    if (ItOnMainThread() == 0 || !ItPlaus(spot)) return;
+    spotrec::SrRestored q;
+    if (ItRawHandAtPod(spot, kSpotHeldHand, q.hand) == 0 || SrRefillPod(spot, &q.fileRefill) == 0) { ++g_spFault; return; }
+    if (q.hand[0] == spotsync::kSpotHandNone) return;
+    float sp[3];
+    int sx = -1, sy = -1;
+    if (SpPosPod(spot, sp) != 0) poskey::SectorOf(sp[0], sp[2], &sx, &sy);
+    if (sx >= 0 && sx < 64 && sy >= 0 && sy < 64) q.area = sx * 64 + sy;
+    if (spotrec::SrRestoredNote(&g_srRestored, spot, q) != 0) { ++g_srShelfNoted; return; }
+    if (++g_srShelfFull == 1)
+        ErrorLog("[SPOTREC] " + N((long long)g_srRestored.size()) + " restored shelf items wait to be judged - the list is full: this one and later ones stay as they are (said once; counted spotShelf full)");
+}
+/* MAIN THREAD, the zone poll (above): the area was unloaded here */
+void SpotAreaAway(int area)
+{
+    if (ItOnMainThread() == 0) return;
+    g_srShelfAway += spotrec::SrRestoredAway(&g_srRestored, area);
+    for (size_t i = 0; i < g_srShelfDrop.size(); )
+    {
+        if (g_srShelfDrop[i].q.area == area) { g_srShelfDrop.erase(g_srShelfDrop.begin() + (long)i); ++g_srShelfAway; }
+        else ++i;
+    }
+}
+/* MAIN THREAD: the live facts of one restored spot (its position sp, what it was restored with q) and spotrec.h SrShelfDecide's answer.
+   *itemOut = the item the spot was restored with (0 = not found); *f = the facts, for the log line. */
+static int SrShelfJudge(void* spot, const float* sp, const spotrec::SrRestored& q, void** itemOut, spotrec::SrShelf* f)
+{
+    *f = spotrec::SrShelf();
+    f->fileRefill = q.fileRefill;
+    f->held = 0;
+    unsigned int w[5];
+    void* const item = SpItemOf(spot, w);
+    void* link = 0;
+    *itemOut = 0;
+    if (item != 0 && spotsync::SpotHandSame(w, q.hand) != 0 && ItPtrPod(item, kItemSpotPtr, &link) != 0 && link == spot)
+    {
+        *itemOut = item;
+        int inInv = 1;
+        if (GpOnGround(item) == 1) f->held = 1;
+        else if (ItBytePod(item, kItemInInv, &inInv) != 0 && inInv == 0) f->held = -1;   /* the spot's, in no inventory, not standing there yet */
+    }
+    if (f->held != 1) return spotrec::SrShelfDecide(*f);   /* gone (kept), or not standing there yet (asked again): no other fact is read */
+    int sx = -1, sy = -1;
+    const std::map<std::string, SrArea>::const_iterator a = g_srArea.find(SrIdAt(sp, &sx, &sy));
+    spotsync::SpotMark m;
+    if (spotsync::SpotMarkFromPos(sp, &m) == 0) return spotrec::kSrShelfWait;
+    f->linked = StoreDlgSaidLinkUp() ? 1 : 0;
+    f->recordsIn = (f->linked != 0 && StoreAreaDoneXY(sx, sy, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateSpotRoll) != 0) ? 1 : 0;
+    const int v = SpHolderAt(sp);
+    f->holder = (SpHolderFirmAt(sp, v) != 0) ? 1 : (v == kBoxHeld ? 0 : -1);
+    const spotrec::SrRow* const r = (a != g_srArea.end()) ? spotrec::SrRowOf(a->second.k, m.x10, m.y10, m.z10) : 0;
+    if (r != 0) { f->rowState = (int)r->state; f->rowRefill = r->refill; }
+    f->localNow = LocalWorldHours();
+    f->sharedNow = StoreSharedHoursNow();
+    return spotrec::SrShelfDecide(*f);
+}
+/* MAIN THREAD, after the engine's spot update: a spot the area's file restored with an item is judged once; a removal is listed for
+   SrShelfDrain, never done inside the engine's update */
+static void SrRestoredJudge(void* spot)
+{
+    const spotrec::SrRestored* const e = spotrec::SrRestoredFind(g_srRestored, spot);
+    if (e == 0) return;
+    SrShelfDrop n;
+    n.spot = spot; n.q = *e; n.since = ::GetTickCount();
+    if (SpPosPod(spot, n.pos) == 0) return;
+    void* item = 0;
+    spotrec::SrShelf f;
+    const int d = SrShelfJudge(spot, n.pos, n.q, &item, &f);
+    if (spotrec::SrRestoredEnd(&g_srRestored, spot, d) == 0) return;   /* not known yet: asked again at the spot's next update */
+    ++g_srShelfJudged;
+    if (d == spotrec::kSrShelfRemove) g_srShelfDrop.push_back(n);
+    else if (d == spotrec::kSrShelfDue) ++g_srShelfDue;
+    else if (d == spotrec::kSrShelfFilled) ++g_srShelfFilled;
+    else if (d == spotrec::kSrShelfNoRow) ++g_srShelfNoRow;
+    else if (d == spotrec::kSrShelfNewerFile) ++g_srShelfNewerFile;
+    else ++g_srShelfNotHeld;
+}
+/* MAIN THREAD: the engine rolled an item into a spot outside the spot's update (the game's editor, detour_spotMake): a row that says that
+   spot is empty is no longer true - the area's firm holder writes the item it holds. A spot no row names stays the area file's. */
+static void SrOnEngineRoll(void* spot)
+{
+    float sp[3];
+    if (g_srArea.empty() || !ItPlaus(spot) || SpPosPod(spot, sp) == 0) return;
+    int sx = -1, sy = -1;
+    const std::map<std::string, SrArea>::const_iterator a = g_srArea.find(SrIdAt(sp, &sx, &sy));
+    spotsync::SpotMark m;
+    if (a == g_srArea.end() || spotsync::SpotMarkFromPos(sp, &m) == 0) return;
+    const spotrec::SrRow* const r = spotrec::SrRowOf(a->second.k, m.x10, m.y10, m.z10);
+    if (r == 0 || r->state != spotrec::kSrEmpty) return;
+    unsigned int w[5];
+    void* const item = SpItemOf(spot, w);
+    if (item == 0 || SpHolderFirmAt(sp, SpHolderAt(sp)) == 0) return;
+    SrOnFilled(sp, GrIdOf(item));
+}
 void detour_spotUpdate(void* spot)
 {
     if (ItOnMainThread() == 0) { ++g_spUpdOff; orig_spotUpdate(spot); return; }
@@ -66089,6 +69320,7 @@ void detour_spotUpdate(void* spot)
     orig_spotUpdate(spot);
     if (wasEmpty == 0 && SrSpotEmpty(spot) == 1 && StoreTearingDown() == 0) SrOnEmptied(spot);   /* the engine emptied it: the holder keeps its refill time */
     if (StoreTearingDown() == 0) SrRetryAt(spot);   /* the area's rows still owed */
+    if (!g_srRestored.empty() && StoreTearingDown() == 0) SrRestoredJudge(spot);   /* an item the area's file put back, against the record */
     g_spUpdSpot = prev; --g_spUpdDepth; g_srFloorUnlaid = prevUnlaid;
 }
 unsigned long long detour_spotMake(void* spot)
@@ -66109,7 +69341,14 @@ unsigned long long detour_spotMake(void* spot)
         if (attached == 0 && mine != 0 && SrRollHoldAt(spot, sp) != 0) return 0;   /* the engine's 'nothing made': asked again at the next update */
     }
     const int d = spotsync::SpotRollDecide(inUpd, onMain, attached, mine);
-    if (d == spotsync::kRollEngine) { if (onMain == 0) ++g_spRollOffMain; ++g_spRollEngine; return g_spotMakeVia(spot); }
+    if (d == spotsync::kRollEngine)
+    {
+        if (onMain == 0) ++g_spRollOffMain;
+        ++g_spRollEngine;
+        const unsigned long long er = g_spotMakeVia(spot);
+        if (onMain != 0 && StoreTearingDown() == 0) SrOnEngineRoll(spot);
+        return er;
+    }
     if (d == spotsync::kRollAttach) { ++g_spRollAttach; return 0; }
     if (d == spotsync::kRollWithheld)
     {   /* the engine's 'nothing made': the spot stays empty and due, and its next update asks again */
@@ -66225,6 +69464,9 @@ void SpWorldTeardown()
     g_spWaitTeardown += spotsync::SpotWaitClear(&g_spWait);
     g_spPlace.clear();   /* D1 height fix: placements name the world that is going */
     g_srArea.clear(); g_srFloorUnlaid = 0;   /* the spot records name the world that is going */
+    g_srRestored.clear(); g_srShelfDrop.clear();   /* so do the restored spots and their removals */
+    g_srHold.clear();   /* the waiting rows went with the records above */
+    GpLock(); std::memset(g_srPick, 0, sizeof g_srPick); g_srPickNext = 0; GpUnlock();
     g_spSeen.clear();
     g_spUpdDepth = 0; g_spUpdSpot = 0;
 }
@@ -66266,7 +69508,12 @@ std::string SpotReportToken()
            + " spotRec[areas,arrived,arriveBad,arriveOld,written,notSent,bad,echoed,refused,full,noClock,noName,emptied,filled,laid,layNoClock,rollHeld,linkGaveUp]="
            + N((long long)g_srArea.size()) + "," + N(g_srArrived) + "," + N(g_srArriveBad) + "," + N(g_srArriveOld) + "," + N(g_srWritten) + "," + N(g_srNotSent) + ","
            + N(g_srBad) + "," + N(g_srEchoed) + "," + N(g_srRefusedHere) + "," + N(g_srFull) + "," + N(g_srNoClock) + "," + N(g_srNoName) + "," + N(g_srEmptied) + ","
-           + N(g_srFilled) + "," + N(g_srFloorLaid) + "," + N(g_srFloorNoClock) + "," + N(g_srRollHeld) + "," + N(g_srLinkGaveUp);
+           + N(g_srFilled) + "," + N(g_srFloorLaid) + "," + N(g_srFloorNoClock) + "," + N(g_srRollHeld) + "," + N(g_srLinkGaveUp)
+           + " spotShelf[noted,judged,removed,notKnownYet,due,filled,noRecord,areaAway,newerFile,notHeld,changed,gaveUp,full]=" + N(g_srShelfNoted) + "," + N(g_srShelfJudged) + ","
+           + N(g_srShelfRemoved) + "," + N((long long)g_srRestored.size()) + "," + N(g_srShelfDue) + "," + N(g_srShelfFilled) + "," + N(g_srShelfNoRow) + "," + N(g_srShelfAway) + ","
+           + N(g_srShelfNewerFile) + "," + N(g_srShelfNotHeld) + "," + N(g_srShelfChanged) + "," + N(g_srShelfGaveUp) + "," + N(g_srShelfFull)
+           + " spotHold[waited,released,ended,nobody,otherPlayer,pickFull,now]=" + N(g_srHoldTaken) + "," + N(g_srHoldReleased) + "," + N(g_srHoldEnded) + ","
+           + N(g_srHoldNobody) + "," + N(g_srHoldOther) + "," + N(g_srPickFull) + "," + N((long long)g_srHold.size());
 }
 /* ===================== end T-1214 design D1 ===================== */
 /* T-1100: the area's holder taking the previous holder's drop / pick-up made inside the hand-over window (GsStaleHolderTake) -
@@ -66311,12 +69558,360 @@ void GrBuiltTick(DWORD now)
         else GrNameBind(item, wait[i].name, 1);
     }
 }
+/* UNITS OFF A STACK (ItemMoveMsg op 3 on a ground item): `quantity` units of the stack boxKey names went into a bag, that bag is stored, and
+   another game holds the area by now - its record still counted them. x = the picking game's number for this pickup, y = its slot: units
+   that are off the count here already are known by the pair (groundsync.h GsSerialSeen). Each game takes the units off the count lying on its
+   own ground; the area's holder passes the message on to every game and writes the area. A holder that loses the area first
+   passes it on too. Waiting ones (GsUnitsOff) are tried each frame. mine 1 = this game held the area when it came. REPORT recordUnitsOff[...] */
+struct GrUnitsOff { ItemMoveMsg m; int mine; DWORD at; GrUnitsOff() : mine(0), at(0) {} };
+static std::vector<GrUnitsOff> g_grUnitsOff;
+static std::vector<coopgsync::GsSerial> g_grUnitsSeen;   /* kept from world to world: a game's numbers are never used twice */
+long long g_grUnitsSent = 0, g_grUnitsSendFail = 0, g_grUnitsTaken = 0, g_grUnitsWhole = 0, g_grUnitsNothing = 0, g_grUnitsRepeat = 0, g_grUnitsWaited = 0;
+static int GrSendUnitsOff(const std::string& name, unsigned int units)
+{
+    ItemMoveMsg m;
+    m.uid = 0; m.op = 3; m.quantity = (int)units; m.boxKey = name;
+    m.x = (int)coopreq::SerialTake(&g_reqNextId); m.y = MySlotForWire();
+    m.idKind = (coopgid::NameId(name) != 0) ? coopgname::kIdName : coopgname::kIdBare;
+    if (!net::SendItemMove(m)) { ++g_grUnitsSendFail; return 0; }
+    ++g_grUnitsSent;
+    coopgsync::GsSerialNote(&g_grUnitsSeen, m.y, (unsigned int)m.x, name);   /* the pickup took them off the count here */
+    DebugLog("[GROUND] units off SENT name=" + name + " units=" + N((long long)units) + ": the bag is stored and another game holds that area");
+    return 1;
+}
+/* 1 = done, 0 = it waits */
+static int GrUnitsOffStep(GrUnitsOff& u)
+{
+    const ItemMoveMsg& m = u.m;
+    float pos[3];
+    if (GrKeyPos(m.boxKey, pos) == 0) return 1;
+    const int s = GrcSectorOfKey(m.boxKey);
+    const int v = ItAreaVerdictAt(pos, kAreaForGround), mine = (v == kBoxMine) ? 1 : 0;
+    const int loaded = (ItLoadedHereLive(pos, kAreaForGround) != 0 && GrZoneLoadedAt(pos) != 0) ? 1 : 0;
+    const int applied = (GrcAreaSynced(s) != 0 || GrcAreaGaveUp(s) != 0) ? 1 : 0;
+    if (u.mine != 0 && mine == 0)
+    {   /* the area went away before this was done: the game that holds it next does it */
+        if (v != kBoxHeld || !net::SendItemMove(m)) return 0;
+        u.mine = 0;
+    }
+    else if (u.mine == 0 && mine != 0) return 1;   /* this game took the area over since: the record it applies has the count of the holder before it */
+    const int seen = (coopgsync::GsSerialSeen(g_grUnitsSeen, m.y, (unsigned int)m.x) != 0 || (mine == 0 && m.y >= 0 && m.y == MySlotForWire())) ? 1 : 0;
+    void* item = 0;
+    int busy = 0, lying = 0, left = 0, claimed = 0;
+    if (loaded != 0 && seen == 0 && (mine == 0 || applied != 0))
+    {
+        item = GrFindName(m.boxKey, m.quantity, 0.0f, 1, 0, 0, m.idKind == coopgname::kIdBare ? 1 : 0);
+        if (item == 0) busy = (coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(m.boxKey)) != 0) ? 1 : 0;
+        else { std::vector<const void*> sk; GrNameSkipList(&sk, 1); busy = GrcInList(sk, item); }
+    }
+    const std::string ik = (item != 0 && busy == 0) ? GrKeyOf(item) : std::string();
+    if (!ik.empty())
+    {   /* under the item's claim: a pickup off the main thread cannot run beside the write */
+        GpLock(); claimed = GrClaimLocked(ik.c_str()); GpUnlock();
+        if (claimed == 0) busy = 1;
+        else if (GpOnGround(item) != 1 || ItIntPod(item, kItemQuantity, &lying) == 0) lying = 0;
+    }
+    int act = coopgsync::GsUnitsOff(mine, loaded, applied, busy, seen, lying, m.quantity, &left);
+    if (act == coopgsync::kGsOffLess && ItWriteIntPod(item, kItemQuantity, left) == 0) act = coopgsync::kGsOffNothing;
+    if (claimed != 0) { GpLock(); GrReleaseLocked(ik.c_str()); GpUnlock(); }
+    if (act == coopgsync::kGsOffWait) return 0;
+    if (act == coopgsync::kGsOffLess)
+    {
+        ++g_grUnitsTaken;
+        GrcBuiltTook(m.boxKey, (unsigned int)(lying - left));
+        coopgsync::GsSerialNote(&g_grUnitsSeen, m.y, (unsigned int)m.x, m.boxKey);
+        if (mine == 0) GrcNoteAdded(m.boxKey);   /* an older record applied here in the next seconds does not set the count back */
+    }
+    else if (act == coopgsync::kGsOffAll)
+    {   /* the holder's own player took the rest meanwhile: nothing of the stack is left, for any game */
+        const int named = GrNamedOf(item, m.boxKey);
+        const std::string inm = GrNameOf(item);
+        if (GrRemoveLocal(item, "ground: the units off took the last of a stack") == 0) act = coopgsync::kGsOffNothing;
+        else
+        {
+            ++g_grUnitsWhole;
+            if (!inm.empty() && inm != m.boxKey) { GrGoneNote(inm, 1); ++g_gnGoneBareNamed; }
+            GrRecentInit();
+            coopground::GroundRecentNote(&g_grRecentGone, m.boxKey.c_str(), (unsigned int)::GetTickCount());
+            coopground::GroundRecentForget(&g_grRecentAdd, m.boxKey.c_str());
+            GrCatchUpNote(m.boxKey);
+            GrSendGoneNamed(m.boxKey, lying, named);
+        }
+    }
+    if (mine != 0 && (act == coopgsync::kGsOffLess || seen != 0))
+    {   /* the picking game too: it may hold the area again by the time this reaches it */
+        GrcMarkKey(m.boxKey);
+        if (!net::SendItemMove(m)) ++g_grUnitsSendFail;
+    }
+    if (seen != 0) { ++g_grUnitsRepeat; return 1; }
+    if (act == coopgsync::kGsOffNothing) ++g_grUnitsNothing;
+    DebugLog("[GROUND] units off name=" + m.boxKey + " units=" + N((long long)m.quantity) + " from slot " + N((long long)m.y) + ": "
+             + (act == coopgsync::kGsOffLess ? N((long long)lying) + " lay here, " + N((long long)left) + " now"
+                : act == coopgsync::kGsOffAll ? N((long long)lying) + " lay here, none now" : std::string("nothing taken here"))
+             + (mine != 0 ? " (this game holds the area)" : ""));
+    return 1;
+}
+static void GrUnitsOffTick()
+{
+    for (size_t i = 0; i < g_grUnitsOff.size(); )
+        if (GrUnitsOffStep(g_grUnitsOff[i]) != 0) g_grUnitsOff.erase(g_grUnitsOff.begin() + (long)i); else ++i;
+}
+long long g_grcHeldKept = 0, g_grcOpenLaid = 0;   /* REPORT recordGoneHold heldKept, openLaid */
+/* MAIN THREAD. A ground item put down at `to` on this game, the same object under its claim: `from` is where it lies (its place if the move
+   does not take). It keeps its turn, its name and the id kept apart for it; their current key follows. "" or why not; *moved (may be 0)
+   1 = it was put there, with a name or without one. */
+std::string GrMoveTo(void* item, const std::string& key, const float* from, const float* to, int* moved = 0)
+{
+    if (moved != 0) *moved = 0;
+    coopground::GroundKeyParts was;
+    std::memset(&was, 0, sizeof was);
+    const unsigned long long rid = (GrPartsOf(item, &was, 0) != 0) ? coopgid::RecIdOf(g_grRecId, item, was) : 0;
+    int claimed = 0;
+    GpLock(); claimed = GrClaimLocked(key.c_str()); GpUnlock();
+    if (claimed == 0) return "an item is being picked up or handed over right now - try again";
+    float q[4] = { 1.0f, 0.0f, 0.0f, 0.0f }, turn[4];
+    const int qh = SpRotPod(item, q);
+    coopgrec::GrTurnPick(qh, q, turn);
+    const int de = GrDeactivatePod(item);
+    const int act = (de == 1) ? GrActivatePodAt(item, to, turn, 0) : 0;
+    if (de == 1 && act != 1) GrActivatePodAt(item, from, turn, 0);   /* not put down where asked: back where it lay */
+    coopground::GroundKeyParts np;
+    std::string nk;
+    if (act == 1) GrPartsOf(item, &np, &nk);
+    const coopground::ObjId obj = GrObjIdOf(item);
+    GpLock();
+    GrReleaseLocked(key.c_str());
+    const int ri = nk.empty() ? -1 : coopgname::NameAtAddr(g_grName, item);
+    if (ri >= 0) coopgname::NameRefresh(&g_grName, ri, np);
+    if (ri >= 0 && obj.ok != 0) g_grName.row[ri].obj = obj;   /* laying it down may give it other words of its own */
+    GpUnlock();
+    if (de != 1) return "Item::deactivate faulted";
+    if (act != 1) return GrActWhy(act);
+    if (moved != 0) *moved = 1;
+    if (rid != 0 && !nk.empty()) coopgid::RecIdPut(&g_grRecId, item, np, rid, np.sx * 64 + np.sy);
+    return ri >= 0 ? std::string() : std::string("a moved item lost its name");
+}
+long long g_grMovePut = 0, g_grMoveNear = 0, g_grMoveMissed = 0, g_grMoveRefused = 0;   /* REPORT groundFollow: told places taken here - put there, at that place already, given up (no copy, or one never free), not this game's to take */
+/* THE PLACES THE HOLDER TOLD (grounddiff.h PlaceDecide): the item `name` lies at `key` now. Each waits here until this game's copy is there -
+   a copy still being handled (its own drop not confirmed, a TAKE, a removal), or built and not listed yet, is looked at again once a
+   second. The item leaving this ground (GrGoneNote) ends its entry, a newer word replaces it, the world's teardown ends them all. */
+struct GrPlaceOwed { std::string name, key; int qty, made, tries; };
+std::vector<GrPlaceOwed> g_grPlaceOwed;
+DWORD g_grPlaceAt = 0;                /* the last look */
+const size_t kGrPlaceOwedCap = 512;   /* the oldest goes (counted given up) */
+void GrPlaceForget(const std::string& name)
+{
+    for (size_t i = 0; i < g_grPlaceOwed.size();)
+        if (coopground::GroundNameSame(g_grPlaceOwed[i].name.c_str(), name.c_str()) != 0) g_grPlaceOwed.erase(g_grPlaceOwed.begin() + (long)i); else ++i;
+}
+void GrPlaceOweAt(const std::string& name, const std::string& key, int qty, int made)
+{
+    GrPlaceForget(name);
+    if (g_grPlaceOwed.size() >= kGrPlaceOwedCap) { g_grPlaceOwed.erase(g_grPlaceOwed.begin()); ++g_grMoveMissed; }
+    GrPlaceOwed o;
+    o.name = name; o.key = key; o.qty = qty; o.made = made; o.tries = 0;
+    if (g_grPlaceOwed.empty()) g_grPlaceAt = 0;   /* alone it is looked at in this frame's drain; beside others at their next look, so their tries stay a second apart */
+    g_grPlaceOwed.push_back(o);
+}
+void GrPlaceOwe(const ItemMoveMsg& m) { GrPlaceOweAt(m.boxKey, m.idFor, m.quantity, m.made); }
+/* this game's copy of the item `name` among `rows`: the one that carries the name; else, among those with no name, the one that knows its id,
+   then the one lying exactly at the name's place. -1 = none */
+int GrPlaceFind(const std::vector<GpRow>& rows, const std::map<const void*, int>& nameIdx, const std::string& name)
+{
+    const unsigned long long id = coopgid::NameId(name);
+    coopground::GroundKeyParts want;
+    std::memset(&want, 0, sizeof want);
+    if (coopground::GroundKeyParse(name.c_str(), &want) != 1) return -1;
+    int byId = -1, byKey = -1;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        const GpRow& r = rows[i];
+        if (r.key.empty() || coopground::GroundSidEqual(r.parts.sid, want.sid) == 0) continue;
+        const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, r.item, r.parts, &r.obj);
+        if (ni >= 0) { if (coopground::GroundNameSame(g_grName.row[ni].name, name.c_str()) != 0) return (int)i; continue; }
+        const unsigned long long rid = coopgid::RecIdOf(g_grRecId, r.item, r.parts);
+        if (id != 0 && rid == id) { if (byId < 0) byId = (int)i; }
+        else if ((rid == 0 || id == 0) && byKey < 0 && coopground::GroundKeySame(r.parts, want) != 0) byKey = (int)i;
+    }
+    return byId >= 0 ? byId : byKey;
+}
+/* MAIN THREAD, from GroundDrain: one walk for all that wait, at most once a second */
+void GrPlaceTick(DWORD now)
+{
+    if (g_grPlaceOwed.empty() || (g_grPlaceAt != 0 && (DWORD)(now - g_grPlaceAt) < 1000u)) return;
+    g_grPlaceAt = (now != 0) ? now : 1;
+    float cp[3]; cp[0] = 0; cp[1] = 0; cp[2] = 0;
+    std::vector<GpRow> rows;
+    int walked = 0, zones = 0, trunc = 0;
+    GpCollect(0.0f, cp, &rows, &walked, &zones, &trunc);
+    std::map<const void*, int> nameIdx;
+    coopgdiff::NameAddrIndex(g_grName, &nameIdx);
+    std::vector<const void*> skip;
+    GrNameSkipList(&skip, 1);
+    std::vector<GrPlaceOwed> look;
+    look.swap(g_grPlaceOwed);   /* what is taken here changes the list */
+    for (size_t k = 0; k < look.size(); ++k)
+    {
+        GrPlaceOwed& o = look[k];
+        float to[3];
+        coopground::GroundKeyParts want;
+        std::memset(&want, 0, sizeof want);
+        if (GrKeyPos(o.key, to) == 0 || coopground::GroundKeyParse(o.key.c_str(), &want) != 1) { ++g_grApplyBadKey; continue; }
+        const int loaded = (ItLoadedHereLive(to, kAreaForGround) != 0 && GrZoneLoadedAt(to) != 0) ? 1 : 0;
+        const int mine = (ItAreaVerdictAt(to, kAreaForGround) == kBoxMine) ? 1 : 0;
+        const int at = GrPlaceFind(rows, nameIdx, o.name);
+        const int have = (at >= 0) ? 1 : (coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(o.name)) != 0 ? 2 : 0);
+        int busy = 0, isNear = 0;
+        if (at >= 0)
+        {
+            const GpRow& r = rows[(size_t)at];
+            if (GrSpotHeld(r.item) == 1) continue;   /* its spot places it */
+            busy = (GrcInList(skip, r.item) != 0 || GrSpillRemovalPending(r.item) != 0 || GrUnconfOf(o.name) != 0) ? 1 : 0;
+            const long long d2 = coopground::GroundKeyDist2XZ(r.parts, want);
+            isNear = (d2 >= 0 && d2 <= (long long)coopground::kGroundNearTenths * coopground::kGroundNearTenths
+                      && coopground::GroundKeyDy(r.parts, want) <= coopgdiff::kNearDyTenths) ? 1 : 0;
+        }
+        int did = coopgdiff::PlaceDecide(loaded, mine, have, busy, isNear);
+        if (did == coopgdiff::kPlaceDone || did == coopgdiff::kPlacePut)
+        {
+            const GpRow& r = rows[(size_t)at];
+            const std::string had = GrNameOf(r.item);
+            std::string why;
+            int moved = 1;
+            if (did == coopgdiff::kPlacePut) why = GrMoveTo(r.item, r.key, r.pos, to, &moved);
+            if (moved == 0) did = coopgdiff::kPlaceWait;   /* claimed this moment, or back where it lay */
+            else
+            {
+                if (had.empty()) { GrNameBind(r.item, o.name, 1); GrMadeNote(r.item, o.made); coopgid::RecIdForget(&g_grRecId, r.item); }   /* the holder's item: it carries the name from now on */
+                GrdForgetName(o.name);
+                GrdNoteShared(r.item, o.name, o.qty, 0);
+                if (did == coopgdiff::kPlaceDone) ++g_grMoveNear;
+                else
+                {
+                    ++g_grMovePut;
+                    DebugLog("[GROUND] apply MOVED name=" + o.name + " from " + r.key + " to " + o.key + " - where it lies on the holder's ground (movesPut=" + N(g_grMovePut) + ")");
+                }
+            }
+        }
+        if (coopgdiff::PlaceEnds(did, &o.tries) == 0) { g_grPlaceOwed.push_back(o); continue; }
+        if (did == coopgdiff::kPlaceDrop) ++g_grMoveRefused;
+        else if (did == coopgdiff::kPlaceWait)
+        {
+            ++g_grMoveMissed;
+            DebugLog("[GROUND] apply MOVED name=" + o.name + " to " + o.key + " given up: " + std::string(have == 0 ? "no item here carries that name" : "the copy here was never free")
+                     + " (movesMissed=" + N(g_grMoveMissed) + ")");
+        }
+    }
+}
+/* MAIN THREAD. AN ADD OF AN ITEM THIS GAME HAS UNDER ANOTHER PLACE'S NAME: one id is one item, so its copy takes the new name and goes to the
+   place the ADD says; none is built. Two holders that each have it on their own ground (after a crash) settle it by their areas
+   (grounddiff.h CopyStays): this game keeps its copy and says so again, or gives it the other's name. mineNow 1 = this game holds the area
+   the ADD names. 1 = taken here. */
+std::string g_grKeptName;      /* the name last kept so: the other game's GONE of it, sent with its ADD, removes nothing */
+DWORD g_grKeptAt = 0;
+/* MAIN THREAD. 1 = this game's own pick-up of the ADD's item is under way (its TAKE is open, or its pick not worked off yet) and took all of it:
+   the holder's GONE that follows goes to the other games only, so a copy built now would stay (grounddiff.h AddMeetsTake). `at`: the key of the
+   place the ADD says; a refused pick-up puts the item there (GrShowSettle) */
+int GrAddPicked(const std::string& name, const std::string& at)
+{
+    const unsigned long long id = coopgid::NameId(name);
+    int whole = 0;
+    for (size_t i = 0; i < g_grRows.size(); ++i)
+    {
+        GrRow& row = g_grRows[i];
+        if (row.kind != kGrRowTake || row.shown == 0 || coopgid::NameId(row.key) != id) continue;
+        whole |= coopgdiff::AddMeetsTake(name, &row.key, row.took, row.qty);
+        row.at = at; row.named = 1;
+    }
+    GpLock();
+    for (int k = 0; k < g_grEvN; ++k)
+    {
+        GrEvent& e = g_grEv[(g_grEvHead + k) % kGrEvCap];
+        if (e.kind != kGrEvAsk || e.shown == 0) continue;
+        std::string asked(e.name);
+        if (coopgid::NameId(asked) != id) continue;
+        whole |= coopgdiff::AddMeetsTake(name, &asked, e.took, e.qty);
+        coopgname::NameCopy(e.name, (int)sizeof e.name, asked.c_str());
+        e.named = 1; e.frozen = 1;
+        g_grHeldAt[id] = at;
+    }
+    GpUnlock();
+    return whole;
+}
+int GrAddSameId(const ItemMoveMsg& m, int placed, int mineNow)
+{
+    const unsigned long long id = coopgid::NameId(m.boxKey);
+    if (id == 0) return 0;
+    if (GrAddPicked(m.boxKey, placed != 0 ? m.idFor : m.boxKey) != 0)
+    {
+        GrCatchUpNote(m.boxKey);
+        DebugLog("[GROUND] apply ADD name=" + m.boxKey + " - this game is picking that item up: nothing built, the pick-up asks under that name");
+        return 1;
+    }
+    GpRow row; row.item = 0; row.qty = 0; row.q = 0.0f;
+    void* it = (void*)coopgname::BuiltWaiting(g_grBuilt, id);
+    const int waiting = (it != 0) ? 1 : 0;
+    std::string had;
+    if (waiting != 0) had = coopgname::BuiltName(g_grBuilt, id);
+    else { it = GrFindIdHere(m.boxKey, &row); if (it != 0) had = GrNameOf(it); }
+    if (it == 0 || coopgid::NameId(had) != id) return 0;
+    if (had == m.boxKey) { if (waiting == 0) GrRemPendCancel(it); return 0; }   /* the same name again: kept by the roads below */
+    float hp[3];
+    const int mineOld = (GrKeyPos(had, hp) != 0 && ItAreaVerdictAt(hp, kAreaForGround) == kBoxMine) ? 1 : 0;
+    const int hs = GrcSectorOfKey(had), ns = GrcSectorOfKey(m.boxKey);
+    const DWORD now = ::GetTickCount();
+    if (mineOld != 0 && mineNow == 0 && hs != ns && waiting == 0 && coopgdiff::CopyStays(hs, ns) != 0)
+    {
+        g_grKeptName = had; g_grKeptAt = (now != 0) ? now : 1;
+        GrSendAdd(it, had, row.qty);
+        DebugLog("[GROUND] apply ADD name=" + m.boxKey + " - this game holds the area of that item's name here (" + had + "): its copy stays and is announced again");
+        return 1;
+    }
+    if (mineOld != 0) GrGoneMoved(had); else GrdForgetName(had);
+    GrBackHere(m.boxKey);
+    GrRekey(it, m.boxKey, 1); GrMadeNote(it, m.made);
+    GrdNoteShared(it, m.boxKey, m.quantity, 0);
+    const std::string at = (placed != 0) ? m.idFor : m.boxKey;
+    if (mineNow == 0) GrPlaceOweAt(m.boxKey, at, m.quantity, m.made);
+    else
+    {   /* this game's own ground now: put there at once (a copy that stays where it is goes over the border back, by GrdCrossed) */
+        float to[3];
+        if (waiting == 0 && GrKeyPos(at, to) != 0) GrMoveTo(it, row.key, row.pos, to, 0);
+        GrcMarkKey(m.boxKey);
+    }
+    SpQueueFromAdd(it, m);
+    GrRecentInit();
+    coopground::GroundRecentNote(&g_grRecentAdd, m.boxKey.c_str(), (unsigned int)now);
+    coopground::GroundRecentForget(&g_grRecentGone, m.boxKey.c_str()); GrcGoneRowEnd(m.boxKey);
+    GrCatchUpNote(m.boxKey);
+    ++g_grSameIdKept;
+    DebugLog("[GROUND] apply ADD name=" + m.boxKey + " - this game has that item as " + had + ": it takes the new name and place, no second copy (sameIdKept=" + N(g_grSameIdKept) + ")");
+    return 1;
+}
+/* MAIN THREAD. 1 = the GONE of `name` is of a place its item left: the item goes by another area's name here. The name table is asked first;
+   the ground is walked only when it has such a row. */
+int GrGoneOfOldPlace(const std::string& name)
+{
+    const unsigned long long id = coopgid::NameId(name);
+    if (id == 0) return 0;
+    if (name == g_grKeptName && g_grKeptAt != 0 && (DWORD)(::GetTickCount() - g_grKeptAt) < 5000u) return 1;
+    if (coopgdiff::GoneIsOld(name, coopgname::BuiltName(g_grBuilt, id)) != 0) return 1;
+    int other = 0;
+    for (int i = 0; i < coopgname::kNameCap && other == 0; ++i)
+        if (g_grName.row[i].used != 0 && coopgdiff::GoneIsOld(name, g_grName.row[i].name) != 0) other = 1;
+    if (other == 0) return 0;
+    GpRow row;
+    void* const it = GrFindIdHere(name, &row);
+    return (it != 0 && coopgdiff::GoneIsOld(name, GrNameOf(it)) != 0) ? 1 : 0;
+}
 void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
 {
     float pos[3];
     if (GrKeyPos(m.boxKey, pos) == 0) { ++g_grApplyBadKey; return; }
     if (StoreTearingDown() != 0) { ++g_grTeardownSkipped; return; }
     GrIdLoadDrain();   /* T-1561: items read back from their saved records know their ids before the ADD looks for its item */
+    if (coopgdiff::IsMoveTold(m.op, m.x, m.idKind, m.y) != 0) { GrPlaceOwe(m); return; }
+    const int placed = coopgdiff::IsPlacedAdd(m.op, m.y, m.idKind);   /* an ADD that says where the item lies now, off its name's place */
     int staleTake = 0, staleSlot = -1;
     if (ItAreaVerdictAt(pos, kAreaForGround) == kBoxMine)
     {   /* T-1100: this game holds the area. A holder's own ADD / GONE (never a catch-up's naming ADD) from the game this game's area map
@@ -66326,8 +69921,8 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
         staleSlot = cooplive::AddrOwnerSlotOf(fromPeer, LinkPeerSlot());
         const Sector ks = SectorOf(pos[0], pos[2]);
         const int before = AreaHolderBeforeMeTS(ks, MySlotForWire());
-        staleTake = coopgsync::GsStaleHolderTake(1, m.idKind == coopgname::kIdNameFor ? 1 : 0, staleSlot, before);
-        if (staleTake == 0 || (m.op != 0 && m.op != 1))
+        staleTake = coopgsync::GsStaleHolderTake(1, (m.idKind == coopgname::kIdNameFor && placed == 0) ? 1 : 0, staleSlot, before);
+        if (staleTake == 0 || (m.op != 0 && m.op != 1 && m.op != 3))
         {
             ++g_grApplyNotHolder;
             if (staleSlot >= 0 && staleSlot == before) ++g_grStaleRefused;
@@ -66335,6 +69930,30 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
                      + ", holder before this game " + N((long long)before) + ")");
             return;
         }
+    }
+    const int heldGone = coopgsync::GsGoneHeld(m.op, m.x), laterGone = coopgsync::GsGoneLater(m.op, m.x);
+    {
+        const int loadedHere = (coopgsync::GsGoneLaid(m.op, m.x) == 0 || (ItLoadedHereLive(pos, kAreaForGround) != 0 && GrZoneLoadedAt(pos) != 0)) ? 1 : 0;
+        if (g_grGoneInit == 0) { coopgname::GoneClear(&g_grGone); g_grGoneInit = 1; }
+        (void)coopgsync::GsGoneWord(&g_grGone, m.boxKey.c_str(), m.op, m.x, loadedHere, (unsigned int)::GetTickCount());
+    }
+    if (coopgsync::GsGoneKeepsItem(staleTake, heldGone) != 0)
+    {
+        ++g_grcHeldKept;
+        DebugLog("[GROUND] stale holder change: GONE name=" + m.boxKey + " from slot " + N((long long)staleSlot) + " - a pickup whose bag is not stored yet: the item"
+                 " stays here until that game's TAKE (heldKept=" + N(g_grcHeldKept) + ")");
+        return;
+    }
+    if (laterGone != 0 && (staleTake == 0 || GrcAreaSynced(GrcSectorOfKey(m.boxKey)) != 0) && coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(m.boxKey)) == 0)
+    {   /* the item went with the first word, unless it was laid out again since */
+        int lh = coopgname::kHowNone;
+        if (GrFindName(m.boxKey, m.quantity, 0.0f, 1, &lh, 0) == 0 || lh != coopgname::kHowName) return;
+    }
+    if (m.op == 3)
+    {   /* before the loaded test: the holder's own waits for its area */
+        GrUnitsOff u; u.m = m; u.mine = staleTake; u.at = ::GetTickCount();
+        if (GrUnitsOffStep(u) == 0) { ++g_grUnitsWaited; g_grUnitsOff.push_back(u); }
+        return;
     }
     /* loaded: the position test, and the engine's own zone-loaded byte (the position test can read a stale "loaded") */
     if (ItLoadedHereLive(pos, kAreaForGround) == 0 || GrZoneLoadedAt(pos) == 0)
@@ -66352,10 +69971,12 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
     }
     GrRecentInit();
     const DWORD rnow = ::GetTickCount();
-    if (m.op == 0 && m.idKind == coopgname::kIdNameFor)
+    if (placed != 0 && GrKeyPos(m.idFor, pos) == 0) { ++g_grApplyBadKey; return; }   /* pos: where it is built */
+    if (m.op == 0 && m.idKind == coopgname::kIdNameFor && placed == 0)
     {   /* the holder's catch-up: the item this game listed as m.idFor is the holder's item named m.boxKey - it takes that name, nothing is built */
         int lh = coopgname::kHowNone;
         void* it = GrFindName(m.idFor, m.quantity, m.quality, 1, &lh, 0, 1);   /* exact: the id this game listed (its name, or its key) */
+        if (it != 0 && GrIdOf(it) != m.boxKey && coopgid::NameId(m.boxKey) != 0 && coopgid::NameId(GrNameOf(it)) == coopgid::NameId(m.boxKey) && GrAddSameId(m, 0, 0) != 0) return;   /* the same item under its name of another place */
         if (it == 0) { ++g_gnCatchNameMissed; DebugLog("[GROUND] catch-up name=" + m.boxKey + " for listed id " + m.idFor + " - no item here carries that id now: nothing named"); return; }
         {   /* never renamed by a catch-up: this game's own drop not yet confirmed (pending or unconfirmed - a refund item frozen at its
                ledger key among them), a removal waiting, an item held for a granted TAKE; nor an item carrying another name, nor with a
@@ -66397,11 +70018,21 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
         DebugLog("[GROUND] catch-up name=" + m.boxKey + " given to the item listed as " + m.idFor + " (" + GrHowName(lh) + ")");
         return;
     }
+    if (m.op == 1 && GrGoneOfOldPlace(m.boxKey) != 0)
+    {
+        ++g_grGoneOldPlace;
+        coopground::GroundRecentForget(&g_grRecentAdd, m.boxKey.c_str());
+        GrCatchUpNote(m.boxKey);
+        DebugLog("[GROUND] apply GONE name=" + m.boxKey + " - that item goes by its new place's name here: nothing removed (goneOldPlace=" + N(g_grGoneOldPlace) + ")");
+        return;
+    }
     if (m.op == 0)
     {
+        if (GrAddSameId(m, placed, staleTake) != 0) return;
         if (void* const waiting = (void*)coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(m.boxKey)))
         {   /* the same item told twice (the holder's compare tells every game, its answer the asker) before the engine lists the first build */
             ++g_grBuiltKept;
+            if (placed != 0) GrPlaceOwe(m);
             SpQueueFromAdd(waiting, m);
             coopground::GroundRecentNote(&g_grRecentAdd, m.boxKey.c_str(), (unsigned int)rnow);
             coopground::GroundRecentForget(&g_grRecentGone, m.boxKey.c_str()); GrcGoneRowEnd(m.boxKey);
@@ -66415,6 +70046,7 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
         if (coopground::GroundRecentDecide(0, addedRecently, present, 0) == coopground::kGroundRecentKeepAdd)
         {   /* a repeat of an ADD applied here moments ago (a second announcer after the area's holder changed): no second copy */
             ++g_grApplyAddRecentKept;
+            if (placed != 0) GrPlaceOwe(m);
             GrAddAdoptId(recentItem, m.boxKey);   /* re-check 2026-12-05 (MED 1): the holder's id reaches an item carrying its key */
             SpQueueFromAdd(recentItem, m);   /* T-1214: a spot item still goes to its spot */
             DebugLog("[GROUND] apply ADD key=" + m.boxKey + " - that key was added here within " + N((long long)(coopground::kGroundRecentMs / 1000))
@@ -66427,6 +70059,7 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
             if (named != 0 && nh == coopgname::kHowName)
             {
                 ++g_gnAddNamedHere;
+                if (placed != 0) GrPlaceOwe(m);
                 GrAddAdoptId(named, m.boxKey);   /* re-check 2026-12-05 (MED 1): K here, K^a announced - it takes the id */
                 SpQueueFromAdd(named, m);   /* T-1214: a spot item still goes to its spot */
                 coopground::GroundRecentNote(&g_grRecentAdd, m.boxKey.c_str(), (unsigned int)rnow);
@@ -66443,10 +70076,15 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
             }
         }
         int passedSpill = 0, passedRoad = 0;
-        void* have = (staleTake == 0) ? GrFindByRecId(m.boxKey) : 0;   /* T-1561: first an item carrying no name that knows the ADD's id */
+        void* have = GrFindByRecId(m.boxKey);   /* T-1561: first an item carrying no name that knows the ADD's id */
         const int byRecId = (have != 0) ? 1 : 0;
         if (byRecId != 0) ++g_gidAddById;
         if (have == 0 && staleTake == 0) have = GrFindAdoptable(m.boxKey.c_str(), m.quantity, m.quality, &passedSpill, &passedRoad);   /* T-1100: the holder's take builds by name */
+        if (have == 0 && staleTake == 0 && placed != 0)
+        {   /* this game's copy may have loaded where the item lies now (an area file saved after it moved), carrying no name */
+            const std::string now = coopgid::NameWithId(m.idFor, coopgid::NameId(m.boxKey));
+            have = GrFindAdoptable(now.empty() ? m.idFor.c_str() : now.c_str(), m.quantity, m.quality, &passedSpill, &passedRoad);
+        }
         if (have == 0 && staleTake == 0 && coopgdiff::IsDiffAdd(m.op, m.x) != 0)
         {   /* grounddiff.h NearAdopt: an item the holder's compare announced (its mark) may be a world item this game holds at its own copy
                of the place, where the two games' keys differ by rounding - the exact key alone built a second copy. The nearest item here
@@ -66486,6 +70124,9 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
             if (byRecId != 0) coopgid::RecIdForget(&g_grRecId, have);   /* T-1561: its name carries the id from now on */
             else if (coopgid::NameId(m.boxKey) != 0) ++g_gidAddByKey;   /* T-1561: an ADD with an id adopted by its key or the near match - the position fallback */
             GrdNoteShared(have, m.boxKey, m.quantity, 0);   /* shared in its area from now on: the area's compare passes it over */
+            if (staleTake != 0) GrcMarkKey(m.boxKey);
+            else if (placed != 0) GrPlaceOwe(m);
+            else if (byRecId != 0) GrPlaceOweAt(m.boxKey, m.boxKey, m.quantity, m.made);   /* found by its id, wherever it lies here */
             SpQueueFromAdd(have, m);   /* T-1214: the holder's spot item (this game's copy, e.g. restored from the area file) goes to its spot */
             coopground::GroundRecentNote(&g_grRecentAdd, m.boxKey.c_str(), (unsigned int)rnow);
             coopground::GroundRecentForget(&g_grRecentGone, m.boxKey.c_str()); GrcGoneRowEnd(m.boxKey);   /* T-1429 s16: an ADD taken here ends its gone row */
@@ -66536,6 +70177,7 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
             g_grcRemovalRoad = coopgsync::kGsRoadHolderApply;   /* no gone row here: the holder writes its own */
             GrGoneNote(m.boxKey, 1);
             g_grcRemovalRoad = roadWas;
+            (void)coopgname::GoneTold(&g_grGone, m.boxKey.c_str(), heldGone, 1, laterGone);
             ++g_grApplyGone;
             coopground::GroundRecentNote(&g_grRecentGone, m.boxKey.c_str(), (unsigned int)rnow);
             coopground::GroundRecentForget(&g_grRecentAdd, m.boxKey.c_str());
@@ -66555,6 +70197,23 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
             ++g_grApplyGoneUnconfKept;
             DebugLog("[GROUND] stale holder change: GONE name=" + m.boxKey + " from slot " + N((long long)staleSlot) + " kept: the item is this game's own"
                      " unconfirmed drop (counted apply goneUnconfKept=" + N(g_grApplyGoneUnconfKept) + ")");
+            return;
+        }
+        const int unapplied = (GrcAreaSynced(GrcSectorOfKey(m.boxKey)) == 0) ? 1 : 0;
+        void* const waiting = (item == 0) ? (void*)coopgname::BuiltLeave(&g_grBuilt, coopgid::NameId(m.boxKey)) : 0;
+        if (item == 0 && (unapplied != 0 || waiting != 0))
+        {   /* the area's record is not applied here yet and may list it: that apply builds none of it. Or it is laid out here and the engine does
+               not list it yet: it is taken off the ground when a walk sees it (GrBuiltTick). The next write has its mark */
+            if (unapplied != 0) GrcPickedNote(m.boxKey, m.quantity);
+            if (waiting != 0) { GpLock(); coopgname::NameForgetAddr(&g_grName, waiting); GpUnlock(); }
+            coopground::GroundRecentNote(&g_grRecentGone, m.boxKey.c_str(), (unsigned int)rnow);
+            coopground::GroundRecentForget(&g_grRecentAdd, m.boxKey.c_str());
+            GrCatchUpNote(m.boxKey);
+            int swhy = 0;
+            (void)GrSendGoneNamedExcept(m.boxKey, m.quantity, m.idKind == coopgname::kIdBare ? 0 : 1, fromPeer, &swhy);
+            ++g_grStaleGoneTaken;
+            DebugLog("[GROUND] stale holder change: GONE name=" + m.boxKey + " from slot " + N((long long)staleSlot)
+                     + (waiting != 0 ? " - that item was laid out here and the engine does not list it yet: removed when it does" : " came before the area's record was applied here: that apply does not lay it out"));
             return;
         }
         std::vector<const void*> sk;
@@ -66626,6 +70285,8 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
             if (!inm.empty() && inm != m.boxKey) { GrGoneNote(inm, 1); ++g_gnGoneBareNamed; alsoName = inm; }
         }
         g_grcRemovalRoad = roadWas;
+        (void)coopgname::GoneTold(&g_grGone, m.boxKey.c_str(), heldGone, 1, laterGone);
+        (void)coopgname::GoneTold(&g_grGone, alsoName.c_str(), heldGone, 1, laterGone);
         if (noRow != 0)
         {
             ++g_grHolderApplyNoRow;
@@ -66644,7 +70305,7 @@ void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)
         DebugLog("[GROUND] apply GONE name=" + m.boxKey + " removed (" + GrHowName(how) + ")");
         return;
     }
-    ++g_grApplyQty;   /* op 2 / 3: phase 2 */
+    ++g_grApplyQty;   /* op 2: phase 2 */
 }
 
 /* T-1429 s15 / s16 (F1369, F1356, F1357): THE GROUND AROUND A SPOT OR IN AN AREA, for log lines only. Every loaded ground item within r
@@ -66706,7 +70367,7 @@ void GroundWorldTeardown()
     g_grTeardownSkipped += g_grEvN + g_grOvfN;
     g_grEvN = 0; g_grEvHead = 0; g_grOvfN = 0;
     for (int i = 0; i < kGrClaimCap; ++i) if (g_grClaim[i].used != 0) { g_grClaim[i].used = 0; ++g_grClaimTeardown; }   /* inv5p1b 5 */
-    g_grOwnCh.clear(); g_grOwnUid.clear(); g_grSec.clear();   /* clear() frees nothing, so it may run under the lock */
+    g_grOwnCh.clear(); g_grOwnUid.clear(); g_grHeldCh.clear(); g_grSec.clear();   /* clear() frees nothing, so it may run under the lock */
     GpUnlock();
 }
 
@@ -66755,7 +70416,7 @@ int GrNameRebindTick()
     {
         if (rows[i].key.empty()) continue;
         coopgname::LiveItem li;
-        li.addr = rows[i].item; li.cur = rows[i].parts; li.qty = rows[i].qty; li.q100 = coopground::GroundQ100(rows[i].q);
+        li.addr = rows[i].item; li.cur = rows[i].parts; li.qty = rows[i].qty; li.q100 = coopground::GroundQ100(rows[i].q); li.obj = rows[i].obj;
         live.push_back(li);
     }
     std::vector<const void*> skip;   /* never re-bound and never orphans (GrNameSkipList) */
@@ -66817,6 +70478,7 @@ struct GrcArea
     int marked;                                /* the area's ground changed: a write is owed */
     DWORD triedAt;                             /* the last write attempt, 0 = none */
     std::vector<char> lastTail;                /* the last record written, from its row count on - an unchanged area is not written again */
+    coopgrec::GroundHeader lastH;              /* the header of the last record written */
     std::vector<coopgrec::GroundRow> lastRows; /* review fold 4: the rows of the last record written, as decoded from it - a record of this generation with these rows less its gone rows' map rows is an entry merge */
     std::vector<std::string> goneOnly;         /* review fold 4: gone rows an entry merge added - their map items are taken off this ground at the next holder pass (GrcGoneOnlyRemove) */
     const char* deferWhy;                      /* the last write deferral logged (once per area per reason) */
@@ -66873,12 +70535,20 @@ struct GrcArea
     std::vector<coopgdiff::SharedRow> grdShared;
     int grdHave;
     int grdBaseCuts;   /* cut walks in a row while the base was due (its one line when it is listed after them) */
+    /* goneRev counts every change of gone and srvGone, so work on them runs only when something changed: the write's union of the two
+       (carry*: what the last union saw - the lists, the key bindings, the made rows it wrote) and the lookup of an item's name in them (look*) */
+    unsigned int goneRev;
+    int carryDone, carrySrv; unsigned int carryRev, carryBindRev;
+    std::vector<std::string> carryMade;
+    int lookDone; unsigned int lookRev, lookBindRev;
+    coopgsync::GsGoneLook look;
     std::vector<coopgsync::GsBuilt> built;   /* items the record's apply built here that no walk of a write has seen yet (GsCarryBuilt) */
     void GrdReset() { grdShared.clear(); grdHave = 0; grdBaseCuts = 0; built.clear(); }   /* the list is listed again at the next holding; the built items belong to this one */
     GrcArea() : srvHave(0), knownHave(0), knownGen(0), haveMine(0), mineGen(0), synced(0), marked(0), triedAt(0), deferWhy(0), skipWhy(0),
                 sentFromHave(0), sentFromGen(0), sentKnownHave(0), sentKnownGen(0), waitSince(0), gaveUp(0), unreadable(0), srvAt(0), inFlight(0), flightGen(0), flightAt(0),
                 flightStamp(0), flightCounted(0), mineAt(0), unconfSince(0), unconfOnly(0), unconfGaveUp(0), unconfCount(0), srvTdAt(0), recentKept(0),
-                srvWrittenAt(0), writesThisLoad(0), lastWriteStamp(0), lastWriteLoadMs(-1), lastWriteSettledMs(-1), lastWriteSettleN(-1), closeDropNoted(0), closeDropGen(0), leaveWritten(0), unloadForgot(0), grdHave(0), grdBaseCuts(0) {}
+                srvWrittenAt(0), writesThisLoad(0), lastWriteStamp(0), lastWriteLoadMs(-1), lastWriteSettledMs(-1), lastWriteSettleN(-1), closeDropNoted(0), closeDropGen(0), leaveWritten(0), unloadForgot(0), grdHave(0), grdBaseCuts(0),
+                goneRev(0), carryDone(0), carrySrv(0), carryRev(0), carryBindRev(0), lookDone(0), lookRev(0), lookBindRev(0) {}
 };
 std::map<int, GrcArea> g_grcArea;   /* sector x * 64 + y */
 int GrcSpotGoneNamed(int sector, const std::string& name)
@@ -66949,10 +70619,18 @@ DWORD GrcTdStamp()
 }
 int GrcGoneAfter(const std::string& name, DWORD since)
 {
-    if (g_grGoneInit == 0 || name.empty()) return 0;
-    unsigned int at = 0;
-    if (coopgname::GoneExactAt(g_grGone, name.c_str(), (unsigned int)::GetTickCount(), &at) == 0) return 0;
-    return (int)(at - (unsigned int)since) >= 0 ? 1 : 0;
+    return (g_grGoneInit != 0) ? coopgname::GoneAfter(g_grGone, name.c_str(), (unsigned int)::GetTickCount(), (unsigned int)since) : 0;
+}
+std::string GrcAreaName(int s);   /* below */
+/* the stored record's item `name` lies here again although another game told of its pickup: that pickup was never stored. 1 = there was such a note */
+static int GrcOpenGoneEnd(int s, const std::string& name)
+{
+    if (g_grGoneInit == 0 || coopgname::GoneOpenEnd(&g_grGone, name.c_str()) == 0) return 0;
+    if (g_grRecentInit != 0) coopground::GroundRecentForget(&g_grRecentGone, name.c_str());
+    ++g_grcOpenLaid;
+    DebugLog("[GROUND] record row laid again area=" + GrcAreaName(s) + " name=" + name + " - the stored record lists it: the pickup another game told of is not stored (openLaid="
+             + N(g_grcOpenLaid) + ")");
+    return 1;
 }
 /* T-1100: 1 = `name` was added or changed on this ground (this game's own announce - GrcNoteAdded - or another game's ADD applied
    here) at or after `since`, the stored record's arrival, OR within kGrcRecentMs (fold 1, MED-1: an older record can arrive after a
@@ -67006,6 +70684,15 @@ void GrcTakesFor(int s, std::vector<coopgsync::GsTake>* out)
         if (sr.kind != kGrRowTake || sr.shown == 0 || sr.took <= 0 || GrcSectorOfKey(sr.key) != s) continue;
         coopgsync::GsTake t; t.name = sr.key; t.took = sr.took; out->push_back(t);
     }
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+    {   /* a pickup whose mark still waits for the bag: the record lists the item, this game's apply does not build it back */
+        const GrcHold& hd = g_grcHold[i];
+        if (hd.s != s || hd.d.units == 0) continue;
+        int have = 0;
+        for (size_t k = 0; k < out->size() && have == 0; ++k) if ((*out)[k].name == hd.d.name) have = 1;
+        if (have != 0) continue;
+        coopgsync::GsTake t; t.name = hd.d.name; t.took = (int)hd.d.units; out->push_back(t);
+    }
 }
 void GrcPickedSpent(int s)
 {
@@ -67022,13 +70709,20 @@ int GrcSectorOfKey(const std::string& key)
 /* the shared-ground compare's list (grounddiff.h): `item` (0 = not known) of shared name `name` lies in its area's shared list - by
    its current key, else the name's */
 long long g_grdCapDropped = 0, g_grdForgot = 0;
+/* 1 = the object at `item` is read as made during play (a doubt is no) */
+int GrdMadeSure(void* item)
+{
+    const int live = (item != 0) ? GrMadeLivePod(item) : -1;
+    return (live == 1 && GrMadeAt(item, live) == 1) ? 1 : 0;
+}
 void GrdNoteShared(void* item, const std::string& name, int qty, int fromDiff)
 {
     coopground::GroundKeyParts p;
     std::memset(&p, 0, sizeof p);
     if ((item == 0 || GrPartsOf(item, &p, 0) == 0) && coopground::GroundKeyParse(name.c_str(), &p) != 1) return;
     if (p.sx < 0 || p.sx >= 64 || p.sy < 0 || p.sy >= 64) return;
-    if (coopgdiff::SharedAdd(&g_grcArea[p.sx * 64 + p.sy].grdShared, item, p, name.c_str(), qty, fromDiff) == 2) ++g_grdCapDropped;
+    const coopground::ObjId obj = GrObjIdOf(item);
+    if (coopgdiff::SharedAdd(&g_grcArea[p.sx * 64 + p.sy].grdShared, item, p, name.c_str(), qty, fromDiff, &obj, GrdMadeSure(item)) == 2) ++g_grdCapDropped;
 }
 /* `name` left the ground by a road that tells the other games itself (GrGoneNote: a pick, a destroy, a TAKE served, a GONE taken) - the
    compare never sends a GONE for it */
@@ -67036,8 +70730,13 @@ void GrdForgetName(const std::string& name)
 {
     const int s = GrcSectorOfKey(name);
     if (s < 0) return;
-    std::map<int, GrcArea>::iterator it = g_grcArea.find(s);
-    if (it != g_grcArea.end()) g_grdForgot += coopgdiff::SharedForgetName(&it->second.grdShared, name.c_str());
+    for (std::map<int, GrcArea>::iterator it = g_grcArea.begin(); it != g_grcArea.end(); ++it)
+    {   /* an item that slid over an area's border keeps its name: its row may lie in another area's list than its name says */
+        if (it->second.grdShared.empty()) continue;
+        const int n = coopgdiff::SharedForgetName(&it->second.grdShared, name.c_str());
+        g_grdForgot += n;
+        if (n != 0 && it->first != s) { it->second.marked = 1; it->second.unconfOnly = 0; }   /* that area's record listed it */
+    }
 }
 /* from the six ground sends: the area of `key` (a key or a name - both carry the sector) is owed a write */
 void GrcMarkKey(const std::string& key)
@@ -67113,35 +70812,547 @@ long long g_grcCloseMissMuted = 0, g_grcLeaveWrites = 0, g_grcLeaveBack = 0, g_g
 long long g_grcKeptOwn = 0, g_grcOwnNotKept = 0, g_grcUnloadForgot = 0, g_grcAppliedAtReload = 0, g_grcOwnMuted = 0;
 int g_grcOwnSaid = 0;
 void GrcAppliedAtReload(int s, const GrcArea& a);   /* T-1587 (T3453): REPORT recordRebuildLeave[leaveWrites,leaveBack,closeAtLeave,liveMadeKept] */   /* per-launch line caps (kGrcT1429LineCap) */
+/* THE BAG BEFORE THE MARK, MAIN THREAD (g_grcHold, g_placedHold above). For a squad of this player the record is stored once it is written
+   to this game's own records folder, as the hand-over journal counts it (HovInDurable): the next start reads that file, and sends it to the
+   world server when that one is older. For another squad this game writes it is stored once the world server answers its write. */
+long long g_grcHoldTaken = 0, g_grcHoldStored = 0, g_grcHoldNoRecord = 0, g_grcHoldAsked = 0, g_grcHoldSettled = 0, g_grcHoldBack = 0, g_grcHoldLeft = 0, g_grcHoldFull = 0;
+long long g_placedHeld = 0, g_placedStored = 0, g_placedOther = 0;
+int g_grcHoldSaid = 0, g_grcHoldEndSaid = 0;
+void GrcCentre(int s, float* cpos);
+static void GrcHoldSay(int* said, const std::string& line)
+{
+    const int c = coopgsync::GsCapStep(said, kGrcT1429LineCap);
+    if (c != 0) DebugLog("[GROUND] " + line + (c == 2 ? " (LAST LINE before the cap)" : ""));
+}
+/* asks for the record of the squad `who` is in now and says which one the wait is for. now 0: the squad's next write, as any change of a
+   bag asks for it (at most one in coopown::kDirtyGapMs), so pickups one after another share it; now 1: that squad at once. 0 = none is known */
+static int BagWaitAsk(BagWait* w, int now)
+{
+    w->askedAt = ::GetTickCount();
+    std::string key;
+    if ((now != 0 ? coop::OwnSquadKeyOfCharNow(w->h.who, &key) : coop::OwnSquadKeyOfCharPeek(w->h.who, &key)) != 0)
+    {
+        if (now == 0) coop::OwnNoteCharChange(w->h.who);
+        if (w->h.squad != 0 || key != w->h.key) { w->h.squad = 0; w->h.key = key; w->h.need = coop::OwnSeqReserve(); }
+        return 1;
+    }
+    if (StoreTakerSquad(w->h.who, &key) != 0)
+    {
+        if (w->h.squad == 0 || key != w->h.key) { w->h.squad = 1; w->h.key = key; w->h.wrote = 0; w->h.stored = 0; }
+        w->gone = 0;
+        return 1;
+    }
+    if (w->h.squad != 0) w->gone = 1;
+    return 0;
+}
+/* 1 = a wait began. 0 = nothing to wait for: nobody here took it, or another player's character (that player's game writes its record) */
+static int BagWaitStart(void* who, BagWait* w)
+{
+    if (who == 0) return 0;
+    w->h = SrHold(); w->h.who = who;
+    w->at = ::GetTickCount();
+    const unsigned int u = FindSpawnedUid(who);
+    w->uid = u; w->gone = 0;
+    if (BagWaitAsk(w, 0) != 0) return 1;
+    return (u != 0 && net::IsUidMine(u) && coop::OwnWriterOn()) ? 1 : 0;   /* this game's own, in no squad found now: looked for again by BagWaitDone */
+}
+/* 1 = the record the wait names is stored; reads no character */
+static int BagKeyStored(const SrHold& h)
+{
+    if (h.squad != 0) return h.stored;
+    if (h.key.empty()) return 0;
+    unsigned long long cs = 0ULL, at = 0ULL, ref = 0ULL;
+    const int haveC = coop::OwnStoreCommittedSeq(h.key, &cs) ? 1 : 0;
+    const int haveS = coop::OwnSkipSameSince(h.key, &at, &ref);
+    return hovrec::InRecordDurable(haveC, cs, h.need, haveS, at, ref) != hovrec::kDurNo ? 1 : 0;
+}
+/* 1 stored, 0 not yet, coopgsync::kGsBagNoWriter */
+static int BagWaitDone(BagWait* w)
+{
+    if (w->uid != 0 && (w->h.who == 0 || FindSpawnedUid(w->h.who) != w->uid)) w->h.who = GrPickerByUid(w->uid);
+    if (w->h.squad == 0)
+    {
+        if (!coop::OwnWriterOn()) return coopgsync::kGsBagNoWriter;
+        std::string key;
+        if (coop::OwnSquadKeyOfCharPeek(w->h.who, &key) != 0 && key != w->h.key) { (void)BagWaitAsk(w, 0); return 0; }   /* found now, or moved to another squad: that one's next record holds the item */
+    }
+    else if (w->gone != 0 && w->h.stored == 0) return coopgsync::kGsBagNoWriter;
+    return BagKeyStored(w->h);
+}
+static void BagWaitAgain(BagWait* w, int step, unsigned int now)
+{
+    if (step == coopgsync::kGsHoldWait && tickage::TickAge(now, w->askedAt) >= coopgsync::kGsHoldAskMs) (void)BagWaitAsk(w, 1);
+}
+static std::string BagWaitText(const BagWait& w)
+{
+    return "record " + (w.h.key.empty() ? std::string("(no squad found yet)") : w.h.key) + (w.h.squad != 0 ? std::string(" (world server's answer)") : " (W>=" + N((long long)w.h.need) + ")");
+}
+/* 1 = the pickup waits, 0 = its mark goes at once */
+static int GrcHoldAdd(GrcHold& hd, void* who)
+{
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    size_t same = g_grcHold.size();
+    for (size_t i = 0; i < g_grcHold.size() && same == g_grcHold.size(); ++i)
+        if (g_grcHold[i].s == hd.s && coopgsync::GsSameNameB(g_grcHold[i].d.name, hd.d.name, &binds) != 0) same = i;
+    if (same == g_grcHold.size() && g_grcHold.size() >= kGrcHoldCap) { ++g_grcHoldFull; return 0; }
+    if (BagWaitStart(who, &hd.w) == 0) return 0;
+    if (same < g_grcHold.size()) { if (g_grcHold[same].d.part != 0) hd.d.units += g_grcHold[same].d.units; g_grcHold[same] = hd; }   /* more of the same stack: one wait, the units summed */
+    else g_grcHold.push_back(hd);
+    ++g_grcHoldTaken;
+    GrcHoldSay(&g_grcHoldSaid, "taken mark HELD area=" + GrcAreaName(hd.s) + " name=" + hd.d.name + " units=" + N((long long)hd.d.units) + (hd.d.part != 0 ? " (part of a stack)" : "")
+               + " mark=" + N((long long)hd.d.haveMark) + " row=" + N((long long)hd.d.haveRow) + " - until the bag is stored: " + BagWaitText(hd.w));
+    return 1;
+}
+/* the other games hear of a waiting pickup again, by its item's shared name: held 1 = it waits, 0 = the item is gone for good, laid 1 = and
+   lies at another place of the same area, or in a box there */
+static void GrcHoldTell(const GrcHold& hd, int held, int laid = 0)
+{
+    if (hd.named == 0) return;
+    ItemMoveMsg m;
+    m.uid = 0; m.op = 1; m.x = coopgsync::GsGoneSlot(held, 1, laid); m.y = 0; m.quantity = (int)hd.d.units;
+    m.boxKey = hd.d.name;
+    m.idKind = coopgname::kIdName;
+    if (!net::SendItemMove(m)) ++g_grSendFailGone;
+}
+int GrcHoldMark(const std::string& name)
+{
+    if (g_grcHold.empty()) return 0;
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+    {
+        const GrcHold& hd = g_grcHold[i];
+        if (hd.d.part != 0 || coopgsync::GsSameNameB(hd.d.name, name, &binds) == 0) continue;
+        const int laid = (hd.moved == 3 || (!hd.again.empty() && GrcSectorOfKey(hd.again) == hd.s)) ? 1 : 0;
+        if (laid == 0 && hd.moved != 2) return coopgsync::GsGoneSlot(1, 0);
+        return coopgid::NameId(name) != 0 ? coopgsync::GsGoneSlot(0, 1, laid) : 0;   /* a further word is taken by the exact name only */
+    }
+    return 0;
+}
+int GrcGoneMark(const std::string& name) { return g_grcPickWho != 0 ? GrcHoldMark(name) : 0; }
+/* 1 = that waiting pickup's item went on */
+static int GrcHoldWentOn(GrcHold* hd, const char* sid, int withThem, int units, const char* where)
+{
+    coopground::GroundKeyParts p; std::memset(&p, 0, sizeof p);
+    if (sid == 0 || !hd->again.empty() || coopground::GroundKeyParse(hd->d.name.c_str(), &p) != 1 || std::string(p.sid) != sid) return 0;
+    const int w = coopgsync::GsHoldWentOn(hd->d.part, hd->moved, withThem, hd->d.units, units);
+    if (w == 0) return 0;
+    hd->moved = w;
+    if (w >= 2) GrcHoldTell(*hd, 0, w == 3 ? 1 : 0);   /* a box change reaches only the games with that area loaded, as an ADD does */
+    GrcHoldSay(&g_grcHoldSaid, "taken mark HELD area=" + GrcAreaName(hd->s) + " name=" + hd->d.name + ": the item went on to " + where + (w >= 2 ? " - the other games are told" : ""));
+    return 1;
+}
+/* by the kind: the older bag still stored holds the unit given now, whichever of two equal items that was */
+void GrcHoldGiven(const char* sid, int units)
+{
+    for (size_t i = 0; i < g_grcHold.size(); ++i) if (GrcHoldWentOn(&g_grcHold[i], sid, 1, units, "another player's side") != 0) return;
+}
+void GrcHoldBoxed(const void* item, const char* sid, const float* boxPos, int units)
+{
+    const Sector b = SectorOf(boxPos[0], boxPos[2]);
+    for (size_t i = 0; item != 0 && i < g_grcHold.size(); ++i)
+        if (g_grcHold[i].item == item && GrcHoldWentOn(&g_grcHold[i], sid, (b.x * 64 + b.y == g_grcHold[i].s) ? 2 : 0, units, "a box") != 0) return;
+}
+/* mark: the gone row just noted (0 = made during play: the area's record without its row is the mark) */
+static int GrcHoldWhole(int s, const GrcArea& a, const std::string& name, const coopgrec::GroundGone* mark)
+{
+    if (g_grcPickWho == 0 || g_grcPickQty <= 0) return 0;
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+        if (g_grcHold[i].again == name && BagWaitStart(g_grcPickWho, &g_grcHold[i].w) != 0) { g_grcHold[i].again.clear(); g_grcHold[i].item = g_grcPickItem; g_grcHold[i].moved = 0; GrcHoldTell(g_grcHold[i], 1); }   /* dropped and picked up again: the bag holds it once more */
+    GrcHold hd;
+    hd.s = s; hd.d.name = name; hd.d.units = (unsigned int)g_grcPickQty; hd.item = g_grcPickItem; hd.named = g_grcPickNamed;
+    if (mark != 0) { hd.d.haveMark = 1; hd.d.mark = *mark; }
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    const int srvNewer = (a.srvHave != 0 && (a.haveMine == 0 || a.srvH.generation >= a.mineGen)) ? 1 : 0;
+    const std::vector<coopgrec::GroundRow>* const src[2] = { srvNewer != 0 ? &a.srvRows : &a.lastRows, srvNewer != 0 ? &a.lastRows : &a.srvRows };
+    for (int k = 0; k < 2 && hd.d.haveRow == 0; ++k)
+    {
+        const int r = coopgsync::GsRowNamed(*src[k], name, &binds);
+        if (r >= 0) { hd.d.haveRow = 1; hd.d.row = (*src[k])[(size_t)r]; }
+    }
+    if (hd.d.haveMark == 0 && hd.d.haveRow == 0) return 0;   /* made during play and in no record yet: there is nothing to keep */
+    return GrcHoldAdd(hd, g_grcPickWho);
+}
+void GrcPartHold(const std::string& name, int units, void* who)
+{
+    const int s = GrcSectorOfKey(name);
+    if (s < 0 || units <= 0 || who == 0) return;
+    GrcHold hd;
+    hd.s = s; hd.d.name = name; hd.d.part = 1; hd.d.units = (unsigned int)units;
+    (void)GrcHoldAdd(hd, who);
+}
+void GrcHoldDropped(const void* item, const std::string& name)
+{
+    coopground::GroundKeyParts was, is;
+    std::memset(&is, 0, sizeof is);
+    if (item == 0 || coopground::GroundKeyParse(name.c_str(), &is) != 1) return;
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+    {
+        GrcHold& hd = g_grcHold[i];
+        std::memset(&was, 0, sizeof was);
+        if (hd.item != item || hd.d.part != 0 || coopground::GroundKeyParse(hd.d.name.c_str(), &was) != 1 || std::string(was.sid) != std::string(is.sid)) continue;   /* the engine reuses a freed item's address: the kind must match too */
+        hd.again = name; hd.w.at = ::GetTickCount();
+        if (GrcSectorOfKey(name) == hd.s) GrcHoldTell(hd, 0, 1);   /* a game with that area loaded has the item at its new place (the ADD follows) */
+    }
+}
+/* a dropped item rolled over an area's border: the wait looks for its new name in the record there */
+void GrcHoldRenamed(const void* item, const std::string& name)
+{
+    for (size_t i = 0; item != 0 && i < g_grcHold.size(); ++i)
+        if (g_grcHold[i].item == item && coopgid::NameId(g_grcHold[i].again) != 0 && coopgid::NameId(g_grcHold[i].again) == coopgid::NameId(name)) g_grcHold[i].again = name;
+}
+/* 1 = an item dropped again here as `name` needs no wait any more: the area's record lists it (this game's last one or the stored one), or
+   that ground closed here since (its drops went with it, as the plain game's do) */
+static int GrcDropSettled(const std::string& name)
+{
+    const int s = GrcSectorOfKey(name);
+    if (s < 0 || g_grSecLoaded[s] == 0) return 1;
+    const std::map<int, GrcArea>::const_iterator f = g_grcArea.find(s);
+    if (f == g_grcArea.end()) return 0;
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    return (coopgsync::GsRowNamed(f->second.lastRows, name, &binds) >= 0 || coopgsync::GsRowNamed(f->second.srvRows, name, &binds) >= 0) ? 1 : 0;
+}
+/* 1 = the area's stored record lists `name` and this holding has not applied it yet */
+int GrcServeNotYet(const std::string& name)
+{
+    const std::map<int, GrcArea>::const_iterator f = g_grcArea.find(GrcSectorOfKey(name));
+    if (f == g_grcArea.end() || f->second.synced != 0 || f->second.gaveUp != 0 || f->second.srvHave == 0) return 0;
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    return coopgsync::GsRowNamed(f->second.srvRows, name, &binds) >= 0 ? 1 : 0;
+}
+/* the answer to a waiting pickup's TAKE, or its end */
+int GrcHoldAnswered(unsigned int id, int ended)
+{
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+    {
+        if (id == 0 || g_grcHold[i].askId != id) continue;
+        g_grcHold[i].askId = 0;
+        if (ended != 0) g_grcHold.erase(g_grcHold.begin() + (long)i);
+        return 1;
+    }
+    return 0;
+}
+/* another game took the area over while a pickup waits: it lays the item out from the record, so it is asked for it by the road of a
+   pickup on its ground - it keeps the item for this game (a line of its own, put back when this game ends) and PLACED follows the bag.
+   Its own player took it first: "no such item", and the pickup here is taken back, as between any two players - only while that game must
+   have laid the item out (laid); otherwise that answer leaves the pickup standing. */
+static void GrcHoldAskHolder(GrcHold* hd)
+{
+    coopground::GroundKeyParts p; std::memset(&p, 0, sizeof p);
+    if (coopground::GroundKeyParse(hd->d.name.c_str(), &p) != 1) return;
+    GrRow row;
+    row.kind = kGrRowTake; row.uid = FindSpawnedUid(hd->w.h.who); row.key = hd->d.name; row.sid = std::string(p.sid);
+    row.shown = 1; row.took = (int)hd->d.units; row.qty = row.took; row.ownDrop = coopgsync::GsHoldOwnDrop(hd->laid, hd->d.haveRow); row.named = hd->named;
+    if (hd->d.haveRow != 0) { row.q = hd->d.row.quality; row.made = hd->d.row.made; if (!hd->d.row.bag.empty()) row.bagRows = (int)hd->d.row.bag.size(); }
+    row.id = coopreq::SerialTake(&g_reqNextId);
+    hd->askId = row.id;
+    ++g_grcHoldAsked; ++g_grPickAsked;
+    const int sent = GrShowSendTake(row);
+    g_grRows.push_back(row);
+    GrcHoldSay(&g_grcHoldSaid, "taken mark HELD area=" + GrcAreaName(hd->s) + " name=" + hd->d.name + ": another game took the area over - TAKE " + N((long long)row.id)
+               + " units=" + N((long long)row.took) + (sent != 0 ? " sent" : " NOT sent (asked again)"));
+}
+/* the held pickups of area s a write keeps on the ground. One dropped again whose new row is in this very write is not kept: that write
+   carries its new place and its mark together. *fresh: how many whole ones no write since their pickup lists yet */
+static void GrcHeldFor(int s, const std::vector<coopgrec::GroundRow>& rows, const coopgsync::GsBinds* binds, std::vector<coopgsync::GsHeld>* out, unsigned int* fresh)
+{
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+    {
+        const GrcHold& hd = g_grcHold[i];
+        if (hd.s != s || (!hd.again.empty() && coopgsync::GsRowNamed(rows, hd.again, binds) >= 0)) continue;
+        out->push_back(hd.d);
+        if (hd.d.part == 0 && hd.d.haveRow != 0 && hd.told == 0) ++*fresh;
+    }
+}
+/* the wait is over: the mark goes. 0 = the link is down, the wait stays */
+static int GrcHoldRelease(const GrcHold& hd, int step, unsigned int now)
+{
+    if (!StoreRelayLinked()) return 0;
+    float cpos[3]; GrcCentre(hd.s, cpos);
+    const int other = (ItAreaVerdictAt(cpos, kAreaForGround) == kBoxHeld) ? 1 : 0;
+    if (hd.d.part != 0 && other != 0 && GrSendUnitsOff(hd.d.name, hd.d.units) == 0) return 0;   /* that game's record still counted the units */
+    if (hd.d.haveMark != 0)
+    {
+        if (!StoreSendGroundGone(coopgrec::GroundRecId(hd.s / 64, hd.s % 64), hd.d.mark)) { ++g_grcGoneReportFail; return 0; }
+        ++g_grcGoneReported;
+    }
+    const std::map<int, GrcArea>::iterator f = g_grcArea.find(hd.s);
+    if (f != g_grcArea.end()) { f->second.marked = 1; f->second.unconfOnly = 0; f->second.triedAt = 0; }   /* the area is written now: without the row, with the mark */
+    const int offSent = (hd.d.part != 0 && other != 0) ? 1 : 0;   /* the units go by their message: a note here would take them off a second time */
+    int noted = offSent;
+    for (size_t i = 0; i < g_grcPicked.size(); ++i)
+    {
+        if (g_grcPicked[i].key != hd.d.name) continue;
+        noted = 1;
+        if (offSent != 0 && (g_grcPicked[i].took -= (int)hd.d.units) <= 0) g_grcPicked.erase(g_grcPicked.begin() + (long)i);
+        break;
+    }
+    if (noted == 0) GrcPickedNote(hd.d.name, (int)hd.d.units);   /* the area is applied again before that write: the item is not built back */
+    if (hd.d.part == 0 && hd.asked == 0 && other != 0)
+    {   /* another game took the area over meanwhile and may have laid the item out from the record, and was not asked for it: it is told again */
+        g_grcGoneMadeHint = (hd.d.haveMark == 0) ? 1 : 0;
+        GrSendGoneNamed(hd.d.name, (int)hd.d.units, hd.named, hd.named != 0 ? coopgsync::GsGoneSlot(0, 1) : 0);
+        g_grcGoneMadeHint = 0;
+    }
+    else if (hd.d.part == 0 && other == 0) GrcHoldTell(hd, 0);   /* the bag is stored: a game that takes the area over before this game's record of it lays nothing out */
+    if (step == coopgsync::kGsHoldStored) ++g_grcHoldStored; else ++g_grcHoldNoRecord;
+    GrcHoldSay(&g_grcHoldEndSaid, "taken mark SENT area=" + GrcAreaName(hd.s) + " name=" + hd.d.name + " after " + N((long long)tickage::TickAge(now, hd.w.at)) + " ms - "
+        + (step != coopgsync::kGsHoldStored ? std::string("this game writes no record of that squad")
+           : hd.again.empty() ? "the bag is stored: " + BagWaitText(hd.w) : "it lies on the ground again as " + hd.again));
+    return 1;
+}
+int GrPlacedAfterBag(unsigned int id, void* who)
+{
+    PlacedHold p; p.id = id;
+    if (g_placedHold.size() >= kGrcHoldCap || BagWaitStart(who, &p.w) == 0) return 0;
+    g_placedHold.push_back(p);
+    ++g_placedHeld;
+    GrcHoldSay(&g_grcHoldSaid, "TAKE " + N((long long)id) + ": PLACED HELD until the bag is stored: " + BagWaitText(p.w));
+    return 1;
+}
+int GrPlacedWaits(unsigned int id)
+{
+    for (size_t i = 0; i < g_placedHold.size(); ++i) if (g_placedHold[i].id == id) return 1;
+    return 0;
+}
+static int GrTakeOpen(unsigned int id)
+{
+    for (size_t i = 0; i < g_grRows.size(); ++i) if (g_grRows[i].kind == kGrRowTake && g_grRows[i].id == id) return 1;
+    return 0;
+}
+static unsigned int g_grcLeaveWaited = 0;   /* ms this leave waited for the records writer (ItemsGroundHoldsSettle); 0 again at the next frame of a world */
+/* from GrcTick, each frame */
+static void GrcHoldTick()
+{
+    const unsigned int now = (unsigned int)::GetTickCount();
+    g_grcLeaveWaited = 0;
+    GrUnitsOffTick();
+    for (size_t i = 0; i < g_placedHold.size(); )
+    {
+        const int step = coopgsync::GsHoldStep(BagWaitDone(&g_placedHold[i].w));
+        BagWaitAgain(&g_placedHold[i].w, step, now);
+        if (step == coopgsync::kGsHoldWait) { ++i; continue; }
+        const PlacedHold p = g_placedHold[i];
+        g_placedHold.erase(g_placedHold.begin() + (long)i);
+        if (step == coopgsync::kGsHoldStored) ++g_placedStored; else ++g_placedOther;
+        GrSendPlaced(p.id, 1);
+        GrcHoldSay(&g_grcHoldEndSaid, "TAKE " + N((long long)p.id) + ": PLACED sent after " + N((long long)tickage::TickAge(now, p.w.at)) + " ms - "
+                   + (step == coopgsync::kGsHoldStored ? "the bag is stored: " : "this game writes no record of that squad: ") + BagWaitText(p.w));
+    }
+    for (size_t i = 0; i < g_grcHold.size(); )
+    {
+        const int stored = g_grcHold[i].again.empty() ? BagWaitDone(&g_grcHold[i].w) : GrcDropSettled(g_grcHold[i].again);
+        const int step = coopgsync::GsHoldStep(stored);
+        BagWaitAgain(&g_grcHold[i].w, step, now);
+        float cpos[3]; GrcCentre(g_grcHold[i].s, cpos);
+        const int v = ItAreaVerdictAt(cpos, kAreaForGround);
+        if (v == kBoxMine) g_grcHold[i].asked = 0;
+        const unsigned int u = (v == kBoxHeld && g_grcHold[i].asked == 0) ? FindSpawnedUid(g_grcHold[i].w.h.who) : 0u;
+        if (coopgsync::GsHoldAskHolder(v == kBoxHeld ? 1 : 0, g_grcHold[i].asked, (u != 0 && net::IsUidMine(u)) ? 1 : 0, g_grcHold[i].d.part, (g_grcHold[i].again.empty() && g_grcHold[i].moved == 0) ? 0 : 1) != 0)
+        { g_grcHold[i].asked = 1; GrcHoldAskHolder(&g_grcHold[i]); }
+        if (g_grcHold[i].askId != 0) { if (GrTakeOpen(g_grcHold[i].askId) != 0) { ++i; continue; } g_grcHold[i].askId = 0; }   /* its answer decides; granted, PLACED waits for the bag instead */
+        if (step == coopgsync::kGsHoldWait || coopgsync::GsHoldMayEnd(g_grcHold[i].d.part, v == kBoxMine ? 1 : 0, v == kBoxHeld ? 1 : 0) == 0) { ++i; continue; }
+        const GrcHold hd = g_grcHold[i];
+        if (GrcHoldRelease(hd, step, now) == 0) { ++i; continue; }
+        g_grcHold.erase(g_grcHold.begin() + (long)i);
+    }
+}
+/* MAIN THREAD (store.cpp, the leave save's drain): how many pickups still wait for a bag that can be stored. Their squads are written at
+   once. 0 with the link down: no mark can go then */
+int GroundHoldsOpen()
+{
+    if (!StoreRelayLinked()) return 0;
+    const unsigned int now = (unsigned int)::GetTickCount();
+    int n = 0;
+    for (size_t i = 0; i < g_grcHold.size() + g_placedHold.size(); ++i)
+    {
+        BagWait* const w = (i < g_grcHold.size()) ? &g_grcHold[i].w : &g_placedHold[i - g_grcHold.size()].w;
+        const int step = coopgsync::GsHoldStep(BagWaitDone(w));
+        if (step == coopgsync::kGsHoldNoRecord) continue;
+        if (step == coopgsync::kGsHoldStored && i < g_grcHold.size() && g_grcHold[i].d.part != 0)
+        {   /* a part whose area nobody holds: no road to wait for */
+            float cpos[3]; GrcCentre(g_grcHold[i].s, cpos);
+            const int v = ItAreaVerdictAt(cpos, kAreaForGround);
+            if (coopgsync::GsHoldMayEnd(1, v == kBoxMine ? 1 : 0, v == kBoxHeld ? 1 : 0) == 0) continue;
+        }
+        ++n;
+        if (step == coopgsync::kGsHoldWait && tickage::TickAge(now, w->askedAt) >= 500u) (void)BagWaitAsk(w, 1);
+    }
+    return n;
+}
+/* the look-up of the area's gone names (this game's list, then the kept record's) stands for the lists and the key bindings as they are now */
+static void GrcLookFresh(GrcArea& a)
+{
+    if (a.lookDone == 0 || a.lookRev != a.goneRev)
+    {
+        a.look.names.Clear();
+        coopgsync::GsIxAddNames(a.gone, &a.look.names, 0); coopgsync::GsIxAddNames(a.srvGone, &a.look.names, 0);
+        a.lookRev = a.goneRev;
+    }
+    if (a.lookDone == 0 || a.lookBindRev != g_grName.bindRev)
+    {
+        coopgsync::GsBinds binds; GrBindsSnap(&binds);
+        coopgsync::GsBindIndex(&binds, &a.look.binds);
+        a.lookBindRev = g_grName.bindRev;
+    }
+    a.lookDone = 1;
+}
+/* the gone rows a write of the area carries: its list, or - in *less - that list without the marks that still wait */
+static const std::vector<coopgrec::GroundGone>& GrcGoneOut(GrcArea& a, const std::vector<coopgsync::GsHeld>& held, std::vector<coopgrec::GroundGone>* less)
+{
+    int marks = 0;
+    for (size_t i = 0; i < held.size() && marks == 0; ++i) marks = held[i].haveMark;
+    if (marks == 0) return a.gone;
+    GrcLookFresh(a);
+    coopgsync::GsGoneLessHeld(a.gone, held, a.look, less);
+    return *less;
+}
+/* the area's record again, less the pickups whose bag is stored: made from the last one (this game's, or the stored one), for the moment
+   no walk of the ground can be made any more. 1 = sent */
+static int GrcSettleWrite(int s, const std::vector<coopgsync::GsHeld>& done)
+{
+    const std::map<int, GrcArea>::iterator f = g_grcArea.find(s);
+    const int slot = StoreMySlot();
+    if (f == g_grcArea.end() || slot < 0) return 0;
+    GrcArea& a = f->second;
+    float cpos[3]; GrcCentre(s, cpos);
+    if (ItAreaVerdictAt(cpos, kAreaForGround) != kBoxMine || a.knownHave == 0) return 0;
+    const int mine = (a.haveMine != 0 && a.mineGen == a.knownGen && a.lastH.generation == a.knownGen) ? 1 : 0;
+    if (mine == 0 && (a.srvHave == 0 || a.srvH.generation != a.knownGen)) return 0;   /* the record the world server holds is not known here */
+    std::vector<coopgrec::GroundRow> rows(mine != 0 ? a.lastRows : a.srvRows);
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    if (coopgsync::GsRowsLessTaken(&rows, done, &binds) == 0) return 0;
+    if (a.srvHave != 0) { unsigned int full = 0; if (coopgsync::GsGoneCarry(&a.gone, a.srvGone, 0, &binds, 0, 0, &full) != 0) ++a.goneRev; }
+    std::vector<coopgsync::GsHeld> held; std::vector<coopgrec::GroundGone> goneLess; unsigned int fresh = 0;
+    GrcHeldFor(s, rows, &binds, &held, &fresh);
+    const std::vector<coopgrec::GroundGone>& goneOut = GrcGoneOut(a, held, &goneLess);
+    coopgrec::GroundHeader h(mine != 0 ? a.lastH : a.srvH);
+    unsigned int gen = 0;
+    (void)coopgsync::GsWriteChoice(a.knownHave, a.knownGen, &gen);
+    h.generation = gen; h.writerSlot = (unsigned int)slot; h.flags &= ~(unsigned int)(coopgrec::kGrFlagSeed | coopgrec::kGrFlagClosed);
+    std::vector<char> bytes; coopgrec::GrEncodeStats st; long long stamp = 0;
+    if (!coopgrec::EncodeGroundRecord(&bytes, h, rows, goneOut, &st) || !StoreSendGroundRecord(coopgrec::GroundRecId(s / 64, s % 64), cpos[0], cpos[1], cpos[2], bytes, &stamp)) return 0;
+    a.knownGen = gen; if (a.haveMine != 0) a.mineGen = gen;
+    a.lastRows.swap(rows); a.lastH = h; a.lastTail.clear(); a.marked = 1;   /* the world goes on after all: the area is written from its ground again */
+    return 1;
+}
+/* MAIN THREAD, store.cpp: this world, or the link, is about to go. The writer of this player's records gets waitMs at most, less what this
+   leave's earlier steps waited, to store the bags already handed to it; then the mark of every pickup whose bag is stored goes, dropped items by the area's record without them. A pickup
+   whose bag is not stored is left where the record has it: the next load brings that older bag back. No engine read. Returns how many went. */
+long long ItemsGroundHoldsSettle(const char* why, unsigned int waitMs)
+{
+    if (ItOnMainThread() == 0 || (g_grcHold.empty() && g_placedHold.empty())) return 0;
+    const DWORD t0 = ::GetTickCount();
+    const unsigned int mayWait = coopgsync::GsLeaveWaitLeft(waitMs, g_grcLeaveWaited);
+    for (;;)
+    {
+        int open = 0;
+        for (size_t i = 0; i < g_grcHold.size(); ++i) if (g_grcHold[i].again.empty() && BagKeyStored(g_grcHold[i].w.h) == 0) open = 1;
+        for (size_t i = 0; i < g_placedHold.size(); ++i) if (BagKeyStored(g_placedHold[i].w.h) == 0) open = 1;
+        if (open == 0 || ::GetTickCount() - t0 >= mayWait || coop::OwnStoreIdleNow()) break;
+        ::Sleep(5);
+    }
+    g_grcLeaveWaited += (unsigned int)(::GetTickCount() - t0);
+    long long went = 0;
+    for (size_t i = 0; i < g_placedHold.size(); )
+    {
+        const SrHold& w = g_placedHold[i].w.h;
+        if (coopgsync::GsHoldLeaves(w.squad == 0 ? 1 : 0, BagKeyStored(w), w.wrote != 0 ? 1 : 0) == 0) { ++i; continue; }
+        const unsigned int id = g_placedHold[i].id;
+        g_placedHold.erase(g_placedHold.begin() + (long)i);
+        GrSendPlaced(id, 1); ++g_placedStored; ++went;
+    }
+    std::map<int, std::vector<coopgsync::GsHeld> > done;
+    for (size_t i = 0; i < g_grcHold.size() && StoreRelayLinked(); )
+    {
+        const GrcHold& hd = g_grcHold[i];
+        const int stored = hd.again.empty() ? BagKeyStored(hd.w.h) : GrcDropSettled(hd.again);
+        if (coopgsync::GsHoldLeaves((hd.w.h.squad == 0 || !hd.again.empty()) ? 1 : 0, stored, hd.w.h.wrote != 0 ? 1 : 0) == 0) { ++i; continue; }
+        float cpos[3]; GrcCentre(hd.s, cpos);
+        const int other = (ItAreaVerdictAt(cpos, kAreaForGround) == kBoxHeld) ? 1 : 0;
+        if (hd.d.part != 0 && other != 0 && GrSendUnitsOff(hd.d.name, hd.d.units) == 0) { ++i; continue; }
+        if (hd.d.haveMark != 0) { if (!StoreSendGroundGone(coopgrec::GroundRecId(hd.s / 64, hd.s % 64), hd.d.mark)) { ++i; continue; } ++g_grcGoneReported; }
+        if (hd.askId != 0) GrSendPlaced(hd.askId, 1);   /* behind its TAKE on the same road: the holder keeps nothing back */
+        else if (hd.d.part == 0 && hd.asked == 0 && (other != 0 || hd.named != 0))
+        {
+            ItemMoveMsg m;
+            m.uid = 0; m.op = 1; m.x = (hd.named != 0) ? coopgsync::GsGoneSlot(0, 1) : 0; m.y = 0; m.quantity = (int)hd.d.units; m.boxKey = hd.d.name;
+            m.idKind = (hd.named != 0) ? coopgname::kIdName : coopgname::kIdBare;
+            if (!net::SendItemMove(m)) ++g_grSendFailGone;
+        }
+        done[hd.s].push_back(hd.d);
+        g_grcHold.erase(g_grcHold.begin() + (long)i);
+        ++went;
+    }
+    long long records = 0;
+    for (std::map<int, std::vector<coopgsync::GsHeld> >::const_iterator d = done.begin(); d != done.end(); ++d) records += GrcSettleWrite(d->first, d->second);
+    g_grcHoldSettled += went;
+    DebugLog("[GROUND] taken marks SETTLED at " + std::string(why) + ": sent=" + N(went) + " area records=" + N(records) + " left on the ground=" + N((long long)(g_grcHold.size() + g_placedHold.size()))
+             + " after " + N((long long)(::GetTickCount() - t0)) + " ms");
+    return went;
+}
+int GrcAfter(DWORD t, DWORD reqAt);
+/* the world goes: a wait store.cpp's settle (ItemsGroundHoldsSettle, before this) left ends without its mark - the item stays where the
+   record has it. A wait begun after a deferred request (reqAt) belongs to the next world and stays */
+static void GrcHoldEndAll(int deferred, DWORD reqAt)
+{
+    std::vector<GrcHold> keep;
+    for (size_t i = 0; i < g_grcHold.size(); ++i)
+    {
+        const GrcHold& hd = g_grcHold[i];
+        if (deferred != 0 && GrcAfter(hd.w.at, reqAt) != 0) { keep.push_back(hd); continue; }
+        ++g_grcHoldLeft;
+        GrcHoldSay(&g_grcHoldEndSaid, "taken mark NOT SENT area=" + GrcAreaName(hd.s) + " name=" + hd.d.name + " - the world is left and the bag is not stored: " + BagWaitText(hd.w));
+    }
+    g_grcHold.swap(keep);
+    std::vector<PlacedHold> keepP;
+    for (size_t i = 0; i < g_placedHold.size(); ++i)
+        if (deferred != 0 && GrcAfter(g_placedHold[i].w.at, reqAt) != 0) keepP.push_back(g_placedHold[i]); else ++g_grcHoldLeft;
+    g_placedHold.swap(keepP);
+    for (size_t i = 0; i < g_grUnitsOff.size(); )
+        if (deferred != 0 && GrcAfter(g_grUnitsOff[i].at, reqAt) != 0) ++i; else g_grUnitsOff.erase(g_grUnitsOff.begin() + (long)i);
+}
 /* MAIN THREAD (GrGoneNote's callers): `name` (a shared name or a key) left its area's ground here */
 void GrcGoneRowNote(const std::string& name)
 {
     GrdForgetName(name);   /* the shared-ground compare: its own GONE is not sent for an item that left by this road */
     if (name.empty() || g_grcTeardownPending != 0 || g_grcApplyingRemovals != 0 || !coopgrec::GrNameOk(name)) return;
+    const int wasBack = (int)g_grBackId.erase(coopgid::NameId(name));
     if (coopgsync::GsRoadWritesGone(g_grcRemovalRoad) == 0) return;   /* T-1636 (F2637): a removal applied from the holder's message - no row */
     const int s = GrcSectorOfKey(name);
     if (s < 0) return;
     GrcArea& a = g_grcArea[s];
     int srvMade = 0;
     for (size_t r = 0; r < a.srvRows.size() && srvMade == 0; ++r) if (a.srvRows[r].made != 0 && a.srvRows[r].name == name) srvMade = 1;
+    if (wasBack != 0) srvMade = 0;   /* a map item that had come back: the area file may hold its old copy, so it needs the gone row */
     const int me = StoreMySlot();
     unsigned int dropped = 0;
     coopgsync::GsBinds binds; GrBindsSnap(&binds);   /* re-check 2026-12-05 (LOW 5) */
     const int spot = (g_grcGoneSpotHint != 0) ? 1 : 0;   /* T-1587: a spot item - noted whatever its mark (it is in no row, so only this note can remove a restored copy) */
     const int madeHintWas = g_grcGoneMadeHint;
     if (spot != 0) g_grcGoneMadeHint = 0;   /* T-1587: the made skip is for items an unlisted apply removes anyway - never a spot item (and a spot item has no row: srvMade is 0) */
+    if (wasBack != 0) g_grcGoneMadeHint = 0;   /* nor a map item that had come back */
     const int r = coopgsync::GsGoneNoteAdd(&a.gone, name, (me >= 0) ? (unsigned int)me : coopgrec::kGrGoneSlotUnknown, (unsigned int)std::time(0), 0,
                                            g_grcGoneMadeHint, srvMade, &dropped, &binds, spot != 0 ? coopgrec::kGrGoneSpot : 0u);   /* made during play: unlisted already removes it - no note */
     g_grcGoneMadeHint = madeHintWas;
     if (r == coopgsync::kGsNoteSkipMade) ++g_grcGoneMadeSkip;
-    if (r == coopgsync::kGsNoteAdded) ++g_grcGoneNoted;
+    if (r == coopgsync::kGsNoteAdded) { ++g_grcGoneNoted; ++a.goneRev; }
     if (spot != 0 && (r == coopgsync::kGsNoteAdded || r == coopgsync::kGsNoteDup)) GrcSpotGoneNote(a, name, g_grcGoneSpotAt, g_grcGoneSpotHand);
-    if (r == coopgsync::kGsNoteAdded)
+    if (r == coopgsync::kGsNoteSkipMade) (void)GrcHoldWhole(s, a, name, 0);
+    if (r == coopgsync::kGsNoteAdded && GrcHoldWhole(s, a, name, &a.gone.back()) == 0)
     {   /* T-1587 (protocol 218): the row goes to the world server at once (GROUND_GONE), which folds it into the stored record - so a
-           holder cut off before its next write cannot lose it, whichever game picked the item up */
+           holder cut off before its next write cannot lose it, whichever game picked the item up. A pickup by a character here waits for
+           its bag first (GrcHoldRelease sends it) */
         if (StoreSendGroundGone(coopgrec::GroundRecId(s / 64, s % 64), a.gone.back())) ++g_grcGoneReported; else ++g_grcGoneReportFail;
     }
     GrcGoneFullSay(s, "a pick-up's note", dropped);   /* T-1587: the bound refused the new row (no older row dropped) */
+}
+/* 1 = a gone row of its area, noted here or in the kept record, names `name` */
+int GrcGoneNamed(const std::string& name)
+{
+    const std::map<int, GrcArea>::const_iterator a = g_grcArea.find(GrcSectorOfKey(name));
+    if (a == g_grcArea.end()) return 0;
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    return (GrcGoneIndex(a->second.gone, name, &binds) >= 0 || GrcGoneIndex(a->second.srvGone, name, &binds) >= 0) ? 1 : 0;
 }
 /* T-1587 review fold A: MAIN THREAD. The made mark of a ground object `item` of name `name` in area `a`: when a gone row of the
    area (this game's list or the kept record's) names it, from the engine's own mark only - Item+0x1A0, the persist link's type
@@ -67149,16 +71360,12 @@ void GrcGoneRowNote(const std::string& name)
    keeps it on any item picked up into an inventory, F2567) - through coopgrec::GrMadeGoneNamed: an unreadable mark reads as made,
    never the map's. Else the map-copy registry decides as before (GrMadeAt). */
 long long g_grcMadeGoneNamed = 0;   /* REPORT recordGoneKeep madeByEngineMark: rows / local items a gone row names, marked from the engine's mark */
-int GrcMadeFor(const GrcArea& a, const std::string& name, void* item)
+int GrcMadeFor(GrcArea& a, const std::string& name, void* item)
 {
+    if (coopgdiff::BackMade(g_grBackId, name, 0) != 0) return 1;   /* a map item that came back here: only a made row ends the gone row that names it */
+    GrcLookFresh(a);   /* the lists' names are looked up, not walked: this runs once for every item on the area's ground */
     const int live = GrMadeLivePod(item);
-    int named = 0;
-    if (!name.empty())
-    {
-        coopgsync::GsBinds binds; GrBindsSnap(&binds);
-        named = (GrcGoneIndex(a.gone, name, &binds) >= 0 || GrcGoneIndex(a.srvGone, name, &binds) >= 0) ? 1 : 0;
-    }
-    if (named != 0) { ++g_grcMadeGoneNamed; return coopgrec::GrMadeGoneNamed(live); }
+    if (!name.empty() && a.look.Named(name) != 0) { ++g_grcMadeGoneNamed; return coopgrec::GrMadeGoneNamed(live); }
     return GrMadeAt(item, live);
 }
 /* T-1587 review fold B: the ENDs this game sent that the world server has not answered yet (sent again every
@@ -67195,11 +71402,18 @@ const unsigned int g_grcLifeStamp = (unsigned int)std::time(0);
 void GrcGoneRowEnd(const std::string& name, int own)
 {
     if (name.empty()) return;
+    if (g_grGoneInit != 0) (void)coopgname::GoneBack(&g_grGone, name.c_str());
     const int s = GrcSectorOfKey(name);
     if (s < 0) return;
     std::map<int, GrcArea>::iterator it = g_grcArea.find(s);
     if (it == g_grcArea.end()) return;
     coopgsync::GsBinds binds; GrBindsSnap(&binds);   /* re-check 2026-12-05 (LOW 5) */
+    for (size_t i = 0; i < g_grcHold.size(); )
+    {   /* a whole pickup still waiting for its bag: the item lies here again and its mark never went - no END to send */
+        if (g_grcHold[i].s != s || g_grcHold[i].d.part != 0 || coopgsync::GsSameNameB(g_grcHold[i].d.name, name, &binds) == 0) { ++i; continue; }
+        g_grcHold.erase(g_grcHold.begin() + (long)i);
+        ++g_grcHoldBack; own = 0;
+    }
     if (own != 0)
     {
         const int gi = GrcGoneIndex(it->second.gone, name, &binds);
@@ -67219,7 +71433,7 @@ void GrcGoneRowEnd(const std::string& name, int own)
         }
     }
     const int ended = coopgsync::GsGoneEnd(&it->second.gone, name, &binds) | coopgsync::GsGoneEnd(&it->second.srvGone, name, &binds);
-    if (ended != 0) ++g_grcGoneEnded;
+    if (ended != 0) { ++g_grcGoneEnded; ++it->second.goneRev; }
 }
 /* review fold 4: MAIN THREAD, the holder pass (the area held, loaded and settled here): the map items the gone rows of an entry merge
    name are taken off this ground - by name only, never a made item (a made item of that name is the item back on the ground), never by
@@ -67228,11 +71442,20 @@ long long g_grcGoneOnlyMerged = 0, g_grcGoneOnlyRemoved = 0;
 void GrcGoneOnlyRemove(int s, GrcArea& a)
 {
     std::vector<std::string> names; names.swap(a.goneOnly);
+    if (names.empty()) return;
+    /* only a name an item here carries, or an id kept for one, can be found below: the others cost no walk of the ground */
+    coopgsync::GsNameIndex here;
+    coopgsync::GsNamePart np;
+    for (int i = 0; i < coopgname::kNameCap; ++i) if (g_grName.row[i].used != 0) { coopgsync::GsPartOf(g_grName.row[i].name, &np, 0); here.Add(np, i); }
+    for (coopgid::RecIdMap::const_iterator r = g_grRecId.begin(); r != g_grRecId.end(); ++r) { coopgsync::GsPartSet(&np, r->second.id, std::string()); here.Add(np, 0); }
     for (size_t i = 0; i < names.size(); ++i)
     {
+        coopgsync::GsPartOf(names[i], &np, 0);
+        if (coopgsync::GsIxFirst(here, np, 0, 1) < 0) continue;
         int nh = coopgname::kHowNone;
         void* item = GrFindName(names[i], 0, 0.0f, 1, &nh, 0);   /* T-1636 (F2637): oldName 0 - a gone row with no id never names an item carrying an id here, bound key or not */
-        if (item == 0 || nh != coopgname::kHowName || coopgrec::GrMadeGoneNamed(GrMadeLivePod(item)) != 0) continue;   /* review fold A: the engine's mark (a doubt: made, kept) */
+        if (item != 0 && coopgdiff::GoneIsOld(names[i], GrNameOf(item)) != 0) continue;   /* the item went over this area's border: it is gone from here, not from the ground */
+        if (item == 0 || nh != coopgname::kHowName || coopgdiff::BackMade(g_grBackId, names[i], coopgrec::GrMadeGoneNamed(GrMadeLivePod(item))) != 0) continue;   /* review fold A: the engine's mark (a doubt: made, kept) */
         g_grcApplyingRemovals = 1;
         const int rr = GrRemoveLocal(item, "ground record: a gone row the world server added");
         g_grcApplyingRemovals = 0;
@@ -67257,8 +71480,9 @@ void GrcCentre(int s, float* cpos)
     SectorCentrePointTS(cs, cpos);
 }
 /* the area's keyed ground items here (GpCollect's rows in sector s); 1 = the walk was whole. *keyless (may be 0): the ground items lying in
-   the area whose key could not be read (fold 1, L3: a record leaves them out, so it counts them in its cut) */
-int GrcWalk(int s, const float* cpos, std::vector<GpRow>* out, unsigned int* keyless = 0)
+   the area whose key could not be read (fold 1, L3: a record leaves them out, so it counts them in its cut); *every (may be 0): the whole
+   walk, all areas */
+int GrcWalk(int s, const float* cpos, std::vector<GpRow>* out, unsigned int* keyless = 0, std::vector<GpRow>* every = 0)
 {
     std::vector<GpRow> rows;
     int walked = 0, zones = 0, trunc = 0;
@@ -67274,6 +71498,7 @@ int GrcWalk(int s, const float* cpos, std::vector<GpRow>* out, unsigned int* key
         }
         if (rows[i].parts.sx == s / 64 && rows[i].parts.sy == s % 64) out->push_back(rows[i]);
     }
+    if (every != 0) every->swap(rows);
     return (trunc == 0 && walked < 4096) ? 1 : 0;
 }
 /* the shared-ground compare's base (grounddiff.h): the area's ground when this holding applied the stored record - what the other
@@ -67285,7 +71510,7 @@ void GrdSay(int* said, const std::string& line);       /* the compare's capped l
 void GrdRefs(const std::vector<GpRow>& live, std::vector<coopgdiff::LiveRef>* out)
 {
     out->resize(live.size());
-    for (size_t i = 0; i < live.size(); ++i) { (*out)[i].addr = live[i].item; (*out)[i].cur = live[i].parts; }
+    for (size_t i = 0; i < live.size(); ++i) { (*out)[i].addr = live[i].item; (*out)[i].cur = live[i].parts; (*out)[i].obj = live[i].obj; }
 }
 /* the towns whose camp step made its loose items in an area during the area's load here (GroundCampLaid), by area; ended by the area's
    unload and the world's teardown. MAIN THREAD */
@@ -67334,7 +71559,7 @@ void GrdBaseList(int s, GrcArea& a, const float* cpos)
         if (rowOf[i] >= 0) continue;
         if (GrdCampLaidItem(s, live[i]) != 0) { ++left; continue; }   /* a camp step here made it and no other game knows it: not taken as shared, the compare sends it */
         coopgdiff::SharedClearAddr(&a.grdShared, live[i].item, -1);   /* one address, one row: an older row still naming it named a freed object */
-        if (coopgdiff::SharedAppend(&a.grdShared, live[i].item, live[i].parts, "", live[i].qty, 0) == 2) ++g_grdCapDropped;
+        if (coopgdiff::SharedAppend(&a.grdShared, live[i].item, live[i].parts, "", live[i].qty, 0, &live[i].obj) == 2) ++g_grdCapDropped;
     }
     a.grdHave = 1;
     if (left > 0)
@@ -67415,8 +71640,16 @@ std::string GrRecIdName(const GpRow& r)
    be read. T-1429 (F2336): the row carries the item's turn, read from RootObject +0xB0 (SpRotPod - the four floats
    RootObject::getOrientation 0xD1EC0 copies, decomp_d1ec0.txt; the spot placement already reads items there); an unreadable or
    unusable turn is written as the identity (coopgrec::GrTurnPick). */
+long long g_grdStray = 0;   /* REPORT groundFollow: rows left out of a write - this game's copy of another holder's item, rolled over the border */
 struct GrcRenamed { void* item; std::string name; int qty; };
 std::vector<GrcRenamed> g_grcRenamed;   /* re-check 2026-12-05 (MED 1): items GrcRowOf named K -> K^a in this write (GrcWrite sends them) */
+const std::map<const void*, int>* g_grcNameIdx = 0;   /* the name table by address while a write lists its rows (GrcWrite), else 0 */
+std::string GrcNameOfRow(const GpRow& r)
+{
+    if (g_grcNameIdx == 0) return GrNameOf(r.item);
+    const int ni = coopgdiff::NameAtIndexed(g_grName, *g_grcNameIdx, r.item, r.parts, &r.obj);
+    return ni >= 0 ? std::string(g_grName.row[ni].name) : std::string();
+}
 int GrcRowOf(const GpRow& r, coopgrec::GroundRow* out)
 {
     ItEntry fe; ItClear(&fe);
@@ -67424,7 +71657,7 @@ int GrcRowOf(const GpRow& r, coopgrec::GroundRow* out)
     ItemMoveMsg m;
     GrFieldsToMove(fe, &m);
     coopgrec::GroundRow g;
-    g.name = GrNameOf(r.item);
+    g.name = GrcNameOfRow(r);
     /* T-1533 D1: the holder's record write gives an item with no id its id. Review 2026-12-04 (item 2): naming is not publishing - an
        item already published (it has a name row: named before ids, or dropped with no block) takes its id in its own row; an item
        never published (world loot) takes one kept apart (GrRecIdName), never bound as a name - the compare still sends it, and a record
@@ -67503,6 +71736,92 @@ void* GrcBuildRow(const coopgrec::GroundRow& row)
     GrBuiltNote(item, row.name, pos);
     return item;
 }
+/* ONE ID, ONE ITEM, BEFORE A RECORD IS APPLIED (grounddiff.h IdPlace). For each row of area s whose item lies outside the area here: the item
+   belongs there - the row goes, with a gone row, so the apply takes a copy in this area off - or it is this row's: it joins `live`, and
+   the apply puts it at the row's place. `every`: the walk of all areas. */
+long long g_grdIdElsewhere = 0, g_grdIdBrought = 0;
+void GrcOneCopy(int s, GrcArea& a, std::vector<GpRow>* live, const std::vector<GpRow>& every)
+{
+    std::map<unsigned long long, int> want;   /* the ids this record lists */
+    for (size_t r = 0; r < a.srvRows.size(); ++r) { const unsigned long long id = coopgid::NameId(a.srvRows[r].name); if (id != 0) want[id] = (int)r; }
+    if (want.empty()) return;
+    std::map<const void*, int> nameIdx;
+    coopgdiff::NameAddrIndex(g_grName, &nameIdx);
+    std::map<unsigned long long, size_t> out;   /* their items lying outside the area */
+    std::map<unsigned long long, size_t> in;    /* and in it */
+    for (size_t i = 0; i < every.size(); ++i)
+    {
+        if (every[i].key.empty()) continue;
+        const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, every[i].item, every[i].parts, &every[i].obj);
+        const unsigned long long id = (ni >= 0) ? coopgid::NameId(g_grName.row[ni].name) : coopgid::RecIdOf(g_grRecId, every[i].item, every[i].parts);
+        if (id == 0 || want.find(id) == want.end()) continue;
+        if (every[i].parts.sx == s / 64 && every[i].parts.sy == s % 64) in[id] = i; else out[id] = i;
+    }
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    for (size_t r = a.srvRows.size(); r-- > 0;)
+    {
+        const std::string rn = a.srvRows[r].name;
+        const unsigned long long id = coopgid::NameId(rn);
+        if (id == 0) continue;
+        if (GrcGoneIndex(a.srvGone, rn, &binds) >= 0 || GrcGoneIndex(a.gone, rn, &binds) >= 0) continue;   /* it left this area: the plan builds none */
+        const std::map<unsigned long long, size_t>::const_iterator o = out.find(id);
+        const std::string had = (o != out.end()) ? GrNameOf(every[o->second].item) : std::string();
+        const int ha = had.empty() ? -1 : GrcSectorOfKey(had);
+        int sure = 0;
+        if (ha >= 0 && ha != s)
+        {
+            float cp[3]; GrcCentre(ha, cp);
+            const int v = ItAreaVerdictAt(cp, kAreaForGround);
+            const std::map<int, GrcArea>::const_iterator t = g_grcArea.find(ha);
+            sure = (v == kBoxHeld || (v == kBoxMine && t != g_grcArea.end() && t->second.synced != 0)) ? 1 : 0;
+        }
+        const int how = coopgdiff::IdPlace(s, o != out.end() ? 1 : 0, ha, sure);
+        if (how == coopgdiff::kIdElsewhere)
+        {
+            const int me = StoreMySlot();
+            unsigned int full = 0;
+            if (coopgsync::GsGoneNoteAdd(&a.gone, rn, (me >= 0) ? (unsigned int)me : coopgrec::kGrGoneSlotUnknown, (unsigned int)std::time(0), 0, 0, 0, &full, &binds) == coopgsync::kGsNoteAdded) ++a.goneRev;
+            GrcGoneFullSay(s, "an item in another area", full);
+            a.srvRows.erase(a.srvRows.begin() + (long)r);
+            ++g_grdIdElsewhere;
+            DebugLog("[GROUND] record row left out area=" + GrcAreaName(s) + " item='" + rn + "' - that item is in another area here as " + had + " (rowsElsewhere=" + N(g_grdIdElsewhere) + ")");
+            continue;
+        }
+        const std::map<unsigned long long, size_t>::const_iterator h = in.find(id);
+        const std::string hn = (h != in.end()) ? GrNameOf(every[h->second].item) : std::string();
+        if (!hn.empty() && GrcSectorOfKey(hn) != s)
+        {   /* it lies here under the name it had over the border: from now on it goes by this row's */
+            GrcMarkKey(hn); GrdForgetName(hn); GrRekey(every[h->second].item, rn, 1);
+        }
+        if (how != coopgdiff::kIdBring) continue;
+        const GpRow& e = every[o->second];
+        if (h != in.end())
+        {   /* the area has it already: the one outside is a second copy */
+            const int rr = GrRemoveLocal(e.item, "ground record: a second copy of an item the record lists");
+            DebugLog("[GROUND] second copy of '" + rn + "' at " + e.key + (rr > 0 ? " removed" : rr < 0 ? ": its removal waits for the claim" : " not removed"));
+            continue;
+        }
+        if (!had.empty() && GrcSectorOfKey(had) != s) { GrcMarkKey(had); GrdForgetName(had); GrRekey(e.item, rn, 1); }
+        live->push_back(e);
+        ++g_grdIdBrought;
+        DebugLog("[GROUND] record row's item lies outside the area=" + GrcAreaName(s) + " item='" + rn + "' at " + e.key + " - it is that row's, none is built (rowsBrought=" + N(g_grdIdBrought) + ")");
+    }
+}
+/* the rows of the stored record that name a pickup another game told as final (groundname.h kGoneFinal) go out before the apply, each with a
+   gone row in this game's list: the picker's own mark may never have come */
+static void GrcFinalRowsOut(int s, GrcArea& a)
+{
+    if (g_grGoneInit == 0) return;
+    coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    const int me = StoreMySlot();
+    std::vector<std::string> out; unsigned int full = 0;
+    if (coopgsync::GsFinalRowsOut(g_grGone, (me >= 0) ? (unsigned int)me : coopgrec::kGrGoneSlotUnknown, (unsigned int)std::time(0), &binds, &a.srvRows, &a.gone, &out, &full) != 0) ++a.goneRev;
+    if (out.empty()) return;
+    GrcGoneFullSay(s, "a pickup told as final", full);
+    a.marked = 1; a.unconfOnly = 0;
+    for (size_t i = 0; i < out.size(); ++i)
+        DebugLog("[GROUND] record row left out area=" + GrcAreaName(s) + " name=" + out[i] + " - the game that picked it up told that it is gone for good");
+}
 /* THE STORED RECORD ONTO THIS GAME'S GROUND (holder, loaded, settled - read again here). 1 = applied; 0 = skipped (said). */
 int GrcApply(int s, GrcArea& a)
 {
@@ -67511,17 +71830,23 @@ int GrcApply(int s, GrcArea& a)
     const char* hw = GrcHolderWhy(s, cpos);
     if (hw != 0) { GrcSkip(s, a, hw); return 0; }
     if (StoreTearingDown() != 0) { GrcSkip(s, a, "the world is being torn down"); return 0; }
-    std::vector<GpRow> live;
-    const int whole = GrcWalk(s, cpos, &live);
+    std::vector<GpRow> live, every;
+    const int whole = GrcWalk(s, cpos, &live, 0, &every);
+    GrcFinalRowsOut(s, a);
+    GrcOneCopy(s, a, &live, every);
+    std::set<unsigned long long> rowIds;
+    for (size_t r = 0; r < a.srvRows.size(); ++r) rowIds.insert(coopgid::NameId(a.srvRows[r].name));
     std::vector<const void*> skip;
     GrNameSkipList(&skip, 1);
     std::vector<coopgsync::GsLocal> locals(live.size());
+    std::map<const void*, int> nameIdx;
+    coopgdiff::NameAddrIndex(g_grName, &nameIdx);   /* the name table by address, once per apply */
     long long fileStamp = 0; int fileWriter = -1, fileRead = 0;   /* T-1587: the area file loaded here (read once, for the first spot item) */
     const int keptLoaded = coopgsync::GsLoadedBefore((unsigned int)g_grSecLoadedAt[s], (unsigned int)a.srvAt);   /* T-1587 review fold 2: loaded here since before this record arrived */
     for (size_t i = 0; i < live.size(); ++i)
     {
         coopgsync::GsLocal& l = locals[i];
-        const int ni = coopgname::NameAt(g_grName, live[i].item, live[i].parts);
+        const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, live[i].item, live[i].parts, &live[i].obj);
         if (ni >= 0) l.name = g_grName.row[ni].name;
         else l.recId = coopgid::RecIdOf(g_grRecId, live[i].item, live[i].parts);   /* T-1561: the id an item carrying no name knows - GsPick matches it by the id first */
         l.key = live[i].key; l.qty = live[i].qty; l.q100 = coopground::GroundQ100(live[i].q);
@@ -67529,6 +71854,7 @@ int GrcApply(int s, GrcArea& a)
         l.keptLoaded = keptLoaded;
         if (GrSpillRemovalPending(live[i].item) != 0) l.guard |= coopgsync::kGsGuardSpill;
         if (GrcInList(skip, live[i].item) != 0 || GrUnconfOf(l.key) != 0 || (!l.name.empty() && GrUnconfOf(l.name) != 0)) l.guard |= coopgsync::kGsGuardOwn;
+        if (!l.name.empty() && GrcSectorOfKey(l.name) != s && rowIds.count(coopgid::NameId(l.name)) == 0) l.guard |= coopgsync::kGsGuardRecent;   /* another area's item that rolled in here: that area's record or holder speaks for it */
         if (GrcAddedAfter(l.name, a.srvAt) != 0 || GrcAddedAfter(l.key, a.srvAt) != 0) l.guard |= coopgsync::kGsGuardRecent;   /* fold 1 (M6); T-1100: changed here after the record arrived - newer than it */
         if (coopgsync::SpotRowDecide(GrSpotHeld(live[i].item), coopgsync::kSpotSiteApply) == coopgsync::kSpotRowGuard) { l.guard |= coopgsync::kGsGuardSpot; ++g_grcSpotGuarded; }   /* T-1129: a shop spot holds it - never removed (a row of it may still keep it) */
         if ((l.guard & coopgsync::kGsGuardSpot) != 0) { if (fileRead == 0) { GrcLoadedFile(s, &fileStamp, &fileWriter); fileRead = 1; } l.fileStamp = fileStamp; l.fileWriter = fileWriter; }   /* T-1587: the stamp rule */
@@ -67626,7 +71952,10 @@ int GrcApply(int s, GrcArea& a)
     for (size_t r = 0; r < rows.size(); ++r)
     {
         if ((plan.act[r] == coopgsync::kGsKeep || plan.act[r] == coopgsync::kGsTakeOver) && plan.local[r] >= 0)
+        {
             GrMadeNote(live[(size_t)plan.local[r]].item, a.srvRows[r].made);   /* the item kept as this row takes the row's mark */
+            if (GrcOpenGoneEnd(s, rows[r].name) != 0) GrRemPendCancel(live[(size_t)plan.local[r]].item);   /* its removal still waited for the claim */
+        }
         if (plan.act[r] == coopgsync::kGsTakeOver) GrNameBind(live[(size_t)plan.local[r]].item, a.srvRows[r].name, 1);   /* this item is that row: it carries the name now */
         else if (plan.act[r] == coopgsync::kGsKeep && plan.local[r] >= 0 && coopgid::NameId(a.srvRows[r].name) != 0)
         {   /* T-1533 D1 re-check 2026-12-05 (MED 1): A KEPT ITEM ADOPTS THE RECORD'S ID - an item here with no id (named by its key K, or
@@ -67662,6 +71991,7 @@ int GrcApply(int s, GrcArea& a)
             br.qty = (unsigned int)coopgsync::GsRowWant(rows[r]);   /* the units left after this game's own pickup (the row's quantity when none) */
             void* const bi = GrcBuildRow(br);
             if (bi != 0) coopgsync::GsBuiltAdd(&a.built, br, bi, (unsigned int)::GetTickCount());   /* until a walk sees it, a write keeps this row */
+            if (bi != 0) (void)GrcOpenGoneEnd(s, rows[r].name);
             if (bi != 0) { ++built; GrSendAdd(bi, a.srvRows[r].name, (int)br.qty); ++g_grcApplyAddSent; }   /* fold 1 (M1): the other games in the area get it now (and the area is marked) */
             if (bi != 0)
             {   /* T-1587 (F2567 design B): one line per listed item rebuilt - a made one is a drop the world server holds that this ground lacked
@@ -67674,11 +72004,30 @@ int GrcApply(int s, GrcArea& a)
                          + " gen=" + N((long long)a.srvH.generation) + " (rebuiltListed=" + N(g_grcRebuilt) + " made=" + N(g_grcRebuiltMade) + (capStep == 2 ? "; LAST LINE before the cap)" : ")"));
             }
         }
+        if ((plan.act[r] == coopgsync::kGsKeep || plan.act[r] == coopgsync::kGsTakeOver) && plan.local[r] >= 0)
+        {   /* the item lies where the record says: a copy the last holder's word did not move (it was busy, or not loaded) goes there now */
+            const GpRow& lr = live[(size_t)plan.local[r]];
+            coopground::GroundKeyParts rp;
+            std::memset(&rp, 0, sizeof rp);
+            if (!rows[r].key.empty() && coopground::GroundKeyParse(rows[r].key.c_str(), &rp) == 1 && rp.sx == s / 64 && rp.sy == s % 64
+                && coopgdiff::RecordPlaces(coopgdiff::PlaceWithin(rp, lr.parts, coopgdiff::kMoveTellTenths), locals[(size_t)plan.local[r]].guard,
+                                           ((int)a.srvH.writerSlot == StoreMySlot()) ? 1 : 0, keptLoaded) != 0)
+            {
+                int moved = 0;
+                GrMoveTo(lr.item, lr.key, lr.pos, a.srvRows[r].pos, &moved);
+                if (moved != 0)
+                {
+                    ++g_grMovePut;
+                    DebugLog("[GROUND] record places item='" + a.srvRows[r].name + "' area=" + GrcAreaName(s) + " from " + lr.key + " to " + rows[r].key + " (movesPut=" + N(g_grMovePut) + ")");
+                }
+            }
+        }
         if (plan.fixQty[r] != 0 && plan.local[r] >= 0)
         {   /* fold 1 (M5): the kept / taken-over stack is set to the row's quantity - one scalar, as the merge path (ItWriteIntPod kItemQuantity) */
             if (ItWriteIntPod(live[(size_t)plan.local[r]].item, kItemQuantity, coopgsync::GsRowWant(rows[r])) != 0) ++qtyFixed; else ++qtyFailed;   /* less this game's own pickup */
         }
     }
+    coopgsync::GsSerialsAfterApply(&g_grUnitsSeen, rows, locals, plan, &binds);
     std::string rmRec;   /* T-1429 s16 (F1789, log only): the record's own facts, said on each removed-item line (built once, on the first) */
     g_grcApplyingRemovals = 1;   /* T-1429 s16: these removals note no gone row */
     for (size_t i = 0; i < plan.remove.size(); ++i)
@@ -67777,6 +72126,7 @@ int GrcApply(int s, GrcArea& a)
     if (removeDeferred != 0) return 0;   /* not this record yet: the next scan applies it again (what is done now is kept by name) */
     if (plan.takenPart != 0) { g_grcTakenPart += plan.takenPart; DebugLog("[GROUND] record rows at the units left after this game's own pickup area=" + GrcAreaName(s) + " rows=" + N((long long)plan.takenPart) + " (takenPart=" + N(g_grcTakenPart) + ")"); }
     GrcPickedSpent(s);   /* this record is applied: the notes of this area are spent */
+    ++a.goneRev;
     a.gone.swap(goneAll);   /* T-1429 s16: the applied record's gone rows are this game's from now on (carried into its writes); T-1587: never cut to a cap */
     if (closedDrops != 0) { a.closeDropNoted = 0; g_grcCloseDropSkipped += plan.skippedMade; }   /* T-1587 fold 3: that close's note is spent */
     if (plan.liveMadeKept != 0)
@@ -67819,15 +72169,27 @@ int GrcRecentMissing(int s, const std::vector<GpRow>& live)
 {
     if (g_grcAddedInit == 0) return 0;
     const unsigned int now = (unsigned int)::GetTickCount();
+    std::set<std::string> here;   /* the walk's keys and names, read once when a name is asked for */
+    int read = 0;
     for (int i = 0; i < coopground::kGroundRecentCap; ++i)
     {
         if (g_grcAdded.used[i] == 0 || now - g_grcAdded.at[i] >= kGrcRecentMs) continue;
         const std::string nm(g_grcAdded.key[i]);
         if (GrcSectorOfKey(nm) != s) continue;
         if (GrGoneSeqAfter(nm, g_grcAddedSeq[i]) != 0) continue;
-        int seen = 0;
-        for (size_t j = 0; j < live.size() && seen == 0; ++j) if (live[j].key == nm || GrNameOf(live[j].item) == nm) seen = 1;
-        if (seen == 0) return 1;
+        if (read == 0)
+        {
+            std::map<const void*, int> nameIdx;
+            coopgdiff::NameAddrIndex(g_grName, &nameIdx);
+            for (size_t j = 0; j < live.size(); ++j)
+            {
+                here.insert(live[j].key);
+                const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, live[j].item, live[j].parts, &live[j].obj);
+                if (ni >= 0) here.insert(std::string(g_grName.row[ni].name));
+            }
+            read = 1;
+        }
+        if (here.count(nm) == 0) return 1;
     }
     return 0;
 }
@@ -67837,6 +72199,7 @@ int GrcAreaUnlaid(int s)
     std::vector<GpRow> live;
     return (GrcWalk(s, cpos, &live) != 0 && GrcRecentMissing(s, live) != 0) ? 1 : 0;
 }
+long long g_grcCarryRuns = 0, g_grcCarrySkipped = 0;   /* writes that joined the two gone lists, and those that had nothing new to join (REPORT groundFollow) */
 long long g_grcUnlaidCarried = 0;   /* rows kept in writes for items a record's apply just built that the engine's list lacked */
 /* THE HOLDER WRITES THE AREA'S RECORD. Deferred (kept marked, said once per reason) whenever it cannot go out whole now. */
 long long g_grdLastWriteRows = -1; int g_grdLastWriteUnchanged = 0;   /* GrcWrite's last outcome for GroundGiveUpWrite: rows (-1 = not written), 1 = unchanged */
@@ -67857,13 +72220,15 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
     if (slot < 0) { GrcDefer(s, a, "this game's slot is not known yet"); return; }
     std::vector<GpRow> live;
     unsigned int keyless = 0;
-    if (GrcWalk(s, cpos, &live, &keyless) == 0)
+    std::vector<GpRow> every;
+    if (GrcWalk(s, cpos, &live, &keyless, &every) == 0)
     {   /* T-1587 fold 3: an area with over 4096 items loaded is not written (counted; one line each, capped per launch) */
         ++g_grcWalkCutWrites;
         const int capStep = coopgsync::GsCapStep(&g_grcWalkCutSaid, kGrcT1429LineCap);
         if (capStep != 0) DebugLog("[GROUND] record NOT written area=" + GrcAreaName(s) + " - the ground walk was cut (over 4096 items loaded) (walkCutWrites=" + N(g_grcWalkCutWrites) + (capStep == 2 ? "; LAST LINE before the cap)" : ")"));
         GrcDefer(s, a, "the ground walk was cut (over 4096 items loaded)"); return;
     }
+    GrdCrossed(every);   /* before a row is made: an item over a border is named by the area it lies in, and the other area has its gone row */
     std::vector<const void*> skip;
     GrNameSkipList(&skip, 1);
     std::vector<const void*> leaving;   /* fold 4 (item 1): of those, the items that are leaving this ground */
@@ -67871,8 +72236,22 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
     for (int i = 0; i < kOwnerPendCap; ++i) if (g_ownerPend[i].used != 0 && g_ownerPend[i].isGround != 0 && g_ownerPend[i].item != 0) leaving.push_back((const void*)g_ownerPend[i].item);
     std::vector<coopgrec::GroundRow> rows;
     unsigned int unread = 0, notConfirmed = 0, unconfCut = 0, unconfOmit = 0, unconfRows = 0, madeLeft = 0;
+    std::map<const void*, int> nameIdx;
+    coopgdiff::NameAddrIndex(g_grName, &nameIdx);
+    std::map<int, int> heldElse;   /* per area another item's name says: 1 = another game holds it */
+    std::set<std::string> listed;  /* the names of the area's stored record, read when a stray is met */
     for (size_t i = 0; i < live.size(); ++i)
     {
+        g_grcNameIdx = &nameIdx;
+        const std::string myName = GrcNameOfRow(live[i]);
+        g_grcNameIdx = 0;
+        const int nameArea = myName.empty() ? s : GrcSectorOfKey(myName);
+        if (nameArea != s && nameArea >= 0)
+        {   /* this game's own copy of another holder's item rolled over the border: that area's record lists it */
+            if (heldElse.find(nameArea) == heldElse.end()) { float np[3]; GrcCentre(nameArea, np); heldElse[nameArea] = (ItAreaVerdictAt(np, kAreaForGround) == kBoxHeld) ? 1 : 0; }
+            if (listed.empty()) for (size_t r = 0; r < a.srvRows.size(); ++r) listed.insert(a.srvRows[r].name);
+            if (coopgdiff::RowIsStray(nameArea, s, heldElse[nameArea], (int)listed.count(myName)) != 0) { ++g_grdStray; continue; }
+        }
         if (GrSpillRemovalPending(live[i].item) != 0) continue;   /* removed here soon: not this game's ground */
         if (coopgsync::SpotRowDecide(GrSpotHeld(live[i].item), coopgsync::kSpotSiteWrite) == coopgsync::kSpotRowSkip) { ++g_grcSpotLeftOut; continue; }   /* T-1129: a shop spot holds it - the area file is its source: no row, and not a cut */
         if (GrcInList(skip, live[i].item) != 0)
@@ -67884,11 +72263,13 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
             ++unconfRows;   /* falls through: a normal row */
         }
         coopgrec::GroundRow g;
+        g_grcNameIdx = &nameIdx;
         if (GrcRowOf(live[i], &g) == 0) { ++unread; continue; }
         g.made = (unsigned char)(GrcMadeFor(a, g.name, live[i].item) != 0 ? 1 : 0);   /* review fold A: a gone row's item from the engine's mark */
         if (leaveMade != 0 && g.made != 0) { ++madeLeft; continue; }   /* T-1587: the area close drops it, as the plain game does */
         rows.push_back(g);
     }
+    g_grcNameIdx = 0;   /* the index lives in this call only */
     /* items the record's apply built here a moment ago that the engine has not put on its list yet: their rows stay in this write. The area
        stays owed while one of them, or any other name just changed here, is not listed (GrcRecentMissing) */
     unsigned int carried = 0;
@@ -67922,10 +72303,32 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
     {   /* T-1587 (protocol 218): the kept record's gone rows this game's list lacks (a fold of another game's report, a row an earlier
            apply did not see) are carried into this write - a write never drops a stored gone row no made row of it lists (a made row is the
            item back on the ground; the write's own GsGoneEndListed below ends those) */
+        std::vector<std::string> made;   /* only a made row of a write ends a gone row */
+        for (size_t r = 0; r < rows.size(); ++r) if (rows[r].made != 0) made.push_back(rows[r].name);
+        if (a.carryDone != 0 && a.carryRev == a.goneRev && a.carryBindRev == g_grName.bindRev && a.carrySrv == a.srvHave && a.carryMade == made) ++g_grcCarrySkipped;   /* nothing it reads changed since the last pass: its answer stands */
+        else
+        {
+        ++g_grcCarryRuns;
+        const long long carried0 = g_grcGoneCarried, ended0 = g_grcGoneEndedRow;
+        a.carryBindRev = g_grName.bindRev;
         coopgsync::GsBinds binds; GrBindsSnap(&binds);
         if (a.srvHave != 0) { unsigned int full = 0; g_grcGoneCarried += coopgsync::GsGoneCarry(&a.gone, a.srvGone, 0, &binds, 0, 0, &full); GrcGoneFullSay(s, "a write's union", full); }
         g_grcGoneEndedRow += coopgsync::GsGoneEndListed(&a.gone, rows, &binds);
+        if (g_grcGoneCarried != carried0 || g_grcGoneEndedRow != ended0) ++a.goneRev;
+        a.carryDone = 1; a.carryRev = a.goneRev; a.carrySrv = a.srvHave; a.carryMade.swap(made);
+        }
     }   /* re-check 2026-12-05 (LOW 5) */   /* T-1429 s16: a gone row whose name is written as a row again ends (the item lies on this ground again) */
+    /* a pickup whose bag is not stored yet: this write still lists the item and leaves its mark out (a.gone keeps the mark for this game) */
+    std::vector<coopgrec::GroundGone> goneLess;
+    std::vector<coopgsync::GsHeld> held;
+    unsigned int heldRows = 0, heldFresh = 0;
+    if (!g_grcHold.empty())
+    {
+        coopgsync::GsBinds binds; GrBindsSnap(&binds);
+        GrcHeldFor(s, rows, &binds, &held, &heldFresh);
+        heldRows = coopgsync::GsRowsWithHeld(&rows, held, leaveMade, &binds);
+    }
+    const std::vector<coopgrec::GroundGone>& goneOut = GrcGoneOut(a, held, &goneLess);
     coopgrec::GroundHeader h;
     h.sx = s / 64; h.sy = s % 64; h.writerSlot = (unsigned int)slot;
     unsigned int gen = 0;
@@ -67934,7 +72337,7 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
     h.cut = unread + keyless + unconfCut;   /* rows on the ground left out (fields or key unreadable, not confirmed yet): the record says it is not whole (an apply then removes nothing) */
     std::vector<char> bytes;
     coopgrec::GrEncodeStats st;
-    if (!coopgrec::EncodeGroundRecord(&bytes, h, rows, a.gone, &st)) { GrcDefer(s, a, "the record's header is out of range"); return; }
+    if (!coopgrec::EncodeGroundRecord(&bytes, h, rows, goneOut, &st)) { GrcDefer(s, a, "the record's header is out of range"); return; }
     if (st.cut != 0)
     {   /* T-1587 (F2567 defect 1): a ground over the caps is written anyway - made rows first (only the record restores them; the area file
            restores map items), the rest counted in the cut and the header marked capped, so the record is not whole (an apply removes
@@ -67943,19 +72346,20 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
         const unsigned int madeRows = coopgrec::GrMadeFirst(rows, &ordered);
         rows.swap(ordered);
         h.flags = coopgrec::GrCapFlags(h.flags, 1u);
-        if (!coopgrec::EncodeGroundRecord(&bytes, h, rows, a.gone, &st)) { GrcDefer(s, a, "the record's header is out of range"); return; }
+        if (!coopgrec::EncodeGroundRecord(&bytes, h, rows, goneOut, &st)) { GrcDefer(s, a, "the record's header is out of range"); return; }
         ++g_grcCappedWrites; g_grcCappedRowsCut += st.cut;
         const int capStep = coopgsync::GsCapStep(&g_grcCappedSaid, kGrcT1429LineCap);
         if (capStep == 0) ++g_grcCappedMuted;
         else DebugLog("[GROUND] capped write area=" + GrcAreaName(s) + " rowsOnGround=" + N((long long)rows.size()) + " written=" + N((long long)st.written) + " cutPastCap=" + N((long long)st.cut)
-                 + " madeRowsFirst=" + N((long long)madeRows) + " gen=" + N((long long)gen) + " - over " + N((long long)coopgrec::kGrMaxRows) + " rows or 2 MB: written capped (not whole - an apply removes nothing)"
+                 + " madeRowsFirst=" + N((long long)madeRows) + " gen=" + N((long long)gen) + " - over " + N((long long)coopgrec::kGrMaxRows) + " rows or " + N((long long)coopgrec::kGrMaxBytes) + " bytes: written capped (not whole - an apply removes nothing)"
                  + " (cappedWrites=" + N(g_grcCappedWrites) + (capStep == 2 ? "; LAST LINE before the cap)" : ")"));
     }
-    if (st.invalid != 0) { h.cut = unread + keyless + unconfCut + st.invalid; coopgrec::EncodeGroundRecord(&bytes, h, rows, a.gone, &st); }
+    if (st.invalid != 0) { h.cut = unread + keyless + unconfCut + st.invalid; coopgrec::EncodeGroundRecord(&bytes, h, rows, goneOut, &st); }
     g_grcUnconfRows += unconfRows; g_grcUnconfOmit += unconfOmit;
     g_grcCloseMadeLeft += madeLeft; g_grdLastMadeLeft = (long long)madeLeft;   /* T-1587: the area close's made rows left out (GroundGiveUpWrite's line) */
     const std::vector<char> tail(bytes.begin() + coopgrec::kGrRowCountAt, bytes.end());   /* the row count, the cut and the rows */
-    if (seed == 0 && a.haveMine != 0 && !a.lastTail.empty() && tail == a.lastTail && a.knownHave != 0 && a.knownGen == a.mineGen)   /* fold 2: never when the server holds another generation (a write lost in a link drop) */
+    if (heldFresh == 0   /* the other games get one record that lists a held item after they were told it was picked up: whoever takes the area over lays it out again */
+        && seed == 0 && a.haveMine != 0 && !a.lastTail.empty() && tail == a.lastTail && a.knownHave != 0 && a.knownGen == a.mineGen)   /* fold 2: never when the server holds another generation (a write lost in a link drop) */
     {   /* the very same ground as the record this game wrote last: nothing to write */
         ++g_grcUnchanged; a.marked = GrcUnconfKeep(s, a, notConfirmed); a.deferWhy = 0;
         g_grdLastWriteRows = (long long)rows.size(); g_grdLastWriteUnchanged = 1;
@@ -67971,6 +72375,7 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
     long long stamp = 0;
     if (!StoreSendGroundRecord(id, cpos[0], cpos[1], cpos[2], bytes, &stamp)) { GrcDefer(s, a, "the send did not go out"); return; }
     ++g_grcWritten; if (seed != 0) ++g_grcWrittenSeed; else ++g_grcWrittenUpdate;
+    for (size_t i = 0; i < g_grcHold.size(); ++i) if (g_grcHold[i].s == s && g_grcHold[i].told == 0 && (leaveMade == 0 || g_grcHold[i].d.row.made == 0)) { g_grcHold[i].told = 1; g_grcHold[i].toldGen = gen; }
     g_grdLastWriteRows = (long long)st.written; g_grdLastWriteUnchanged = 0;
     g_grcGoneWritten += st.goneWritten; g_grcGoneWriteCut += st.goneCut;   /* T-1429 s16 */
     a.marked = GrcUnconfKeep(s, a, notConfirmed); a.deferWhy = 0;   /* fold 3 (MED-1): left-out items keep the area owed, bounded */
@@ -67986,7 +72391,7 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
     a.knownHave = 1; if (gen > a.knownGen) a.knownGen = gen;
     a.sentFromHave = a.haveMine; a.sentFromGen = a.mineGen;   /* restored if this write is refused */
     a.haveMine = 1; a.mineGen = gen; a.lastTail = tail; a.mineAt = GrcTdStamp();
-    a.lastRows.clear(); if (coopgrec::DecodeGroundRecord(&bytes[0], bytes.size(), 0, &a.lastRows, 0) != coopgrec::kGrOk) a.lastRows.clear();   /* review fold 4: as the world server reads it */
+    a.lastRows.clear(); a.lastH = coopgrec::GroundHeader(); if (coopgrec::DecodeGroundRecord(&bytes[0], bytes.size(), &a.lastH, &a.lastRows, 0) != coopgrec::kGrOk) a.lastRows.clear();   /* review fold 4: as the world server reads it */
     a.inFlight = 1; a.flightGen = gen; a.flightAt = (::GetTickCount() != 0) ? ::GetTickCount() : 1;   /* fold 2 (item 7): answered by the echo or a refusal */
     a.flightStamp = stamp; a.flightCounted = 0;
     {   /* T-1587 (T3463): pending until its own echo (kept as the stored record - GrcKeepOwnWrite) or refusal, past a timeout too */
@@ -67994,7 +72399,7 @@ void GrcWrite(int s, GrcArea& a, int leaveMade = 0)
         coopgsync::GsPendAdd(&a.pend, pw);
     }
     DebugLog("[GROUND] record written area=" + GrcAreaName(s) + " id=" + id + " gen=" + N((long long)gen) + " rows=" + N((long long)st.written)
-             + " cut=" + N((long long)h.cut) + " gone=" + N((long long)st.goneWritten) + (st.goneCut != 0 ? "(+" + N((long long)st.goneCut) + " left out)" : std::string())
+             + " cut=" + N((long long)h.cut) + (heldRows != 0 ? " heldForBag=" + N((long long)heldRows) : std::string()) + " gone=" + N((long long)st.goneWritten) + (st.goneCut != 0 ? "(+" + N((long long)st.goneCut) + " left out)" : std::string())
              + " notConfirmed=" + N((long long)notConfirmed) + (a.unconfGaveUp != 0 ? " (given up: asRows=" + N((long long)unconfRows) + " leavingOmitted=" + N((long long)unconfOmit) + ")" : std::string()) + " keyless=" + N((long long)keyless) + " bytes=" + N((long long)bytes.size()) + " "
              + (seed != 0 ? "seed" : "update") + " (recordWritten=" + N(g_grcWritten) + ")");
     {   /* T-1429 s16 (F1789, log only): when the area's record is first written - every seed and this load's first write - how long after
@@ -68050,6 +72455,144 @@ void GrdSay(int* said, const std::string& line)
     DebugLog(line + " (line " + N((long long)*said) + " of " + N((long long)kGrdLineCap) + " a life"
              + (c == 2 ? std::string(" - LAST LINE before the cap; the rest are counted in the REPORT's grdiff field)") : std::string(")")));
 }
+long long g_grdMovesTold = 0, g_grdCrossed = 0;   /* REPORT groundFollow: rest places of items that moved by themselves told to the other games; shared rows that went over an area's border with their item */
+/* the holder's word where the item `name`, which moved by itself, rests now (`key`, its key there). It travels as a GROUND ADD - the only ground
+   message with room for a name and a key beside it - and a receiving game takes it as a move by its mark (grounddiff.h IsMoveTold). 1 = it
+   went, or there is nothing to say (the name is another area's: GrdCrossed's, or another holder's) */
+int GrdSendMoved(void* item, const std::string& name, const std::string& key, int qty)
+{
+    if (GrcSectorOfKey(name) != GrcSectorOfKey(key)) return 1;
+    ItemMoveMsg m;
+    if (GrAddMsg(item, name, qty, &m) == 0) return 0;
+    m.idKind = coopgname::kIdNameFor; m.idFor = key; m.x = coopgdiff::kDiffAddMark; m.y = 0;
+    if (!net::SendItemMove(m)) { ++g_grDropSendFailed; return 0; }
+    ++g_grdMovesTold;
+    GrdSay(&g_grdLinesSaid, "[GRDIFF] moved name=" + name + " rests at " + key + " - it moved by itself: its place is told, its name stays (movesTold=" + N(g_grdMovesTold) + ")");
+    return 1;
+}
+/* the GONE of the name an item had on the other side of the border, to the games there */
+void GrdSendGoneOld(const std::string& old, int qty)
+{
+    ItemMoveMsg m;
+    m.uid = 0; m.op = 1; m.x = 0; m.y = 0; m.quantity = qty;
+    m.boxKey = old; m.idKind = coopgname::kIdName;
+    if (!net::SendItemMove(m)) ++g_grSendFailGone;
+}
+/* the item's name so far with its id: one without gets it here (its record's, else a new one). "" = no id to be had now */
+std::string GrdWithId(const GpRow& r, const std::string& old)
+{
+    if (coopgid::NameId(old) != 0) return old;
+    if (!GrNameOf(r.item).empty()) { const std::string nm = GrNamePublish(r.item, old); return coopgid::NameId(nm) != 0 ? nm : std::string(); }
+    unsigned long long id = coopgid::RecIdOf(g_grRecId, r.item, r.parts);
+    if (id == 0) id = coop::StoreGroundIdMint();
+    return (id != 0) ? coopgid::NameWithId(old, id) : std::string();
+}
+/* `all`: one whole walk of every loaded ground item. An item that lies in another area than its name says - for an item with no name, than the
+   place this game's shared list has for it - takes a name of the area it lies in, with the id it has (grounddiff.h CrossDecide). On ground
+   this game holds the other games are told the ADD, then the GONE of the old name; else it is PUT to that area's holder as a drop is
+   (GrUnconfStart: tried again until answered, never destroyed here), then the GONE. The area it left forgets it at once. Only for an area
+   this game holds with its record applied; an item still being handled waits. A pack that cannot be sent whole waits for good, and while it
+   lies over the border no record lists it. Returns the items taken over. */
+struct GrdOver { size_t row; int from; coopgdiff::CrossIn in; };
+int GrdCrossed(const std::vector<GpRow>& all)
+{
+    std::map<const void*, int> nameIdx;
+    coopgdiff::NameAddrIndex(g_grName, &nameIdx);
+    std::map<const void*, const coopgdiff::SharedRow*> base;   /* the unnamed rows of the shared lists, by address */
+    for (std::map<int, GrcArea>::const_iterator it = g_grcArea.begin(); it != g_grcArea.end(); ++it)
+        if (it->second.grdHave != 0)
+            for (size_t j = 0; j < it->second.grdShared.size(); ++j)
+                if (it->second.grdShared[j].addr != 0 && it->second.grdShared[j].name[0] == 0) base.insert(std::make_pair(it->second.grdShared[j].addr, &it->second.grdShared[j]));
+    std::vector<GrdOver> over;
+    std::vector<const void*> skip;
+    int skipRead = 0;
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        const GpRow& r = all[i];
+        if (r.key.empty() || r.parts.sx < 0 || r.parts.sx >= 64 || r.parts.sy < 0 || r.parts.sy >= 64) continue;
+        const int lies = r.parts.sx * 64 + r.parts.sy;
+        GrdOver o; o.row = i; o.from = -1;
+        const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, r.item, r.parts, &r.obj);
+        if (ni >= 0) { o.in.old = g_grName.row[ni].name; o.from = GrcSectorOfKey(o.in.old); }
+        else
+        {
+            const std::map<const void*, const coopgdiff::SharedRow*>::const_iterator b = base.find(r.item);
+            char k[coopground::kGroundKeyCap];
+            if (b != base.end() && coopgdiff::SharedAddrFits(*b->second, r.item, r.parts, &r.obj) != 0 && coopground::GroundKeyText(b->second->told, k, (int)sizeof k) != 0)
+            { o.in.old = k; o.from = GrcSectorOfKey(o.in.old); }
+        }
+        if (o.from < 0 || o.from == lies) continue;
+        float cp[3]; GrcCentre(o.from, cp);
+        const std::map<int, GrcArea>::const_iterator fa = g_grcArea.find(o.from), la = g_grcArea.find(lies);
+        if (GrcHolderWhy(o.from, cp) != 0 || fa == g_grcArea.end() || fa->second.synced == 0) continue;
+        if (skipRead == 0) { GrNameSkipList(&skip, 1); skipRead = 1; }
+        ItEntry fe; ItClear(&fe);
+        o.in.key = r.key; o.in.holdsName = 1;
+        o.in.busy = (GrcInList(skip, r.item) != 0 || GrSpillRemovalPending(r.item) != 0 || GrSpotHeld(r.item) == 1 || GrUnconfOf(o.in.old) != 0) ? 1 : 0;
+        o.in.readable = (ItReadFields(r.item, &fe) == 1) ? 1 : 0;
+        o.in.there = coopgdiff::kThereOther;
+        if (ItAreaVerdictAt(r.pos, kAreaForGround) == kBoxMine)
+        {
+            GrcCentre(lies, cp);
+            o.in.there = (GrcHolderWhy(lies, cp) == 0 && la != g_grcArea.end() && la->second.synced != 0) ? coopgdiff::kThereMine : coopgdiff::kThereLater;
+        }
+        else
+        {
+            std::vector<coopbag::BagRow> bag;
+            int bwhy = 0;
+            o.in.travels = (ItBagRowsOf(r.item, &bag, &bwhy) >= 0) ? 1 : 0;   /* a pack that cannot be PUT whole stays this area's item */
+        }
+        over.push_back(o);
+    }
+    int took = 0;
+    for (size_t k = 0; k < over.size(); ++k)
+    {
+        const GpRow& r = all[over[k].row];
+        coopgdiff::CrossIn& c = over[k].in;
+        const int lies = r.parts.sx * 64 + r.parts.sy;
+        if (coopgdiff::CrossStep(over[k].from, lies, c.holdsName, c.busy, c.readable, c.there, c.travels) != coopgdiff::kCrossWait)
+        {
+            const std::string withId = GrdWithId(r, c.old);
+            if (withId.empty()) c.busy = 1; else c.old = withId;
+        }
+        else c.busy = 1;
+        if (coopgid::NameId(c.old) != 0)
+        {   /* a map item that came back: its gone row's name is taken again, so the area gets no second row for it */
+            const GrcArea& la = g_grcArea[lies];
+            coopgsync::GsBinds binds; GrBindsSnap(&binds);
+            int gi = GrcGoneIndex(la.gone, c.old, &binds);
+            if (gi >= 0) c.back = la.gone[(size_t)gi].name;
+            else if ((gi = GrcGoneIndex(la.srvGone, c.old, &binds)) >= 0) c.back = la.srvGone[(size_t)gi].name;
+        }
+        std::string now;
+        const int step = coopgdiff::CrossDecide(c, &now);
+        for (std::map<int, GrcArea>::iterator it = g_grcArea.begin(); it != g_grcArea.end(); ++it)
+            for (size_t j = 0; j < it->second.grdShared.size();)
+            {
+                if (it->second.grdShared[j].addr != r.item) { ++j; continue; }
+                if (step == coopgdiff::kCrossAdd || step == coopgdiff::kCrossPut) it->second.grdShared.erase(it->second.grdShared.begin() + (long)j);
+                else { it->second.grdShared[j].missed = 0; ++j; }   /* it is not gone: its row stays */
+            }
+        if (step != coopgdiff::kCrossAdd && step != coopgdiff::kCrossPut) continue;
+        GrGoneMoved(c.old, GrdMadeSure(r.item));
+        if (step == coopgdiff::kCrossAdd)
+        {
+            GrBackHere(now);
+            GrRekey(r.item, now, 1);
+            GrSendAddAs(r.item, now, r.qty, 1);   /* first the new name: a game that has the item renames it */
+        }
+        else
+        {
+            GrRekey(r.item, now, 0);
+            GrUnconfStart(r.item, now, r.qty, r.q, 0u, "an item that went over an area's border by itself");   /* the holder there renames its copy, or builds one */
+        }
+        GrdSendGoneOld(c.old, r.qty);   /* a game that took the new name removes nothing */
+        ++took; ++g_grdCrossed;
+        GrdSay(&g_grdLinesSaid, "[GRDIFF] crossed old=" + c.old + " now=" + now + (step == coopgdiff::kCrossAdd ? std::string(" - ADD here, GONE there") : std::string(" - PUT to the holder here, GONE there"))
+               + " (crossed=" + N(g_grdCrossed) + ")");
+    }
+    return took;
+}
 /* the compare of area s; the count of ADDs and GONEs sent. `pre` (may be 0): the scan's one walk of every loaded ground item, already
    cut to this area (preWhole 1: that walk was whole) - else the area is walked here. addsOnly 1: no missing row is counted or leaves the
    list (the misses in a row are the scan's, looks a second apart) */
@@ -68062,7 +72605,16 @@ int GrdCompare(int s, GrcArea& a, int reason, const std::vector<GpRow>* pre = 0,
     ::QueryPerformanceFrequency(&qf); ::QueryPerformanceCounter(&q0);
     ++g_grdCompares;
     std::vector<GpRow> own;
-    const int whole = (pre != 0) ? preWhole : GrcWalk(s, cpos, &own);
+    int whole = preWhole;
+    if (pre == 0)
+    {
+        std::vector<GpRow> all;
+        int walked = 0, zones = 0, trunc = 0;
+        GpCollect(0.0f, cpos, &all, &walked, &zones, &trunc);
+        whole = (trunc == 0 && walked < 4096) ? 1 : 0;   /* as GrcWalk judges it */
+        if (whole != 0) GrdCrossed(all);
+        for (size_t i = 0; i < all.size(); ++i) if (!all[i].key.empty() && all[i].parts.sx == s / 64 && all[i].parts.sy == s % 64) own.push_back(all[i]);
+    }
     const std::vector<GpRow>& live = (pre != 0) ? *pre : own;
     if (whole == 0) { ++g_grdCutWalks; return 0; }   /* a cut walk decides nothing: no ADD from a part, no miss counted */
     std::vector<const void*> skip;
@@ -68078,23 +72630,40 @@ int GrdCompare(int s, GrcArea& a, int reason, const std::vector<GpRow>* pre = 0,
         if (a.grdShared[j].name[0] != 0) rowOfName.insert(std::make_pair(std::string(a.grdShared[j].name), j));
     const DWORD now = ::GetTickCount();
     std::vector<int> present(a.grdShared.size(), 0);
-    std::vector<size_t> send;
+    std::vector<size_t> send, told, unlisted;   /* told: items at rest at a new place; unlisted: named items no row stands for */
+    std::vector<char> rowTaken(a.grdShared.size(), 0);
+    for (size_t i = 0; i < rowOf.size(); ++i) if (rowOf[i] >= 0) rowTaken[(size_t)rowOf[i]] = 1;
+    const int looks = (pre != 0 && addsOnly == 0) ? 1 : 0;   /* the scan's looks, one a second: only they tell a resting item from a sliding one */
     long long named = 0, hooked = 0, shared = 0, busy = 0, over = 0;
     for (size_t i = 0; i < live.size(); ++i)
     {
         const GpRow& r = live[i];
-        const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, r.item, r.parts);   /* GrNameOf's address-reuse guard */
+        const int ni = coopgdiff::NameAtIndexed(g_grName, nameIdx, r.item, r.parts, &r.obj);   /* GrNameOf's address-reuse guard */
         const int sh = rowOf[i];
+        int own1 = sh;   /* the item's row: matched above, else the free row of its name */
         if (sh >= 0) present[(size_t)sh] = 1;
         if (ni >= 0)
         {
             typedef std::multimap<std::string, size_t>::const_iterator NameIt;
             const std::pair<NameIt, NameIt> rn = rowOfName.equal_range(std::string(g_grName.row[ni].name));
-            for (NameIt f = rn.first; f != rn.second; ++f) present[f->second] = 1;
+            for (NameIt f = rn.first; f != rn.second; ++f)
+            {
+                present[f->second] = 1;
+                if (own1 >= 0 || rowTaken[f->second] != 0) continue;
+                own1 = (int)f->second; rowTaken[f->second] = 1;
+                coopgdiff::SharedClearAddr(&a.grdShared, r.item, own1);
+                a.grdShared[f->second].addr = r.item; a.grdShared[f->second].key = r.parts; a.grdShared[f->second].obj = r.obj;
+            }
         }
+        if (own1 >= 0 && a.grdShared[(size_t)own1].fromDiff != 0 && a.grdShared[(size_t)own1].made == 0 && GrdMadeSure(r.item) != 0) a.grdShared[(size_t)own1].made = 1;
         const int hookedNow = (ni < 0 && GrcAddedAfter(r.key, now) != 0) ? 1 : 0;   /* a drop hook's ADD of this key moments ago */
         const int isBusy = (GrSpillRemovalPending(r.item) != 0 || GrcInList(skip, r.item) != 0
                             || coopgsync::SpotRowDecide(GrSpotHeld(r.item), coopgsync::kSpotSiteWrite) == coopgsync::kSpotRowSkip) ? 1 : 0;
+        if (looks != 0 && isBusy == 0)
+        {
+            if (own1 < 0) { if (ni >= 0 && GrcSectorOfKey(std::string(g_grName.row[ni].name)) == s) unlisted.push_back(i); }
+            else if ((int)told.size() < coopgdiff::kBatchCap && coopgdiff::MoveStep(&a.grdShared[(size_t)own1], r.parts) != 0) told.push_back(i);
+        }
         const int d = coopgdiff::DiffDecide(ni >= 0 ? 1 : 0, hookedNow, sh >= 0 ? 1 : 0, isBusy);
         if (d == coopgdiff::kDiffSkipNamed) ++named;
         else if (d == coopgdiff::kDiffSkipHooked) ++hooked;
@@ -68117,7 +72686,39 @@ int GrdCompare(int s, GrcArea& a, int reason, const std::vector<GpRow>* pre = 0,
     g_grdRowsDropped += dropped;
     long long goneSent = 0;
     for (size_t k = 0; k < gone.size(); ++k)
-        if (gone[k].name[0] != 0) { GrSendGone(std::string(gone[k].name), gone[k].qty, (void*)gone[k].addr); ++goneSent; ++g_grdDiffGones; }
+        if (gone[k].name[0] != 0)
+        {
+            g_grcGoneMadeHint = gone[k].made;   /* an item made during play needs no gone row: an apply removes an unlisted one anyway */
+            GrSendGone(std::string(gone[k].name), gone[k].qty, (void*)gone[k].addr);
+            g_grcGoneMadeHint = 0;
+            ++goneSent; ++g_grdDiffGones;
+        }
+    for (size_t k = 0; k < told.size(); ++k)
+    {   /* it came to rest at a new place: the record is written with it, and an item with a shared name is told to the other games */
+        const GpRow& r = live[told[k]];
+        size_t j = 0;
+        while (j < a.grdShared.size() && a.grdShared[j].addr != r.item) ++j;
+        if (j == a.grdShared.size()) continue;
+        a.marked = 1; a.unconfOnly = 0;
+        std::string nm = GrNameOf(r.item);
+        char was[coopground::kGroundKeyCap];
+        if (nm.empty() && coopground::GroundKeyText(a.grdShared[j].told, was, (int)sizeof was) != 0)
+        {   /* no name yet: it takes the one its last place gives, where every other game's copy lies */
+            nm = GrNamePublish(r.item, std::string(was));
+            coopgname::NameCopy(a.grdShared[j].name, (int)sizeof a.grdShared[j].name, nm.c_str());
+        }
+        if (!nm.empty() && GrdSendMoved(r.item, nm, r.key, r.qty) != 0) coopgdiff::MoveTold(&a.grdShared[j], r.parts);
+    }
+    for (size_t k = 0; k < unlisted.size(); ++k)
+    {   /* its row left the list while it was off the ground a moment, or came over from another holder: the other games know it at its name's place */
+        const GpRow& r = live[unlisted[k]];
+        const std::string nm = GrNameOf(r.item);
+        coopground::GroundKeyParts np;
+        std::memset(&np, 0, sizeof np);
+        if (nm.empty() || coopground::GroundKeyParse(nm.c_str(), &np) != 1) continue;
+        if (coopgdiff::SharedAppend(&a.grdShared, r.item, r.parts, nm.c_str(), r.qty, 0, &r.obj, GrdMadeSure(r.item)) == 2) ++g_grdCapDropped;
+        a.grdShared.back().told = np;
+    }
     for (size_t k = 0; k < send.size(); ++k)
     {
         const GpRow& r = live[send[k]];
@@ -68224,7 +72825,11 @@ void GrdSecondPass()
         if (why == coopgdiff::kDiffScanNone) continue;
         float cp[3]; GrcCentre(s, cp);
         if (GrcHolderWhy(s, cp) != 0) continue;
-        if (collected == 0) { GpCollect(0.0f, cp, &all, &walked, &zones, &trunc); collected = 1; }
+        if (collected == 0)
+        {
+            GpCollect(0.0f, cp, &all, &walked, &zones, &trunc); collected = 1;
+            if (trunc == 0 && walked < 4096) GrdCrossed(all);   /* before any area is compared: an item over its border is in no list twice and gone from none */
+        }
         mine.clear();
         for (size_t i = 0; i < all.size(); ++i)
             if (!all[i].key.empty() && all[i].parts.sx == s / 64 && all[i].parts.sy == s % 64) mine.push_back(all[i]);
@@ -68375,6 +72980,42 @@ int GroundGiveUpWrite(int sx, int sy, int reason, int areaClose)
            + " - from the live ground, before the area file (finalRecords=" + N(g_grdFinalRecords) + ")");
     return (int)g_grdLastWriteRows;
 }
+/* MAIN THREAD (store.cpp TitleReturnSeen, after ItemsDrainNow, the world still standing and the link up): what this game's ground still
+   owes, before the people's records are written. A drop normally waits until it lies still, and a ground record leaves a waiting one out:
+   here each is routed as it lies now, by its usual road (told and marked on ground this game runs, handed to the holder on another's), so
+   an item just dropped is not missing from both records. Then each area owed a write is written from the live ground, without the
+   once-a-second turn. Only ground this game runs is written: an area another game runs is that game's to write, whatever mark is left here.
+   The areas are listed first - a write can tell of an item in a neighbouring area, which adds to the table. A drop the engine has not put
+   on its ground list yet has no place to be written at: it is counted, as is an area of this game's that could not be written. */
+std::string ItemsGroundWriteNow()
+{
+    if (ItOnMainThread() == 0 || EngineWritesBlocked() || StoreTearingDown() != 0) return "ground not written";
+    std::vector<GrDropPend> pend;
+    pend.swap(g_grDropPend);   /* routing one can forget another's address */
+    long long down = 0;
+    for (size_t i = 0; i < pend.size(); ++i)
+    {
+        const GrDropPend& p = pend[i];
+        void* item = GrFindAt(p.e.addr, p.lastKey[0] != 0 ? p.lastKey : p.e.key);
+        if (item == 0) { g_grDropPend.push_back(p); continue; }
+        GrOnDropFound(p.e, item);
+        ++down;
+    }
+    std::vector<int> areas;
+    for (std::map<int, GrcArea>::const_iterator it = g_grcArea.begin(); it != g_grcArea.end(); ++it)
+        if (it->second.marked != 0) areas.push_back(it->first);
+    long long written = 0, same = 0, lost = 0;
+    for (size_t i = 0; i < areas.size(); ++i)
+    {
+        float cpos[3]; GrcCentre(areas[i], cpos);
+        if (ItAreaVerdictAt(cpos, kAreaForGround) != kBoxMine) continue;
+        if (GroundGiveUpWrite(areas[i] / 64, areas[i] % 64, kGroundDiffWrite) < 0) ++lost;
+        else if (g_grdLastWriteUnchanged != 0) ++same;
+        else ++written;
+    }
+    return "drops told=" + N(down) + " not on the ground yet=" + N((long long)g_grDropPend.size()) + ", ground records written=" + N(written)
+           + " as last written=" + N(same) + " not written=" + N(lost);
+}
 /* fold 1 (H1): A LINK LOSS FORGETS ONLY WHAT THIS GAME KNEW OF THE WORLD SERVER (the kept records, the known generation, the applied-
    from-the-server flags, the bounded waits); this game's own ground state (haveMine / mineGen - what its ground is) and the owed write
    marks stay, so on reconnect an area applies a stored record only when it is NEWER than its ground. Once per loss. */
@@ -68385,7 +73026,7 @@ void GrcLinkLost()
     for (std::map<int, GrcArea>::iterator it = g_grcArea.begin(); it != g_grcArea.end(); ++it)
     {
         GrcArea& a = it->second;
-        a.srvHave = 0; a.srvH = coopgrec::GroundHeader(); a.srvRows.clear(); a.srvGone.clear(); a.srvAt = 0; a.srvTdAt = 0; a.knownHave = 0; a.knownGen = 0; a.synced = 0;
+        a.srvHave = 0; a.srvH = coopgrec::GroundHeader(); a.srvRows.clear(); a.srvGone.clear(); ++a.goneRev; a.srvAt = 0; a.srvTdAt = 0; a.knownHave = 0; a.knownGen = 0; a.synced = 0;
         a.srvWrittenAt = 0;   /* T-1429 s16 (log only) */
         a.sentKnownHave = 0; a.sentKnownGen = 0;   /* T-1100: what this game knew of the world server */
         a.waitSince = 0; a.gaveUp = 0; a.unreadable = 0; a.deferWhy = 0; a.skipWhy = 0;
@@ -68406,6 +73047,7 @@ void GrcTeardownMain(int deferred, DWORD reqAt)
 {
     g_grdCampLaid.clear(); g_grdCampNoFile.clear(); g_grdStreamSeen.clear();   /* the loads its notes speak of end with the world */
     g_grdCampQuiet.clear();
+    GrcHoldEndAll(deferred, reqAt);
     for (std::map<int, GrcArea>::iterator it = g_grcArea.begin(); it != g_grcArea.end(); ++it)
     {
         GrcArea& a = it->second;
@@ -68413,6 +73055,7 @@ void GrcTeardownMain(int deferred, DWORD reqAt)
         {
             a.haveMine = 0; a.mineGen = 0; a.sentFromHave = 0; a.sentFromGen = 0; a.sentKnownHave = 0; a.sentKnownGen = 0; a.synced = 0; a.marked = 0; a.lastTail.clear(); a.deferWhy = 0; a.skipWhy = 0;
             a.inFlight = 0; a.pend.clear(); a.mineAt = 0; a.unconfSince = 0; a.unconfOnly = 0; a.unconfGaveUp = 0; a.unconfCount = 0;
+            ++a.goneRev;
             a.gone.clear();   /* T-1429 s16: this game's ground is the save's again; the stored record carries the gone rows it wrote */
             a.GrdReset();   /* the shared-ground compare's list is listed again at the next holding */
         }
@@ -68439,6 +73082,55 @@ void GrcTeardown()
     ::InterlockedExchange(&g_grcTeardownPending, 0);
     GrcTeardownMain(0, 0);
 }
+/* MAIN THREAD, from GroundDrain: the items SrRestoredJudge found to be second copies are removed. Every fact is read again first (a pickup,
+   a hand-over of the area or a changed row since keeps the item). As GrcApply's removals: claimed and removed, then GROUND GONE to the
+   other games by the name (or key) read before the removal; no gone row is noted - the spot's own record already says it was emptied. The
+   spot's next update finds its item gone and empties the spot. */
+static void SrShelfDrain(DWORD now)
+{
+    if (g_srShelfDrop.empty()) return;
+    std::vector<SrShelfDrop> rows;
+    rows.swap(g_srShelfDrop);
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        const SrShelfDrop& r = rows[i];
+        void* item = 0;
+        spotrec::SrShelf f;
+        const int d = SrShelfJudge(r.spot, r.pos, r.q, &item, &f);
+        if (d == spotrec::kSrShelfWait)
+        {   /* a fact is not known any more (the link or the area map): judged again at the spot's updates, unless it was restored anew */
+            if (spotrec::SrRestoredFind(g_srRestored, r.spot) == 0) spotrec::SrRestoredNote(&g_srRestored, r.spot, r.q);
+            --g_srShelfJudged;
+            continue;
+        }
+        const std::string gname = (d == spotrec::kSrShelfRemove && item != 0) ? GrIdOf(item) : std::string();
+        if (gname.empty()) { ++g_srShelfChanged; continue; }
+        int qty = 1;
+        if (ItIntPod(item, kItemQuantity, &qty) == 0 || qty < 1) qty = 1;
+        const int named = GrNamedOf(item, gname);
+        const int pendBefore = GrRemPendHas(item);
+        const int rr = GrRemoveLocal(item, "ground: a spot item taken after the area's file was saved");
+        if (rr < 0 && pendBefore == 0) GrRemPendCancel(item);   /* not left to a retry that would remove it with no GROUND GONE */
+        if (rr < 0)
+        {   /* a busy claim: the whole removal again at the next pass, bounded */
+            if (tickage::TickAge(now, r.since) > kGrClaimMaxMs) ++g_srShelfGaveUp; else g_srShelfDrop.push_back(r);
+            continue;
+        }
+        if (rr != 1) { ++g_srShelfChanged; continue; }
+        const int applyingWas = g_grcApplyingRemovals;
+        g_grcApplyingRemovals = 1;
+        GrSendGoneNamed(gname, qty, named);
+        g_grcApplyingRemovals = applyingWas;
+        ++g_srShelfRemoved;
+        int sx = -1, sy = -1;
+        const std::string id = SrIdAt(r.pos, &sx, &sy);
+        spotsync::SpotMark m;
+        spotsync::SpotMarkFromPos(r.pos, &m);
+        DebugLog("[SPOTREC] " + id + " spot " + SpMarkText(m) + ": restored item " + gname + " qty=" + N((long long)qty)
+                 + " REMOVED - it was taken after the area's file was saved: the record says the spot is empty until world hour " + SrF3(f.rowRefill) + ", now " + SrF3(f.sharedNow)
+                 + " (the file's refill hour " + SrF3((double)f.fileRefill) + "; GROUND GONE sent; shelfRemoved=" + N(g_srShelfRemoved) + ")");
+    }
+}
 /* MAIN THREAD, from GroundDrain: the once-a-second scan (each loaded area this game holds applies the stored record once per holding of
    each load, then is owed a write), then at most one marked area's write */
 void GrcTick(DWORD now)
@@ -68449,6 +73141,7 @@ void GrcTick(DWORD now)
                  + N((long long)g_grcTeardownOffMain) + "; state set since the request is kept)");
         GrcTeardownMain(1, (DWORD)g_grcTeardownReqAt);
     }
+    GrcHoldTick();
     if (!StoreRelayLinked()) { if (g_grcLinkLostDone == 0) { GrcLinkLost(); BoxRecordLinkLost(); BoxRecWLinkLost(); ItHandbackLinkLost(); g_grcLinkLostDone = 1; } return; }
     if (g_grcLinkLostDone != 0) for (size_t k = 0; k < g_grcEndOwed.size(); ++k) g_grcEndOwed[k].sent = 0;   /* review fold B: the link is back - every owed END goes again now */
     g_grcLinkLostDone = 0;
@@ -68567,12 +73260,8 @@ void GroundRecordArrive(const std::string& id, const std::vector<char>& bytes, l
     {   /* review fold 4: the world server's take added gone rows to this game's own write (sent back whole) - an entry merge: the rows are
            this game's, so nothing is applied again; the added rows join this game's list and their map items are taken off this ground */
         coopgsync::GsBinds binds; GrBindsSnap(&binds);
-        for (size_t g = 0; g < gone.size(); ++g)
-            if (GrcGoneIndex(a.gone, gone[g].name, &binds) < 0)
-            {
-                if (a.gone.size() < (size_t)coopgrec::kGrMaxGone) a.gone.push_back(gone[g]); else GrcGoneFullSay(sx * 64 + sy, "an entry merge", 1);
-                a.goneOnly.push_back(gone[g].name);
-            }
+        GrcGoneFullSay(sx * 64 + sy, "an entry merge", coopgsync::GsGoneMergeNew(&a.gone, gone, &binds, &a.goneOnly));
+        ++a.goneRev;
         a.lastTail = newTail; a.lastRows = rows;
         ++g_grcGoneOnlyMerged;
         DebugLog("[GROUND] record " + id + " gen=" + N((long long)rh.generation) + ": this game's own write with " + N((long long)a.goneOnly.size())
@@ -68584,6 +73273,12 @@ void GroundRecordArrive(const std::string& id, const std::vector<char>& bytes, l
         DebugLog("[GROUND] record " + id + " gen=" + N((long long)rh.generation) + " is this game's ground generation with OTHER rows - this game's write of it"
                  " was lost: the stored record is applied (recordForceApply=" + N(g_grcForceApply) + ")");
         a.haveMine = 0; a.synced = 0; a.lastTail.clear();
+    }
+    if (coopgsync::GsGoneSameNames(a.srvGone, gone) == 0) ++a.goneRev;
+    if ((int)rh.writerSlot != StoreMySlot())
+    {   /* another game wrote it: a gone row noted here ends when a made row lists its name - the item is back on that ground */
+        coopgsync::GsBinds binds; GrBindsSnap(&binds);
+        if (coopgsync::GsGoneEndListed(&a.gone, rows, &binds) != 0) ++a.goneRev;
     }
     a.srvHave = 1; a.srvH = rh; a.srvRows.swap(rows); a.srvGone.swap(gone);
     a.srvAt = (::GetTickCount() != 0) ? ::GetTickCount() : 1;   /* the gone-after test's clock (item 3 of fold 2) */
@@ -68601,7 +73296,7 @@ void GroundRecordGone(const std::string& id, const char* from)
     int sx = 0, sy = 0;
     if (coopgrec::GroundRecIdParse(id, &sx, &sy) == 0) return;
     std::map<int, GrcArea>::iterator it = g_grcArea.find(sx * 64 + sy);
-    if (it != g_grcArea.end()) { it->second.srvHave = 0; it->second.srvRows.clear(); it->second.srvGone.clear(); it->second.knownHave = 0; it->second.knownGen = 0; it->second.lastTail.clear();
+    if (it != g_grcArea.end()) { it->second.srvHave = 0; it->second.srvRows.clear(); it->second.srvGone.clear(); ++it->second.goneRev; it->second.knownHave = 0; it->second.knownGen = 0; it->second.lastTail.clear();
                                  it->second.sentKnownHave = 0; it->second.sentKnownGen = 0; }   /* T-1100 fold 1 (LOW-4): a refusal after it never restores a deleted record's generation */
     DebugLog("[GROUND] record " + id + " removed by the world server (from " + std::string(from != 0 ? from : "?") + "): the next write is a seed");
 }
@@ -68674,10 +73369,14 @@ void GroundSpotGoneSave(const std::string& zoneId, long long stamp)
     if (it == g_grcArea.end() || it->second.spotGone.empty()) return;
     GrcArea& a = it->second;
     coopgsync::GsBinds binds; GrBindsSnap(&binds);
+    coopgsync::GsNameIndex goneIx, bindIx;
+    coopgsync::GsIxAddNames(a.gone, &goneIx, 0); coopgsync::GsBindIndex(&binds, &bindIx);
+    coopgsync::GsNamePart gp;
     for (size_t i = 0; i < a.spotGone.size(); )
     {
         GrcSpotGone& g = a.spotGone[i];
-        const int gi = GrcGoneIndex(a.gone, g.name, &binds);
+        coopgsync::GsPartOf(g.name, &gp, 0);
+        const int gi = coopgsync::GsIxFirst(goneIx, gp, &bindIx, 0);
         if (gi < 0) { a.spotGone.erase(a.spotGone.begin() + (long)i); continue; }   /* the row ended by another road (an ADD of the name here) */
         int still = 0;
         if (g.held != 0)
@@ -68710,6 +73409,7 @@ void GroundSpotGoneEcho(const std::string& zoneId, long long stamp)
         ++ended; ++g_grcSpotGoneEnded;
     }
     if (ended == 0) return;
+    ++a.goneRev;
     a.marked = 1; a.unconfOnly = 0;   /* the next record write carries the shorter gone list (not GrcMarkKey: no item changed) */
     DebugLog("[GROUND] spot gone entries ended area=" + GrcAreaName(s) + " count=" + N((long long)ended) + " - the area's file saved after them is on the world server (spotGoneEnded=" + N(g_grcSpotGoneEnded) + ")");
 }
@@ -68740,6 +73440,8 @@ void GrcKeepOwnWrite(int s, GrcArea& a, int hasStamp, long long stamp)
         coopgsync::GsBinds binds; GrBindsSnap(&binds);
         unsigned int full = 0; g_grcGoneCarried += coopgsync::GsGoneCarry(&gone, a.srvGone, &rows, &binds, 0, 0, &full); GrcGoneFullSay(s, "the own echo's union", full);
     }
+    for (size_t i = 0; i < g_grcHold.size(); ++i) if (g_grcHold[i].s == s && g_grcHold[i].told != 0 && sentGen >= g_grcHold[i].toldGen) g_grcHold[i].laid = 1;
+    if (coopgsync::GsGoneSameNames(a.srvGone, gone) == 0) ++a.goneRev;
     a.srvHave = 1; a.srvH = rh; a.srvRows.swap(rows); a.srvGone.swap(gone);
     a.srvAt = (sentGen == a.flightGen && a.flightAt != 0) ? a.flightAt : ((::GetTickCount() != 0) ? ::GetTickCount() : 1);
     a.srvTdAt = GrcTdStamp();
@@ -68786,10 +73488,19 @@ std::string GrcReport()
     std::string goneTok = " recordGoneRows[noted,madeSkip,refusedFull,endedByAdd,endedByRow,written,writeCut,mapKept,mapRemoved,lineSaid,lineMuted]=" + N(g_grcGoneNoted);
     goneTok += "," + N(g_grcGoneMadeSkip) + "," + N(g_grcGoneRefusedFull) + "," + N(g_grcGoneEnded) + "," + N(g_grcGoneEndedRow) + "," + N(g_grcGoneWritten);
     goneTok += "," + N(g_grcGoneWriteCut) + "," + N(g_grcGoneMapKept) + "," + N(g_grcGoneMapRemoved) + "," + N((long long)g_grcGoneSaid) + "," + N(g_grcGoneMuted);
+    goneTok += " groundFollow[carryRuns,carrySkipped,followedPast,crossed,movesTold,movesPut,movesNear,movesMissed,movesRefused,movesOwed,strayRows,sameIdKept,goneOldPlace,rowsElsewhere,rowsBrought]=" + N(g_grcCarryRuns) + "," + N(g_grcCarrySkipped)
+             + "," + N(g_grFollowedPast) + "," + N(g_grdCrossed) + "," + N(g_grdMovesTold) + "," + N(g_grMovePut) + "," + N(g_grMoveNear) + "," + N(g_grMoveMissed) + "," + N(g_grMoveRefused)
+             + "," + N((long long)g_grPlaceOwed.size()) + "," + N(g_grdStray) + "," + N(g_grSameIdKept) + "," + N(g_grGoneOldPlace) + "," + N(g_grdIdElsewhere) + "," + N(g_grdIdBrought);
     goneTok += " recordGoneKeep[reported,reportNotSent,carriedFromKept,endsSent,mergesTaken,mergeRemoved,endsAgain,endsAnswered,endsOwed,endRefusedFull,madeByEngineMark]="
                + N(g_grcGoneReported) + "," + N(g_grcGoneReportFail) + "," + N(g_grcGoneCarried)
                + "," + N(g_grcGoneEndSent) + "," + N(g_grcGoneOnlyMerged) + "," + N(g_grcGoneOnlyRemoved) + "," + N(g_grcEndAgain) + "," + N(g_grcEndAcked)
                + "," + N((long long)g_grcEndOwed.size()) + "," + N(g_grcEndRefusedFull) + "," + N(g_grcMadeGoneNamed);   /* T-1587 (protocol 218) */
+    goneTok += " recordGoneHold[held,sentStored,sentNoRecord,refusedHeldSquad,askedHolder,settledAtLeave,backOnGround,leftOpen,full,now,placedHeld,placedStored,placedOther,placedNow,heldKept,openLaid]="
+               + N(g_grcHoldTaken) + "," + N(g_grcHoldStored) + "," + N(g_grcHoldNoRecord) + "," + N(g_grPickHeldRefused) + "," + N(g_grcHoldAsked) + "," + N(g_grcHoldSettled) + "," + N(g_grcHoldBack) + "," + N(g_grcHoldLeft)
+               + "," + N(g_grcHoldFull) + "," + N((long long)g_grcHold.size()) + "," + N(g_placedHeld) + "," + N(g_placedStored) + "," + N(g_placedOther) + "," + N((long long)g_placedHold.size())
+               + "," + N(g_grcHeldKept) + "," + N(g_grcOpenLaid);
+    goneTok += " recordUnitsOff[sent,sendFail,taken,wholeStack,nothing,repeat,waited,now]=" + N(g_grUnitsSent) + "," + N(g_grUnitsSendFail) + "," + N(g_grUnitsTaken)
+               + "," + N(g_grUnitsWhole) + "," + N(g_grUnitsNothing) + "," + N(g_grUnitsRepeat) + "," + N(g_grUnitsWaited) + "," + N((long long)g_grUnitsOff.size());
     const std::string grdTok = " grdiff[diffAdds,diffGones,finalRecords,finalUnchanged,skippedNamed,skippedHooked,skippedShared,skippedBusy,nearMatched,compares,batches,"
         "cutWalks,sharedCapDropped,forgot,linesMuted,compareUsMax,compareUsTotal,baseRetried,rowsDropped,markedAdds,offThreadSaves,baseLeftOut,campEarly]=" + N(g_grdDiffAdds) + "," + N(g_grdDiffGones) + "," + N(g_grdFinalRecords)
         + "," + N(g_grdFinalUnchanged) + "," + N(g_grdSkippedNamed) + "," + N(g_grdSkippedHooked) + "," + N(g_grdSkippedShared) + "," + N(g_grdSkippedBusy)
@@ -69002,6 +73713,7 @@ void BoxRecordArrive(const std::string& id, const std::vector<char>& bytes)
              + " writer=slot " + N((long long)slot.h.writerSlot) + " owner=slot " + N((long long)slot.h.ownerSlot)
              + ((slot.h.flags & coopbrec::kBrFlagSeed) != 0 ? " seed" : "") + BoxLockText(slot.h) + " kept (" + N((long long)g_boxRec.size()) + " boxes kept)");
     if (slot.h.writerSlot >= 0 && slot.h.writerSlot == StoreMySlot()) BoxRecOwnSeen(id, slot.h.generation);   /* the feed brought this game's own write: it is stored */
+    ItUnreadRecordIn(id, slot.h.key, (slot.h.writerSlot >= 0 && slot.h.writerSlot == StoreMySlot()) ? 1 : 0);   /* a box its writer could not read for this game's ask: asked again */
     BoxCopyRecordIn(id, slot.h.generation, slot.h.writerSlot);   /* T-1533 review fold (H1): another game's newer record ends an owed copy as a logged loss */
     BoxLockRecordIn(id, slot.h);   /* T-1061: a pick's wait ends at the writer's newer record; a game that does not write the box lays its lock now */
 }
@@ -69109,7 +73821,9 @@ struct BoxRecW
 {
     int staleSent; unsigned int staleBase, staleWhy, staleDigest;   /* the last BOX_STALE this game sent of the box (BoxStaleSendFor) */
     int staleOwed;                            /* a BOX_STALE (staleBase / staleWhy) not sent - the link was down: sent after the next WELCOME */
+    int againHave; unsigned int againGen, againBase;   /* the record generation and the notice's base this game last marked the box for (BoxStaleAgainScan) */
     int heldLatch; unsigned int heldGen, heldBase;   /* its kept record was decided held out of date (generation, the notice's base) */
+    int heldTurn;                             /* since then this game became the box's writer as its owner's game, or that could not be told: the scan looks (coopbrec::BoxHeldOwnerDoes) */
     std::string key;                          /* the box's full position key (its latest mark's) */
     int marked;                               /* its contents changed here: a write is owed */
     DWORD markedAt;                           /* when the owed write was first marked */
@@ -69208,6 +73922,10 @@ struct BoxRecW
                                                  measured from it (BoxCraftDriftMark; none: from the stored ledger's) */
     unsigned int driftKeptGen;                /* review fold 2: the stored generation kept when driftWork was set (0 none) - a newer stored record
                                                  replaces it as the saved work (powerwire::CraftDriftOwnCurrent) */
+    coopbrec::BoxCraftWork seenWork; unsigned int seenWorkGen;   /* the bench's work as this game last read it (or saved it), and the stored
+                                                 generation kept then: what a write takes when the work does not read (BoxWorkOlder) */
+    int workOwed;                             /* 1 = the last write or copy took such work: the bench's own is owed, marked at the first look
+                                                 that reads it (BoxCraftDriftMark) */
     int loneOwed;                             /* T-1603: a player's box another game writes, changed here with no pairing: the change is not
                                                  asked of the writer yet (BoxLoneNote; BoxLoneJournal asks it) */
     std::vector<coopbrec::BoxLoneUnits> loneKept;   /* T-1603: this game's paired takes from it answered yes, their units still shown gone here
@@ -69216,13 +73934,16 @@ struct BoxRecW
     DWORD loneYesAt;                          /* when the first of them was answered */
     DWORD loneAt;                             /* T-1603 fold (review M3): when the lone change was first owed (a record's lay waits for it at most coopbrec::kBlnLayHoldCapMs) */
     int loneKeptFull;                         /* T-1603: more such takes than kBjLoneKeptCap: a lone change waits for the next lay */
-    BoxRecW() : staleSent(0), staleBase(0), staleWhy(0), staleDigest(0), staleOwed(0), heldLatch(0), heldGen(0), heldBase(0), marked(0), markedAt(0), haveSent(0), sentGen(0), sec(-1), haveMine(0), mineGen(0), mineFromHave(0), mineFromGen(0),
+    int unreadTries; DWORD unreadMarkAt;      /* reads of the box for its write, or at the writer's look, that failed in a row, under the mark set at unreadMarkAt (another markedAt: a new
+                                                 owed change, counted from 0; 0: nothing was owed) */
+    int unreadGo;                             /* something happened that may have made it readable: read once more (coopbrec::BoxUnreadReads) */
+    BoxRecW() : staleSent(0), staleBase(0), staleWhy(0), staleDigest(0), staleOwed(0), againHave(0), againGen(0), againBase(0), heldLatch(0), heldGen(0), heldBase(0), heldTurn(0), marked(0), markedAt(0), haveSent(0), sentGen(0), sec(-1), haveMine(0), mineGen(0), mineFromHave(0), mineFromGen(0),
                 applyState(0), applyTries(0), refusedGen(0), knownHave(0), knownGen(0), waitSince(0), lookAt(0), holdOn(0),
                 chgUnknown(0), sentOwner(-1), retryWait(0), retrySeq(0), reqWasOpen(0), reqClosedAt(0), liveWhy(0),
                 reqOpenGen(0), markWriter(0), markLater(0), roleMine(-1), jrnLatestHave(0), jrnAskMix(0), jrnUnsure(0), jrnParkUnsure(0), jrnAskSent(0), jrnAskAt(0), jrnParked(0), jrnParkHow(0), jrnParkGen(0), jrnParkGateAt(0), jrnParkPend(0ULL), chgPend(0ULL), ledFresh(0ULL), snapHave(0), snapLaid(0), lockDue(0), markKeptGen(0), seenHave(0), seenKeptGen(0), roleWaitAt(0), markNotFill(0), snapAwait(0), snapAwaitGen(0), snapSeq(0), snapAwayForce(0), markAfterAway(0), awaitHave(0), owedWaitOn(0),
                 snapBaseHave(0), snapBase(0), snapSeed(0), awaitBaseHave(0), awaitBase(0), awaitSeed(0), snapAwaitAt(0), awaitTorn(0),
                 snapRcpSeq(0ULL), awaitRcpSeq(0ULL), jrnAskGenHave(0), jrnAskGen(0), craftCount(0u), craftProd(0u), craftSeq(0ULL), awaitCraftCount(0u), awaitCraftProd(0u), driftKeptGen(0u), loneOwed(0), loneYesAt(0), loneAt(0), loneKeptFull(0)
-                { snapPos[0] = 0; snapPos[1] = 0; snapPos[2] = 0; awaitPos[0] = 0; awaitPos[1] = 0; awaitPos[2] = 0; aside = 0; asidePend = 0; asidePendAll = 0; goneSeed = 0; }
+                { snapPos[0] = 0; snapPos[1] = 0; snapPos[2] = 0; awaitPos[0] = 0; awaitPos[1] = 0; awaitPos[2] = 0; aside = 0; asidePend = 0; asidePendAll = 0; goneSeed = 0; unreadTries = 0; unreadMarkAt = 0; unreadGo = 0; seenWorkGen = 0u; workOwed = 0; }
 };
 std::map<std::string, BoxRecW> g_boxRecW;     /* record id -> this game's write state of that box */
 /* T-1587 (F2593) review fold 2, MAIN THREAD: this game's own saved work of a bench's box set, with the stored generation kept now */
@@ -69232,6 +73953,7 @@ void BoxDriftWorkSet(const std::string& id, BoxRecW& w, const coopbrec::BoxCraft
     coopbrec::BoxHeader kh;
     w.driftWork = work;
     w.driftKeptGen = (BoxRecordKept(id, &kh, 0) != 0) ? kh.generation : 0u;
+    w.seenWork = work; w.seenWorkGen = w.driftKeptGen;
 }
 unsigned long long g_bjIdLast = 0ULL;         /* the newest change id this game made */
 long long g_bjLedServed = 0, g_bjLedUnserved = 0, g_bjLedCarried = 0, g_bjLedWrites = 0, g_bjLedFresh = 0, g_bjLedDoubted = 0, g_bjLedNoSlot = 0;
@@ -69752,11 +74474,23 @@ void BoxGoneOwe(const std::string& id)
     if (id.empty() || g_boxGoneOwed.size() >= kBoxGoneOwedCap) return;
     if (g_boxGoneOwed.insert(id).second) ++g_blvGoneOwed;
 }
+/* MAIN THREAD (store.cpp ApplyRemoteRecord): the removal of box record `id` went on a link that lost it, and the record is still stored
+   (bytes): owed again, so it goes before a new box of that spot is laid or written. Not while the box stands here under another id (its owner
+   changed, or its id gained a height): the old record may be the only stored copy of what is in it */
+void BoxRecGoneLost(const std::string& id, const std::vector<char>& bytes)
+{
+    coopbrec::BoxHeader h;
+    if (bytes.empty() || coopbrec::DecodeBoxHeader(&bytes[0], bytes.size(), &h) != coopbrec::kBrOk) return;
+    for (std::map<std::string, BoxRecW>::const_iterator w = g_boxRecW.begin(); w != g_boxRecW.end(); ++w)
+        if (w->first != id && w->second.key == h.key) { BoxLiveSay("lost removal id=" + id + " not owed again: the box stands here as " + w->first); return; }
+    BoxGoneOwe(id);
+}
 int BoxGoneOwedHas(const std::string& id) { return (!g_boxGoneOwed.empty() && g_boxGoneOwed.count(id) != 0) ? 1 : 0; }
 /* T-965: WHILE A REMOVAL IS OWED its id's record is neither kept nor laid here, and a box built there since is not written (BoxRecordArrive,
    BoxApplyScan, BoxRecWriteOne): its first record goes right behind the removal, on the same link. The wait ends with the link, with the answer
    to a sale of the old box that was sent (shopsale::GoneWaits), and at once when the box's ground (now >= 0: that area) or the world
    (kBoxGoneAll) leaves this game */
+int BoxRecWriterNow(const std::string& key, int* ownerSlot);   /* below, with the write */
 const int kBoxGoneAll = -2;
 void BoxGoneDrain(int now = -1)
 {
@@ -69779,7 +74513,14 @@ void BoxGoneDrain(int now = -1)
         }
         g_boxGoneOwed.erase(id);
         g_boxRec.erase(id);   /* the removal is not sent back to this game */
-        if (nw != g_boxRecW.end()) nw->second.goneSeed = 1;
+        if (nw != g_boxRecW.end())
+        {   /* a box stands there now, and the world holds no record of it any more: what it wrote on a lost link is not stored, so it is written
+               again from its first record - by its own change that is owed already, or marked here unless another game writes the box */
+            const std::string key = nw->second.key;
+            int ow = -1;
+            nw->second.goneSeed = 1; nw->second.haveSent = 0; nw->second.sentGen = 0; nw->second.lastProbe.clear();
+            if (nw->second.marked == 0 && BoxRecWriterNow(key, &ow) != 0) BoxRecMark(key);
+        }
         BoxLiveSay("owed removal sent id=" + id + " (" + N((long long)g_boxGoneOwed.size()) + " still owed)");
     }
 }
@@ -69798,6 +74539,7 @@ int BoxRecSnapTake(const std::string& id, BoxRecW& w, const std::string& key, in
 void BoxUndoListFor(const std::string& id, const std::string& key, const std::vector<coopbrec::BoxUndoKey>* kept, std::vector<coopbrec::BoxUndoKey>* out);   /* below */
 void BoxJrnGuardReread();   /* below, with the mark */
 int BoxJrnReadAgain(const std::string& id, BoxRecW& w, int whileBlocked);   /* below, with the mark */
+int BoxRecLookWaits(const BoxRecW& w);   /* below, with the mark */
 void BoxJrnReadAgainAll(int whileBlocked);   /* below, with the mark */
 void BoxJrnNotedRead(const std::string& id, BoxRecW& w, int noted, int whileBlocked);   /* below, with the mark */
 struct BoxJrnAskRow
@@ -69967,6 +74709,16 @@ void BoxJrnOpenFor(const std::string& id, BoxRecW& w, int lone = 0)
         ErrorLog("[BOXJRN] box " + w.key + " changed with no stored record known under it - this change is journalled only once this game's own write"
                  " of it is stored; if the writer role leaves first it is dropped at role loss (boxJournalNoBase=" + N(g_bjNoBase) + ")");
 }
+/* MAIN THREAD: would a lone change of the player's box at key have a base to be asked from (BoxJrnOpenFor's own test, nothing opened) */
+int BoxLoneBaseKnown(const std::string& key)
+{
+    const std::string id = BoxRecIdLookup(key);
+    std::map<std::string, BoxRecW>::const_iterator it = g_boxRecW.find(id);
+    if (it == g_boxRecW.end()) return 0;
+    if (it->second.jrn.open != 0) return 1;
+    coopbrec::BoxHeader kh;
+    return (it->second.haveMine != 0 && BoxRecordKept(id, &kh, 0) != 0 && kh.generation == it->second.mineGen) ? 1 : 0;
+}
 /* MAIN THREAD (the drain): character uid of this game took part in a change of the player's box at key - where an undo looks first */
 void BoxJrnHint(const std::string& key, unsigned int uid, const char* section)
 {
@@ -70016,15 +74768,15 @@ void BoxLoneNote(const std::string& key)
     if (it->second.loneOwed == 0) { ++g_bjLoneNoted; it->second.loneAt = (::GetTickCount() != 0) ? ::GetTickCount() : 1; }
     it->second.loneOwed = 1;
 }
-void BoxLoneTakeKept(const char* key, const char* section, int x, int y, int inPack, const char* packSection, int packX, int packY, const char* sid, int units)
+int BoxLoneTakeKept(const char* key, const char* section, int x, int y, int inPack, const char* packSection, int packX, int packY, const char* sid, int units)
 {
-    if (key == 0 || key[0] == 0 || units <= 0 || ItOnMainThread() == 0) return;
+    if (key == 0 || key[0] == 0 || units == 0 || ItOnMainThread() == 0) return 0;
     const std::string k(key, strnlen(key, kBoxKeyCap));
-    if (BoxMoveIsPlayerBox(k) == 0) return;
+    if (BoxMoveIsPlayerBox(k) == 0) return 0;
     std::map<std::string, BoxRecW>::iterator it = g_boxRecW.find(BoxRecIdLookup(k));
-    if (it == g_boxRecW.end() || it->second.roleMine == 1) return;   /* no record laid here (no base to read against), or this game writes it */
+    if (it == g_boxRecW.end() || it->second.roleMine == 1) return 0;   /* no record laid here (no base to read against), or this game writes it */
     BoxRecW& w = it->second;
-    if (w.loneKept.size() >= kBjLoneKeptCap) { if (w.loneKeptFull == 0) ++g_bjLoneKeptFull; w.loneKeptFull = 1; return; }
+    if (w.loneKept.size() >= kBjLoneKeptCap) { if (w.loneKeptFull == 0) ++g_bjLoneKeptFull; w.loneKeptFull = 1; return 0; }
     coopbrec::BoxLoneUnits u;
     u.section = (section != 0) ? std::string(section, strnlen(section, kSecCap)) : std::string();
     u.sid = (sid != 0) ? std::string(sid, strnlen(sid, kSidCap)) : std::string();
@@ -70036,6 +74788,7 @@ void BoxLoneTakeKept(const char* key, const char* section, int x, int y, int inP
     }
     w.loneKept.push_back(u);
     ++g_bjLoneKeptN;
+    return 1;
 }
 /* T-1603 (re-check 4, LOW-6): this box's lone asks not sent yet (the hand-over road's queued asks are not counted) */
 size_t BoxLoneQueued(const BoxRecW& w)
@@ -70281,7 +75034,7 @@ void BoxJrnLedPick(const ItEntry& re, int slot)
     std::map<std::string, BoxRecW>::iterator it = g_boxRecW.find(BoxRecIdLookup(key));
     if (it == g_boxRecW.end()) return;
     BoxRecW& w = it->second;
-    p.r = BoxJrnLedRowAt(0, "", re, -re.quantity, 1, re.fields != 0 ? re.baseSid : "");
+    p.r = BoxJrnLedRowAt(0, "", re, -re.quantity, 1, ItNameOf(re));
     (void)coopbrec::BoxJrnLedMatchAt(&p.r, w.ledReads, (w.jrnLatestHave != 0) ? &w.jrnLatest : 0, g_bjDrain);
     p.have = 1;
 }
@@ -70301,7 +75054,12 @@ void BoxJrnLedNote(const std::string& key, unsigned int uid, const char* section
     /* fold 1 (review H1): matched now - a landing against this drain's reading (the box just after its moves), a move out against the box
        before this drain's first move; a landing with no reading of this drain waits for the box's next one */
     if (pick != 0 && pick->have != 0) { if (coopbrec::BoxJrnLedHeldTake(&r, pick->r) == 0) BoxJrnLedKindSay(w, r, "at its pickup"); }   /* fold 2: held across drains */
-    else if (coopbrec::BoxJrnLedMatchAt(&r, w.ledReads, (w.jrnLatestHave != 0) ? &w.jrnLatest : 0, g_bjDrain) == 0) BoxJrnLedKindSay(w, r, "at its move");
+    else
+    {   /* no newest reading (a record was laid, or the last change was asked): the readings kept are of the box before that - never used */
+        const coopbrec::BoxJrnLedReads none;
+        if (coopbrec::BoxJrnLedMatchAt(&r, (w.jrnLatestHave != 0) ? w.ledReads : none, (w.jrnLatestHave != 0) ? &w.jrnLatest : 0, g_bjDrain) == 0)
+            BoxJrnLedKindSay(w, r, "at its move");
+    }
     if (v.size() >= kBjLedCap)
     {   /* review M2: one row per character and item first; only then does the oldest leave - each logged */
         const std::vector<unsigned int> cuts = coopbrec::BoxJrnLedCuts(w.jrn);   /* fold 2 (re-check N2): never across a write not stored */
@@ -70614,7 +75372,7 @@ int BoxJrnTreeFind(::Inventory* inv, const ItemConfirmMsg& cf, int qty, int dept
         if (!ItObj(sec)) continue;
         const int matchHere = (depth > 0 || it->first == "main") ? 1 : 0;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -70820,6 +75578,14 @@ void BoxJrnDo(const BoxJrnAskRow& row, unsigned int reqId, int act, const char* 
                       row.q.d.row.section.c_str(), row.at, "a box journal's ending (" + std::string(why != 0 ? why : "?") + ")"
                       + (row.lapsed != 0 ? "; its ask had lapsed" : "")));
         ++g_bjRevoked; done += " writer told REVOKE (it drops any copy it built);";
+    }
+    if ((act & coopbrec::kBjDoGiveDone) != 0 && reqId != 0)
+    {   /* the yes came in time: told as a paired give tells it (HovGiveSettled, then ItTakerAnswer). CLOSED first - this ask has no hand-over
+           line here, and the writer's own line must be gone when its give row ends, or its built stack would never merge - then 'give done' */
+        const int me = HovMe(), other = net::ItemAskedSlot(reqId);
+        if (me >= 0 && other >= 0) HovSettleSend(me, reqId, me, other, hovrec::kClosedPlaced, "a box journal's put accepted");
+        ItTakerAnswer(1, reqId, 1);
+        done += " kept as it is, writer told 'give done';";
     }
     BoxJrnAskRow left = row;
     if ((act & (coopbrec::kBjDoRemoveChar | coopbrec::kBjDoRemake)) != 0 && BoxJrnCharEnd(left, act, &done) == 0)
@@ -71805,12 +76571,17 @@ void BoxJrnTick(DWORD now)
         }
         if (w.jrnLatestHave == 0) continue;
         if (StoreAreaDoneSec(BoxRecSecOfId(it->first), StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateBoxTick) == 0) continue;
-        (void)BoxJrnReadAgain(it->first, w, 0);   /* the box as it is, before its change can go to another writer */
+        const int lookWaits = BoxRecLookWaits(w);
+        if (lookWaits == 0) (void)BoxJrnReadAgain(it->first, w, 0);   /* the box as it is, before its change can go to another writer */
         int ow = -1;
         const int wn = BoxRecWriterNow(w.key, &ow);
         if (wn == 0 || wn == 1) BoxRoleNote(w, wn, now);
         const int owed = (w.marked != 0 && w.snapHave != 0) ? 1 : 0;
-        if (coopbrec::BoxJrnAskDue(coopbrec::BoxJrnWaiting(w.jrn), wn, w.roleMine, owed) != 0) BoxJrnHandOver(it->first, w);
+        if (coopbrec::BoxJrnAskDue(coopbrec::BoxJrnWaiting(w.jrn), wn, w.roleMine, owed) != 0)
+        {
+            if (lookWaits != 0) (void)BoxJrnReadAgain(it->first, w, 0);   /* it goes now: a box that waited unread is read after all */
+            BoxJrnHandOver(it->first, w);
+        }
     }
     if (!askIds.empty())
     {
@@ -71938,6 +76709,26 @@ void BoxApplySay(int cls, const std::string& text)
     else if (d == kLogGateRecord) HeldLineKeep("[BOXREC] " + text);
 }
 /* a player's box marked: its contents read now, written from when the box is gone before the mark is written (BoxRecWriteSnap). 1 = read */
+/* 1 = the failed reads counted so far belong to what is owed now (or nothing was owed then, and nothing is now) */
+int BoxUnreadSameOwed(const BoxRecW& w) { return (w.unreadMarkAt == (w.marked != 0 ? w.markedAt : 0)) ? 1 : 0; }
+/* a read of the box for its write, or at the writer's look, failed */
+void BoxRecUnreadNote(BoxRecW& w)
+{
+    w.unreadTries = coopbrec::BoxUnreadTriesAfter(w.unreadTries, BoxUnreadSameOwed(w));
+    w.unreadMarkAt = (w.marked != 0) ? w.markedAt : 0;
+    w.unreadGo = 0;
+}
+/* 1 = the writer's look leaves the box unread this time (coopbrec::BoxUnreadLookWaits) */
+int BoxRecLookWaits(const BoxRecW& w) { return coopbrec::BoxUnreadLookWaits(w.unreadTries, w.marked, BoxUnreadSameOwed(w), w.unreadGo); }
+/* MAIN THREAD: 1 = no player owns the box of record id: neither its kept record nor the building b names one (coopbrec::BoxNobodys) */
+int BoxRecNobodys(const std::string& id, void* b)
+{
+    coopbrec::BoxHeader kh;
+    const int recOwner = (BoxRecordKept(id, &kh, 0) != 0) ? kh.ownerSlot : -1;
+    if (BoxRecIdIsPlayer(id) != 0 || recOwner >= 0 || b == 0) return 0;
+    int oSlot = -1, oVia = 0;
+    return coopbrec::BoxNobodys(0, recOwner, (ItBoxOwnerOf(b, &oSlot, &oVia) == coopown::kOwnNone) ? 1 : 0);
+}
 /* THE JOURNAL'S LATEST READ AGAIN FROM THE BOX AS IT IS (coopbrec::BoxJrnReadAgainDue: a box loaded here with a change of this game
    journalled, whichever game writes it now, unless this game marked it since as not its writer, whatever role is noted). Whatever changed the box since its mark - a refused move put back through the item hooks or by a count written straight
    into the stack, a rollback, a held take returned - is in it, so the journal never keeps a move the game undid (a hand-over or a lay
@@ -71950,7 +76741,18 @@ int BoxJrnReadAgain(const std::string& id, BoxRecW& w, int whileBlocked)
     if (w.jrnLatestHave == 0 || w.key.empty() || ItOnMainThread() == 0) return 0;
     if (::InterlockedCompareExchange(&g_fillsActive, 0, 0) != 0 || StoreTearingDown() != 0) return 0;   /* a box mid-fill is never read */
     if (coopbrec::BoxJrnReadAgainDue(w.jrnLatestHave, ItBoxResolve(w.key.c_str()) != 0 ? 1 : 0, w.jrnAskMix) == 0) return 0;
-    if (BoxRecSnapTake(id, w, w.key, whileBlocked) == 0) return 0;
+    const long long failedWas = g_boxUnread;
+    if (BoxRecSnapTake(id, w, w.key, whileBlocked) == 0)
+    {
+        if (g_boxUnread != failedWas) BoxRecUnreadNote(w);   /* its contents did not read (any other cause is no failed read) */
+        return 0;
+    }
+    if (w.unreadTries != 0)
+    {   /* readable again: its owed push and write may go, and a notice that its record is out of date owes a write (BoxStaleAgainScan) */
+        if (w.marked == 0) { w.unreadTries = 0; w.unreadGo = 0; }
+        w.againHave = 0;
+        ItBoxReadWell(w.key);
+    }
     BoxJrnLatestSet(w, w.snapItems);
     ++g_bjGuardReread;
     return 1;
@@ -72124,8 +76926,64 @@ int BoxTownStampFor(const std::string& id, const std::string& key, void* b, cons
 }
 void BoxStaleSendFor(const std::string& id, BoxRecW& w, unsigned int why, unsigned int digest);   /* defined after the writes below */
 long long g_brwCraftReadDropped = 0, g_brwSnapCraftHeld = 0;   /* T-1587: box reads dropped (a step began across the read), copies not taken (a bench's write held) */
-long long g_brwCraftWorkUnread = 0;   /* MAIN THREAD: box reads dropped - a crafting bench's work could not be read with its contents */
+long long g_brwCraftWorkUnread = 0;   /* MAIN THREAD: box reads whose contents read and whose crafting bench's work did not */
 unsigned long long g_brwCraftSeq0 = 0ULL; int g_brwCraftSeqOn = 0;   /* T-1587, MAIN THREAD: BoxRecTick's step number at the hold check, armed across BoxRecWriteOne's read */
+long long g_brwWorkOlder = 0, g_brwHeldNothingNew = 0;   /* MAIN THREAD: reads that took a bench's last known work; writes not made above a record held out of date (BoxHeldAddsNothing) */
+/* MAIN THREAD: box `key` (building b, its inventory inv) read for its record: its contents and, of a crafting bench, the work that goes with
+   them (coopbrec::BoxReadGot: kBrgNoWork = the contents alone; the caller takes BoxWorkOlder's work). stepOn 1: stepSeq0 is the bench's step number taken before its hold
+   check, and a step that began since makes the answer kBrgStep. Work that did not read is named in the log and counted, as unread contents are */
+int BoxRecReadFor(const std::string& key, void* b, ::Inventory* inv, std::vector<cooppar::ParityItem>* items, coopbrec::BoxCraftWork* work, int stepOn, unsigned long long stepSeq0)
+{
+    const int contents = ItParityContentsFor(coopbrec::kUrWrite, key, inv, items, 1);
+    int bench = (contents != 0) ? coop::BdCraftWorkRead(b, work) : 0;
+#ifdef SW_DEV_BUILD
+    if (bench > 0 && !g_boxUnreadArm.empty())
+    {   /* TEST-ONLY `boxtest unread .. for=work` */
+        g_unreadRoad = coopbrec::kUrWork;
+        if (ItUnreadArmTake(inv) != 0) bench = -1;
+        g_unreadRoad = coopbrec::kUrOther;
+    }
+#endif
+    const int stepKept = (stepOn == 0 || powerwire::CraftReadKept(stepSeq0, coop::BdCraftStepSeqFor(key, b)) != 0) ? 1 : 0;
+    if (bench < 0 && stepKept != 0)
+    {
+        ++g_brwCraftWorkUnread;
+        g_unreadKey = key; g_unreadRoad = coopbrec::kUrWrite;
+        (void)ItUnreadFail(inv, "", -1, 0, coopbrec::kUfBenchWork, 0);
+        g_unreadKey.clear(); g_unreadRoad = coopbrec::kUrOther;
+    }
+    return coopbrec::BoxReadGot(contents, bench, stepKept);
+}
+/* MAIN THREAD: bench `key`'s contents were read and its work was not: *work = the last known (coopbrec::BoxWorkLastKnown), and the bench's
+   own stays owed */
+void BoxWorkOlder(const std::string& id, const std::string& key, BoxRecW& w, coopbrec::BoxCraftWork* work)
+{
+    coopbrec::BoxHeader kh;
+    const unsigned int keptGen = (BoxRecordKept(id, &kh, 0) != 0) ? kh.generation : 0u;
+    coopbrec::BoxCraftWork stored;
+    BoxCraftWorkStored(key, &stored);
+    *work = coopbrec::BoxWorkLastKnown(w.seenWork, powerwire::CraftDriftOwnCurrent(w.seenWork.have, w.seenWorkGen, keptGen), stored);
+    w.workOwed = 1;
+    ++g_brwWorkOlder;
+    BoxRecSay(kBrwSayBad, "work of " + id + " could not be read: its items go out with the work last known (" + (work->have != 0 ? "n=" + N((long long)work->n) : std::string("none"))
+              + "), its own once it reads (boxWriteWorkOlder=" + N(g_brwWorkOlder) + ")");
+}
+/* MAIN THREAD: 1 = box `id`, as read for a write (h, items), is the very record the world server holds out of date for a change of its owner's
+   game: nothing is written (coopbrec::BoxHeldNothingNew). A lock changed here, or a finish not stored yet, is a change of this game */
+int BoxHeldAddsNothing(const std::string& id, const BoxRecW& w, int slot, const coopbrec::BoxHeader& h, const std::vector<cooppar::ParityItem>& items)
+{
+    coopbrec::BoxHeader kh;
+    if (BoxRecordKept(id, &kh, 0) == 0 || BoxStaleHeldFor(id, kh.generation) == 0) return 0;
+    std::vector<cooppar::ParityItem> kept;
+    (void)BoxRecordKept(id, 0, &kept);
+    const int sameLock = (h.hasLock == 0 || (kh.hasLock != 0 && coopbrec::BoxLockSame(h.lock, kh.lock))) ? 1 : 0;
+    const int asRecord = (sameLock != 0 && w.craftCount == 0u && coopbrec::BoxSameItems(items, kept) != 0) ? 1 : 0;
+    if (coopbrec::BoxHeldNothingNew(BoxRecIdIsPlayer(id), 1, (w.staleSent != 0 || w.staleOwed != 0) ? 1 : 0, (kh.ownerSlot == slot) ? 1 : 0, asRecord) == 0) return 0;
+    ++g_brwHeldNothingNew;
+    BoxRecSay(kBrwSayNotWriter, "not written " + id + ": its record (gen=" + N((long long)kh.generation) + ") is held out of date for a change of its owner's game, and this game's box is that record"
+              " (boxWriteHeldNothingNew=" + N(g_brwHeldNothingNew) + ")");
+    return 1;
+}
 int BoxRecSnapTake(const std::string& id, BoxRecW& w, const std::string& key, int whileBlocked)
 {
     if (::InterlockedCompareExchange(&g_fillsActive, 0, 0) != 0 || StoreTearingDown() != 0 || (whileBlocked == 0 && EngineWritesBlocked())) return 0;   /* a box mid-fill is never read */
@@ -72142,14 +77000,18 @@ int BoxRecSnapTake(const std::string& id, BoxRecW& w, const std::string& key, in
     const unsigned long long craftSeq0 = coop::BdCraftStepSeqFor(key, b);
     if (coop::BdCraftFinishAny() != 0 && coop::BdCraftFinishHolds(key, b) != 0) { ++g_brwSnapCraftHeld; return 0; }
     std::vector<cooppar::ParityItem> items;
-    if (ItParityContents(inv, &items, 0, 1) == 0)
-    {   /* the box cannot be read as it is put away: its writer tells the world server its record is out of date */
-        if (w.roleMine == 1) BoxStaleSendFor(id, w, coopbrec::kBsUnreadable, 0u);
+    coopbrec::BoxCraftWork work;   /* a crafting bench's work, read with its contents */
+    const int got = BoxRecReadFor(key, b, inv, &items, &work, 1, craftSeq0);
+    const int after = coopbrec::BoxReadAfter(0, got, got != coopbrec::kBrgWhole ? BoxRecNobodys(id, b) : 0, w.roleMine, &w.marked, &w.snapHave);
+    if (after != coopbrec::kBraUse)
+    {   /* no copy: a step began across the read, or the box cannot be read - then a copy kept from an earlier mark is not what is in it now and
+           goes, and its writer, owing a change of it, tells the world server its record is out of date */
+        if (got == coopbrec::kBrgStep) ++g_brwSnapCraftHeld;
+        if (w.snapHave == 0) w.snapItems.clear();
+        if (after == coopbrec::kBraTell) BoxStaleSendFor(id, w, coopbrec::kBsUnreadable, 0u);
         return 0;
     }
-    coopbrec::BoxCraftWork work;   /* a crafting bench's work, read with its contents: the copy carries both or neither */
-    if (coop::BdCraftWorkRead(b, &work) < 0) { ++g_brwCraftWorkUnread; return 0; }
-    if (powerwire::CraftReadKept(craftSeq0, coop::BdCraftStepSeqFor(key, b)) == 0) { ++g_brwSnapCraftHeld; return 0; }
+    if (got == coopbrec::kBrgNoWork) BoxWorkOlder(id, key, w, &work);
     { coopbrec::BoxFixStats fx; coopbrec::BoxItemsFix(&items, &fx); g_brwQtyFixed += fx.qtyFixed; g_brwNumFixed += fx.numFixed; g_brwNoBase += fx.noBase; g_brwInnerLost += fx.innerLost; }
     BoxAsideAppend(id, &items);   /* the world copy's rows this game cannot make go with the contents, unchanged */
     coopbrec::BoxHeader h;
@@ -72217,6 +77079,24 @@ void BoxMarkQueuePush(const std::string& key, int craft = 0)
     if (road == coopbrec::kBmqQueue) ::InterlockedIncrement(&g_bmqQueuedN); else ::InterlockedIncrement(&g_bmqFullN);
     if (road != coopbrec::kBmqQueue && craft != 0) ::InterlockedIncrement64(&g_brwCraftQueueLost);
 }
+/* MAIN THREAD, from ItBoxReadWell and a box's turn: the owed write, or the writer's look, of a box that could not be read reads it once more */
+void BoxRecUnreadGo(const std::string& key)
+{
+    std::map<std::string, BoxRecW>::iterator it = g_boxRecW.find(BoxRecIdLookup(key));
+    if (it != g_boxRecW.end() && it->second.unreadTries != 0) it->second.unreadGo = 1;
+}
+/* 1 = the owed write waits for an event or its turn because the box could not be read (its quick tries are used up); never a player's box */
+int BoxRecUnreadWaits(const BoxRecW& w)
+{
+    return (w.marked != 0 && coopbrec::BoxUnreadReads(w.unreadTries, (w.unreadMarkAt == w.markedAt) ? 1 : 0, w.unreadGo, g_brwFlushing) == 0
+            && BoxMoveIsPlayerBox(w.key) == 0) ? 1 : 0;
+}
+void BoxRecUnreadOffer(coopbrec::BoxUnreadTurn* turn)
+{
+    for (std::map<std::string, BoxRecW>::const_iterator it = g_boxRecW.begin(); it != g_boxRecW.end(); ++it)
+        if (BoxRecUnreadWaits(it->second) != 0) turn->Offer(it->second.key);
+        else if (it->second.marked == 0 && it->second.jrnLatestHave != 0 && it->second.jrnAskMix == 0 && BoxRecLookWaits(it->second) != 0) turn->Offer(it->second.key);   /* nothing owed: the writer's look waits */
+}
 void BoxRecMark(const std::string& key)
 {
     if (key.empty()) return;
@@ -72243,6 +77123,7 @@ void BoxRecMark(const std::string& key)
     if (g_brMarkFill == 0) w.markNotFill = 1;
     if (w.marked == 0) { w.marked = 1; w.markedAt = (::GetTickCount() != 0) ? ::GetTickCount() : 1; ++g_brwMarked; }
     w.retryWait = 0;   /* a new change: a refused write's wait ends, the box is written at the next tick */
+    w.unreadGo = 1; ItUnreadPushGo(key);   /* and a box that could not be read is read again, for its write and its push */
     {   /* a player's box: whether this game writes it at this change decides whether the change may ever be flushed (only a change
            made as the writer is), and only such a change is read for the write made from the read at its mark */
         int hy = 0;
@@ -72301,9 +77182,21 @@ int BoxCraftDriftMark(const std::string& key, const coopbrec::BoxCraftWork& now)
     const unsigned int keptGen = (BoxRecordKept(id, &kh, 0) != 0) ? kh.generation : 0u;
     if (it != g_boxRecW.end() && powerwire::CraftDriftOwnCurrent(it->second.driftWork.have, it->second.driftKeptGen, keptGen) != 0) saved = it->second.driftWork;
     else BoxCraftWorkStored(key, &saved);   /* review fold 2: a stored record newer than this game's own work is the saved work */
+#ifdef SW_DEV_BUILD
+    {   /* TEST-ONLY `boxtest unread .. for=work`: this look does not read the work either */
+        std::map<std::string, ItUnreadArm>::const_iterator arm = g_boxUnreadArm.find(key);
+        if (arm != g_boxUnreadArm.end() && arm->second.road == coopbrec::kUrWork && (arm->second.until == 0 || (long)(::GetTickCount() - arm->second.until) < 0)) return 0;
+    }
+#endif
+    if (it != g_boxRecW.end())
+    {   /* the last known work, should a write or a copy find it unreadable; the record that took such work is owed this one, however small the drift */
+        it->second.seenWork = now; it->second.seenWorkGen = keptGen;
+        if (it->second.workOwed != 0) saved = coopbrec::BoxCraftWork();
+    }
     if (powerwire::CraftWorkDriftDue(saved, now) == 0) return 0;
     int ow = -1;
     if (BoxRecWriterNow(key, &ow) != 1) return 0;
+    if (it != g_boxRecW.end()) it->second.workOwed = 0;   /* the mark owes it from here; a copy or a write that finds the work unreadable sets it again */
     BoxRecMarkCraft(key);
     it = g_boxRecW.find(id);
     if (it == g_boxRecW.end()) return 0;
@@ -72382,7 +77275,7 @@ void BoxRecSeenMove(const std::string& key)
 void BoxRecMarkSoft(const std::string& key)
 {
     std::map<std::string, BoxRecW>::const_iterator it = g_boxRecW.find(BoxRecIdLookup(key));
-    if (it != g_boxRecW.end() && (it->second.marked != 0 || it->second.retryWait != 0)) return;
+    if (it != g_boxRecW.end() && ((it->second.marked != 0 && BoxRecUnreadWaits(it->second) == 0) || it->second.retryWait != 0)) return;   /* a box that could not be read: the change seen now is what reads it again */
     ++g_blvNetMarks;
     BoxRecMark(key);
 }
@@ -72632,6 +77525,7 @@ int BoxRecWriteSnap(const std::string& id, BoxRecW& w, int slot, const char** wh
         if (w.roleMine == 1) BoxStaleSendFor(id, w, coopbrec::BoxStaleWhyOfCheck(snapCheck), cooppar::ParityDigestOf(w.snapItems));
         return 0;
     }
+    if (BoxHeldAddsNothing(id, w, slot, h, w.snapItems) != 0) { w.marked = 0; return 0; }   /* a player's box only */
     if (coopbrec::BoxStaleForcesWrite(w.staleSent, w.staleOwed, BoxStaleHeldFor(id, haveKept != 0 ? kh.generation : 0u)) == 0
         && coopbrec::BoxWriteUnchanged(w.haveSent, w.sentGen, haveKept, kh.generation, (probe == w.lastProbe) ? 1 : 0) != 0) { ++g_brwUnchanged; w.marked = w.markAfterAway; w.markAfterAway = 0; return 0; }   /* stored already (T-1533: a change marked after a pre-put-away copy stays owed) */
     unsigned int gen = 0;
@@ -72879,15 +77773,28 @@ int BoxRecWriteOne(const std::string& id, BoxRecW& w, int slot)
         BoxRecSay(kBrwSayNeverRecv, "not written " + id + ": this game holds the box now but never received its contents (it had the area as the non-holder) (boxWriteNeverReceived=" + N(g_brwNeverRecv) + ")");
         return 0;
     }
+    if (BoxRecUnreadWaits(w) != 0) { ++g_boxUnreadWaits; return 0; }   /* it could not be read: until its contents change, its area is saved, another read of it goes well or its turn comes (the mark stays) */
     if (g_brwFlushing == 0 && ItBoxHasPendingMoves(b, key.c_str()) != 0) { ++g_brwHeld; return 0; }   /* a move not yet published: read after it (a flush writes the box as it stands: the move's own row ends its item) */
     if (ItLootBeforePublishRead(key, kLootWhyPush) < 0) { ++g_brwHeld; return 0; }   /* a research copy is still in it */
     if (ShopHeldWriteWaits(key) != 0) { BoxRecWait(); return 0; }   /* T-965: a unit not sold is not on it, nor on the written ground, yet */
     if (g_brwFlushing == 0 && ShopHeldTestHold(id) != 0) { BoxRecWait(); return 0; }   /* T-965 TEST-ONLY `awaybuy .. hold=<s>` */
     std::vector<cooppar::ParityItem> items;
-    if (ItParityContents(inv, &items, 0, 1) == 0) { ++g_brwUnreadable; w.marked = 0; BoxStaleSendFor(id, w, coopbrec::kBsUnreadable, 0u); return 0; }
     coopbrec::BoxCraftWork work;   /* a crafting bench's work (its progress and input amounts), read with the contents: one fact, one write */
-    if (coop::BdCraftWorkRead(b, &work) < 0) { ++g_brwCraftWorkUnread; return 0; }   /* a bench whose work cannot be read now: read again at the next tick (the mark stays) */
-    if (g_brwCraftSeqOn != 0 && powerwire::CraftReadKept(g_brwCraftSeq0, coop::BdCraftStepSeqFor(key, b)) == 0) { ++g_brwCraftReadDropped; return 0; }   /* T-1587: a craft step began on the bench while its box was read - read again at the next tick (the mark stays) */
+    const int got = BoxRecReadFor(key, b, inv, &items, &work, g_brwCraftSeqOn, g_brwCraftSeq0);
+    if (coopbrec::BoxReadAfter(1, got, got != coopbrec::kBrgWhole ? BoxRecNobodys(id, b) : 0, w.roleMine, &w.marked, &w.snapHave) != coopbrec::kBraUse)
+    {   /* a craft step began on the bench while its box was read: read again at the next tick. A failed read: the mark stays for a
+           box no player owns, read again at the next ticks, then on an event or its turn (coopbrec::BoxUnreadReads), until
+           a write goes out or the box is gone; the copy kept of it goes. A player's box loses its mark (coopbrec::BoxUnreadEnds) */
+        if (got == coopbrec::kBrgStep) { ++g_brwCraftReadDropped; return 0; }
+        ++g_brwUnreadable;
+        if (w.snapHave == 0) w.snapItems.clear();
+        BoxRecUnreadNote(w);
+        BoxStaleSendFor(id, w, coopbrec::kBsUnreadable, 0u);
+        return 0;
+    }
+    w.unreadTries = 0; w.unreadGo = 0;
+    if (got == coopbrec::kBrgNoWork) BoxWorkOlder(id, key, w, &work);
+    else { w.workOwed = 0; ItBoxReadWell(key); }
     {   /* as the game's own save and load: a quantity below 1 is 1, a number that is not finite 0, an item with no base record dropped alone */
         coopbrec::BoxFixStats fx;
         coopbrec::BoxItemsFix(&items, &fx);
@@ -72966,8 +77873,20 @@ int BoxRecWriteOne(const std::string& id, BoxRecW& w, int slot)
     }
     coopbrec::BoxHeader kh;
     const int haveKept = BoxRecordKept(id, &kh, 0);
+    if (BoxHeldAddsNothing(id, w, slot, h, items) != 0)
+    {
+        coopbrec::BoxWrittenEnds(1, &w.marked, &w.snapHave);
+        w.snapItems.clear();
+        return 0;
+    }
     if (plainForced == 0 && coopbrec::BoxStaleForcesWrite(w.staleSent, w.staleOwed, BoxStaleHeldFor(id, haveKept != 0 ? kh.generation : 0u)) == 0
-        && coopbrec::BoxWriteUnchanged(w.haveSent, w.sentGen, haveKept, kh.generation, (probe == w.lastProbe) ? 1 : 0) != 0) { ++g_brwUnchanged; w.marked = 0; return 0; }
+        && coopbrec::BoxWriteUnchanged(w.haveSent, w.sentGen, haveKept, kh.generation, (probe == w.lastProbe) ? 1 : 0) != 0)
+    {
+        ++g_brwUnchanged;
+        coopbrec::BoxWrittenEnds(BoxRecIdIsPlayer(id), &w.marked, &w.snapHave);
+        if (w.snapHave == 0) w.snapItems.clear();
+        return 0;
+    }
     unsigned int gen = 0;
     const int seed = coopbrec::BoxWriteGen(haveKept, kh.generation, w.haveSent, w.sentGen, &gen);
     if (seed < 0) { ++g_brwBad; w.marked = 0; BoxStaleSendFor(id, w, coopbrec::kBsNoGeneration, cooppar::ParityDigestOf(items)); return 0; }
@@ -73003,7 +77922,9 @@ int BoxRecWriteOne(const std::string& id, BoxRecW& w, int slot)
         BoxLiveSay("legacy id " + oldId + " replaced by " + id + " gen=" + N((long long)gen) + " seed - removal of the old id sent (boxLiveLegacyGone=" + N(g_blvLegacyGone) + ")");
     }
     w.staleSent = 0; w.staleOwed = 0;   /* written: a later failure is said again */
-    w.marked = 0; w.haveSent = 1; w.sentGen = gen; w.lastProbe.swap(probe); w.sentOwner = h.ownerSlot; w.markWriter = 0; w.markLater = 0;
+    coopbrec::BoxWrittenEnds(BoxRecIdIsPlayer(id), &w.marked, &w.snapHave);
+    if (w.snapHave == 0) w.snapItems.clear();
+    w.haveSent = 1; w.sentGen = gen; w.lastProbe.swap(probe); w.sentOwner = h.ownerSlot; w.markWriter = 0; w.markLater = 0;
     w.mineFromHave = w.haveMine; w.mineFromGen = w.mineGen; w.haveMine = 1; w.mineGen = gen;   /* the box is this record now (put back if the write is refused) */
     BoxRecKeepOwn(id, w, h, items, led, chg);
     const std::string labelNote = "; this game's label " + N((long long)labelKind) + ")";
@@ -73226,7 +78147,7 @@ static int FsStackLimit(void* invp, void* item)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
             if ((void*)si[k].item == item)
             {
@@ -73691,6 +78612,87 @@ std::string BoxTestStaleWrite(const std::string& argIn)
              + " and send BOX_STALE; the box's next write after it checks as usual and clears the mark");
     return "ok boxtest stalewrite " + id + " armed";
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `boxtest unread <record id | box key> [for=answer|write|push|work] [hold <seconds>]`: this game's next read of the named box's whole
+   contents for an answer, the record write or a push (ItParityContentsFor; for=: for that one only) answers 'unreadable' - or every such
+   read until <seconds> (1-600) after arming. for=write is also the writer's look once a second. for=work: a crafting bench's contents read
+   and its work does not, in the record's read (the write, the copy at a mark and the look) and at the bench's own look at its work. A box key may be its start alone when only one
+   box loaded here has it (a bench just built stands where the ground let it). A record state whose key finds no box here does not count, nor
+   does a second key of the same box: a box's items load before the ground lifts it, so a load leaves a state under the box's key with height 0,
+   which still finds the box. The answer names the box armed by the key it has now. Nothing is marked or sent: the ordinary
+   roads read the box. MAIN THREAD, the command channel only. */
+std::string BoxTestUnread(const std::string& argIn)
+{
+    std::string arg = argIn; DWORD holdMs = 0;
+    {
+        const size_t h = arg.rfind(" hold ");
+        if (h != std::string::npos)
+        {
+            const int s = atoi(arg.c_str() + h + 6);
+            if (s < 1 || s > 600) return "error boxtest unread: hold takes 1-600 seconds";
+            holdMs = (DWORD)s * 1000; arg = arg.substr(0, h);
+        }
+    }
+    int road = coopbrec::kUrOther;
+    {
+        const size_t r = arg.rfind(" for=");
+        if (r != std::string::npos)
+        {
+            road = coopbrec::BoxUnreadRoadOf(arg.substr(r + 5));
+            if (road < 0) return "error boxtest unread: for= takes answer, write, push or work";
+            arg = arg.substr(0, r);
+        }
+    }
+    if (arg.empty() || arg.size() > 300 || arg.find(' ') != std::string::npos) return "error boxtest unread: usage boxtest unread <record id | box key> [for=answer|write|push|work] [hold <seconds 1-600>]";
+    if (StoreTearingDown() != 0) return "error boxtest unread: the engine is tearing the world down - try again";
+    std::string key = arg;
+    if (arg.compare(0, 4, "box.") == 0)
+    {
+        coopbrec::BoxHeader kh;
+        std::map<std::string, BoxRecW>::const_iterator wi = g_boxRecW.find(arg);
+        key.clear();
+        if (BoxRecordKept(arg, &kh, 0) != 0) key = kh.key;
+        else if (wi != g_boxRecW.end()) key = wi->second.key;
+    }
+    void* b = key.empty() ? 0 : ItBoxResolve(key.c_str());
+    int passed = 0;   /* states whose key starts so and that name no other box loaded here */
+    if (b == 0 && key == arg)
+    {   /* the start of one box's key */
+        std::vector<void*> found;
+        for (std::map<std::string, BoxRecW>::const_iterator wi = g_boxRecW.begin(); wi != g_boxRecW.end(); ++wi)
+        {
+            if (wi->second.key.compare(0, arg.size(), arg) != 0) continue;
+            void* c = ItBoxResolve(wi->second.key.c_str());
+            char lk[kBoxKeyCap]; lk[0] = 0;
+            if (c == 0 || ItBoxInventory(c) == 0 || ItBoxKeyBuild(c, lk, kBoxKeyCap, 0, 0) == 0 || std::find(found.begin(), found.end(), c) != found.end()) { ++passed; continue; }
+            found.push_back(c); key = lk;
+        }
+        if (found.size() > 1) return "error boxtest unread: " + N((long long)found.size()) + " boxes loaded here start with '" + arg + "'";
+        b = (found.size() == 1) ? found[0] : 0;
+    }
+    ::Inventory* inv = (b != 0) ? ItBoxInventory(b) : 0;
+    if (inv == 0)
+    {
+        DebugLog("[BOXREC] TEST-ONLY boxtest unread '" + arg + "': no such box loaded here - NOT armed");
+        return "error boxtest unread: no box here for '" + arg + "'";
+    }
+    if (road == coopbrec::kUrWork)
+    {
+        coopbrec::BoxCraftWork wk;
+        if (coop::BdCraftWorkRead(b, &wk) == 0) return "error boxtest unread: for=work, but '" + key + "' is no crafting bench";
+    }
+    unsigned int d = 0; long long c = 0, u = 0;
+    (void)ItParityDigest(inv, &d, &c, &u);
+    int ow = -1;
+    const DWORD until = ::GetTickCount() + holdMs;
+    ItUnreadArm arm; arm.until = (holdMs == 0) ? 0 : ((until != 0) ? until : 1); arm.road = road;
+    g_boxUnreadArm[key] = arm;
+    const std::string what = (road == coopbrec::kUrOther) ? std::string("an answer, a write or a push") : (std::string("for=") + coopbrec::BoxUnreadRoadName(road) + " only");
+    DebugLog("[BOXREC] TEST-ONLY boxtest unread " + key + ": ARMED - items=" + N(c) + " thisGameWrites=" + N((long long)BoxRecWriterNow(key, &ow)) + "; "
+             + (holdMs == 0 ? ("the next read of it for " + what + " answers unreadable") : "every read of it for " + what + " answers unreadable for " + N((long long)(holdMs / 1000)) + " s"));
+    return "ok boxtest unread armed box=" + key + " passedOver=" + N((long long)passed) + " items=" + N(c) + (road == coopbrec::kUrOther ? std::string() : std::string(" for=") + coopbrec::BoxUnreadRoadName(road)) + (holdMs == 0 ? std::string(" once") : " hold=" + N((long long)(holdMs / 1000)));
+}
+#endif   /* SW_DEV_BUILD - boxtest unread */
 /* MAIN THREAD writes, any thread reads (under g_boxHeldPubLock): the boxes the writer decision answered "wait" for, record id -> this
    game's key of the box - the engine's take hooks read it (ItTakeHeldBox); a box leaves it once its hold ends (BoxHeldPubTick) */
 volatile LONG g_boxHeldPubLock = 0;
@@ -73764,6 +78766,12 @@ std::string BoxRecOriginSay(const char* key)
     if (wi == g_boxRecW.end()) return " record=none";
     return " record=kept applyState=" + N((long long)wi->second.applyState) + " haveMine=" + N((long long)wi->second.haveMine)
          + " mineGen=" + N((long long)wi->second.mineGen);
+}
+void BoxHeldOwnerTurn(const char* key)
+{
+    if (key == 0 || key[0] == 0) return;
+    std::map<std::string, BoxRecW>::iterator wi = g_boxRecW.find(BoxRecIdLookup(std::string(key, strnlen(key, kBoxKeyCap))));
+    if (wi != g_boxRecW.end() && wi->second.heldLatch != 0) wi->second.heldTurn = 1;   /* only noted: this runs inside the writer decision, for any caller */
 }
 /* MAIN THREAD: the writer decision's ask, for a box this game writes - a "wait" is published for the engine's take hooks */
 int BoxApplyHoldsMine(const char* key)
@@ -74037,6 +79045,15 @@ int BoxLockCagePod(void* b, int* cage)
     *cage = joblever::CageNameMatches(nm) != 0 ? 1 : 0;
     return 1;
 }
+/* T-1370: what the lock of building or door b belongs to (cooptake1::kT1Lock*). ANY THREAD: guarded plain reads only */
+int BoxLockKind(void* b)
+{
+    void* parent = 0;
+    int index = -1, cage = 0;
+    const int named = BoxLockCagePod(b, &cage);
+    const int door = (DoorsDoorOfParent(b, &parent, &index) != 0 || DoorsDumpDoorAt(b, 0) != 0) ? 1 : 0;   /* the door, or a building with doors (a gate) */
+    return cooptake1::LockKindOf(door, named, cage, ItBoxInventory(b) != 0 ? 1 : 0);
+}
 /* MAIN THREAD. Box b's lock as its engine holds it now: 1 = read into *out; 0 = no lock object, a cage, a fault or out of range */
 int BoxLockReadLive(void* b, coopbrec::BoxLock* out)
 {
@@ -74309,7 +79326,12 @@ int BoxApplyOne(const std::string& id, const coopbrec::BoxHeader& kh, const std:
     if (BoxStaleHeldFor(id, kh.generation, &heldBase) != 0)
     {   /* the world server holds this record out of date (BOX_STALE): it is never laid - this game's box, its area copy, stands, and the
            box's writer writes it as the next generation, which clears the mark. Latched: the scan does not decide it again until the
-           record or the notice changes */
+           record or the notice changes, or its owner's game becomes its writer */
+        const int owners = (BoxRecIdIsPlayer(id) != 0 && kh.ownerSlot >= 0 && kh.ownerSlot == StoreMySlot()) ? 1 : 0;
+        int ow = -1;
+        const int does = coopbrec::BoxHeldOwnerDoes(BoxRecIdIsPlayer(id), owners, w.marked, (owners != 0 && w.marked == 0) ? BoxRecWriterNow(kh.key, &ow) : 0);
+        if (does == coopbrec::kBhoWrite) BoxRoleNote(w, 1, now);
+        w.heldTurn = (does == coopbrec::kBhoAsk) ? 1 : 0;
         w.heldLatch = 1; w.heldGen = kh.generation; w.heldBase = heldBase;
         if (w.applyState != coopbrec::kBasDone)
         {
@@ -74317,8 +79339,8 @@ int BoxApplyOne(const std::string& id, const coopbrec::BoxHeader& kh, const std:
             BoxApplySay(kBaSayNotNeeded, BoxApplyHead(id, kh, items.size()) + " NOT laid: the world server holds it out of date - this game's box stands"
                         + std::string(w.roleMine == 1 ? " and is written above it" : "") + " (boxApplyStaleHeld=" + N(g_baStaleHeld) + ")");
         }
-        w.applyState = coopbrec::kBasDone; w.applyTries = 0;
-        if (w.roleMine == 1 && w.marked == 0) { w.marked = 1; w.markedAt = (now != 0) ? now : 1; }
+        w.applyState = coopbrec::kBasDone; w.applyTries = 0;   /* a box no player owns: its writer's write is owed from here (BoxStaleAgainScan) */
+        if (w.roleMine == 1 && w.marked == 0 && BoxRecNobodys(id, ItBoxResolve(kh.key.c_str())) == 0) { w.marked = 1; w.markedAt = (now != 0) ? now : 1; }
         return 0;
     }
     void* b = ItBoxResolve(kh.key.c_str());
@@ -74625,6 +79647,7 @@ void BoxApplyScan(DWORD now)
            T-1533 fold 2: entered only to forget the mark, the refusal's named generation stays (its wait for that newer record goes on) */
         if (markOnly == 0) { w.knownHave = 0; w.knownGen = 0; }
         w.chgUnknown = 0; w.retryWait = 0;
+        w.unreadTries = 0; w.unreadMarkAt = 0; w.unreadGo = 0; w.againHave = 0;   /* the box object is gone: the next load's reads and its write for a notice count afresh */
         w.seenHave = 0; w.seenKeptGen = 0; w.roleWaitAt = 0;   /* a change seen at this load is decided by the next load's record */
         if (w.holdOn != 0) { w.holdOn = 0; InvNetHoldEnd(w.key); InvNetForget(0, w.key); }
         {   /* T-1533 (F2375): EVERY box, a town's too - the next load rebuilds it from an area file of any age, so its record is put in
@@ -74663,9 +79686,17 @@ void BoxApplyScan(DWORD now)
         if (w.roleMine == 0 && coopbrec::BoxIsPlayerRec(it->second.h.kind, it->second.h.ownerSlot) != 0)
             BoxLiveAskTrack(w, w.key, it->second.h.generation, now);   /* another game writes it: this game's own ask on it is followed */
         if (w.applyState == coopbrec::kBasDone && w.heldLatch != 0)
-        {   /* decided held: not decided again (nor counted) until the record or the notice changes */
+        {   /* decided held: not decided again (nor counted) until the record or the notice changes, or its owner's game becomes its writer */
             unsigned int hb = 0;
             const int heldNow = BoxStaleHeldFor(it->first, it->second.h.generation, &hb);
+            if (w.heldTurn != 0 && heldNow != 0)
+            {
+                int ow = -1;
+                const int does = coopbrec::BoxHeldOwnerDoes(BoxRecIdIsPlayer(it->first), (it->second.h.ownerSlot >= 0 && it->second.h.ownerSlot == StoreMySlot()) ? 1 : 0,
+                                                            w.marked, BoxRecWriterNow(it->second.h.key, &ow));
+                w.heldTurn = (does == coopbrec::kBhoAsk) ? 1 : 0;
+                if (does == coopbrec::kBhoWrite) { w.heldLatch = 0; w.applyState = coopbrec::kBasNone; w.applyTries = 0; }   /* the apply below marks it */
+            }
             if (coopbrec::BoxHeldRedecide(w.heldLatch, w.heldGen, w.heldBase, heldNow, it->second.h.generation, hb) == 0) continue;
             w.heldLatch = 0;
         }
@@ -74696,6 +79727,37 @@ void BoxApplyScan(DWORD now)
         swaps += BoxApplyOne(it->first, it->second.h, it->second.items, w, now);
     }
     CageLoadLayScan(now);   /* T-1552: a cage not found at its area's lay looked for again, and a laid empty cage read for a lock change */
+}
+/* once a second, after the stored records went in: each loaded box no player owns whose record the world server holds out of date is marked
+   by the game that writes it now (coopbrec::BoxStaleOwesWrite) - the notice of this game's own failed read, one found at a load, one left by a game
+   that quit. The box as it is here becomes the next generation, which clears the notice for every game. Notices are few: the scan
+   goes over them, not over the boxes */
+long long g_boxStaleAgain = 0;
+void BoxStaleAgainScan(DWORD now)
+{
+    for (std::map<std::string, unsigned int>::const_iterator n = g_boxStaleHeld.begin(); n != g_boxStaleHeld.end(); ++n)
+    {
+        std::map<std::string, BoxRecW>::iterator wi = g_boxRecW.find(n->first);
+        if (wi == g_boxRecW.end() || BoxAreaLoadState(BoxRecSecOfId(n->first)) != 2) continue;
+        BoxRecW& w = wi->second;
+        coopbrec::BoxHeader kh;
+        const int kept = BoxRecordKept(n->first, &kh, 0);
+        const unsigned int gen = (kept != 0) ? kh.generation : 0u;
+        const int held = (coopbrec::BoxLayHeld(1, n->second, gen) == coopbrec::kBlhHeld) ? 1 : 0;
+        const int laid = (kept == 0 || w.applyState == coopbrec::kBasDone) ? 1 : 0;
+        const int answerDue = w.ownChain.empty() ? 0 : 1;
+        if (coopbrec::BoxStaleOwesWrite(held, w.marked, laid, answerDue, 1, w.againHave, w.againGen, w.againBase, gen, n->second) == 0) continue;   /* before the writer is asked for */
+        if (BoxRecNobodys(n->first, ItBoxResolve(w.key.c_str())) == 0) continue;   /* a player's box is left alone, on its owner's game too: the box here may be older than what he left in it */
+        int ow = -1;
+        const int writer = BoxRecWriterNow(w.key, &ow);
+        if (coopbrec::BoxStaleOwesWrite(held, w.marked, laid, answerDue, writer, w.againHave, w.againGen, w.againBase, gen, n->second) == 0) continue;
+        if (ItParityNeverReceived(ItBoxResolve(w.key.c_str()), w.key) != 0) continue;   /* its contents never came here: not this game's to write yet */
+        w.againHave = 1; w.againGen = gen; w.againBase = n->second;
+        w.marked = 1; w.markedAt = (now != 0) ? now : 1;
+        ++g_boxStaleAgain;
+        if (g_boxStaleAgain <= 50)
+            DebugLog("[BOXREC] record " + n->first + " gen=" + N((long long)gen) + " is held out of date and this game writes the box - marked, its box as it is here is written above it (boxStaleAgain=" + N(g_boxStaleAgain) + ")");
+    }
 }
 /* the main-thread half of a world teardown: what each box is, this load's apply, the marks and the last-written contents name the
    world that is going (the next load applies the stored record again); the generations written and the ones refusals named stay */
@@ -74740,13 +79802,14 @@ void BoxRecWTeardownMain()
         w.marked = 0; w.lastProbe.clear(); w.haveMine = 0; w.mineGen = 0; w.mineFromHave = 0; w.mineFromGen = 0; w.ownChain.clear();
         w.markWriter = 0; w.markLater = 0;
         w.applyState = coopbrec::kBasNone; w.applyTries = 0; w.refusedGen = 0; w.waitSince = 0; w.lookAt = 0; w.lockDue = 0;
-        w.holdOn = 0; w.chgUnknown = 0; w.retryWait = 0; w.sentOwner = -1;
+        w.holdOn = 0; w.chgUnknown = 0; w.retryWait = 0; w.sentOwner = -1; w.unreadTries = 0; w.unreadMarkAt = 0; w.unreadGo = 0; w.againHave = 0;
         w.markKeptGen = 0; w.seenHave = 0; w.seenKeptGen = 0; w.roleWaitAt = 0; w.goneSeed = 0;
         if (BoxRecIdIsPlayer(it->first) != 0) { w.snapAwait = 0; w.snapAwaitGen = 0; }   /* T-1533 (F2381 B): a town box's copy write keeps its wait - its next load waits for the answer */
         else if (w.snapAwait != 0) { w.awaitTorn = 1; ++g_brwTornAwaitN; }   /* T-1533 review fold (M2): until the next world session starts (BoxTornAwaitEnd) */
         w.awaitHave = 0; w.awaitItems.clear(); w.awaitCraftCount = 0u; w.awaitCraftProd = 0u; w.markAfterAway = 0; w.snapAwayForce = 0; w.owedWaitOn = 0;
         w.rcp.clear();   /* T-1533 F2458 review fold (H1): a receipt not stored goes with the world - the next load reads the stored record only */
         w.craftCount = 0u; w.craftProd = 0u; w.craftSeq = 0ULL;   /* T-1587: a bench's finish count goes with the receipts (its item with them) */
+        w.seenWork = coopbrec::BoxCraftWork(); w.seenWorkGen = 0u; w.workOwed = 0;
         w.driftWork = coopbrec::BoxCraftWork(); w.driftKeptGen = 0u;   /* T-1587 re-check fold: this game's saved bench work goes with the world - the next world's generations may start lower */
         w.aside = 0; w.asidePend = 0; w.asideRows.clear(); w.asidePendRows.clear();
     }
@@ -74905,6 +79968,7 @@ int BoxRecFlushArea(int sx, int sy, int road)
     if (g_hdInSave == 0) BoxMarkQueueDrain();   /* T-1533 (F2381 B) 1: a change queued off the main thread before this save is in it (not inside a game save: its boxes hold the held items) */
     if (ItOnMainThread() == 0 || sx < 0 || sx >= 64 || sy < 0 || sy >= 64 || g_boxRecW.empty()) return 0;
     const int s = sx * 64 + sy;
+    ItUnreadSaveGo(s);
     const int fills = (::InterlockedCompareExchange(&g_fillsActive, 0, 0) != 0) ? 1 : 0;
     std::vector<std::string> ids;
     long long fillHeld = 0;
@@ -74982,7 +80046,7 @@ int BoxRecFlushArea(int sx, int sy, int road)
         {
             ++g_bfNotWritten;
             BoxFlushSay(say, head + "box " + it->first + " NOT written - "
-                        + (it->second.marked != 0 ? std::string("still owed (its write waits for the stored record's apply, a research copy in it, or the area's settle; or the link)")
+                        + (it->second.marked != 0 ? std::string("still owed (its write waits for the stored record's apply, a research copy in it, or the area's settle; it could not be read; or the link)")
                                                   : std::string("nothing owed now (unchanged, moved to another id, or not readable here)"))
                         + " (boxFlush notWritten=" + N(g_bfNotWritten) + ")");
         }
@@ -75447,7 +80511,7 @@ void ShopHeldTick()
         std::map<std::string, ShopHeldBox>::iterator h = g_shopHeldBoxes.find(ids[b]);
         if (h == g_shopHeldBoxes.end()) continue;
         std::map<std::string, BoxRecW>::const_iterator wi = g_boxRecW.find(ids[b]);
-        (void)shopsale::NotOwed(&h->second.sales, (wi != g_boxRecW.end() && wi->second.marked != 0) ? 1 : 0);
+        (void)shopsale::NotOwed(&h->second.sales, (wi != g_boxRecW.end() && wi->second.marked != 0 && BoxRecUnreadWaits(wi->second) == 0) ? 1 : 0);   /* a counter that cannot be read holds no sale open */
         /* writes the link took are asked about by the box's journal; by this table when the box has none (or another box stands there since,
            the old one's removal owed), or its write was still on its way.
            An ask not answered is sent again as the journal's is (the world server answers none within some seconds of the last) */
@@ -75610,6 +80674,7 @@ void BoxRecTick(unsigned long now)
     BoxGoneDrain();   /* a removed box's record goes before any record is put into a box (a new box there never takes it) */
     BoxJrnQueueTick();   /* the asks of a box handed over that the request table had no room for */
     BoxApplyScan((DWORD)now);   /* the stored records go in before any box is written */
+    BoxStaleAgainScan((DWORD)now);   /* a record held out of date owes a write of its box's writer */
     if (!g_boxPlainArm.empty()) BoxPlainArmSweep((DWORD)now);   /* T-1130 TEST-ONLY `boxtest plainkind`: an arm no write reached in time ends */
     const int slot = StoreMySlot();
     if (slot < 0) { ++g_brwStopNoSlot; return; }   /* this game's slot unknown: no box is written (counted) */
@@ -75733,6 +80798,7 @@ void BoxRefuseArrive(const std::vector<char>& payload)
             ++g_brwRetry;
         }
         else { w.marked = 0; BoxJrnPermRefused(id, w, reason); }
+        if (w.marked != 0 && BoxRecIdIsPlayer(id) != 0) (void)BoxRecSnapTake(id, w, w.key);   /* owed again: its write dropped the copy, so the box is read as it is now. Read while a newer stored record is not in the box yet, the copy is never written (snapLaid 0) */
         {   /* T-1533 (F2381 B) 5 and review fold (H1, M3): a town box's copy write refused. Older / same generation / a seed where a record
                exists: its base is stale - another game's newer change wins (a logged loss). Not the writer / an owner change: another game
                writes the box - a logged loss, never re-sent each pass. No record: sent again as the box's first record (a seed). Any other
@@ -75782,12 +80848,21 @@ void BoxRefuseArrive(const std::vector<char>& payload)
                     + " (reason " + N((long long)reason) + ", stored gen=" + N((long long)storedGen) + ")");
 }
 /* MAIN THREAD (build.cpp PieceRecRemoved): a player-built piece's removal mark - the box records at its position go with it
-   (coopbrec::BoxGoneAtDismantle), so a new box placed there never takes the old contents */
-void BoxRecPieceRemoved(const std::string& pieceKey)
+   (coopbrec::BoxGoneAtDismantle), so a new box placed there never takes the old contents. town 1: a piece of a deleted town building -
+   the record of a box no player owns, whose id has no height; a trader's counter keeps its record */
+void BoxRecPieceRemoved(const std::string& pieceKey, int town)
 {
     if (ItOnMainThread() == 0) return;
-    const std::string hid = coopbrec::MakeBoxRecIdFor(pieceKey, 1);
+    const std::string hid = coopbrec::MakeBoxRecIdFor(pieceKey, town != 0 ? 0 : 1);
     if (hid.empty()) return;
+    if (town != 0 && BoxGoneOwedHas(hid) == 0)
+    {
+        const std::map<std::string, BoxRecKept>::const_iterator tk = g_boxRec.find(hid);
+        const std::map<std::string, BoxRecW>::const_iterator tw = g_boxRecW.find(hid);
+        coopbrec::BoxHeader wh;
+        const int wrote = (tw != g_boxRecW.end() && !tw->second.lastProbe.empty() && coopbrec::DecodeBoxHeader(&tw->second.lastProbe[0], tw->second.lastProbe.size(), &wh) == coopbrec::kBrOk) ? wh.kind : -1;
+        if (coopbrec::BoxTownGoneGoes(ItShopPieceKeyed(pieceKey.c_str(), 0), tk != g_boxRec.end() ? tk->second.h.kind : -1, wrote) == 0) return;
+    }
     ShopHeldGone(hid, 1);   /* T-965: a sale held off it that no write carries is not made */
     std::map<std::string, BoxRecKept>::iterator k = g_boxRec.find(hid);
     std::map<std::string, BoxRecW>::iterator wi = g_boxRecW.find(hid);
@@ -75846,7 +80921,7 @@ std::string BoxRecWReport()
          + N(g_brwNotWriter) + "," + N(g_brwOverCap) + "," + N(g_brwRefused) + "," + N(g_brwUnchanged) + "," + N(g_brwNotReady) + "," + N(g_brwHeld) + ","
          + N(g_brwGone) + "," + N(g_brwNeverRecv) + "," + N(g_brwUnreadable) + "," + N(g_brwBad) + "," + N(g_brwSendFail) + "," + N(g_brwGaveUp) + ","
          + N(g_brwWaitFill) + "," + N(g_brwMarkOffMain) + "," + N(g_brwMarkNoId) + "," + N(g_brwMarkFull) + "," + N(g_brwRefuseBad) + "," + N(markedNow) + ","
-         + N((long long)g_boxRecW.size()) + " boxWriteCraft[readDropped,workUnread,offMainKept,queueLost]=" + N(g_brwCraftReadDropped) + "," + N(g_brwCraftWorkUnread)   /* T-1587 (T3554): a crafting bench's box read held (held: boxWrite above) */
+         + N((long long)g_boxRecW.size()) + " boxWriteHeldNothingNew=" + N(g_brwHeldNothingNew) + " boxWriteWorkOlder=" + N(g_brwWorkOlder) + " boxWriteCraft[readDropped,workUnread,offMainKept,queueLost]=" + N(g_brwCraftReadDropped) + "," + N(g_brwCraftWorkUnread)   /* T-1587 (T3554): a crafting bench's box read held (held: boxWrite above) */
          + "," + N(g_brwCraftOffMainKept) + "," + N((long long)g_brwCraftQueueLost)   /* a bench's work marks off the main thread: kept for a player's box (dropped: markOffMain above), lost to a full queue */
          + " boxWriteStop[unlinked,areaWait,noSlot]=" + N(g_brwStopUnlinked) + "," + N(g_brwStopAreaWait) + "," + N(g_brwStopNoSlot)   /* the box tick's stops before any write (ticks, once a second) */
          + " boxRefused72[badId..kindChange]=" + why + " unknown=" + N(g_brwRefusedWhy[0]) + " boxWriteRetry72=" + N(g_brwRetry)
@@ -75881,15 +80956,18 @@ void GroundDrain()
     if (g_gpDropHooked == 0 && g_gpPickHooked == 0 && g_grAnimalHooked == 0 && g_grBuildingHooked == 0 && g_grActivateHooked == 0) return;   /* ground5 fold 1 (F10): any of the five roads */
     if (StoreTearingDown() != 0)
     {
+        g_grPlaceOwed.clear(); g_grHeldAt.clear(); g_grBackId.clear();
         GpLock(); g_grSnapAt = 0; g_grTeardownSkipped += g_grEvN + g_grOvfN; g_grEvN = 0; g_grEvHead = 0; g_grOvfN = 0; GpUnlock();
         GrcTeardown();   /* T-697 step 2: the next world's ground is the save's - each area applies its stored record again */
         return;
     }
     SpPlaceDrain();   /* T-1214 D1 height fix: items their spots took are placed as the roll places them (outside the engine's spot update) */
     GrIdLoadDrain();   /* T-1561: ground items read back from their saved records take their ids back */
+    SrShelfDrain(now);   /* items the area's file put back into spots that were emptied since (outside the engine's spot update; after the ids, which name them) */
+    SrHoldTick();   /* emptied rows whose taker's record is stored on the world server now */
     if (g_grSnapAt == 0 || now - g_grSnapAt >= kGrSnapEveryMs)
     {
-        std::vector<void*> ch; std::vector<unsigned int> uids; std::vector<GrSec> secs;
+        std::vector<void*> ch, heldCh; std::vector<unsigned int> uids; std::vector<GrSec> secs;
         if (ItPlaus(coop::GameWorldPtr()))
         {
             const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
@@ -75901,7 +80979,7 @@ void GroundDrain()
                     ::Character* c = *it;
                     if (!ItObj(c)) continue;
                     const unsigned int u = FindSpawnedUid(c);
-                    if (u != 0 && net::IsUidMine(u)) { ch.push_back(c); uids.push_back(u); }
+                    if (u != 0 && net::IsUidMine(u)) { ch.push_back(c); uids.push_back(u); if (coop::OwnSqServerWinsIs((void*)c) != 0) heldCh.push_back((void*)c); }
                     float p[3];
                     if (ItBoxPosPod(c, p) == 0) continue;
                     const Sector s = SectorOf(p[0], p[2]);
@@ -75914,7 +80992,7 @@ void GroundDrain()
             }
         }
         GpLock();
-        g_grOwnCh.swap(ch); g_grOwnUid.swap(uids); g_grSec.swap(secs);   /* the old buffers are freed below, outside the lock */
+        g_grOwnCh.swap(ch); g_grOwnUid.swap(uids); g_grHeldCh.swap(heldCh); g_grSec.swap(secs);   /* the old buffers are freed below, outside the lock */
         g_grSnapAt = ::GetTickCount(); if (g_grSnapAt == 0) g_grSnapAt = 1;
         GpUnlock();
         ++g_grSnapRefresh;
@@ -75970,7 +81048,14 @@ void GroundDrain()
             if (GrKeyPos(sr.key, sp) != 0 && ItAreaVerdictAt(sp, kAreaForGround) == kBoxMine)
             {
                 ++g_showGround[10];
-                if (sr.took >= sr.qty) GrSendGone(sr.key, sr.qty, 0);
+                if (GrcHoldAnswered(sr.id, 0) == 0)
+                {   /* not a waiting pickup's: that one was told and noted when it was made */
+                    void* const who = GrPickerByUid(sr.uid);
+                    GrcPickSet(who, sr.qty, 0);
+                    if (sr.took >= sr.qty) GrSendGone(sr.key, sr.qty, 0);
+                    GrcPickSet(0, 0, 0);
+                    if (sr.took < sr.qty) GrcPartHold(sr.key, sr.took, who);
+                }
                 GrcPickedNote(sr.key, sr.took);   /* the area's record may still list it: its apply here builds none of the units taken */
                 DebugLog("[GROUND] TAKE " + N((long long)sr.id) + " key=" + sr.key + " - this game holds the area now: the pickup stands, not asked again");
                 g_grRows.erase(g_grRows.begin() + (long)i);
@@ -76027,6 +81112,7 @@ void GroundDrain()
         ++i;
     }
     GrBuiltTick(now);
+    GrPlaceTick(now);
     /* inv5p1b 3: removals a busy claim deferred - ground5 fold 2 (re-check MED 3): re-found by their ADDRESS (GrFindAt: the same
        object, the same sid near its key), never by key alone - an ADD arriving meanwhile is not adopted onto it (GrSpillRemovalPending
        scans this list) and its fresh object is never taken for it; given up after kGrClaimMaxMs (counted removeGaveUp) */
@@ -76282,26 +81368,7 @@ std::string GpTwinFind(const std::string& sid, const float* cp, std::vector<GpRo
 }
 /* the named ground item `row` taken off the ground and put down at `to` on this game only, under its claim; its name stays and its
    current key follows. "" or why not. */
-std::string GpTwinMove(const GpRow& row, const float* to)
-{
-    int claimed = 0;
-    GpLock(); claimed = GrClaimLocked(row.key.c_str()); GpUnlock();
-    if (claimed == 0) return "an item is being picked up or handed over right now - try again";
-    const int de = GrDeactivatePod(row.item);
-    const int act = (de == 1) ? GrActivatePod(row.item, to) : 0;
-    if (de == 1 && act != 1) GrActivatePod(row.item, row.pos);   /* not put down where asked: back where it lay */
-    coopground::GroundKeyParts np;
-    std::string nk;
-    if (act == 1) GrPartsOf(row.item, &np, &nk);
-    GpLock();
-    GrReleaseLocked(row.key.c_str());
-    const int ri = nk.empty() ? -1 : coopgname::NameAtAddr(g_grName, row.item);
-    if (ri >= 0) coopgname::NameRefresh(&g_grName, ri, np);
-    GpUnlock();
-    if (de != 1) return "Item::deactivate faulted";
-    if (act != 1) return GrActWhy(act);
-    return ri >= 0 ? std::string() : std::string("a moved item lost its name");
-}
+std::string GpTwinMove(const GpRow& row, const float* to) { return GrMoveTo(row.item, row.key, row.pos, to); }
 std::string GpUnhookedTwinAside(const std::string& sid)
 {
     const std::string err = "error groundtest unhookedtwin: ";
@@ -76387,6 +81454,45 @@ std::string GpUnhookedTwinBody(const std::string& sid, int n)
          + " keys=" + keys + (stop.empty() ? std::string() : " stopped=" + stop) + " - the area's arrival compare is due again (its PARITY_REQ and unhookedtwin compare lines follow once the ground settles)";
 }
 /* every outcome of the lever, errors included, goes to the game log as well as the reply; n 0 = aside */
+#ifdef SW_DEV_BUILD
+/* `groundtest goneplant <n 1..4096>` (DEV build, TEST-ONLY): n gone rows, of items that never were, join the gone list of the area this game's
+   first own character stands in, as the holder's own notes - the list a long-played area has. The area's next record write carries them to
+   the world server, which keeps them. Each carries an id from this game's block while it has one, else a bare key. */
+std::string GpGonePlant(int n)
+{
+    const std::string err = "error groundtest goneplant: ";
+    ::Character* me = ItBoxOpenOpener();
+    float cp[3]; cp[0] = 0; cp[1] = 0; cp[2] = 0;
+    if (me == 0 || ItBoxPosPod(me, cp) == 0) return err + "no player-faction character with a uid this game owns";
+    const Sector sec = SectorOf(cp[0], cp[2]);
+    if (sec.x < 0 || sec.x >= 64 || sec.y < 0 || sec.y >= 64) return err + "the character stands in no area";
+    const int s = sec.x * 64 + sec.y;
+    float cpos[3]; GrcCentre(s, cpos);
+    const char* hw = GrcHolderWhy(s, cpos);
+    if (hw != 0) return err + hw;
+    GrcArea& a = g_grcArea[s];
+    if (a.synced == 0) return err + "the area's stored record is not applied here yet";
+    const int me1 = StoreMySlot();
+    int planted = 0, ids = 0;
+    for (int i = 0; i < n && a.gone.size() < (size_t)coopgrec::kGrMaxGone; ++i)
+    {
+        char k[coopground::kGroundKeyCap];
+        const size_t at = a.gone.size();
+        if (coopground::GroundKeyCompose(k, (int)sizeof k, "goneplant-test", sec.x, sec.y, cpos[0] + (float)(at % 64) * 3.0f, 0.0f, cpos[2] + (float)(at / 64) * 3.0f, 0) == 0) continue;
+        const unsigned long long id = coop::StoreGroundIdMint();
+        std::string nm = (id != 0) ? coopgid::NameWithId(std::string(k), id) : std::string();
+        if (nm.empty()) nm = k; else ++ids;
+        coopgrec::GroundGone g;
+        g.name = nm; g.slot = (me1 >= 0) ? (unsigned int)me1 : coopgrec::kGrGoneSlotUnknown; g.stamp = (unsigned int)std::time(0); g.flags = 0;
+        a.gone.push_back(g);
+        ++planted;
+    }
+    ++a.goneRev; a.marked = 1; a.unconfOnly = 0;
+    const std::string line = "goneplant area=" + GrcAreaName(s) + " planted=" + N((long long)planted) + " withIds=" + N((long long)ids) + " gone=" + N((long long)a.gone.size());
+    DebugLog("[GROUND] " + line);
+    return "ok groundtest " + line;
+}
+#endif   /* SW_DEV_BUILD - groundtest goneplant */
 std::string GpUnhookedTwin(const std::string& sid, int n)
 {
     const std::string s = (n == 0) ? GpUnhookedTwinAside(sid) : GpUnhookedTwinBody(sid, n);
@@ -76962,6 +82068,14 @@ std::string GroundTestCommand(const std::string& arg)
         }
         return GpUnhookedPlace(std::string(sid), n, dx, dz);
     }
+#ifdef SW_DEV_BUILD
+    if (v == "goneplant")
+    {   /* DEV build, TEST-ONLY: groundtest goneplant <n 1..4096> (GpGonePlant) */
+        int n = 0;
+        if (std::sscanf(arg.c_str(), "%*s %d", &n) != 1 || n < 1 || n > 4096) return "error groundtest goneplant: usage groundtest goneplant <n 1..4096>";
+        return GpGonePlant(n);
+    }
+#endif
     if (v == "unhookedtwin")
     {   /* T-1636 proving lever, TEST-ONLY: groundtest unhookedtwin <sid> aside | <sid> [<n 1..12>] (GpUnhookedTwin) */
         char sid[kLeverSidCap]; sid[0] = 0; char w[8]; w[0] = 0; int n = 12;
@@ -77314,8 +82428,8 @@ void* JobFindBuilding(const std::string& needleIn, int needInventory, std::strin
         { DebugLog("[JOB] jobtest '" + needleIn + "' -> error jobtest: no loaded building matches, and the furniture search refused: " + fWhy); return 0; }
     }
     needle = lpBase;
-    static void* list[kBoxWalkCap];
-    const int n = LoadedBuildings(list, kBoxWalkCap, 0);
+    static BuildingList list;
+    const int n = LoadedBuildings(&list, 0);
     void* found = 0;
     for (int i = 0; i < n; ++i)
     {
@@ -77442,8 +82556,8 @@ int JobCollect(const std::string& needleRaw, std::vector<JobCand>* out, long lon
     const int lastForm = BuildRegLastKey(needleIn, &lastKey, &regHits);   /* `<substring>@last`: the newest registry row's full key */
     if (lastForm < 0) return 1;   /* that form, and no registry row matched: no candidate */
     if (lastForm > 0) needle = lastKey;
-    static void* list[kBoxWalkCap];
-    const int n = LoadedBuildings(list, kBoxWalkCap, 0);
+    static BuildingList list;
+    const int n = LoadedBuildings(&list, 0);
     std::vector<void*> all;
     std::vector<std::string> where;
     for (int i = 0; i < n; ++i) { all.push_back(list[i]); where.push_back("outer"); }
@@ -77697,7 +82811,7 @@ std::string JobCraftSecWords(void* b)
         first = false;
         const std::string en = ItSecEnWord(sec);
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        const std::string cnt = (si.size() > 4096) ? std::string("?") : N((long long)si.size());
+        const std::string cnt = (ItSecOver(sec, si.size())) ? std::string("?") : N((long long)si.size());
         out += it->first + "(" + en + " n=" + cnt + ")";
     }
     return out + "]";
@@ -78059,7 +83173,7 @@ int JobClickReorder(void* who, void* building, int* task)
      door (npc, speech.cpp LeverNearestOwnNpc) gets the engine's own OPEN_DOOR order (task 72 - DoorStuff::getDefaultTask 0x2ADBC0's
      answer for a closed door, the order a right click on it gives) through giveOrder 0x5D1640 (shift 0, old orders cleared); the
      character's task runs the AI open action (0x336FC0 / 0x3370B0, hooked by doors.cpp: openAct[mine,other]) and openDoor, which
-     refuses this game's player under Owner only. The door: doors.cpp DoorsLeverDoor (as doortest). [DOOR] line.
+     refuses this game's player a locked door under Owner only. The door: doors.cpp DoorsLeverDoor (as doortest). [DOOR] line.
    MAIN THREAD (the command channel), where jobtest gives its orders. */
 const int kLootOrderTask = 0x1A;    /* LOOT_TARGET (taskdata-table.md: 26 Looting) */
 const int kDoorUseTask = 0x48;      /* OPEN_DOOR (taskdata-table.md: 72 Opening door) */
@@ -78078,7 +83192,7 @@ std::string LootOrderCommand(const std::string& argIn)
     const bool peerPick = (arg == "nearest-peer");
     long long ps = 0, kl = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &ps, &kl, kPbAll);
+    const int rn = ItParityBoxes(&g_parityRefs, &ps, &kl, kPbAll);
     int best = -1, hits = 0;
     float bestD2 = 0.0f;
     for (int r = 0; r < rn; ++r)
@@ -78175,7 +83289,7 @@ std::string DoorUseCommand(const std::string& argIn)
     }
     int state = -1, tenths = -1;
     (void)DoorOpenStatePod(door, &state, &tenths);
-    const int refusedForMe = PolicyDoorOpenRefused(door, 0, 1);
+    const int refusedForMe = PolicyDoorOpenRefused(door, 0, 1, DoorsLockShuts(door));
     long long am = 0, ao = 0, rf = 0, mx = 0;
     DoorsOwnOnlyCounts(&am, &ao, &rf, &mx);
     const std::string before = OrderListWords(c);
@@ -78185,7 +83299,7 @@ std::string DoorUseCommand(const std::string& argIn)
     const std::string line = "dooruse who=" + who + " uid=" + N((long long)uid) + (name.empty() ? std::string() : " name='" + name + "'")
         + (npcs >= 0 ? " npcsLoaded=" + N((long long)npcs) : std::string()) + " door=" + key + db
         + " state=" + N((long long)state) + " openTenths=" + N((long long)tenths)
-        + " refusedForThisPlayer=" + N((long long)refusedForMe) + " (1 = Owner only refuses this game's player's open of this door)"
+        + " refusedForThisPlayer=" + N((long long)refusedForMe) + " (1 = Owner only refuses this game's player's open of this door: it is another player's and locked now)"
         + " task=" + N((long long)kDoorUseTask) + " (OPEN_DOOR, a right click's order on a closed door: giveOrder shift 0, old orders cleared)"
         + " ok=" + N((long long)(r == 1 ? 1 : 0)) + " before:" + before + " after:" + OrderListWords(c)
         + " counters openAct[mine,other]=" + N(am) + "," + N(ao) + " ownOnlyOpenRefused=" + N(rf) + " ownOnlyMaxPerDoor=" + N(mx)
@@ -78988,8 +84102,24 @@ std::string JobTestCommand(const std::string& arg)
         return (r == 1 ? "ok " : "error ") + line.substr(6);
     }
     if (joblever::JobClickParse(arg, &w)) return JobClickRun(w);   /* T-1191: a player's right click's own order */
+    {   /* TEST-ONLY: `click name:<Name> | spawned:<Template>[#k] | made:<label> <buildingKey>` - a character made during the run, whose
+           uid nobody knows before it; resolved as the attack lever resolves its words, then the same click */
+        std::istringstream cs(arg);
+        std::string cv, who, tail, label;
+        unsigned int cu = 0;
+        if ((cs >> cv >> who) && cv == "click")
+        {
+            const int nr = P105NameUid(who, &cu, &label);
+            if (nr < 0) return "error jobtest click: " + label;
+            std::getline(cs, tail);
+            if (nr > 0 && joblever::JobClickParse("click " + N((long long)cu) + tail, &w)) { DebugLog("[JOB] jobtest click " + label); return JobClickRun(w); }
+        }
+    }
     unsigned int stopUid = 0;
     if (joblever::JobStopParse(arg, &stopUid)) return JobStopRun(stopUid);   /* T-610 */
+#ifdef SW_DEV_BUILD
+    if (joblever::JobOffListParse(arg, &stopUid)) return SeatOffListAsk(stopUid);   /* T-1692 TEST-ONLY */
+#endif
     joblever::JobCraft craft;
     if (joblever::JobCraftParse(arg, &craft)) return JobCraftRun(craft);   /* T-1192 */
     if (joblever::JobCraftWinParse(arg, &craft)) return JobCraftWinRun(craft);   /* T-1192 TEST-ONLY: the crafting window's own recipe click */
@@ -79099,9 +84229,9 @@ int CageCandidatesNear(const float* from, void** out, float* distOut, std::strin
 {
     *scannedOut = 0; *namedOut = 0; otherClassOut->clear();
     if (cap <= 0 || StoreTearingDown() != 0) return 0;
-    static void* list[kBoxWalkCap];
-    const int n = LoadedBuildings(list, kBoxWalkCap, 0);
-    std::vector<void*> all(list, list + (n > 0 ? n : 0));
+    static BuildingList list;
+    const int n = LoadedBuildings(&list, 0);
+    std::vector<void*> all(list.at, list.at + (n > 0 ? n : 0));
     ItFurnEnsure();
     if (ItFurnValid() != 0)
         for (int f = 0; f < g_furnN; ++f)
@@ -79168,6 +84298,238 @@ int CageCandidatesNear(const float* from, void** out, float* distOut, std::strin
 /* TEST-ONLY: the `name:<Name>` / `deadname:<Name>` forms for levers outside the item code (kill). */
 int LeverNameUid(const std::string& w, unsigned int* uid, std::string* label) { return P105NameUid(w, uid, label); }
 void LeverNoteSpawned(const std::string& templateName, unsigned int uid) { LeverSpawnedNote(templateName, uid); }
+// ===================== T-1301 (decision 2255): THE CURRENT TOWN OF A COPY OF ANOTHER PLAYER'S CHARACTER =====================
+/* A character's current town is one field of its state record ([Character+0x1A0] +0x88). The engine's writer is the AI's periodic step
+   0x5A4750, on the AI worker; the AI gate skips it for a copy, so to the guards of this game the copy stood in no town: they dropped the
+   order to capture it (targetAtATown 0x508020) and never caught it in a closed town (0x851370). Their look at a carried body (0x853B20)
+   asks for the town too, but only after the body's 'kidnapped' mark, which crime.cpp KidnapMark sets. Here the copy of
+   another PLAYER's character gets the town that step would give it (copytown.h Step), from its place on this game.
+     WHO     the player-character table's rows this game does not run (spawn.cpp PlayerCharTableTick hands them over every 0.5 s). A townsman's
+             copy is never written.
+     WHEN    at the K2 safe point, the AI worker paused: engine readers on that thread test the field and read it a second time
+             (0x852B91 / 0x852B9B), so it must not turn empty between the two. Nothing while a world loads or closes, for a uid whose
+             hand-over is under way, or for a copy the engine writes itself (copytown::Writer).
+     SIDE    the engine's first search asks for a town of this game's player; here it is a town of the copy's own player, and for a
+             teammate one of the team's - what the copy's own game asks (policy.cpp TeamTownSearch).
+     FLAGS   with no town the engine also ends 'escaped prisoner' (+0xE8) and 'let go by the law' (+0xEA), 0x5A44C0's first lines; so does
+             this. The rest of 0x5A44C0 (slave state) and of 0x5A4750 (disguise) is not done: the owner's game decides those.
+     GONE    a town the engine's list no longer holds is taken out of the field: at the next safe point after a TownDestroy (camp.cpp
+             detour_cpDestroy), and at every look. TownDestroy itself leaves every character's field as it is.
+   One [COPYTOWN] line per change, whoever wrote it. MAIN THREAD. */
+std::string BdTownName(void* t);   /* build.cpp: a town's name, a guarded read */
+void* BdWildTownPod();   /* build.cpp: the wilderness town, a town outside the engine's list */
+void* TownOfBuilding(void* building);   /* spawn.cpp: the engine's BuildingGetTown, guarded - 0x5A4750's own last call */
+bool HasPuppet(unsigned int uid);   /* replicate.h */
+void* CopyInsideBuilding(unsigned int uid);   /* replicate.h */
+namespace {
+const size_t kCtRec = 0x1A0;             /* Character: its state record */
+const size_t kCtRecEscaped = 0xE8, kCtRecNeutral = 0xEA;
+const size_t kCtCarried = 0x3D4, kCtUnconscious = 0x5B9, kCtDead = 0x5BC;   /* Character: what 0x5CF620 tests before the knocked-out update */
+const size_t kCtVtFaction = 0x58;        /* a character's and a town's faction */
+const size_t kCtTownX = 0x48, kCtTownZ = 0x50;
+const size_t kCtListN = 0x58, kCtListArr = 0x60, kCtCampN = 0x88, kCtCampArr = 0x90;   /* TownList: every town; the camps */
+const int kCtSides = 20;
+std::vector<unsigned int> g_ctUids;      /* the copies of players' characters, from the last sweep */
+volatile LONG g_ctDue = 0;               /* 1 = look at the next safe point */
+struct CtSaid { void* town; std::string name; };
+std::map<unsigned int, CtSaid> g_ctSaid; /* the town each copy had at the last look; no row = none */
+static swlogbudget::Gate s_rlCopyTown;   /* [COPYTOWN] */
+struct CtNow { void* rec; void* town; void* faction; int carried, unconscious, dead, flags; };
+int CtNowPod(void* ch, CtNow* o)
+{
+    std::memset(o, 0, sizeof(*o));
+    __try
+    {
+        const char* const c = (const char*)ch;
+        void* const r = *(void* const*)(c + kCtRec);
+        if (!ItPlaus(r)) return 0;
+        o->town = *(void* const*)((const char*)r + kPtRecTown);
+        o->flags = (*((const unsigned char*)r + kCtRecEscaped) != 0 || *((const unsigned char*)r + kCtRecNeutral) != 0) ? 1 : 0;
+        o->carried = *((const unsigned char*)c + kCtCarried); o->unconscious = *((const unsigned char*)c + kCtUnconscious); o->dead = *((const unsigned char*)c + kCtDead);
+        o->faction = (*(PtSelfFn*)(*(const char* const*)c + kCtVtFaction))(ch);
+        o->rec = r;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { o->rec = 0; return 0; }
+}
+/* `was` is still in the field: `want` goes in; with no town the two flags end */
+int CtWritePod(void* rec, void* was, void* want)
+{
+    __try
+    {
+        void** const slot = (void**)((char*)rec + kPtRecTown);
+        if (*slot != was) return 0;
+        if (want != was) *slot = want;
+        if (want == 0) { *((unsigned char*)rec + kCtRecEscaped) = 0; *((unsigned char*)rec + kCtRecNeutral) = 0; }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the TownList while it holds towns; 0 = unread, or no world */
+void* CtListPod()
+{
+    if (g_base == 0 || kPtTownListRva == 0) return 0;
+    __try
+    {
+        void* const l = *(void* const*)(g_base + kPtTownListRva);
+        if (!ItPlaus(l) || *(const unsigned*)((const char*)l + kCtListN) == 0 || !ItPlaus(*(void* const*)((const char*)l + kCtListArr))) return 0;
+        return l;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* copytown::Step's questions, each the call 0x5A4750 makes (only inside CtStepPod's __try) */
+struct CtWorld
+{
+    const float* pos; void* list; void* wild; void* side[kCtSides]; int sides; void* building;
+    bool Listed(void* t) const
+    {
+        const char* const l = (const char*)list;
+        if (t == wild) return true;
+        const unsigned n = *(const unsigned*)(l + kCtListN), m = *(const unsigned*)(l + kCtCampN);
+        void* const* const a = *(void* const* const*)(l + kCtListArr); void* const* const b = *(void* const* const*)(l + kCtCampArr);
+        for (unsigned i = 0; i < n; ++i) if (a[i] == t) return true;
+        for (unsigned i = 0; i < m; ++i) if (b[i] == t) return true;
+        return false;
+    }
+    bool Covers(void* t, float scale) const { return ((PtContainsFn)(g_base + kPtContainsRva))(t, pos, scale); }
+    bool NearPoint(void* t) const { return PtNearPointIn(t, pos) != 0; }
+    void* Near(void* faction) const { void* const t = ((PtNearestFn)(g_base + kPtNearestRva))(list, pos, faction, 0, 0, kPtKindAny); return ItPlaus(t) ? t : 0; }
+    void* Nearest() const { return Near(0); }
+    /* the copy's own player's town when it covers the spot, else the nearest covering one of the team's */
+    void* NearestOwn() const
+    {
+        void* best = 0; float bestD2 = 0.0f;
+        for (int i = 0; i < sides; ++i)
+        {
+            void* const t = Near(side[i]);
+            if (t == 0 || !Covers(t, copytown::kOwnScale)) continue;
+            if (i == 0) return t;
+            const float dx = *(const float*)((const char*)t + kCtTownX) - pos[0], dz = *(const float*)((const char*)t + kCtTownZ) - pos[2];
+            if (best == 0 || dx * dx + dz * dz < bestD2) { best = t; bestD2 = dx * dx + dz * dz; }
+        }
+        return best;
+    }
+    void* NearestCamp() const
+    {
+        if (kPtNearestFallbackRva == 0) return 0;
+        void* const t = ((PtNearest2Fn)(g_base + kPtNearestFallbackRva))(list, pos, 0, 0);
+        return ItPlaus(t) ? t : 0;
+    }
+    void* BuildingTown() const { return building; }
+};
+int CtStepPod(CtWorld* w, void* now, void** want)
+{
+    *want = 0;
+    __try { *want = copytown::Step(*w, now); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *want = 0; return 0; }
+}
+int CtListedPod(const CtWorld* w, void* t)   /* 1 / 0, -1 faulted */
+{
+    __try { return w->Listed(t) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+void CtNamePod(const ::Character* c, char* out, size_t cap)
+{
+    out[0] = 0;
+    __try
+    {
+        const std::string& s = c->shownName;
+        size_t n = s.size();
+        if (n >= cap) n = cap - 1;
+        std::memcpy(out, s.c_str(), n); out[n] = 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
+}
+void CtSay(unsigned int uid, const ::Character* ch, void* town)
+{
+    const std::map<unsigned int, CtSaid>::iterator f = g_ctSaid.find(uid);
+    if ((f != g_ctSaid.end() ? f->second.town : 0) == town) return;
+    const std::string from = f != g_ctSaid.end() ? f->second.name : std::string();
+    CtSaid now; now.town = town;
+    if (town != 0) { now.name = BdTownName(town); if (now.name.empty()) now.name = "?"; }
+    char nm[64]; CtNamePod(ch, nm, sizeof(nm));
+    SW_RATELOG(s_rlCopyTown, "[COPYTOWN]", uid, SW_UIDKEY, copytown::Line(N((long long)uid), nm, from, now.name));
+    if (town != 0) g_ctSaid[uid] = now; else g_ctSaid.erase(uid);
+}
+}   /* namespace */
+void CopyTownPlayers(const std::vector<unsigned int>& uids)
+{
+    g_ctUids = uids;
+    ::InterlockedExchange(&g_ctDue, 1);
+}
+void CopyTownListChanged() { ::InterlockedExchange(&g_ctDue, 1); }
+void CopyTownWorldTeardown()
+{
+    g_ctUids.clear(); g_ctSaid.clear();
+    ::InterlockedExchange(&g_ctDue, 0);
+}
+void CopyTownSafePoint()
+{
+    if (::InterlockedExchange(&g_ctDue, 0) == 0) return;
+    if (EngineWritesBlocked() || kPtNearestRva == 0 || kPtContainsRva == 0) return;
+    CtWorld w; std::memset(&w, 0, sizeof(w));
+    w.list = CtListPod();
+    if (w.list == 0) return;
+    w.wild = BdWildTownPod();
+    void* mate[kCtSides]; void* player = 0;
+    const int mates = PolicyTeammateFactionList(mate, kCtSides - 1);
+    void* const iface = PtPlayerIfacePod(&player);
+    if (iface == 0) return;
+    for (size_t k = 0; k < g_ctUids.size(); ++k)
+    {
+        const unsigned int uid = g_ctUids[k];
+        ::Character* const ch = FindSpawned(uid);
+        unsigned int cu = 0;
+        if (ch == 0 || !ItObj(ch) || ItCcIsCopy(ch, &cu) == 0 || cu != uid) continue;
+        CtNow s;
+        if (CtNowPod(ch, &s) == 0) continue;
+        void* town = s.town;
+        if (!HasPuppet(uid) || HandoffPendingHas(uid))   /* no town is worked out for it now, but it never keeps one that is off the list */
+        {
+            if (town != 0 && CtListedPod(&w, town) == 0) CtWritePod(s.rec, town, 0);
+            continue;
+        }
+        if (copytown::Writer(IsSuppressed(ch) ? 1 : 0, s.carried, s.unconscious, s.dead) == copytown::kEngine)
+        {
+            if (town != 0 && CtListedPod(&w, town) == 0 && CtWritePod(s.rec, town, 0) != 0) town = 0;
+        }
+        else
+        {
+            Ogre::Vector3 p(0.0f, 0.0f, 0.0f);
+            if (!SafeReadPosition(ch, &p)) continue;
+            w.pos = &p.x; w.building = 0; w.sides = 0;
+            int isMate = 0;
+            for (int i = 0; i < mates; ++i) if (mate[i] == s.faction) isMate = 1;
+            if (s.faction != 0) w.side[w.sides++] = s.faction;   /* 0 would ask for a town of any side */
+            if (isMate != 0)
+            {
+                if (player != 0) w.side[w.sides++] = player;
+                for (int i = 0; i < mates && w.sides < kCtSides; ++i) if (mate[i] != 0 && mate[i] != s.faction) w.side[w.sides++] = mate[i];
+            }
+            void* want = 0;
+            if (CtStepPod(&w, town, &want) == 0) continue;
+            if (want == 0)
+            {   /* the last choice, asked only when no other gave a town: the owner's word on the building it is in */
+                void* const b = CopyInsideBuilding(uid);
+                w.building = b != 0 ? TownOfBuilding(b) : 0;
+                if (w.building != 0 && CtStepPod(&w, town, &want) == 0) continue;
+            }
+            if (want != town || (want == 0 && s.flags != 0)) { if (CtWritePod(s.rec, town, want) == 0) continue; }
+            town = want;
+        }
+        CtSay(uid, ch, town);
+    }
+    for (std::map<unsigned int, CtSaid>::iterator it = g_ctSaid.begin(); it != g_ctSaid.end(); )
+    {
+        if (std::find(g_ctUids.begin(), g_ctUids.end(), it->first) != g_ctUids.end()) { ++it; continue; }
+        /* no player's character any more: a copy still standing here gives back the town written for it, for nobody checks it from now on */
+        ::Character* const ch = FindSpawned(it->first);
+        unsigned int cu = 0;
+        CtNow s;
+        if (ch != 0 && ItObj(ch) && ItCcIsCopy(ch, &cu) != 0 && cu == it->first && CtNowPod(ch, &s) != 0 && s.town != 0 && s.town == it->second.town) CtWritePod(s.rec, s.town, 0);
+        g_ctSaid.erase(it++);
+    }
+}
 #ifdef SW_DEV_BUILD
 /* T-478 step 5 (T2017: B's selling confirm stayed disabled - the window's refresh 0x727690 enables it only when the ticked total is
    within the buyer's money, the slaver's squad pot, 0x790AC0). TEST-ONLY lever, DEV build:
@@ -79219,6 +84581,93 @@ std::string NpcMoneyCommand(long long amount, const std::string& who)
     SquadCatsAnnounceNow((void*)leader);
     const std::string line = head + " money before=" + N((long long)before) + " after=" + N(amount) + " knownBefore=" + N((long long)knownBefore)
                              + " - set on the squad's runner; its announcement (MSG_SQUAD_LEAD) carries it to the other game's copy within about 2 s";
+    DebugLog("[TEST] " + line);
+    return "ok " + line;
+}
+std::string BdTownName(void* t);   /* build.cpp: a town's name, a guarded read */
+/* TEST-ONLY lever, DEV build: `copytown <who> show | set | clear` - a character's current town, the field PtTownOfPod's slot reads
+   (record vt+0x70, +0x88) and the order check targetAtATown asks through Character+0x1A0. The engine's AI step fills it for a game's
+   own characters and does not run for a standing copy.
+     show   the town now and the one PtTownAtPod finds at the character's position; any character, nothing written.
+     set    the found town goes into a COPY's field, only while the field is empty (PtSwapTownPod).
+     clear  a COPY's field becomes empty, whoever filled it; for a player's character CopyTownSafePoint fills it again within 0.5 s.
+   One [TEST] copytown line; "ok .." / "error ..". MAIN THREAD (the command channel). */
+namespace {
+const size_t kCtInsideWalls = 0xA0;    /* Character: the engine's inside-the-town-walls number, 0 = outside */
+int CtWallsPod(const void* ch) { __try { return *(const int*)((const char*)ch + kCtInsideWalls); } __except (EXCEPTION_EXECUTE_HANDLER) { return -999; } }
+const size_t kCtCheckRecord = 0x1A0;   /* Character: the record targetAtATown reads +0x88 of; sameRecord=1 says it is vt+0x70's */
+/* the character's record and its current town: 1 read (*town may be 0), 0 not readable, -1 faulted; *same: 1 / 0, both roads give one record */
+int CtReadPod(void* ch, void** rec, void** town, int* same)
+{
+    *rec = 0; *town = 0; *same = -1;
+    __try
+    {
+        PtSelfFn f = *(PtSelfFn*)(*(const char* const*)ch + kPtVtTownRecord);
+        if (!ItPlaus((const void*)f)) return 0;
+        void* const r = f(ch);
+        if (!ItPlaus(r)) return 0;
+        *town = *(void* const*)((const char*)r + kPtRecTown);
+        *same = (*(void* const*)((const char*)ch + kCtCheckRecord) == r) ? 1 : 0;
+        *rec = r;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *rec = 0; *town = 0; return -1; }
+}
+std::string CtTownWords(void* town)
+{
+    if (town == 0) return "none";
+    if (!ItPlaus(town)) return "unreadable";
+    return "'" + BdTownName(town) + "'";
+}
+}   /* namespace */
+std::string CharTownWords(void* ch)
+{
+    void* rec = 0; void* town = 0; int same = -1;
+    if (!ItObj(ch) || CtReadPod(ch, &rec, &town, &same) != 1) return "unreadable";
+    return CtTownWords(town);
+}
+std::string CopyTownCommand(const std::string& who, const std::string& mode)
+{
+    std::string why;
+    unsigned int uid = 0; std::string label;
+    const bool show = mode == "show", set = mode == "set", clear = mode == "clear";
+    const int nr = who.empty() ? 0 : P105NameUid(who, &uid, &label);
+    if (who.empty() || (!show && !set && !clear)) why = "usage copytown <uid | name:<Name>[#k] | spawned:<Template>[#k]> show | set | clear";
+    else if (nr < 0) why = label;
+    else if (nr == 0 && P105IsUid(who, &uid) == 0) why = "'" + who + "' is not a uid";
+    void* const ch = why.empty() ? (void*)FindSpawned(uid) : 0;
+    void* rec = 0; void* town = 0; int same = -1, step = 0;
+    unsigned int cu = 0;
+    const int copy = (ch != 0 && ItCcIsCopy(ch, &cu) != 0) ? 1 : 0;
+    Ogre::Vector3 p(0.0f, 0.0f, 0.0f);
+    if (why.empty())
+    {
+        if (ItOnMainThread() == 0) why = "not on the main thread";
+        else if (EngineWritesBlocked()) why = "a world is loading";
+        else if (!ItObj(ch)) why = "uid " + N((long long)uid) + " is not on this game";
+        else if (CtReadPod(ch, &rec, &town, &same) != 1) why = "the current town of uid " + N((long long)uid) + " could not be read";
+        else if (town != 0 && !ItPlaus(town)) why = "the current town of uid " + N((long long)uid) + " does not read as an address";
+        else if (!SafeReadPosition((::Character*)ch, &p)) why = "the position of uid " + N((long long)uid) + " could not be read";
+        else if (!show && copy == 0) why = "uid " + N((long long)uid) + " is not another game's character here - copies only";
+    }
+    void* const found = why.empty() ? PtTownAtPod(&p.x, &step) : 0;
+    if (why.empty() && set)
+    {
+        void* wr = 0;
+        if (town != 0) why = "uid " + N((long long)uid) + " already has a current town, " + CtTownWords(town);
+        else if (found == 0) why = "no town at its position (search " + N((long long)step) + ")";
+        else if (PtSwapTownPod(ch, found, &wr) != 1) why = "the write did not go through";
+    }
+    if (why.empty() && clear && town != 0) PtRestoreTownPod(rec, town);
+    if (!why.empty())
+    {
+        DebugLog("[TEST] copytown REFUSED: " + why + " - nothing written");
+        return "error copytown: " + why + " - nothing written";
+    }
+    const std::string line = "copytown " + mode + " uid=" + N((long long)uid) + " copy=" + N((long long)copy) + " was=" + CtTownWords(town)
+                             + " now=" + CharTownWords(ch) + " found=" + CtTownWords(found) + " search=" + N((long long)step)
+                             + " sameRecord=" + N((long long)same) + " at=" + N((long long)p.x) + "," + N((long long)p.z)
+                             + " walls=" + N((long long)CtWallsPod(ch));
     DebugLog("[TEST] " + line);
     return "ok " + line;
 }
@@ -79514,7 +84963,7 @@ void ItTrPacksOf(::Inventory* inv, std::vector<void*>* packs, std::vector<const 
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size() && packs->size() < 16; ++k)
         {
             void* bag = 0;
@@ -79533,7 +84982,7 @@ int ItTrHasTop(::Inventory* inv, const void* item)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k) if ((const void*)si[k].item == item) return 1;
     }
     return 0;
@@ -79561,7 +85010,7 @@ int ItTrRowsIn(::Inventory* inv, std::vector<TradeInvRow>* rows, std::vector<voi
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size() && rows->size() < 512; ++k)
         {
             void* item = (void*)si[k].item;
@@ -79637,7 +85086,7 @@ int ItTrSquareOf(::Inventory* inv, void* item, hovrec::TradeSquare* sq)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             if ((void*)si[k].item != item) continue;
@@ -79951,7 +85400,7 @@ int ItemsTradeRoom(void* character, const std::vector<tradew::Item>& rows, std::
         coopshop::FitSec f;
         int cw = 0, chh = 0, cap = 0;
         if (ItObj(sec) && ItIntPod(sec, kSecContentW, &cw) != 0 && ItIntPod(sec, kSecContentH, &chh) != 0 && ItIntPod(sec, 0xA8, &cap) != 0
-            && cw > 0 && chh > 0 && (long long)cw * (long long)chh <= coopshop::kPlaceGridCap && cap <= 0x100000 && sec->items.size() <= 4096)
+            && cw > 0 && chh > 0 && (long long)cw * (long long)chh <= coopshop::kPlaceGridCap && cap <= 0x100000 && !ItSecOver(sec, sec->items.size()))
         { f.sw = cw; f.sh = chh; f.capLeft = coopshop::PlaceCapLeft(cap, (int)sec->items.size()); }
         secs.push_back(sec); fs.push_back(f);   /* an unreadable section: sw 0 - no cells there (fail safe: less room, never more) */
     }
@@ -80358,7 +85807,7 @@ int ItTrItemCellIn(::InventorySection* sec, const void* obj, int* x, int* y, int
     __try
     {
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) return 0;
+        if (ItSecOver(sec, si.size())) return 0;
         for (size_t k = 0; k < si.size(); ++k)
             if ((const void*)si[k].item == obj) { *x = (int)si[k].x; *y = (int)si[k].y; *w = (int)si[k].w; *h = (int)si[k].h; return 1; }
         return 0;
@@ -80676,6 +86125,7 @@ int StateDumpInsidePod(void* b);   /* build.cpp (T-1429 v2): 1 inside a building
 std::string StoreBoundIdOf(void* platoon);   /* store.cpp (T-1429 v2): the id the store keys this squad's record by */
 std::string StateDumpSquadKey(void* platoon);   /* below (T-1429 v2) */
 #ifdef SW_DEV_BUILD
+int CageListRead(const void* b, long long* size, int* limit, std::vector<std::string>* who);   /* farm.cpp: a cage's own list */
 /* a character's shown name into out (empty = unreadable); POD only */
 static int SdNamePod(::Character* c, char* out, int cap)
 {
@@ -80849,7 +86299,7 @@ static std::string SdItemNames(::Inventory* inv)
         ::InventorySection* sec = it->second;
         if (!ItObj(sec)) continue;
         const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
-        if (si.size() > 4096) continue;
+        if (ItSecOver(sec, si.size())) continue;
         for (size_t k = 0; k < si.size(); ++k)
         {
             void* item = (void*)si[k].item;
@@ -80931,6 +86381,68 @@ static std::string SdSquadFields(void* pl, const std::vector< ::Character*>& peo
     if (mem.size() > 8) ml += ";+" + DumpInt((long long)mem.size() - 8);
     return out + DumpField("members", DumpInt((long long)mem.size())) + DumpField("people", ml);
 }
+/* THIS PLAYER'S OWN SQUADS, off the faction's two squad lists and not off the loaded people, so a squad nobody is in is counted too: the
+   awake ones (Faction +0x208, a lektor: count +8, items +0x10) and the sleeping ones (+0x220). An awake squad's member count is its
+   ActivePlatoon's (+0x58); a sleeping one's people are not looked at, so it is only counted as asleep. The name is Platoon +0x18; the
+   engine names the squad it keeps a player's dead in __DEAD_SQUAD__. The reads are guarded and hold no object. */
+const size_t kSdFacAwake = 0x208, kSdFacAsleep = 0x220;
+const int kSdOwnSquadsCap = 1024;
+static int SdSquadListPod(const void* f, size_t at, void** out, int* n)
+{
+    *n = 0;
+    __try
+    {
+        const unsigned int c = *(const unsigned int*)((const char*)f + at + 8);
+        void* const* const items = *(void* const* const*)((const char*)f + at + 0x10);
+        if (c > (unsigned int)kSdOwnSquadsCap || (c != 0 && !ItPlaus(items))) return 0;
+        for (unsigned int i = 0; i < c; ++i) out[i] = items[i];
+        *n = (int)c;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *n = 0; return 0; }
+}
+static int SdSquadHeadPod(const void* pl, int* members, char* name, int cap)   /* 1 read (*members -1 = it has no awake part), 0 a fault */
+{
+    name[0] = 0; *members = -1;
+    __try
+    {
+        const void* const ap = *(void* const*)((const char*)pl + kPlatoonActive);
+        if (ItPlaus(ap)) *members = *(const int*)((const char*)ap + 0x58);
+        const std::string* const s = (const std::string*)((const char*)pl + 0x18);
+        const char* const c = s->c_str(); const size_t n = s->size();
+        if (c != 0 && n != 0 && n < (size_t)cap) { std::memcpy(name, c, n); name[n] = 0; }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { name[0] = 0; *members = -1; return 0; }
+}
+/* "[DUMP] <tag> note own-squads ..": n = the squads in both lists, noMember = the awake ones nobody is in (named in empty=), the engine's
+   squad for the dead apart from them, all = every squad as <name>*<members>. tools/dump_compare.py passes over a "note" line. */
+static std::string SdOwnSquadsLine(const std::string& tag, const void* mine)
+{
+    using namespace coopdump;
+    const std::string head = "[DUMP] " + tag + " note own-squads";
+    std::vector<void*> awake((size_t)kSdOwnSquadsCap), asleep((size_t)kSdOwnSquadsCap);
+    int na = 0, ns = 0;
+    if (!ItPlaus(mine) || SdSquadListPod(mine, kSdFacAwake, &awake[0], &na) == 0 || SdSquadListPod(mine, kSdFacAsleep, &asleep[0], &ns) == 0)
+        return head + " UNREAD (no player faction, or its squad lists did not read)";
+    int none = 0, unread = 0, deadSquad = 0;
+    std::string empty, all;
+    for (int i = 0; i < na + ns; ++i)
+    {
+        void* const pl = i < na ? awake[(size_t)i] : asleep[(size_t)(i - na)];
+        char nm[64]; nm[0] = 0; int members = -1;
+        const int r = ItPlaus(pl) ? SdSquadHeadPod(pl, &members, nm, 64) : 0;
+        const std::string name = nm[0] != 0 ? std::string(nm) : std::string("?");
+        const bool dead = name == "__DEAD_SQUAD__";
+        if (dead) ++deadSquad;
+        if (r == 0 || (i < na && members < 0)) ++unread;
+        else if (i < na && members == 0 && !dead) { ++none; empty += (empty.empty() ? "" : ";") + name; }
+        all += (all.empty() ? "" : ";") + name + "*" + (r == 0 || (i < na && members < 0) ? std::string("?") : i < na ? DumpInt(members) : std::string("asleep"));
+    }
+    return head + DumpField("n", DumpInt(na + ns)) + DumpField("noMember", DumpInt(none)) + DumpField("empty", empty.empty() ? std::string("none") : empty)
+         + DumpField("asleep", DumpInt(ns)) + DumpField("unread", DumpInt(unread)) + DumpField("deadBodySquad", DumpInt(deadSquad))
+         + DumpField("all", all.empty() ? std::string("none") : all);
+}
 #endif
 /* T-1429 v2: A SQUAD'S DUMP KEY - what it IS, not the engine's '<faction>_<n>' id (F1250: 'Western Hive_1 -> _0' between two dumps -
    the counter is handed out again when the town makes its squads after a relaunch). SQ|<squad template stringID>|<home>, home = its
@@ -80966,6 +86478,10 @@ std::string StateDumpCommand(const std::string& tag)
     if (!DumpTagOk(tag)) return "error statedump: usage statedump <tag> (1-24 of A-Z a-z 0-9 _ -)";
     if (StoreTearingDown() != 0) return "error statedump: the engine is tearing the world down - try again";
     DebugLog("[DUMP] " + tag + " begin - TEST-ONLY T-1429 state dump, read only (kinds: area building door furniture box ground squad character cage)");
+#ifdef SW_DEV_BUILD
+    RestBodiesSay(tag);   /* where each fallen body lies on this game, to the unit */
+    P385StateSay(tag, 1);   /* PROBE P385: every camp's and den's people, target and squads */
+#endif
     std::vector<DumpRow> areas, bld, doors, furn, boxes, ground, squads, chars, cages;
     long long unkeyed = 0;
     int trunc = 0;
@@ -80976,14 +86492,14 @@ std::string StateDumpCommand(const std::string& tag)
     const Sector me = MyPlayerSector();
     {
         static int ax[512], ay[512];
-        static void* abuf[4096];
+        static BuildingList abuf;
         nAreas = ActiveZoneSectors(ax, ay, 512);
         for (int i = 0; i < nAreas; ++i)
         {
             const int ld = ZoneLoadedSectorTri(ax[i], ay[i]);
             if (ld == 1) ++nAreasLoaded;
             int atr = 0;
-            const int nbl = LoadedBuildingsInSector(ax[i], ay[i], abuf, 4096, &atr);
+            const int nbl = LoadedBuildingsInSector(ax[i], ay[i], &abuf, &atr);
             DumpRow row; row.key = DumpInt(ax[i]) + "," + DumpInt(ay[i]);
             row.fields = DumpField("loaded", ld < 0 ? std::string("?") : DumpInt(ld)) + DumpField("buildings", nbl < 0 ? std::string("?") : DumpInt(nbl))
                        + DumpField("player", DumpInt(me.x == ax[i] && me.y == ay[i] ? 1 : 0));
@@ -80995,7 +86511,7 @@ std::string StateDumpCommand(const std::string& tag)
     /* boxes: every keyed box the parity walk finds (flat walk + the interior-furniture registry), players' boxes too */
     long long playerSkipped = 0, keyless = 0, boxUnwalkable = 0;
     g_furnTriedGen = -1;
-    const int rn = ItParityBoxes(g_parityRefs, kParityRefCap, &playerSkipped, &keyless, kPbAll);
+    const int rn = ItParityBoxes(&g_parityRefs, &playerSkipped, &keyless, kPbAll);
     for (int r = 0; r < rn; ++r)
     {
         void* b = g_parityRefs[r].b;
@@ -81080,12 +86596,14 @@ std::string StateDumpCommand(const std::string& tag)
         }
         SdNumberSameKeys(&squads, &sqPl);
         if (noSquad > 0) DebugLog("[DUMP] " + tag + " note: " + DumpInt(noSquad) + " loaded characters had no readable squad (not dumped)");
+        DebugLog(SdOwnSquadsLine(tag, (const void*)mine));
         /* T-1429 v3: CHARACTERS - every loaded character in a squad, keyed by what it is: its squad's dump key (numbered as the squad
            line), its template and its name (the engine's counter ids and the mod's uids are handed out again after a load, so neither is
            a key both games keep); squad, position to 10 units, state alive / down / dead (MedicalSystem +0x161 / +0x164) and what it is
            in (bed: / cage: + the building's key). CAGES - every cage or torture building with an occupant (inSomething 2, the held
            hand's building, ItCaptHeldPod), keyed by the building's own key as its building line, its occupants by character key. */
         std::map<std::string, std::vector<std::string> > cageOcc;
+        std::map<std::string, void*> cageAt;   /* the building of each */
         for (size_t s = 0; s < squads.size() && s < sqPl.size(); ++s)
         {
             std::map<void*, std::vector< ::Character*> >::const_iterator it = byPl.find(sqPl[s]);
@@ -81110,7 +86628,7 @@ std::string StateDumpCommand(const std::string& tag)
                     char hk[200]; hk[0] = 0;
                     const std::string bk = (hb != 0 && ObjectPositionKey(hb, hk, (int)sizeof hk, "", 3, 1) != 0 && hk[0] != 0) ? std::string(hk) : std::string("?");
                     in = std::string(ins == 1 ? "bed:" : "cage:") + bk;
-                    if (ins == 2) cageOcc[bk].push_back(row.key);
+                    if (ins == 2) { cageOcc[bk].push_back(row.key); cageAt[bk] = hb; }
                 }
                 else if (ins != 0) in = "other" + DumpInt(ins);
                 row.fields = DumpField("squad", squads[s].key) + DumpField("pos", pr != 0 ? DumpPos10(p) : std::string("?")) + DumpField("state", st)
@@ -81137,6 +86655,10 @@ std::string StateDumpCommand(const std::string& tag)
             for (size_t i = 0; i < it->second.size(); ++i) who += (i == 0 ? "" : ";") + it->second[i];
             DumpRow row; row.key = it->first;
             row.fields = DumpField("occupants", DumpInt((long long)it->second.size())) + DumpField("who", who);
+            long long ls = -1; int lm = -1;
+            std::vector<std::string> onList;
+            const int lr = cageAt[it->first] != 0 ? CageListRead(cageAt[it->first], &ls, &lm, &onList) : 0;
+            row.fields += DumpCageList(lr, ls, lm, onList);
             cages.push_back(row);
         }
     }
@@ -81175,3 +86697,485 @@ void ItemIdTooLongSay(const std::string& id, int part, unsigned int limit, const
     ItLongIdHashSay(id.substr(0, gameid::kGameIdHeadChars).c_str(), gameid::IdHash(id.data(), id.size()), part, limit, road);
 }
 }
+#ifdef SW_DEV_BUILD
+#include "../common/handclick.h"   /* T-1224 TEST-ONLY: the lever's words, its frames, the release's road, where the item is */
+/* T-1224 TEST-ONLY `handclick`: a click on an inventory item as a hand makes it. The game takes no injected device input (F010), so the
+   lever calls the four listeners the engine registers with its input device - key down, key up, button down, button up - with the values
+   the device would hand over. Behind them everything is the engine's own: 'swap mouse buttons', the key bindings' Shift byte, the
+   interface's focus, the pickup, the hover, the release. LEFT OUT, against a hand: the device layer itself; the engine's mouse-move
+   listener (its effects are written here: the position floats, the interface's mouse, the 'a window is under the mouse' byte); and the
+   events come at the end of a frame, not at its start. The key-down listener reads one pointer of its object (+0x50, zero in a running
+   world); the lever hands it a zeroed stand-in. The other three read nothing of theirs (Read, both versions).
+   THE MOUSE: put back on the point every frame; a real mouse that moved in between is counted, and the click then answers error.
+   Works in single player and in a multiplayer world; needs no uid. MAIN THREAD. */
+namespace coop {
+int UiHandMouseTo(int x, int y, int* w, int* h, std::string* hit, int* focus);   /* ui.cpp */
+int UiHandOpenSpot(int* x, int* y);                                              /* ui.cpp */
+bool IsDownedCharacter(::Character* c);                                          /* replicate.h */
+namespace {
+unsigned long long kHcKeyDown = 0;   static coop::AddrReg kHcKeyDown_reg("InputKeyPressed", &kHcKeyDown);
+unsigned long long kHcKeyUp = 0;     static coop::AddrReg kHcKeyUp_reg("InputKeyReleased", &kHcKeyUp);
+unsigned long long kHcMouseDown = 0; static coop::AddrReg kHcMouseDown_reg("InputMousePressed", &kHcMouseDown);
+unsigned long long kHcMouseUp = 0;   static coop::AddrReg kHcMouseUp_reg("InputMouseReleased", &kHcMouseUp);
+unsigned long long kHcAt = 0;        static coop::AddrReg kHcAt_reg("InputMouseAt", &kHcAt);              /* four floats: fractions x, y, pixels x, y */
+unsigned long long kHcOver = 0;      static coop::AddrReg kHcOver_reg("InputMouseOverGui", &kHcOver);     /* byte: a window is under the mouse */
+unsigned long long kHcLeft = 0;      static coop::AddrReg kHcLeft_reg("InputLeftDownFlag", &kHcLeft);     /* byte: the left button is down */
+const int kHcShiftKey = 0x2A;              /* the device's code for the left Shift key */
+const size_t kHcHoverSec = 0x88, kHcHoverWin = 0xB0;   /* MouseInventory: the section and the window under the mouse, kept while something is on the cursor */
+const float kHcReach = 1000.0f;            /* the engine's trade range */
+typedef char (*HcKeyFn)(void* self, const void* ev);
+typedef char (*HcMouseFn)(void* self, const void* ev, int button);
+
+struct HcItem { void* item; std::string sec, sid, name; int x, y, qty, sx, sy; HcItem() : item(0), x(-1), y(-1), qty(0), sx(-1), sy(-1) {} };
+struct HcState
+{
+    int on, frame, shiftDown, pressed, lifted, disturbed, lastX, lastY, bag0, body0, counted;
+    handclick::Cmd c;
+    void* item; void* held;
+    std::string sid, name, fail, note;
+    HcState() : on(0), frame(0), shiftDown(0), pressed(0), lifted(0), disturbed(0), lastX(-1), lastY(-1), bag0(0), body0(0), counted(0), item(0), held(0) {}
+};
+HcState g_hc;
+void* g_hcBody = 0;            /* the last `open`'s body and looter: compared as addresses (HcHere) before every use */
+void* g_hcLooter = 0;
+std::vector<void*> g_hcOpened;   /* every body `open` opened, for `open ... new`: addresses, only compared */
+std::string g_hcResult;        /* the last click's answer, "" = none was made */
+unsigned int g_hcSpawned = 0;
+
+int HcKeyPod(unsigned long long rva, int key)
+{
+    __try
+    {
+        char self[0x100], ev[0x40];
+        std::memset(self, 0, sizeof(self)); std::memset(ev, 0, sizeof(ev));
+        *(int*)(ev + 0x10) = key;
+        ((HcKeyFn)(g_base + rva))(self + 0x40, ev);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int HcButtonPod(unsigned long long rva, int button)
+{
+    __try
+    {
+        char self[0x100], ev[0x100];
+        std::memset(self, 0, sizeof(self)); std::memset(ev, 0, sizeof(ev));
+        ((HcMouseFn)(g_base + rva))(self + 0x40, ev, button);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int HcFloatsPod(const float* to, float* was)
+{
+    __try
+    {
+        float* at = (float*)(g_base + kHcAt);
+        for (int i = 0; i < 4; ++i) { was[i] = at[i]; at[i] = to[i]; }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int HcSetBytePod(unsigned long long rva, int v)
+{
+    __try { *(unsigned char*)(g_base + rva) = (unsigned char)v; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int HcByte(unsigned long long rva) { int v = -1; return (rva != 0 && ItBytePod((const void*)(g_base + rva), 0, &v) != 0) ? v : -1; }
+
+/* every character loaded here: the engine's active list, and the ones this mod knows by number (a dead one leaves the active list) */
+void HcEveryone(std::vector< ::Character*>* out)
+{
+    out->clear();
+    if (ItPlaus(GameWorldPtr()))
+    {
+        const GameHashSet< ::Character*>::type& all = GameWorldPtr()->activeCharacters();
+        if (all.size() <= 20000)
+            for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it) if (ItObj(*it)) out->push_back(*it);
+    }
+    std::vector<unsigned int> uids;
+    SpawnedUidList(&uids);
+    for (size_t i = 0; i < uids.size(); ++i) { ::Character* c = FindSpawned(uids[i]); if (ItObj(c)) out->push_back(c); }
+}
+int HcHere(void* ch)
+{
+    if (ch == 0) return 0;
+    std::vector< ::Character*> all;
+    HcEveryone(&all);
+    for (size_t i = 0; i < all.size(); ++i) if ((void*)all[i] == ch) return 1;
+    return 0;
+}
+std::string HcWho(void* ch)
+{
+    if (ch == 0) return "no character";
+    char nm[256]; nm[0] = 0;
+    if (ItNamePod(ch, nm, 256) != 1) nm[0] = 0;
+    const unsigned int u = FindSpawnedUid(ch);
+    return std::string(ch == g_hcBody ? "the body '" : ch == g_hcLooter ? "the looter '" : "'") + nm + "'"
+           + (u == 0 ? std::string() : " (uid " + N((long long)u) + (net::IsUidMine(u) ? ", this game's)" : ", another game's copy)"));
+}
+::Inventory* HcPack(::Inventory* inv)   /* the first pack's own inventory, 0 = no pack */
+{
+    std::string sec; int x = -1, y = -1; void* bi = 0;
+    void* const pack = (inv != 0) ? ItBagFirstPack(inv, &sec, &x, &y) : 0;
+    return (pack != 0 && ItBagInvPod(pack, &bi) != 0) ? (::Inventory*)bi : 0;
+}
+/* the items of `inv`; with its window `gui` also the middle of each one's first square on the screen (-1 = the window draws no such section) */
+void HcItems(::Inventory* inv, void* gui, std::vector<HcItem>* out)
+{
+    out->clear();
+    if (!ItObj(inv)) return;
+    int sw = 0, sh = 0;
+    const int sized = (gui != 0 && P105GlobalsOk() != 0 && P105SlotSizePod(&sw, &sh) != 0) ? 1 : 0;
+    const ItSecMap& secs = *(const ItSecMap*)((char*)inv + 0x28);
+    if (secs.size() > 64) return;
+    for (ItSecMap::const_iterator it = secs.begin(); it != secs.end(); ++it)
+    {
+        ::InventorySection* sec = it->second;
+        char sn[kSecCap]; sn[0] = 0;
+        if (!ItObj(sec) || ItStrPod(&it->first, sn, kSecCap) == 0) continue;
+        const Ogre::vector< ::InventorySection::SectionItem>::type& si = sec->items;
+        if (ItSecOver(sec, si.size())) continue;
+        int left = 0, top = 0;
+        const int drawn = (sized != 0 && P105GridLeftTopPod(gui, sn, &left, &top) != 0) ? 1 : 0;
+        for (size_t k = 0; k < si.size(); ++k)
+        {
+            HcItem r;
+            r.item = (void*)si[k].item;
+            if (!ItPlaus(r.item)) continue;
+            char sid[kSidCap]; sid[0] = 0;
+            char nm[256]; nm[0] = 0;
+            void* gd = 0;
+            ItBaseSidPod(r.item, sid, kSidCap);
+            if (ItPtrPod(r.item, kObjData, &gd) == 0 || !ItPlaus(gd) || ItStrPod((const char*)gd + kClkGdName, nm, 256) == 0) nm[0] = 0;
+            ItIntPod(r.item, kItemQuantity, &r.qty);
+            r.sec = sn; r.sid = sid; r.name = nm; r.x = (int)si[k].x; r.y = (int)si[k].y;
+            if (drawn != 0) { r.sx = handclick::SquareMiddle(left, r.x, sw); r.sy = handclick::SquareMiddle(top, r.y, sh); }
+            out->push_back(r);
+        }
+    }
+}
+int HcCount(::Inventory* inv, const std::string& sid)   /* the units of that template, a carried pack's included */
+{
+    int n = 0;
+    for (int pass = 0; pass < 2 && inv != 0; ++pass)
+    {
+        std::vector<HcItem> v;
+        HcItems(inv, 0, &v);
+        for (size_t i = 0; i < v.size(); ++i) if (v[i].sid == sid) n += v[i].qty;
+        inv = (pass == 0) ? HcPack(inv) : 0;
+    }
+    return n;
+}
+std::string HcItemText(const HcItem& r)
+{
+    return "'" + r.name + "' " + r.sid + " x" + N((long long)r.qty) + " in '" + r.sec + "' at " + N((long long)r.x) + "," + N((long long)r.y)
+           + (r.sx < 0 ? std::string(" (not drawn in the window)") : " (screen " + N((long long)r.sx) + "," + N((long long)r.sy) + ")");
+}
+std::string HcWindows()
+{
+    void* guis[16];
+    const int n = ClkRecordGuis(guis, 16);
+    if (n < 0) return "windows unread";
+    std::string s = "windows open " + N((long long)n);
+    for (int i = 0; i < n; ++i) s += (i == 0 ? ": " : ", ") + HcWho(LootRelCharOfGui(guis[i]));
+    return s;
+}
+/* what the engine's cursor holds and hovers over; *win, *sec = are the two hover fields set */
+std::string HcCursor(void** held, int* win, int* sec)
+{
+    *held = ItHeldLive(); *win = 0; *sec = 0;
+    void* const m = ShopMousePod();
+    if (m == 0) return "cursor none yet";
+    void* g = 0;
+    char hs[64]; hs[0] = 0;
+    int len = -1;   /* the section text's length: 0 = no section, or it refuses the item */
+    const int gr = ItPtrPod(m, kHcHoverWin, &g), sr = ItIntPod(m, kHcHoverSec + 0x10, &len);
+    ItStrPod((const char*)m + kHcHoverSec, hs, 64);
+    *win = (gr != 0 && g != 0) ? 1 : 0;
+    *sec = (sr != 0 && len != 0) ? 1 : 0;
+    if (*held == 0) return "cursor empty";   /* the hover fields are kept only while something is held */
+    return "cursor holds " + P105ItemDesc(*held) + ", hover window " + (gr == 0 ? std::string("unread") : g == 0 ? std::string("none") : HcWho(LootRelCharOfGui(g)))
+           + ", hover section " + (sr == 0 ? std::string("unread") : len == 0 ? std::string("none") : "'" + std::string(hs) + "'");
+}
+void HcFail(const std::string& why) { if (g_hc.fail.empty()) g_hc.fail = why; else g_hc.fail += "; " + why; }
+/* the last frame, or a click broken off: whatever is still down comes up, then where the item is */
+void HcFinish()
+{
+    HcState& s = g_hc;
+    if (s.pressed != 0) { s.pressed = 0; HcButtonPod(kHcMouseUp, s.c.button); }
+    if (s.shiftDown != 0) { s.shiftDown = 0; HcKeyPod(kHcKeyUp, kHcShiftKey); }
+    s.on = 0;
+    if (s.disturbed != 0) HcFail("a real mouse moved it in " + N((long long)s.disturbed) + " frames");
+    std::string where = "not looked for";
+    void* const it = (s.held != 0) ? s.held : s.item;
+    if (it != 0)
+    {
+        const int hb = HcHere(g_hcBody), hl = HcHere(g_hcLooter);
+        ::Inventory* const body = (hb != 0) ? ItInventoryOf((::Character*)g_hcBody) : 0;
+        ::Inventory* const bag = (hl != 0) ? ItInventoryOf((::Character*)g_hcLooter) : 0;
+        char sec[kSecCap]; sec[0] = 0;
+        int x = -1, y = -1, inBag = 0, inBody = 0, inPack = 0;
+        if (SdBackScanPod(bag, it, sec, kSecCap, &x, &y) == 1) inBag = 1;
+        else if (SdBackScanPod(HcPack(bag), it, sec, kSecCap, &x, &y) == 1) { inBag = 1; inPack = 1; }
+        else if (SdBackScanPod(body, it, sec, kSecCap, &x, &y) == 1) inBody = 1;
+        int bag1 = 0, body1 = 0, dBag = 0, dBody = 1;
+        std::string counts = "counts not taken";
+        if (s.counted != 0 && bag != 0 && body != 0)
+        {
+            bag1 = HcCount(bag, s.sid); body1 = HcCount(body, s.sid);
+            dBag = bag1 - s.bag0; dBody = body1 - s.body0;
+            counts = "looter " + N((long long)s.bag0) + " -> " + N((long long)bag1) + ", body " + N((long long)s.body0) + " -> " + N((long long)body1);
+        }
+        /* the object is asked about the ground only when no count accounts for it and it still reads as the same template: a merged one is gone */
+        int ground = 0;
+        if (ItHeldLive() != it && inBag == 0 && inBody == 0 && dBag <= 0 && !(s.lifted != 0 && dBody == 0))
+        {
+            char sid[kSidCap]; sid[0] = 0;
+            if (ItBaseSidPod(it, sid, kSidCap) != 0 && s.sid == sid && GpOnGround(it) == 1) ground = 1;
+        }
+        const int w = handclick::Where(ItHeldLive() == it ? 1 : 0, inBag, inBody, dBag, dBody, s.lifted, ground);
+        where = std::string(handclick::WhereWord(w)) + (sec[0] != 0 ? std::string(inPack != 0 ? " (its pack)" : "") + " section '" + sec + "' at " + N((long long)x) + "," + N((long long)y) : std::string())
+                + " - '" + s.name + "' " + s.sid + "; " + counts;
+    }
+    g_hcResult = (s.fail.empty() ? "ok handclick" : "error handclick") + std::string(": the item is now ") + where + (s.note.empty() ? "" : "; " + s.note)
+                 + (s.fail.empty() ? "" : " - THE CLICK PROVES NOTHING: " + s.fail);
+    DebugLog("[ITEMS] handclick END " + g_hcResult);
+}
+std::string HcOpen(int person, int fresh, int down)
+{
+    const std::string kind = std::string(fresh != 0 ? "not yet opened " : "") + (down != 0 ? "knocked-out " : "dead ") + (person != 0 ? "person" : "animal");
+    if (kShowTradeWindowRva == 0 || orig_showInventory == 0) return "error handclick open: the loot open is not installed";
+    if (ItHeldLive() != 0 || ItParityCursorBusy() != 0) return "error handclick open: something is on the cursor - an open closes every window";
+    std::vector< ::Character*> all, own, dead;
+    HcEveryone(&all);
+    int alive = 0, other = 0;
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        ::Character* const c = all[i];
+        const int d = ItIsDeadPod(c);
+        void* f = 0;
+        const int mine = (ItFactionPod(c, &f) != 0 && f != 0 && f == (void*)LocalPlayerFaction()) ? 1 : 0;
+        const int wanted = (down != 0) ? ((d == 0 && IsDownedCharacter(c)) ? 1 : 0) : ((d == 1) ? 1 : 0);
+        if (d == 0 && wanted == 0)
+        {
+            const unsigned int u = FindSpawnedUid(c);
+            if (mine != 0 && !IsDownedCharacter(c) && (RoleIsSingle() || (u != 0 && net::IsUidMine(u)))) own.push_back(c);
+            ++alive;
+        }
+        else if (wanted != 0 && mine == 0)
+        {
+            float age = 0.0f;
+            const int had = (fresh != 0 && std::find(g_hcOpened.begin(), g_hcOpened.end(), (void*)c) != g_hcOpened.end()) ? 1 : 0;
+            if (had == 0 && (ReadAnimalAge01(c, &age) ? 0 : 1) == person) dead.push_back(c); else ++other;
+        }
+    }
+    float best = kHcReach;
+    ::Character* body = 0; ::Character* looter = 0;
+    for (size_t i = 0; i < dead.size(); ++i)
+    {
+        Ogre::Vector3 bp;
+        if (!SafeReadPosition(dead[i], &bp)) continue;
+        FallenPlaceNow(dead[i], &bp);   /* where the body lies */
+        for (size_t k = 0; k < own.size(); ++k)
+        {
+            Ogre::Vector3 op;
+            if (!SafeReadPosition(own[k], &op)) continue;
+            const float dx = op.x - bp.x, dz = op.z - bp.z, dist = std::sqrt(dx * dx + dz * dz);
+            if (dist < best) { best = dist; body = dead[i]; looter = own[k]; }
+        }
+    }
+    const std::string seen = " (" + N((long long)dead.size()) + " of that kind, " + N((long long)other) + " other dead, " + N((long long)alive) + " alive, "
+                             + N((long long)own.size()) + " own characters standing)";
+    if (body == 0) return "error handclick open: no " + kind + " within 1000 units of an own character" + seen;
+    if (g_p105HaveTown == 0 && ItSaveTownHand(g_p105Town) != 0) g_p105HaveTown = 1;   /* put back by `close` */
+    g_hcBody = (void*)body; g_hcLooter = (void*)looter;
+    g_hcOpened.push_back((void*)body);
+    const int called = ItOpenLootWindow((void*)looter, (void*)body);
+    void* const gui = P105WindowOf(ItInventoryOf(body));
+    void* const lgui = P105WindowOf(ItInventoryOf(looter));
+    const std::string t = kind + " " + HcWho(body) + ", " + N((long long)(best + 0.5f)) + " units from " + HcWho(looter) + seen + ": called=" + N((long long)called)
+                          + " bodyWindow=" + N((long long)(gui != 0 ? 1 : 0)) + " looterWindow=" + N((long long)(lgui != 0 ? 1 : 0));
+    return (called == 0 || gui == 0 || lgui == 0 ? "error handclick open: " : "ok handclick open: ") + t;
+}
+/* the opened body's window and its items; 0 = *why */
+void* HcBodyWindow(std::vector<HcItem>* v, std::string* why)
+{
+    if (HcHere(g_hcBody) == 0 || HcHere(g_hcLooter) == 0) { *why = "no body is opened, or it is no longer loaded here - handclick open first"; return 0; }
+    ::Inventory* const inv = ItInventoryOf((::Character*)g_hcBody);
+    void* const gui = P105WindowOf(inv);
+    if (gui == 0) { *why = "the window of " + HcWho(g_hcBody) + " is closed"; return 0; }
+    HcItems(inv, gui, v);
+    return gui;
+}
+std::string HcLower(const std::string& s)
+{
+    std::string r = s;
+    for (size_t i = 0; i < r.size(); ++i) { if (r[i] >= 'A' && r[i] <= 'Z') r[i] = (char)(r[i] - 'A' + 'a'); else if (r[i] == '_') r[i] = ' '; }
+    return r;
+}
+std::string HcStart(const handclick::Cmd& cmd)
+{
+    if (kHcKeyDown == 0 || kHcKeyUp == 0 || kHcMouseDown == 0 || kHcMouseUp == 0 || kHcAt == 0 || kHcOver == 0 || kRClickAllFlagRva == 0) return "error handclick: an address of the input road is missing";
+    if (ItHeldLive() != 0 || ItParityCursorBusy() != 0) return "error handclick: something is already on the cursor";
+    HcState s;
+    s.c = cmd;
+    std::string aim = "the point";
+    if (cmd.item != 0)
+    {
+        std::vector<HcItem> v;
+        std::string why;
+        if (HcBodyWindow(&v, &why) == 0) return "error handclick: " + why;
+        int seen = 0, at = -1;
+        for (size_t i = 0; i < v.size() && at < 0; ++i)
+        {
+            if (v[i].sx < 0) continue;
+            ++seen;
+            if (cmd.n != 0 ? seen == cmd.n : (v[i].sid == cmd.word || HcLower(v[i].name).find(HcLower(cmd.word)) != std::string::npos)) at = (int)i;
+        }
+        if (at < 0) return "error handclick: " + HcWho(g_hcBody) + " shows no such item (" + N((long long)v.size()) + " items, " + N((long long)seen) + " drawn)";
+        s.item = v[at].item; s.sid = v[at].sid; s.name = v[at].name; s.c.x = v[at].sx; s.c.y = v[at].sy;
+        s.bag0 = HcCount(ItInventoryOf((::Character*)g_hcLooter), s.sid); s.body0 = HcCount(ItInventoryOf((::Character*)g_hcBody), s.sid); s.counted = 1;
+        aim = HcItemText(v[at]) + " of " + HcWho(g_hcBody);
+    }
+    if (cmd.to == handclick::kToSame) { s.c.tx = s.c.x; s.c.ty = s.c.y; }
+    else if (cmd.to == handclick::kToGround && UiHandOpenSpot(&s.c.tx, &s.c.ty) == 0) return "error handclick: no point of the screen is free of windows";
+    s.on = 1;
+    g_hc = s;
+    g_hcResult = "error handclick: still running";
+    return "ok handclick " + std::string(s.c.shift != 0 ? "Shift + " : "") + (s.c.button != 0 ? "right" : "left") + " at " + N((long long)s.c.x) + "," + N((long long)s.c.y)
+           + ", up at " + N((long long)s.c.tx) + "," + N((long long)s.c.ty) + ", on " + aim + " - the answer comes with handclick result";
+}
+}   /* unnamed */
+void HandClickTick()
+{
+    HcState& s = g_hc;
+    if (s.on == 0) return;
+    if (EngineWritesBlocked())
+    {   /* the windows may be gone: no release is sent into them, only the engine's 'the left button is down' byte is put back */
+        if (s.pressed != 0 && kHcLeft != 0) HcSetBytePod(kHcLeft, 0);
+        s.pressed = 0; s.item = 0; s.held = 0;
+        HcFail("a world is loading or closing");
+        HcFinish();
+        return;
+    }
+    ++s.frame;
+    int x = 0, y = 0, w = 0, h = 0, focus = 0;
+    handclick::PosAt(s.frame, s.c.x, s.c.y, s.c.tx, s.c.ty, &x, &y);
+    std::string hit;
+    if (UiHandMouseTo(x, y, &w, &h, &hit, &focus) == 0 || w <= 0 || h <= 0) { HcFail("the point " + N((long long)x) + "," + N((long long)y) + " is off the screen"); HcFinish(); return; }
+    const float to[4] = { (float)x / (float)w, (float)y / (float)h, (float)x, (float)y };
+    float was[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (HcFloatsPod(to, was) == 0 || HcSetBytePod(kHcOver, focus) == 0) { HcFail("the mouse position could not be written"); HcFinish(); return; }
+    if (s.frame > 1 && (std::fabs(was[2] - (float)s.lastX) > 0.5f || std::fabs(was[3] - (float)s.lastY) > 0.5f)) ++s.disturbed;
+    s.lastX = x; s.lastY = y;
+    void* held = 0; int win = 0, sec = 0;
+    const std::string at = N((long long)x) + "," + N((long long)y) + " of " + N((long long)w) + "x" + N((long long)h) + ", under it " + (hit.empty() ? std::string("nothing (the world)") : hit);
+    const std::string btn = std::string(s.c.shift != 0 ? "Shift + " : "") + (s.c.button != 0 ? "right" : "left");
+    const int act = handclick::ActAt(s.frame, s.c.shift);
+    if (s.pressed != 0 && act != handclick::kActRelease)
+    {
+        void* const now = ItHeldLive();   /* the pickup may come a frame after the press */
+        if (now != 0) { s.held = now; s.lifted = 1; }
+    }
+    if (act == handclick::kActShiftDown)
+    {
+        s.shiftDown = 1;
+        const int called = HcKeyPod(kHcKeyDown, kHcShiftKey), v = HcByte(kRClickAllFlagRva);
+        if (called == 0 || v != 1) { HcFail("Shift did not arrive (called=" + N((long long)called) + ", the engine's Shift byte " + N((long long)v) + ") - a text box may have the keyboard"); HcFinish(); }
+        return;
+    }
+    if (act == handclick::kActPress)
+    {
+        if (s.c.item != 0 && hit.empty()) { HcFail("no window under the item's point " + at + " - not pressed"); HcFinish(); return; }
+        char ss[kSecCap]; ss[0] = 0; int sx = -1, sy = -1;
+        if (s.c.item != 0 && (HcHere(g_hcBody) == 0 || SdBackScanPod(ItInventoryOf((::Character*)g_hcBody), s.item, ss, kSecCap, &sx, &sy) != 1))
+        { HcFail("the item left the body before the press - not pressed"); s.item = 0; HcFinish(); return; }
+        s.pressed = 1;
+        const int called = HcButtonPod(kHcMouseDown, s.c.button), left = HcByte(kHcLeft);
+        const std::string cur = HcCursor(&held, &win, &sec);
+        if (held != 0)
+        {
+            s.held = held; s.lifted = 1;
+            if (s.c.item == 0) { char sid[kSidCap]; sid[0] = 0; ItBaseSidPod(held, sid, kSidCap); s.sid = sid; }
+        }
+        DebugLog("[ITEMS] handclick PRESS " + btn + " at " + at + "; Shift byte " + N((long long)HcByte(kRClickAllFlagRva)) + ", left-down byte " + N((long long)left) + "; after it: " + cur + "; " + HcWindows());
+        if (called == 0) { s.pressed = 0; HcFail("the button-down listener faulted"); HcFinish(); return; }
+        if (left >= 0 && left != (s.c.button == 0 ? 1 : 0)) s.note = "the left-down byte does not match the button: 'swap mouse buttons' is on in this game's options";
+        return;
+    }
+    if (act == handclick::kActRelease)
+    {
+        const std::string before = HcCursor(&held, &win, &sec);
+        if (held != 0) { s.held = held; s.lifted = 1; }
+        const std::string road = handclick::RoadWord(handclick::Road(s.c.button, held != 0 ? 1 : 0, win, sec));
+        const int shift = HcByte(kRClickAllFlagRva);
+        s.pressed = 0;
+        const int called = HcButtonPod(kHcMouseUp, s.c.button);
+        const std::string after = HcCursor(&held, &win, &sec);
+        DebugLog("[ITEMS] handclick RELEASE " + btn + " at " + at + "; Shift byte " + N((long long)shift) + "; before it: " + before + "; the road by those fields: " + road + "; after it: " + after + "; " + HcWindows());
+        if (called == 0) HcFail("the button-up listener faulted");
+        if (s.c.button == 0 && s.lifted == 0) HcFail("the press lifted nothing (under it " + (hit.empty() ? std::string("nothing") : hit) + ")");
+        return;
+    }
+    if (act == handclick::kActShiftUp)
+    {
+        s.shiftDown = 0;
+        const int called = HcKeyPod(kHcKeyUp, kHcShiftKey), v = HcByte(kRClickAllFlagRva);
+        if (called == 0 || v != 0) HcFail("Shift did not come up (called=" + N((long long)called) + ", the byte " + N((long long)v) + ")");
+        return;
+    }
+    if (act == handclick::kActEnd) HcFinish();
+}
+std::string HandClickCommand(const std::string& arg)
+{
+    handclick::Cmd c;
+    std::string r;
+    if (handclick::Parse(arg, &c) == 0) r = handclick::Usage();
+    else if (c.verb == handclick::kVerbResult) r = g_hcResult.empty() ? std::string("error handclick result: no click was made") : g_hcResult;
+    else if (g_base == 0 || EngineWritesBlocked() || !ItPlaus(GameWorldPtr())) r = "error handclick: no world is running";
+    else if (g_hc.on != 0) r = "error handclick: one is running";
+    else if (c.verb == handclick::kVerbOpen) r = HcOpen(c.person, c.fresh, c.down);
+    else if (c.verb == handclick::kVerbClose)
+    {
+        if (ItHeldLive() != 0) r = "error handclick close: something is on the cursor";
+        else
+        {
+            const int n = ItCloseAllInventories();
+            if (g_p105HaveTown != 0) { ItRestoreTownHand(g_p105Town); g_p105HaveTown = 0; }
+            r = "ok handclick close " + N((long long)n);
+        }
+    }
+    else if (c.verb == handclick::kVerbSpawn)
+    {
+        if (!RoleIsSingle()) r = "error handclick spawn: single player only - use spawn in a multiplayer world";
+        else
+        {   /* the spawn lever's own road, with a number of the lever's, 4190001 and on: no world server grants one in single player */
+            const unsigned int uid = 4190000u + (++g_hcSpawned);
+            r = (FindSpawned(uid) == 0 && SpawnTemplate(c.tmpl, (float)c.dx, (float)c.dz, uid, false, "") ? "ok handclick spawn '" : "error handclick spawn '") + c.tmpl + "' uid " + N((long long)uid);
+        }
+    }
+    else if (c.verb == handclick::kVerbList)
+    {
+        std::vector<HcItem> v;
+        if (HcBodyWindow(&v, &r) == 0) r = "error handclick list: " + r;
+        else
+        {
+            std::vector<HcItem> bag;
+            HcItems(ItInventoryOf((::Character*)g_hcLooter), 0, &bag);
+            r = "ok handclick list " + HcWho(g_hcBody) + ": " + N((long long)v.size()) + " items; " + HcWho(g_hcLooter) + " carries " + N((long long)bag.size());
+            for (size_t i = 0; i < v.size() && i < 40; ++i) DebugLog("[ITEMS] handclick body item " + N((long long)i + 1) + ": " + HcItemText(v[i]));
+            for (size_t i = 0; i < bag.size() && i < 40; ++i) DebugLog("[ITEMS] handclick looter item " + N((long long)i + 1) + ": " + HcItemText(bag[i]));
+        }
+    }
+    else r = HcStart(c);
+    if (r.compare(0, 6, "usage:") == 0) r = "error " + r;
+    DebugLog("[ITEMS] handclick '" + arg + "' (" + (RoleIsSingle() ? "single player" : "multiplayer") + "): " + r);
+    return r;
+}
+}   /* namespace coop */
+#else
+namespace coop {
+std::string HandClickCommand(const std::string&) { return "error handclick: TEST-ONLY lever, DEV build only"; }
+void HandClickTick() {}
+}
+#endif

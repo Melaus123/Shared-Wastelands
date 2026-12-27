@@ -158,4 +158,41 @@ inline int ScanMineOf(int liveMine, int heldOwner, int mySlot)
     return kSmMine;
 }
 
+/* ANOTHER PLAYER'S LIVE PIECE RECORD MEETS THIS GAME'S OWN ROW for the piece (the records came after the area's scan, or another
+   player's record was stored first): the record names the owner, as at the scan (ScanMineOf). ownRow: an own row that is not removed;
+   heldOwner: PieceOwnerOfHeld (-1 = none, or a removal mark); inFlight: a write of this piece from this game is not answered yet (taken,
+   the piece is this game's; refused, the record is asked again); placedOpen: the row is a placement made here, of another number than
+   the record's, whose write is still to go out; handedHere: the piece was handed to this game; samePlacement: the record is
+   of that same placement (or a number is not known) - it was written before the hand-over; found: the piece stands here 1, a complete
+   search finds none 0, the search did not finish -1.
+   kOyNone: nothing to end; kOyPlaced / kOyHanded: the row stays this game's and the record is not applied; kOyWait: asked again after
+   the area's next walk; kOyEnd: the own row ends and the record gives the piece its owner. */
+enum { kOyNone = 0, kOyEnd = 1, kOyPlaced = 2, kOyHanded = 3, kOyWait = 4 };
+inline int OwnRowYield(int ownRow, int heldOwner, int mySlot, int inFlight, int placedOpen, int handedHere, int samePlacement, int found)
+{
+    if (ownRow == 0 || ScanMineOf(1, heldOwner, mySlot) != kSmOtherRecord) return kOyNone;
+    if (inFlight != 0 || placedOpen != 0) return kOyPlaced;
+    if (handedHere != 0 && samePlacement != 0) return kOyHanded;
+    return found < 0 ? kOyWait : kOyEnd;
+}
+/* MAY AN OWN ROW'S WRITE GO OUT, naming this game the owner: 1 yes; 0 = the live record held here names another player, and the row is
+   neither a placement made here (placedOpen, as above) nor a piece handed to this game. The world server takes such a write from the
+   area's holder while the owner is away, so the true owner would lose its piece. A bought house needs no exception: its row is made
+   by the scan, which makes none while the record names another player (ScanMineOf). */
+inline int OwnRowMayWrite(int heldOwner, int mySlot, int placedOpen, int handedHere)
+{
+    return (ScanMineOf(1, heldOwner, mySlot) != kSmOtherRecord || placedOpen != 0 || handedHere != 0) ? 1 : 0;
+}
+
+/* A PIECE OF THIS GAME'S SAVED BUILDINGS LIST (pp.build) AGAINST THE PIECE RECORD HELD HERE: 1 = the piece is another player's, its saved
+   row goes - no load may lay it as this game's own. recOwner: the player the held record names (a removal mark names the owner of the
+   piece it ended; below 0 = no record held); recPlacement / rowPlacement: the placement numbers (0 = not known); inFlight: a write of the
+   piece from this game is not answered yet. A live record decides whatever the numbers say. Under a removal mark the row goes when it is
+   of the placement the mark ended or has no number: a piece placed here later always carries its own. */
+inline int SavedRowOfOther(int recOwner, int removed, unsigned int recPlacement, unsigned int rowPlacement, int mySlot, int inFlight)
+{
+    if (inFlight != 0 || recOwner > coopslot::kSlotMax || ScanMineOf(1, recOwner, mySlot) != kSmOtherRecord) return 0;
+    return (removed == 0 || rowPlacement == 0u || rowPlacement == recPlacement) ? 1 : 0;
+}
+
 }   /* namespace coopowner */

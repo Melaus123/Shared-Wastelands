@@ -209,6 +209,7 @@ public:
        bound (sendbound.h) sees them. */
     size_t OpenPackets() const { return (m_entries[0] != 0 ? 1u : 0u) + (m_entries[1] != 0 ? 1u : 0u); }
     size_t OpenBytes() const { return SealedSize(0) + SealedSize(1); }
+    size_t OpenBytesOf(int lane) const { return SealedSize(LaneIndex(lane)); }   /* one lane's */
     size_t OpenEntries() const { return m_entries[0] + m_entries[1]; }
     /* The link is gone: the open bundles go with it. Returns how many messages they held. */
     long long Clear()

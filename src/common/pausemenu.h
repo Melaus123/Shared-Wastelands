@@ -6,7 +6,8 @@
  * apart by that same gap below EXIT GAME, RESUME one more pitch-plus-gap further down. In a multiplayer world NEW GAME, SAVE
  * GAME and LOAD GAME are hidden and the rows below them close up to where NEW GAME stands; in a switched-off game every other row
  * is where Kenshi put it. The game that hosts a multiplayer world also gets HOSTING (owner 454): the top row, every row below it one
- * pitch further down, the panel one pitch taller. In a multiplayer world (host and joiner alike) MULTIPLAYER (owner 1245) stands
+ * pitch further down, the panel one pitch taller, and directly below HOSTING its own SAVE GAME (the mod's button in the place of Kenshi's,
+ * which stays hidden), placed the same way. In a multiplayer world (host and joiner alike) MULTIPLAYER (owner 1245) stands
  * directly below OPTIONS: EXIT GAME and every row below it one pitch further down, the panel one pitch taller.
  *
  * Every placement is computed from Kenshi's own positions (recorded before the mod's first change to the menu) and the panel's CURRENT
@@ -23,6 +24,8 @@ namespace pausemenu {
 const char* const kBugButtonName = "BugReportPauseButton";
 /* HOSTING's button on the panel (ui.cpp makes and places it). */
 const char* const kHostingButtonName = "SWHostingPauseButton";
+/* SAVE GAME's button on the hosting game's panel (ui.cpp makes and places it; its click asks the world server for a save). */
+const char* const kSaveButtonName = "SWSaveGamePauseButton";
 /* MULTIPLAYER's button on the panel (ui.cpp makes and places it; its click opens the MULTIPLAYER window). */
 const char* const kMultiplayerButtonName = "SWMultiplayerPauseButton";
 
@@ -56,11 +59,11 @@ struct KenshiRows
 };
 
 /* Where everything goes: each button's top inside the panel (bug only meaningful when there is a REPORT A BUG row, hosting
-   only when there is a HOSTING row, multiplayer only when there is a MULTIPLAYER row), and the panel's own top and height in its
+   only when there is a HOSTING row, save only when the mod's SAVE GAME row is there - saveGame is Kenshi's own -, multiplayer only when there is a MULTIPLAYER row), and the panel's own top and height in its
    parent. */
 struct Placement
 {
-    int hosting, newGame, saveGame, loadGame, options, multiplayer, exitGame, bug, resume;
+    int hosting, save, newGame, saveGame, loadGame, options, multiplayer, exitGame, bug, resume;
     int panelTop, panelHeight;
     int pitch, gap;
 };
@@ -83,9 +86,10 @@ inline int CentredTop(int curTop, int curHeight, int newHeight)
 
 /* The placement for this open. `closeUp` = a multiplayer world (the three rows hidden); `hasBug` = REPORT A BUG is on the
    panel; `hasHosting` = HOSTING is on the panel (the top row, where NEW GAME stands; everything below it one pitch lower);
+   `hasSave` = the mod's SAVE GAME is on the panel (below HOSTING, or at the top without it; everything below it one pitch lower);
    `hasMultiplayer` = MULTIPLAYER is on the panel (one pitch below OPTIONS; EXIT GAME and everything below it one pitch lower);
    curPanelTop / curPanelHeight = the panel as it stands now. false (and *out untouched) when the rows are refused. */
-inline bool Place(const KenshiRows& k, bool closeUp, bool hasBug, bool hasHosting, bool hasMultiplayer, int curPanelTop, int curPanelHeight,
+inline bool Place(const KenshiRows& k, bool closeUp, bool hasBug, bool hasHosting, bool hasSave, bool hasMultiplayer, int curPanelTop, int curPanelHeight,
                   Placement* out)
 {
     if (!RowsUsable(k)) return false;
@@ -95,9 +99,11 @@ inline bool Place(const KenshiRows& k, bool closeUp, bool hasBug, bool hasHostin
     const int step = p.pitch + p.gap;
     const int lift = closeUp ? k.options - k.newGame : 0;   /* the three rows' height, taken out */
     const int grow = hasBug ? step : 0;                     /* REPORT A BUG's row and its gap, put in */
-    const int down = hasHosting ? p.pitch : 0;              /* HOSTING's row, put in at the top */
+    const int host = hasHosting ? p.pitch : 0;              /* HOSTING's row, put in at the top */
+    const int down = host + (hasSave ? p.pitch : 0);        /* and SAVE GAME's below it */
     const int mp = hasMultiplayer ? p.pitch : 0;            /* MULTIPLAYER's row, put in below OPTIONS */
     p.hosting = k.newGame;
+    p.save = k.newGame + host;
     p.newGame = k.newGame + down;
     p.saveGame = k.saveGame + down;
     p.loadGame = k.loadGame + down;
@@ -111,10 +117,15 @@ inline bool Place(const KenshiRows& k, bool closeUp, bool hasBug, bool hasHostin
     *out = p;
     return true;
 }
-/* The same placement with no MULTIPLAYER row. */
+/* The same placement with no SAVE GAME row of the mod's. */
+inline bool Place(const KenshiRows& k, bool closeUp, bool hasBug, bool hasHosting, bool hasMultiplayer, int curPanelTop, int curPanelHeight, Placement* out)
+{
+    return Place(k, closeUp, hasBug, hasHosting, false, hasMultiplayer, curPanelTop, curPanelHeight, out);
+}
+/* The same placement with no MULTIPLAYER row either. */
 inline bool Place(const KenshiRows& k, bool closeUp, bool hasBug, bool hasHosting, int curPanelTop, int curPanelHeight, Placement* out)
 {
-    return Place(k, closeUp, hasBug, hasHosting, false, curPanelTop, curPanelHeight, out);
+    return Place(k, closeUp, hasBug, hasHosting, false, false, curPanelTop, curPanelHeight, out);
 }
 
 }   /* namespace pausemenu */

@@ -24,8 +24,9 @@
      - A COPY NEVER STARTS ITS OWN CHAT.  Dialogue::sendEvent 0x683F00 (bool, (Dialogue*, Character* who,
        EventTriggerEnum)) is detoured too: on the main thread, when `me` is a copy the other game drives (the
        same uid / IsUidMine test as say), every event except EV_PLAYER_TALK_TO_ME (1) is skipped and returns
-       false (sendEventBlocked) - P3-c: NO LONGER; the event now runs and is only COUNTED (sendEventWouldBlock), see detour_sendEvent.  That keeps the copy from reaching sayLine at all, so it is never left half
-       way through a chain whose lines were dropped.
+       false (sendEventBlocked) - P3-c: NO LONGER; the event now runs and is only COUNTED (sendEventWouldBlock), see SendEventRun.
+       The line it starts is dropped at say() and of its actions only what they do to a character this game runs is run
+       (TalkCopyLineRefused): the character's own game raises the event on the character itself and does both. The conversation left open here is ended at the safe point (CopyOwnEndDrain).
      - THE BACKSTOP.  A copy's own say() is still dropped; when the dropped call carries the Dialogue's
        currentLine (+0x198, which sayLine 0x682F10 sets before it says), currentLine is cleared so no dead
        line is advanced from (dropClearedLine). Dialogue::update 0x684600 ends the chat on a cleared line only
@@ -39,6 +40,7 @@
    The std::string argument is only ever read by reference, and no function here that has __try holds a
    C++ object (C2712). */
 #include "speech.h"
+#include "../common/ownedmirror.h"   /* the copies with no reachable runner: a table any thread may read */
 #include "../common/leverpick.h"   /* T-1218: TEST-ONLY name picks refuse unless exactly one matches; `#<k>` picks the k-th nearest */
 #include "crime.h"   /* par20: BountyTestClearArm (crimetest bountyclear) */
 #include "addresses.h"      /* P8h: the three RVAs below come from the address table */
@@ -61,6 +63,7 @@
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
 #include "ai_spike.h"   /* P26 stage 0 fold 1: EngineThreadNameOf - which engine thread the off-thread starts run on */
 #include "../common/talkwire.h"     /* P26 stages 1-3: MSG_TALK */
+#include "../common/talkpart.h"     /* what a line does to a listener another game runs */
 #include "../common/talkcursor.h"   /* T-737: the talk cursor's decisions */
 #include "../common/prisonwire.h"   /* T-980: kPrisonFreed and the freeing's decisions */
 #include "../common/portraitdefer.h"   /* T-804: the dialogue window's portrait refresh, held off the AI thread */
@@ -113,6 +116,7 @@ namespace coop { int P214WatchList(void** out, int* freed, int cap); }   /* PROB
 #include <cmath>
 #include <string>
 #include <map>      /* P26 stages 1-3 */
+#include <set>
 #include <vector>   /* P26 stages 1-3 */
 
 #pragma intrinsic(_ReturnAddress)
@@ -129,6 +133,7 @@ void CapChainCountBegin();   /* T-478 step 4: items.cpp - count the own characte
 int CapChainCountEnd(unsigned int* uids, int cap);   /* T-478 step 4: items.cpp - the count since Begin, up to cap (<= 8) uids; stops counting */
 std::string CapChainCountSplit();   /* T-478 step 4 review fold 3: items.cpp - every chain call of the last counted run, by branch */
 int CapSurrenderSkips(void* npc, void* target, const unsigned int* chained, int nChained, const std::string& head);   /* fold 2: items.cpp. MAIN THREAD */
+int CombatModeNowAnyThread(const void* c);   /* combat.cpp - 1 the character's combat mode is on, 0 off, -1 unreadable. ANY THREAD */
 int AiWorkerBusyNow();   /* T-804: coop.cpp - the engine's own AI-worker busy test (0x25C690 on GameWorld+0x790): 1 running, 0 idle, -1 unreadable. MAIN THREAD */
 static void* WgTargetNow(void* dlg, int* named);   /* below, beside the window guard (in coop, outside the anonymous namespace, where it is defined) */
 namespace {
@@ -550,15 +555,15 @@ static bool SendEventRun(void* dlg, void* who, int what, void* arrRet)
         void* me = SayReadPtr(dlg, kDlgMe);
         const unsigned int uid = (me != 0) ? FindSpawnedUid(me) : 0;
         const int puppet = (uid != 0 && !net::IsUidMine(uid)) ? 1 : 0;
-        /* P3-c (re-check-p3b MEDIUM): COUNT, DO NOT BLOCK. A copy's sendEvent also starts the chats whose ACTIONS are
-           gameplay on this game - a guard's reaction to the local player's theft or trespass (events 8/9/0x11/0x29-0x2c:
-           _doActions 0x67FAD0 -> sendEvent 0x42 to the squad, 0x5D1640(...,0x1d,who)) and event 0xd's cage unlock
-           (0x672EA0 / 0x673870) - and the owner game never learns of a crime committed here. Blocking them silently
-           removed those reactions. The copy's LINE is still dropped at say() (the backstop) - its current line
+        /* COUNT, DO NOT BLOCK. The event runs for a copy too, because event 1 (the player's talk to the copy) and the slave
+           hand-over lines need the engine's road, and which line an event starts is known only once the engine has chosen it. What a
+           copy's own line would DO is decided per line at _doActions 0x67FAD0 (TalkCopyLineRefused): a guard's reaction to a
+           crime committed here happens on the guard's own game, which the crime reaches as MSG_CRIME, and a prisoner freed here
+           is told to its own game by FreedNoteEvent. The copy's LINE is dropped at say() (the backstop) - its current line
            cleared when the dropped say is sayLine's own main-thread call (a dropped parked-line replay leaves it) - so it
            does not invent a bubble; the conversation it leaves open is ended at the next safe point (T-719,
-           CopyOwnEndDrain - the engine ends one only by a showing bubble's timers). The counter keeps its name and now measures
-           the events the rule WOULD block, so a run can size the question 'report crimes to the owner' (open). */
+           CopyOwnEndDrain - the engine ends one only by a showing bubble's timers). The counter keeps its name and measures
+           the events the rule WOULD block. */
         if (!coopsay::SendEventAllowed(puppet, what))
         {
             ::InterlockedIncrement64(&g_saySendEventBlocked);
@@ -729,6 +734,7 @@ bool detour_sendEvent(void* dlg, void* who, int what)
     void* const arrRet = _ReturnAddress();   /* P26s6 arrival probe: the engine call site (the thunk is a plain jmp) */
     coop::CrimeNoteWitnessEvent(what, who);   /* [CRIME] REPORT witnessEvents: the crime witness events this game's engine raises */
 #ifdef SW_DEV_BUILD
+    if (what == 0x11 || what == 0x3A) coop::CrimeWitnessSeenNote(what, dlg != 0 ? SayReadPtr(dlg, kDlgMe) : 0, who);
 // PROBE-START: P214
     P214NoteEvent(dlg, who, what);   /* log only: event 0xD, or an event on a watched character, noted for the main thread */
 // PROBE-END: P214
@@ -789,7 +795,8 @@ int TalkReplyCount(void* dlg)
    +0x228), never ends it: the Dialogue stays busy for good, refuses every later event but 1, and refuses the owner's forwarded PROMPT.
    Each such start is queued here (MAIN THREAD: TalkNote, TalkOffDrain) and ended with the engine's own endDialogue(dlg, true) at the
    next safe point while live reads still show that conversation and nothing of ours holds it (CopyOwnEndDrain). The start itself
-   always runs - a copy's reactions (crime witnessing and the rest) still happen on this game. */
+   always runs; its lines' actions do not (TalkCopyLineRefused) - the character's own game reacts. A refused line whose
+   conversation is not waiting here is queued too (CopyLineDrain), so none stays open. */
 struct CopyOwnEntry { void* dlg; void* me; unsigned int uid; int ev; unsigned int queuedMs; int bubbleSeen; };   /* queuedMs: when its start was queued (GetTickCount); bubbleSeen: already kept once for a showing bubble */
 const size_t kCopyOwnCap = 64;
 std::vector<CopyOwnEntry> g_copyOwn;   /* MAIN THREAD */
@@ -821,6 +828,14 @@ static void CopyOwnRequeue(const CopyOwnEntry& e)
         if (g_copyOwn[k].dlg == e.dlg) return;
     if (g_copyOwn.size() >= kCopyOwnCap) { ++g_copyOwnFull; return; }
     g_copyOwn.push_back(e);
+}
+
+/* MAIN THREAD (CopyLineDrain). A refused line's conversation: queued unless its Dialogue already waits (its start's entry stands). */
+static void CopyOwnQueueIfNew(void* dlg, void* me, unsigned int uid, int ev)
+{
+    for (size_t k = 0; k < g_copyOwn.size(); ++k)
+        if (g_copyOwn[k].dlg == dlg) return;
+    CopyOwnQueue(dlg, me, uid, ev);
 }
 
 /* P26 stage 0: one start, AFTER the original ran. player = startPlayerConversation. MAIN THREAD. Reads and counts; T-719: a copy's own
@@ -4696,8 +4711,10 @@ std::string CrimeTestArm(const std::string& arg)
     if (kind == "sentence")
     {
         const float h = (float)std::atof(sid.c_str());
-        if (!(h >= 0.01f && h <= 100.0f)) return "error crimetest: usage crimetest sentence <hours 0.01-100>";
-        const int n = PrisonTestSentence(h);
+        const size_t sp = sid.find_first_of(" \t");   /* a second number: the start is put that many hours ahead of now */
+        const double ahead = (sp != std::string::npos) ? std::atof(sid.c_str() + sp) : 0.0;
+        if (!(h >= 0.01f && h <= 100.0f) || !(ahead >= 0.0 && ahead <= 10000.0)) return "error crimetest: usage crimetest sentence <hours 0.01-100> [start hours ahead]";
+        const int n = PrisonTestSentence(h, ahead);
         char nb[96];
         std::sprintf(nb, "ok crimetest sentence %.2f h on %d copies", h, n);
         DebugLog(std::string("[CRIME] ") + nb);
@@ -7393,6 +7410,8 @@ static void TkLinkLaterRun()
 /* T-737: the talk cursor ('TALK CURSOR' below) */
 void TalkCursorApplyAsk(const cooptalk::TalkMsg& m, unsigned int peer);
 void TalkCursorApplyAnswer(const cooptalk::TalkMsg& m, unsigned int peer);
+static void TalkPartArrived(const cooptalk::TalkMsg& m, unsigned int peer);    /* below, 'THE LISTENER'S PART' */
+static void TalkPartAnswered(const cooptalk::TalkMsg& m, unsigned int peer);
 void TalkCursorDrain();
 void TalkCursorForgetPeer(unsigned int peer);
 std::string TalkCursorCountsString();
@@ -7439,6 +7458,8 @@ static void TkSafePoint()
         else if (m.kind == cooptalk::kTalkAnswer) TkApplyAnswer(m, in[k].peer);
         else if (m.kind == cooptalk::kTalkEnd) TkApplyEnd(m, in[k].peer);
         else if (m.kind == cooptalk::kTalkAct) TkApplyAct(m, in[k].peer);               /* P26 stage 5: B */
+        else if (m.kind == cooptalk::kTalkPart) TalkPartArrived(m, in[k].peer);   /* the listener's game */
+        else if (m.kind == cooptalk::kTalkActResult && m.convId == 0) TalkPartAnswered(m, in[k].peer);   /* the speaker's game */
         else if (m.kind == cooptalk::kTalkActResult) { if (!TkActResDropTake(m, in[k].peer)) TkApplyActResult(m, in[k].peer); }   /* P26 stage 5: A; T-858 test drop */
         else if (m.kind == cooptalk::kTalkRequest) TkApplyRequest(m, in[k].peer);       /* P25: A */
         else if (m.kind == cooptalk::kTalkCursorAsk) TalkCursorApplyAsk(m, in[k].peer);         /* T-737: the NPC's game */
@@ -10702,7 +10723,7 @@ static std::string WinGuardCountsString()
    opens the trade window (0x951620), 0xB (character editor) goes 0x7F2AD0 -> 0x6E2FA0. TalkNoteOffMainActs (hire.cpp
    detour_doActions, off the main thread only, before the original runs) counts each such line per action type and keeps the
    first kOffActLogCap of them for OffMainActsDrain to log at the safe point. ANY THREAD: guarded reads, Interlocked ops, no
-   lock, no allocation, no log; the thread's last error kept. The line then runs exactly as before. */
+   lock, no allocation, no log; the thread's last error kept. Whether the line then runs is decided after it (a copy's does not). */
 const int kOffActKinds = 6;
 const int kOffActTypes[kOffActKinds] = { 0x1, 0xB, 0x29, 0x2A, 0x2B, 0x30 };
 const int kOffActLogCap = 8;
@@ -10788,7 +10809,7 @@ static void OffMainActsDrain()
         char b[200];
         std::sprintf(b, " npc uid=%u (logged %dx of %d; offMainActs[...] on the REPORT line)", uid, i + 1, kOffActLogCap);
         DebugLog("[TALK] off-main line acts=[" + acts + "] line=" + (e.sidLen > 0 ? std::string(e.sid) : std::string("?"))
-                 + " ran on a thread other than the main one, unchanged;" + b);
+                 + " came up on a thread other than the main one;" + b);
     }
 }
 
@@ -10798,6 +10819,607 @@ std::string OffMainActsCountsString()
     std::sprintf(b, " offMainActs[lines,0x1,0xB,0x29,0x2A,0x2B,0x30,unread]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld",
                  (long long)g_offActLines, (long long)g_offActByType[0], (long long)g_offActByType[1], (long long)g_offActByType[2],
                  (long long)g_offActByType[3], (long long)g_offActByType[4], (long long)g_offActByType[5], (long long)g_offActUnread);
+    return std::string(b);
+}
+
+/* A COPY'S OWN LINE CHANGES NOTHING ABOUT THE COPY HERE (coopsay::CopyLineDecide, src/common/saywire.h; the actions that still run:
+   cooptalk::TalkCopyLineKeeps, talkwire.h). TalkCopyLineRefused: hire.cpp CopyLineHandled, after every other road and before the
+   engine's own _doActions, on the thread that runs the line (a copy's own talk mostly runs on the AI thread). ANY THREAD: guarded
+   reads, address compares (FindSpawnedUid), lock-free tables and Interlocked ops - no lock, no allocation, no log; the thread's last
+   error kept.
+   What the line does to a listener this game runs comes from the speaker's own game (THE LISTENER'S PART, below).
+   THE KEPT PART. Its actions of TalkCopyLineKeeps stay in a private copy of the line, and the caller runs the engine's own _doActions on
+   it once, at once, on the same thread. Everything else is emptied: the items, the faction effects, the lock lists, the campaign trigger,
+   the crowd trigger, the interrupt line, and the GameData the tail call 0x2732F0 looks 'change AI' and 'AI contract' up in
+   (g_copyLineNoAi).
+   A refusal goes as plain values onto a ring that CopyLineDrain empties at the safe point; a full ring loses the log line only
+   (noteLost): the line is refused and its kept part run either way. The engine does not end a conversation because its line did
+   nothing, so the drain also hands the conversation to CopyOwnEndDrain (the same safe point), which ends it unless a bubble shows or a
+   talk of this game's player holds it. */
+const int kCopyLineRing = 64;   /* a power of two */
+const int kCopyLineActs = 8;    /* actions kept for the log line */
+struct CopyLineNote
+{
+    volatile LONG state;          /* 0 free, 1 being written, 2 ready */
+    void* dlg; void* me;          /* compared by CopyOwnEndDrain with live objects before anything is read through them */
+    unsigned int uid;
+    int ev, offMain, n;           /* n: the line's actions, the first kCopyLineActs kept */
+    int types[kCopyLineActs], values[kCopyLineActs];
+    int fighting;                 /* the copy's combat mode when the line came up: 1 on, 0 off, -1 unreadable */
+    unsigned int listener;        /* the listener's uid, 0 none */
+    int listenerMine, nKeep;      /* nKeep: the kept actions that ran here */
+};
+static CopyLineNote g_copyLineRing[kCopyLineRing];
+static volatile LONG g_copyLineHead = 0;
+static volatile LONG64 g_copyLineBy[coopsay::kCopyLineAnswers] = { 0 };   /* lines asked, by CopyLineDecide's answer */
+static volatile LONG64 g_copyLineOffMain = 0, g_copyLineNoteLost = 0, g_copyLinePart = 0, g_copyLinePartFault = 0;
+const size_t kCopyLineSpeakers = 4096;   /* speakers counted for the log limit; when full the counts start again */
+static std::map<unsigned int, long long> g_copyLineSpeaker;   /* MAIN THREAD: uid -> refusals logged or held back */
+
+/* A GameData as 0x2732F0 and 0x272700 read it: only the reference table at +0x2B8 (its size at +0x2D8), and with size 0 the lookup
+   0x6A550 answers "none" before it touches a bucket (Read, its first compare). All zero, never written. */
+__declspec(align(16)) static char g_copyLineNoAi[0x400];
+const size_t kTkLineGameData = 0x1D8;
+
+/* The copies nobody this game can reach runs (net::UidRunnerReachable), so that any thread can ask. Usually empty; every copy while
+   no road is open. MAIN THREAD writes (CopyRunnerTick). */
+static coopown::OwnedMirror g_copyNoRunner;
+static std::set<unsigned int> g_copyNoRunnerSet;
+const DWORD kCopyRunnerMs = 1000;
+
+static void TalkPartOutage(const char* why);   /* below, 'THE LISTENER'S PART' */
+/* MAIN THREAD, every kCopyRunnerMs at the safe point: the table above brought up to date. A copy made since the last pass counts as
+   having a runner (its spawn message named one). */
+static void CopyRunnerTick()
+{
+    static DWORD last = 0;
+    static int road = -1;
+    static DWORD openedAt = 0;   /* the road opened then and the outage's notes still stand; 0 = none to drop */
+    const DWORD now = ::GetTickCount();
+    const int roadNow = net::TalkRoadOpen() ? 1 : 0;
+    if (last != 0 && roadNow == road && (DWORD)(now - last) < kCopyRunnerMs) return;   /* a road that opened or closed is taken in at once */
+    if (road == 1 && roadNow == 0) { TalkPartOutage("the road to the other games closed"); openedAt = 0; }
+    if (road != 1 && roadNow == 1) openedAt = now != 0 ? now : 1;
+    if (openedAt != 0 && (DWORD)(now - openedAt) >= cooptalk::kTalkOwnRunKeepMs) { TalkPartOutage("the outage is over and its late parts have come"); openedAt = 0; }
+    road = roadNow;
+    last = now != 0 ? now : 1;
+    std::set<unsigned int> next;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || net::IsUidMine(u)) continue;
+        if (!net::UidRunnerReachable(u)) next.insert(u);
+    }
+    for (std::set<unsigned int>::const_iterator it = g_copyNoRunnerSet.begin(); it != g_copyNoRunnerSet.end(); ++it)
+        if (next.find(*it) == next.end()) coopown::OwnedMirrorErase(&g_copyNoRunner, *it);
+    for (std::set<unsigned int>::const_iterator it = next.begin(); it != next.end(); ++it)
+        if (g_copyNoRunnerSet.find(*it) == g_copyNoRunnerSet.end()) coopown::OwnedMirrorInsert(&g_copyNoRunner, *it);
+    g_copyNoRunnerSet.swap(next);
+    if (!coopown::OwnedMirrorNeedsRebuild(&g_copyNoRunner)) return;
+    coopown::OwnedTable* const t = coopown::OwnedMirrorRebuildBegin(&g_copyNoRunner);
+    for (std::set<unsigned int>::const_iterator it = g_copyNoRunnerSet.begin(); it != g_copyNoRunnerSet.end(); ++it)
+        coopown::OwnedMirrorRebuildAdd(&g_copyNoRunner, t, *it);
+    coopown::OwnedMirrorRebuildPublish(&g_copyNoRunner, t);
+}
+
+/* The conversations of events this game raised on a copy on purpose (TalkCopyEventRunsHere). ANY THREAD: dlg is taken off first and
+   put on last, and a reader reads it on both sides of the other two fields. */
+struct CopyEventMark { PVOID volatile dlg; volatile LONG ev; volatile LONG atMs; };
+const int kCopyEventMarks = 16;   /* a power of two; the oldest is written over */
+static CopyEventMark g_copyEventMark[kCopyEventMarks];
+static volatile LONG g_copyEventMarkAt = 0;
+
+void TalkCopyEventRunsHere(void* dlg, int ev)
+{
+    if (dlg == 0) return;
+    CopyEventMark& m = g_copyEventMark[(unsigned long)::InterlockedIncrement(&g_copyEventMarkAt) & (unsigned long)(kCopyEventMarks - 1)];
+    ::InterlockedExchangePointer(&m.dlg, 0);
+    ::InterlockedExchange(&m.ev, (LONG)ev);
+    ::InterlockedExchange(&m.atMs, (LONG)::GetTickCount());
+    ::InterlockedExchangePointer(&m.dlg, dlg);
+}
+
+static int CopyEventMarked(void* dlg, int ev)
+{
+    const unsigned int now = (unsigned int)::GetTickCount();
+    for (int i = 0; i < kCopyEventMarks; ++i)
+    {
+        CopyEventMark& m = g_copyEventMark[i];
+        if (m.dlg != dlg) continue;
+        const int markEv = (int)m.ev;
+        const unsigned int at = (unsigned int)m.atMs;
+        if (m.dlg == dlg && coopsay::CopyEventLocalLive(markEv, ev, at, now)) return 1;
+    }
+    return 0;
+}
+
+/* the conversation's event (+0x188): 1 read, 0 not. No C++ object. */
+static int CopyLineEventPod(const void* dlg, int* ev)
+{
+    __try { *ev = *(const int*)((const char*)dlg + kDlgConvEvent); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* The character _doActions acts on (67fad0:280-365): the conversation's target hand (+0x158, type 1 a character); when that is the
+   speaker itself, the conversation's starter (+0x2A0). 0 none. No C++ object. */
+static void* CopyLineListenerPod(const void* dlg, const void* me)
+{
+    __try
+    {
+        const char* const D = (const char*)dlg;
+        if (*(const int*)(D + kDlgTargetHand + 8) != 1) return 0;
+        void* t = (void*)((const ::hand*)(D + kDlgTargetHand))->getCharacter();
+        if (t != 0 && t == me && *(const int*)(D + 0x2A0 + 8) == 1)
+        {
+            void* const s = (void*)((const ::hand*)(D + 0x2A0))->getCharacter();
+            if (s != 0) t = s;
+        }
+        return t;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* part->line = the line with only the kept actions, and its items and faction effects when own (what it does to a listener this game
+   runs). The shared line is only read. 1 filled, 0 the line did not read. No C++ object. */
+static int CopyLinePartPod(const void* line, TalkCopyPart* part, unsigned int nKeep, int own)
+{
+    typedef char kPartHoldsALine[(sizeof(part->line) == kTkLineSize) ? 1 : -1];
+    typedef char kPartHoldsTheActions[(sizeof(part->keep) / sizeof(part->keep[0]) >= cooptalk::kTalkMaxActs) ? 1 : -1];
+    __try
+    {
+        char* const C = part->line;
+        std::memcpy(C, line, kTkLineSize);
+        *(unsigned int*)(C + 0x210) = nKeep;
+        *(void**)(C + 0x218) = (void*)part->keep;
+        if (!own) { *(unsigned int*)(C + 0xB0) = 0; *(unsigned long long*)(C + 0x2F0) = 0; }
+        *(unsigned int*)(C + 0x288) = 0; *(unsigned int*)(C + 0x2A0) = 0; *(unsigned int*)(C + 0x2B8) = 0;
+        *(void**)(C + 0x2C8) = 0; *(void**)(C + 0x310) = 0; *(unsigned long long*)(C + 0x28) = 0;
+        *(void**)(C + kTkLineGameData) = (void*)g_copyLineNoAi;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* own->line = the line without what it does to the listener: the actions own->keep[0..nKeep), no items, no faction effects; everything
+   else of it (lock lists, triggers, 'change AI') stays the line's. 1 filled, 0 the line did not read. No C++ object. */
+static int TalkOwnLinePod(const void* line, TalkCopyPart* own, unsigned int nKeep)
+{
+    __try
+    {
+        char* const C = own->line;
+        std::memcpy(C, line, kTkLineSize);
+        *(unsigned int*)(C + 0x210) = nKeep;
+        *(void**)(C + 0x218) = (void*)own->keep;
+        *(unsigned int*)(C + 0xB0) = 0; *(unsigned long long*)(C + 0x2F0) = 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* THE LISTENER'S PART (src/common/talkpart.h). Two kinds of notes leave the thread that runs a line and are taken up at the safe point
+   (TalkPartDrain): what a line of this game's own speaker does to a listener another game runs, and a line a copy's talk ran whole here
+   that did something to this game's own character. ANY THREAD: plain values, the item's and faction's records (game data, never freed), no
+   lock, no allocation, no log. */
+const int kPartRing = 64;
+const int kPartNoteSend = 1, kPartNoteOwnRun = 2;
+struct TalkPartNote
+{
+    volatile LONG state;   /* 0 free, 1 being written, 2 ready */
+    LONG ticket;           /* the order the lines ran in */
+    int kind;
+    unsigned int speaker, listener;
+    int player, ev, offMain, sidLen;
+    TkLineView v;          /* the part only: its actions, items and faction effects */
+    char sid[cooptalk::kTalkMaxId + 1];
+};
+static TalkPartNote g_partRing[kPartRing];
+static volatile LONG g_partTicket = 0;
+static volatile LONG64 g_partRingFull = 0, g_partUnread = 0;
+
+/* the line's part for its listener: 0 none, else its number of actions, items and faction effects */
+static int TalkPartOf(const TkLineView& v, TkLineView* out)
+{
+    const int hires = cooptalk::TalkLineHires(v.types, v.n);
+    *out = v;
+    out->n = 0;
+    for (int i = 0; i < v.n; ++i)
+        if (cooptalk::TalkPartTakes(v.types[i], hires))
+        { out->types[out->n] = v.types[i]; out->values[out->n] = v.values[i]; out->acts[out->n] = v.acts[i]; ++out->n; }
+    return out->n + out->nItems + out->nRels;
+}
+
+/* 1 noted, 0 no free place */
+static int TalkPartNoteAdd(int kind, unsigned int speaker, unsigned int listener, int player, int ev, const void* line, const TkLineView& part)
+{
+    for (int i = 0; i < kPartRing; ++i)
+    {
+        TalkPartNote& e = g_partRing[i];
+        if (::InterlockedCompareExchange(&e.state, 1, 0) != 0) continue;
+        e.ticket = ::InterlockedIncrement(&g_partTicket);
+        e.kind = kind; e.speaker = speaker; e.listener = listener; e.player = player; e.ev = (ev >= 0 && ev <= 255) ? ev : 255;
+        e.offMain = (SayOnMainThread() == 0) ? 1 : 0;
+        e.v = part;
+        e.sidLen = TkLineSidPod(line, e.sid, (int)cooptalk::kTalkMaxId);
+        ::InterlockedExchange(&e.state, 2);   /* a full barrier: the fields above are visible before 'ready' */
+        return 1;
+    }
+    ::InterlockedIncrement64(&g_partRingFull);
+    return 0;
+}
+
+bool TalkListenerPartTaken(void* dlg, void* line, TalkCopyPart* own)
+{
+    if (dlg == 0 || line == 0) return false;
+    const DWORD le = ::GetLastError();
+    bool taken = false;
+    TkLineView v, part;
+    v.n = 0; v.nItems = 0; v.nRels = 0;
+    if (TkLineViewPod(line, &v) < 0) ::InterlockedIncrement64(&g_partUnread);
+    else if (TalkPartOf(v, &part) != 0)
+    {
+        void* const me = SayReadPtr(dlg, kDlgMe);
+        const unsigned int uid = (me != 0) ? FindSpawnedUid(me) : 0u;
+        void* const to = (uid != 0 && net::IsUidMineAnyThread(uid)) ? CopyLineListenerPod(dlg, me) : 0;
+        const unsigned int tu = (to != 0) ? FindSpawnedUid(to) : 0u;
+        if (tu != 0 && !net::IsUidMineAnyThread(tu))   /* wrong only for a moment (an inexact table): the safe point then runs the part here */
+        {
+            const int hires = cooptalk::TalkLineHires(v.types, v.n);
+            unsigned int nKeep = 0;
+            for (int i = 0; i < v.n; ++i)
+                if (!cooptalk::TalkPartTakes(v.types[i], hires) || cooptalk::TalkPartAlsoHere(v.types[i])) own->keep[nKeep++] = v.acts[i];
+            int ev = 0;
+            if (!CopyLineEventPod(dlg, &ev)) ev = 255;
+            if (TalkOwnLinePod(line, own, nKeep))
+                taken = TalkPartNoteAdd(kPartNoteSend, uid, tu, TalkPlayerCharacter(to) == 1 ? 1 : 0, ev, line, part) != 0;   /* no place: the line runs whole, counted */
+        }
+    }
+    ::SetLastError(le);
+    return taken;
+}
+
+bool TalkCopyLineRefused(void* dlg, void* line, TalkCopyPart* part)
+{
+    part->run = 0;
+    if (dlg == 0 || line == 0) return false;
+    const DWORD le = ::GetLastError();
+    void* const me = SayReadPtr(dlg, kDlgMe);
+    const unsigned int uid = (me != 0) ? FindSpawnedUid(me) : 0u;
+    const int mine = (uid != 0 && net::IsUidMineAnyThread(uid)) ? 1 : 0;
+    int ev = 0, evRead = 0, exact = 0, noRunner = 0, local = 0, n = -1;
+    TkLineView v;
+    v.n = 0; v.nItems = 0; v.nRels = 0;
+    if (uid != 0 && !mine)
+    {
+        exact = net::OwnedMirrorExactAnyThread() ? 1 : 0;
+        evRead = CopyLineEventPod(dlg, &ev);
+        noRunner = coopown::OwnedMirrorHas(&g_copyNoRunner, uid) ? 1 : 0;
+        local = CopyEventMarked(dlg, ev);
+        n = TkLineViewPod(line, &v);
+    }
+    const int what = coopsay::CopyLineDecide(uid, mine, exact, evRead, ev, n >= 0 ? 1 : 0, noRunner, local);
+    ::InterlockedIncrement64(&g_copyLineBy[what]);
+    const int whole = (n >= 0 && (what == coopsay::kCopyLineNoRunner || what == coopsay::kCopyLineUnsure)) ? 1 : 0;   /* it runs whole here though the speaker is not known to be ours */
+    if (what != coopsay::kCopyLineRefuse && !whole) { ::SetLastError(le); return false; }
+    void* const to = CopyLineListenerPod(dlg, me);
+    const unsigned int tu = (to != 0) ? FindSpawnedUid(to) : 0u;
+    const int toMine = (tu != 0 && net::IsUidMineAnyThread(tu)) ? 1 : 0;
+    if (whole)
+    {
+        TkLineView lp;
+        if (toMine && TalkPartOf(v, &lp) != 0) TalkPartNoteAdd(kPartNoteOwnRun, uid, tu, 1, evRead ? ev : 255, line, lp);
+        ::SetLastError(le);
+        return false;
+    }
+    unsigned int nKeep = 0;
+    for (int i = 0; i < v.n; ++i) if (cooptalk::TalkCopyLineKeeps(v.types[i])) part->keep[nKeep++] = v.acts[i];
+    if (nKeep != 0)
+    {
+        part->run = CopyLinePartPod(line, part, nKeep, 0);
+        ::InterlockedIncrement64(part->run ? &g_copyLinePart : &g_copyLinePartFault);
+    }
+    const int offMain = (SayOnMainThread() == 0) ? 1 : 0;
+    if (offMain) ::InterlockedIncrement64(&g_copyLineOffMain);
+    const unsigned long slot = (unsigned long)::InterlockedIncrement(&g_copyLineHead) & (unsigned long)(kCopyLineRing - 1);
+    CopyLineNote& e = g_copyLineRing[slot];
+    if (::InterlockedCompareExchange(&e.state, 1, 0) != 0) ::InterlockedIncrement64(&g_copyLineNoteLost);
+    else
+    {
+        e.dlg = dlg; e.me = me; e.uid = uid; e.ev = ev; e.offMain = offMain; e.n = v.n;
+        for (int i = 0; i < v.n && i < kCopyLineActs; ++i) { e.types[i] = v.types[i]; e.values[i] = v.values[i]; }
+        e.fighting = CombatModeNowAnyThread(me);
+        e.listener = tu; e.listenerMine = toMine;
+        e.nKeep = part->run ? (int)nKeep : 0;
+        ::InterlockedExchange(&e.state, 2);   /* a full barrier: the fields above are visible before 'ready' */
+    }
+    ::SetLastError(le);
+    return true;
+}
+
+/* MAIN THREAD, AI worker paused (TalkTestDrain, between TalkOffDrain and CopyOwnEndDrain): each refused line's conversation queued to
+   be ended, and one log line - per speaker the first 5, then every 100th. No pointer of a note is read here. */
+static void CopyLineDrain()
+{
+    for (int i = 0; i < kCopyLineRing; ++i)
+    {
+        CopyLineNote& e = g_copyLineRing[i];
+        if (::InterlockedCompareExchange(&e.state, 2, 2) != 2) continue;
+        void* const dlg = e.dlg;
+        void* const me = e.me;
+        const unsigned int uid = e.uid, listener = e.listener;
+        const int ev = e.ev, offMain = e.offMain, n = e.n, fighting = e.fighting, toMine = e.listenerMine;
+        const int nKeep = e.nKeep;
+        std::string acts, kept;
+        for (int k = 0; k < n && k < kCopyLineActs; ++k)
+        {
+            const std::string one = TkI(e.types[k]) + ":" + TkI(e.values[k]);
+            acts += (k ? "," : "") + one;
+            if (nKeep > 0 && cooptalk::TalkCopyLineKeeps(e.types[k])) kept += (kept.empty() ? "" : ",") + one;
+        }
+        ::InterlockedExchange(&e.state, 0);
+        CopyOwnQueueIfNew(dlg, me, uid, ev);
+        if (g_copyLineSpeaker.size() >= kCopyLineSpeakers && g_copyLineSpeaker.find(uid) == g_copyLineSpeaker.end()) g_copyLineSpeaker.clear();
+        const long long nth = ++g_copyLineSpeaker[uid];
+        if (!cooptalk::TalkLogNthDue(nth)) continue;
+        char b[160];
+        std::sprintf(b, "[TALK] copy line REFUSED uid=%u ev=0x%X acts=[", uid, (unsigned int)ev);
+        const std::string ran = ((nKeep > 0) ? "ran here for listener uid=" + TkU(listener) + ": acts=[" + kept + "] of " + TkI(nKeep) + ", nothing else of the line"
+                                             : std::string("nothing of the line runs here"))
+            + (toMine ? "; what it does to our uid=" + TkU(listener) + " comes from the speaker's game" : std::string());
+        DebugLog(std::string(b) + acts + "] of " + TkI(n) + " offThread=" + TkI(offMain) + " fighting=" + TkI(fighting) + " runBy=slot " + TkI(net::OwnerSlotOf(uid))
+                 + " (refusal " + TkI(nth) + " of this speaker) - " + ran + "; the character's own game runs it");
+    }
+}
+
+static std::string CopyLineCountsString()
+{
+    char b[400];
+    std::sprintf(b, " copyLines[refused,offThread,noteLost,ranUnsure,ranNoEvent,ranPlayerTalk,ranUnread,ranNoRunner,ranRaisedHere,partRun,partFault]"
+                 "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld copiesNoRunner=%d",
+                 (long long)g_copyLineBy[coopsay::kCopyLineRefuse], (long long)g_copyLineOffMain, (long long)g_copyLineNoteLost,
+                 (long long)g_copyLineBy[coopsay::kCopyLineUnsure], (long long)g_copyLineBy[coopsay::kCopyLineNoEvent],
+                 (long long)g_copyLineBy[coopsay::kCopyLinePlayerTalk], (long long)g_copyLineBy[coopsay::kCopyLineUnread],
+                 (long long)g_copyLineBy[coopsay::kCopyLineNoRunner], (long long)g_copyLineBy[coopsay::kCopyLineLocal],
+                 (long long)g_copyLinePart, (long long)g_copyLinePartFault, (int)g_copyNoRunnerSet.size());
+    return std::string(b);
+}
+
+/* ---- the listener's part, MAIN THREAD at the safe point ---- */
+static std::vector<cooptalk::TalkPartEntry> g_partOut;   /* the speaker's game: not answered yet */
+static cooptalk::TalkPartSeen g_partSeen;                /* the listener's game: numbers settled here */
+static cooptalk::TalkOwnRuns g_partOwnRuns;              /* the listener's game: lines a copy's talk ran whole here */
+static unsigned int g_partRun = 0, g_partSeq = 0;
+static long long g_partNoted = 0, g_partSent = 0, g_partResent = 0, g_partSettled = 0, g_partDropped = 0, g_partRanIn = 0, g_partAgainIn = 0,
+                 g_partOwnRanIn = 0, g_partNoCharIn = 0, g_partRefusedIn = 0, g_partOwnNoted = 0;
+
+static void TalkPartOutage(const char* why)
+{
+    if (!g_partOwnRuns.v.empty()) DebugLog(std::string("[TALK] part: ") + why + "; " + TkI((long long)g_partOwnRuns.v.size()) + " note(s) of lines run whole here in an earlier outage are dropped");
+    g_partOwnRuns.OutageBegins();
+}
+
+static std::string TalkPartWords(const cooptalk::TalkMsg& m)
+{
+    return "n=" + TkU(m.seq) + " speaker uid=" + TkU(m.npcUid) + " listener uid=" + TkU(m.targetUid) + " ev=" + TkI(m.event) + " line=" + m.lineSid + " acts=["
+           + TkActsStr(m.actTypes, m.actValues) + "] items=[" + TkPairsStr(m.itemSids, m.itemValues) + "] rels=[" + TkPairsStr(m.relSids, m.relValues) + "] late=" + TkI(m.late);
+}
+
+static void TalkPartFill(cooptalk::TalkMsg* m, const TkLineView& v)
+{
+    for (int i = 0; i < v.n; ++i) { m->actTypes.push_back(v.types[i]); m->actValues.push_back(v.values[i]); }
+    for (int i = 0; i < v.nItems; ++i) { m->itemSids.push_back(TkGdSid(v.itemGd[i])); m->itemValues.push_back(v.itemVal[i]); }
+    for (int i = 0; i < v.nRels; ++i) { m->relSids.push_back(TkGdSid(v.relGd[i])); m->relValues.push_back(v.relVal[i]); }
+}
+
+/* The five id words of the conversation's target hand. 1 written, 0 not. No C++ object. */
+static int TalkPartHandPod(void* dlg, const unsigned int* w)
+{
+    __try
+    {
+        unsigned int* const h = (unsigned int*)((char*)dlg + kDlgTargetHand + 8);
+        for (int k = 0; k < 5; ++k) h[k] = w[k];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* The part run on this game's own character by the engine's own _doActions, on a private copy of this game's own copy of the line that holds
+   nothing else: money, items, standings and their messages on the screen come the engine's way. The conversation of the speaker's body here
+   gets the listener as its target for the call and its own target back after it. An ACT_RESULT result; *why its reason. */
+static int TalkPartRun(const cooptalk::TalkMsg& m, ::Character* npc, ::Character* tgt, std::string* why)
+{
+    void* const dlg = TkDialogueOf(npc);
+    if (dlg == 0 || HireDoActionsHookState() != 1 || kDialogDataGetDataRva == 0 || g_base == 0 || coop::GameWorldPtr() == 0)
+    { *why = "the speaker has no Dialogue here, or _doActions / getData is not available"; return cooptalk::kTalkActNotHere; }
+    ::GameData* const gd = coop::GameWorldPtr()->gamedata.getData(m.lineSid);
+    void* const line = (gd != 0) ? TkGetLinePod((DlgGetDataFn)(g_base + (uintptr_t)kDialogDataGetDataRva), gd) : 0;
+    TkLineView v, p;
+    v.n = 0; v.nItems = 0; v.nRels = 0;
+    if (line == 0 || TkLineViewPod(line, &v) < 0) { *why = "the line is not in this game's dialogue data, or does not read"; return cooptalk::kTalkActNoLine; }
+    TalkPartOf(v, &p);
+    cooptalk::TalkMsg here;
+    TalkPartFill(&here, p);
+    if (here.actTypes != m.actTypes || here.actValues != m.actValues || here.itemSids != m.itemSids || here.itemValues != m.itemValues
+        || here.relSids != m.relSids || here.relValues != m.relValues)
+    { *why = "this game's copy of the line does something else to its listener: acts=[" + TkActsStr(here.actTypes, here.actValues) + "] items=[" + TkPairsStr(here.itemSids, here.itemValues)
+             + "] rels=[" + TkPairsStr(here.relSids, here.relValues) + "]"; return cooptalk::kTalkActLineDiffers; }
+    TalkCopyPart part;
+    for (int i = 0; i < p.n; ++i) part.keep[i] = p.acts[i];
+    unsigned int was[5], now[5];
+    if (!CopyLinePartPod(line, &part, (unsigned int)p.n, 1) || !TkHandWordsPod(dlg, kDlgTargetHand, was) || !TkHandWordsPod(tgt, kCharHand, now) || !TalkPartHandPod(dlg, now))
+    { *why = "the line, or the conversation's target, does not read"; return cooptalk::kTalkActNotHere; }
+    const int ran = HireCallDoActions(dlg, (void*)part.line);
+    if (TkHandIs(dlg, tgt)) TalkPartHandPod(dlg, was);
+    if (ran != 1) { *why = "the engine's _doActions faulted"; return cooptalk::kTalkActFault; }
+    return cooptalk::kTalkActApplied;
+}
+
+/* one part settled here, or not: the same for an arrived one and for one whose listener was handed to this game. peer 0 with own 1. */
+static int TalkPartTake(const cooptalk::TalkMsg& m, int own)
+{
+    ::Character* const npc = FindSpawned(m.npcUid);
+    ::Character* const tgt = net::IsUidMine(m.targetUid) ? FindSpawned(m.targetUid) : 0;
+    const int what = cooptalk::TalkPartArrive(&g_partSeen, &g_partOwnRuns, m, (npc != 0 && tgt != 0) ? 1 : 0);
+    const std::string head = std::string("[TALK] part ") + (own ? "of our own speaker for a listener that is ours now " : "arrived ") + TalkPartWords(m) + ": ";
+    if (what == cooptalk::kPartInAgain) { ++g_partAgainIn; DebugLog(head + "NOT run again, this number is settled here"); return cooptalk::kTalkActApplied; }
+    if (what == cooptalk::kPartInNoChar)
+    {
+        ++g_partNoCharIn;
+        DebugLog(head + "NOT run now, " + (npc == 0 ? std::string("no body of the speaker is here") : std::string("the listener is not this game's or has no body here")) + "; it is tried again");
+        return cooptalk::kTalkActNoChar;
+    }
+    if (what == cooptalk::kPartInOwnRan)
+    {
+        ++g_partOwnRanIn;
+        DebugLog(head + "NOT run, the speaker's copy ran its line of this talk whole here - that run counts");
+        return cooptalk::kTalkActOwnRan;
+    }
+    int before = -1, after = -1;
+    if (!TkPurseMoneyPod(tgt, &before)) before = -1;
+    std::string why;
+    const int r = TalkPartRun(m, npc, tgt, &why);
+    if (!TkPurseMoneyPod(tgt, &after)) after = -1;
+    if (r == cooptalk::kTalkActApplied) ++g_partRanIn; else ++g_partRefusedIn;
+    DebugLog(head + (r == cooptalk::kTalkActApplied ? "RAN once on '" + TkNameStr(tgt) + "'" : std::string("NOT run, ") + cooptalk::TalkActResultName(r) + ": " + why)
+             + " purse " + TkI(before) + " -> " + TkI(after) + " dead=" + TkI(CrimeIsDead(tgt)));
+    return r;
+}
+
+static void TalkPartArrived(const cooptalk::TalkMsg& m, unsigned int peer)
+{
+    cooptalk::TalkMsg r;
+    r.kind = cooptalk::kTalkActResult; r.npcUid = m.npcUid; r.targetUid = m.targetUid; r.seq = m.seq;
+    r.result = TalkPartTake(m, 0);
+    if (!net::SendTalkPartAnswer(r, peer)) DebugLog("[TALK] part n=" + TkU(m.seq) + ": the answer did not leave - the other game sends the part again");
+}
+
+static void TalkPartAnswered(const cooptalk::TalkMsg& m, unsigned int peer)
+{
+    const int k = cooptalk::TalkPartAnswer(&g_partOut, m.seq, m.result, ::GetTickCount());
+    if (k == 1) ++g_partSettled;
+    if (k == 2) ++g_partDropped;
+    DebugLog("[TALK] part n=" + TkU(m.seq) + " listener uid=" + TkU(m.targetUid) + " answered " + cooptalk::TalkActResultName(m.result) + " by peer " + TkU(peer)
+             + (k == 1 ? " - settled" : (k == 0 ? " - it is sent again" : (k == 2 ? " - DROPPED, that game never had both characters" : " - no such part waits here"))));
+}
+
+/* The notes since the last safe point, in the order the lines ran. */
+static void TalkPartNotes()
+{
+    for (;;)
+    {
+        TalkPartNote* e = 0;
+        for (int i = 0; i < kPartRing; ++i)
+            if (::InterlockedCompareExchange(&g_partRing[i].state, 2, 2) == 2 && (e == 0 || (LONG)(g_partRing[i].ticket - e->ticket) < 0)) e = &g_partRing[i];
+        if (e == 0) return;
+        if (e->kind == kPartNoteOwnRun)
+        {
+            const int open = net::UidRunnerReachable(e->speaker) ? 1 : 0;
+            if (net::IsUidMine(e->listener) && !net::IsUidMine(e->speaker))
+            {
+                g_partOwnRuns.Note(e->speaker, e->listener, e->ev, open);
+                ++g_partOwnNoted;
+                DebugLog("[TALK] part: the copy uid=" + TkU(e->speaker) + " ran a line of ev=" + TkI(e->ev) + " whole here on our uid=" + TkU(e->listener)
+                         + (open ? " although its game can be reached - the next part of this talk is left out for it" : " while its game cannot be reached - late parts of this talk are left out for it"));
+            }
+            ::InterlockedExchange(&e->state, 0);
+            continue;
+        }
+        cooptalk::TalkPartEntry p;
+        p.m.kind = cooptalk::kTalkPart; p.m.npcUid = e->speaker; p.m.targetUid = e->listener; p.m.event = e->ev;
+        p.m.lineSid = e->sidLen > 0 ? std::string(e->sid, (size_t)e->sidLen) : std::string();
+        TalkPartFill(&p.m, e->v);
+        p.player = e->player;
+        const int offMain = e->offMain;
+        ::InterlockedExchange(&e->state, 0);
+        if (g_partRun == 0)
+        {   /* this launch's number; the parts count on from it, so an answer meant for an earlier launch finds none */
+            FILETIME ft; ::GetSystemTimeAsFileTime(&ft);
+            g_partRun = ((ft.dwLowDateTime >> 12) | (ft.dwHighDateTime << 20)) ^ (::GetCurrentProcessId() * 2654435761u);
+            if (g_partRun == 0) g_partRun = 1;
+            g_partSeq = g_partRun;
+        }
+        p.m.reqId = g_partRun;
+        if (++g_partSeq == 0) ++g_partSeq;
+        p.m.seq = g_partSeq;
+        p.world = StoreWorldStamp();
+        std::vector<char> probe;
+        int sidless = p.m.lineSid.empty() ? 1 : 0;
+        for (size_t k = 0; k < p.m.itemSids.size(); ++k) if (p.m.itemSids[k].empty()) sidless = 1;
+        for (size_t k = 0; k < p.m.relSids.size(); ++k) if (p.m.relSids[k].empty()) sidless = 1;
+        ++g_partNoted;
+        const std::string head = "[TALK] part taken out of our own run " + TalkPartWords(p.m) + " player=" + TkI(p.player) + " offThread=" + TkI(offMain);
+        if (sidless || !cooptalk::EncodeTalk(&probe, p.m))
+        {
+            ++g_partDropped;
+            DebugLog(head + " DROPPED: a string id of the line, an item or a faction is missing or too long");
+            continue;
+        }
+        {   /* the talker's values kept for a talk with a window move as an ACT moves them (the money refusal reads the purse first) */
+            int b = -1, a = -1;
+            TkTalkerActSent(p.m.targetUid, p.m.actTypes, p.m.actValues, &b, &a);
+            TkPurseActSent(p.m.targetUid, p.m.actTypes, p.m.actValues, &b, &a);
+        }
+        cooptalk::TalkPartEntry lost;
+        if (cooptalk::TalkPartPut(&g_partOut, p, &lost)) { ++g_partDropped; DebugLog("[TALK] part DROPPED, too many wait: " + TalkPartWords(lost.m)); }
+        DebugLog(head + " - for the listener's game");
+    }
+}
+
+/* Every safe point: the new notes, then each waiting part that may go. */
+static void TalkPartDrain()
+{
+    TalkPartNotes();
+    if (g_partOut.empty()) return;
+    const DWORD now = ::GetTickCount();
+    const std::string world = StoreWorldStamp();
+    const int road = net::TalkRoadOpen() ? 1 : 0;
+    for (size_t k = 0; k < g_partOut.size();)
+    {
+        cooptalk::TalkPartEntry& e = g_partOut[k];
+        const int next = cooptalk::TalkPartNext(e, world, net::IsUidMine(e.m.targetUid) ? 1 : 0, road, net::UidRunnerReachable(e.m.targetUid) ? 1 : 0, now);
+        if (next == cooptalk::kPartDropWorld || next == cooptalk::kPartDropNobody)
+        {
+            ++g_partDropped;
+            DebugLog("[TALK] part DROPPED " + TalkPartWords(e.m) + (next == cooptalk::kPartDropWorld ? " - this game is in another world now" : " - no game runs the listener, who is no player's character"));
+            g_partOut.erase(g_partOut.begin() + k);
+            continue;
+        }
+        if (next == cooptalk::kPartWaitRoad)
+        {
+            cooptalk::TalkPartWaited(&e);
+            if (!e.waitSaid) { e.waitSaid = 1; DebugLog("[TALK] part WAITS " + TalkPartWords(e.m) + (road ? " - the listener's player is not in the world" : " - no road to the other games")); }
+        }
+        else if (next == cooptalk::kPartRunHere && !EngineWritesBlocked() && !cooptalk::TalkPartBehind(g_partOut, k))
+        {
+            const int r = TalkPartTake(e.m, 1);
+            const int done = cooptalk::TalkPartAnswer(&g_partOut, e.m.seq, r, now);
+            if (done == 1) ++g_partSettled;
+            if (done == 2) { ++g_partDropped; DebugLog("[TALK] part DROPPED - this game never had both characters"); }
+            if (done != 0) continue;
+        }
+        else if (next == cooptalk::kPartSend && !cooptalk::TalkPartBehind(g_partOut, k))
+        {
+            if (cooptalk::TalkPartResend(e)) e.m.late = 1;
+            const int left = net::SendTalkPart(e.m) ? 1 : 0;
+            const int first = e.tries == 0 ? 1 : 0;
+            if (left && first) ++g_partSent;
+            if (left && !first) ++g_partResent;
+            if (left || !e.waitSaid)
+                DebugLog("[TALK] part " + std::string(left ? (first ? "SENT " : "SENT AGAIN ") : "NOT sent, that game cannot be addressed now: ") + TalkPartWords(e.m) + " runBy=slot " + TkI(net::OwnerSlotOf(e.m.targetUid)));
+            if (!left) e.waitSaid = 1;
+            cooptalk::TalkPartTried(&e, left, now);
+        }
+        ++k;
+    }
+}
+
+static std::string TalkPartCountsString()
+{
+    char b[420];
+    std::sprintf(b, " talkPart[taken,sent,again,settled,dropped,waiting,ringFull,unread]=%lld,%lld,%lld,%lld,%lld,%d,%lld,%lld"
+                 " talkPartIn[ran,settledBefore,ownRan,noChar,refused,ownRunsNoted]=%lld,%lld,%lld,%lld,%lld,%lld",
+                 g_partNoted, g_partSent, g_partResent, g_partSettled, g_partDropped, (int)g_partOut.size(), (long long)g_partRingFull, (long long)g_partUnread,
+                 g_partRanIn, g_partAgainIn, g_partOwnRanIn, g_partNoCharIn, g_partRefusedIn, g_partOwnNoted);
     return std::string(b);
 }
 
@@ -11384,8 +12006,11 @@ void TalkTestDrain()
     OffMainActsDrain();   /* log-only: window-opening actions run off the main thread */
     TalkOffDrain();   /* P26 stage 0 fold 1: the off-thread starts, every K2 safe point */
     FreedSendDrain();   /* T-980: a copy's unlock event, freed by this game's character, to the prisoner's owner */
+    CopyRunnerTick();   /* the copies nobody this game can reach runs: their own lines run here */
+    CopyLineDrain();   /* the lines of copies refused since the last safe point: logged, their conversations queued for the next line */
     CopyOwnEndDrain();   /* T-719: a copy's own conversation ends here (before an arrived PROMPT looks at its Dialogue) */
     TalkCursorDrain();   /* T-737: the talk cursor's preloads and queued ASKs (it tests teardown and a blocked world itself) */
+    TalkPartDrain();   /* what our own speakers' lines do to other games' characters: sent, before the arrived answers are read */
     TkSafePoint();    /* P26 stages 1-3: every K2 safe point */
     TalkOrderDrain();   /* T-726: this game's player's talk orders (after TkP25Drain, so a click sent as a REQUEST names its req) */
     AnnounceDrain();    /* T-1379 TEST-ONLY: the `announce` lever's call */
@@ -12417,6 +13042,7 @@ std::string TalkCountsString()
            + TalkByEventString(g_copyEvByEvent) + "]" + h + TalkOffCountsString() + TkCountsString() + TalkSightCounts()   /* P26 stage 0 fold 1; P26 stages 1-3; P26 stage 6 talksight */
            + " " + InteriorKeepToken()   /* P25 interior keep (replicate.cpp) */
            + CopyOwnCountsString()   /* T-719 */
+           + CopyLineCountsString() + TalkPartCountsString()
            + TalkCursorCountsString()   /* T-737 */
            + PortraitCountsString()   /* T-804 */
            + OffMainActsCountsString()

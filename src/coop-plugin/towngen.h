@@ -86,6 +86,7 @@ int  TownGenGiveHomeTo(void* platoon, void* building);
 void* TownGenResidentBuildingOf(void* town);   /* T-1590 H-T1590-obsolete TEST-ONLY read (store.cpp HomeTownLever), MAIN THREAD: a loaded building of `town` that can hold residents and no player owns (TfBuildingPod), one with no residents now (+0xD0) preferred, else the first; the choice logged - 0 none loaded here */
 int  TownGenGiveHomeByKey(void* platoon, const char* key);
 int  TownGenTownPopId(void* town, std::string* tid);   /* T-1590 piece 2 (b): the town's population id (townpop.h) from its own sid and area square - 1 written, 0 not readable */
+int  TownGenTownLives(void* town);   /* 1 the town has not given up (the engine's isDead of it), 0 it has, or it did not read */
 void* TownGenResidentGroupOf(void* building);   /* T-1334 TEST-ONLY read, MAIN THREAD: the group the building's residents hand (+0xD0) names - 0 none or unread */
 /* A player's house (a building a player owns: the owner's player marker, another player's stand-in, or the build records naming a
    player - townreoffer::PlayerHouseSkips). TownGenPlayerHouse: townreoffer::kHouse* (0 = not one, or the owner unreadable); the
@@ -101,7 +102,7 @@ int  TownGenPlayerHouseSkip(void* building, int rerun);
 int  TownGenBuyHeld(void* building);
 int  TownGenBuyHeldGroups(void** out, int cap);
 int  TownGenTownSid(void* town, char* out, int cap);   /* decision 34: the town's string id (guarded), 1 ok 0 fault; any thread */       // forgets the refusal keys (town x cause) and their counts
-void TownGenUnparkAfterPublish();   /* T-1099, MAIN THREAD (store.cpp PublishPendingTowns, at its end): un-parks every parked residents building whose note no longer holds it */
+void TownGenUnparkAfterPublish();   /* T-1099, MAIN THREAD (store.cpp: at the end of PublishPendingTowns, and on each frame PumpLink keeps the list): un-parks every parked residents building whose note no longer holds it */
 void TownPopArrive(const std::string& id, const std::vector<char>& bytes);   /* T-1590, MAIN THREAD (store.cpp ApplyRemoteRecord): a town population record (src/common/townpop.h) from the world server */
 void TownPopLinkNew();   /* T-1590, MAIN THREAD (store.cpp at a WELCOME): an unanswered town population write goes back to the accepted record */
 void TownPopEcho(const std::string& id, int hasStamp, long long stamp);   /* T-1590, MAIN THREAD (store.cpp): the world server stored this game's town population write sent with that stamp */
@@ -134,4 +135,8 @@ std::string RaidNowLever(const std::string& rest);
    faction queued at the player's base through the engine's own queue 0x9C8540, as the dialogue queues one; one [RAID] raidqueue line.
    Answers the status text. */
 std::string RaidQueueLever(const std::string& rest);
+int TownGenRaidOnOutpost(unsigned int id);   /* T-1724, MAIN THREAD: 1 = a raid under way or waiting is aimed at the outpost of this id (build.cpp TlJoinedRetire keeps its town until it is over) */
+/* PROBE-START: P385 */
+void P385StateSay(const std::string& tag, int all);   /* DEV build only, MAIN THREAD: one [LAIR] state line per camp or den of this game (all 0: only one with squads or in a loaded area), then the totals. Read only */
+/* PROBE-END: P385 */
 }

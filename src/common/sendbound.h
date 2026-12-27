@@ -13,6 +13,11 @@
  *     waiting here no longer freezes other players' characters. It waits only while the network queue itself is full, or
  *     when a reliable value for the same subject waits (it then merges into that one, below). A newer unreliable value
  *     that goes straight out removes an older one of the same subject still waiting (it would arrive after it).
+ *   - WHILE THE LINE IS FULL (SetPace, live-first mode; livefirst.h Pace decides it) an unreliable MOVE or STATE takes its turn: it goes
+ *     out only as the positions' bytes per second allow, the longest waiting person first and a MOVE before a STATE (SetPace), and the guaranteed lines go in between. A
+ *     newer value takes the waiting one's PLACE, so a person who is reported often comes to his turn like everyone else, and the newest
+ *     value of each person always goes out, also when nothing newer comes. Meanwhile the LIVE line keeps to the budget as the others do,
+ *     and records are cut into small pieces (Cuts).
  *   - Otherwise it WAITS here (Put) and goes out as the network queue drains (Take): waiting unreliable messages first
  *     (they promise no order), then the reliable line, oldest first.
  *   - LATEST-VALUE classes - MOVE (12) and STATE (14), each a whole snapshot of ONE character (uid = first u32) - keep
@@ -54,6 +59,8 @@ const size_t kLiveUpHeader = 12, kLiveDownHeader = 8;                 /* = coopl
 
 const long long kNetCountMax = 1024;              /* packets in one link's network queue */
 const long long kNetBytesMax = 1024LL * 1024;     /* bytes in one link's network queue */
+const double kPosBurstSec = 0.100;                /* a full line: the time for which positions may save up unused bytes (SetPace) */
+const double kStateShare = 0.25;                  /* a full line: the part of the positions' bytes that waiting STATEs may take while positions wait too */
 const long long kWaitLogFirst = 1024;             /* waiting messages at the first growth line; then every doubling */
 
 struct Key
@@ -134,9 +141,33 @@ struct Item
     /* T-1320 fix 3 fold 1 (set by the caller from livefirst.h MapRepeat::LastFirst): an AREAMAP that is its link's first since the last
        Reset / Forget - while it waits on the REST line every later map stays there too (Outbox::FirstMapWaiting), and it is never removed */
     bool mapFirst;
+    /* a CHUNK a bridge hands on (HandOnItem): kPieceMore or kPieceLast; any other frame kPieceNone */
+    int piece;
     Item() : cls(kClassMust), type(0), channel(0), line(livefirst::kLineRest), barrier(false), len(0), p199At(0.0), bySender(false), origin(0), kind(0), listOnly(false),
-             recStamp(0), recFull(false), recForward(false), barAll(true), mapFirst(false) {}
+             recStamp(0), recFull(false), recForward(false), barAll(true), mapFirst(false), piece(livefirst::kPieceNone) {}
 };
+
+/* A CHUNK a bridge link hands on toward `dir` (p, n: its payload; h: that link's tracker, livefirst.h HandOn). A piece of a barrier or of a
+   record stays on the REST line, the last piece of a barrier as the barrier. A piece of a frame of the LIVE line keeps that line, with the
+   frame's sender and kind, so it waits on the BULK line in its order, ahead of the records; the frame's last piece names the characters of
+   the whole frame, so the later messages about them wait for it and every other message passes. Without that a newer message about a
+   character passed the waiting pieces of a big one, and the older one was read last. */
+inline void HandOnItem(livefirst::HandOn* h, const char* p, size_t n, int dir, Item* it)
+{
+    it->barrier = h->LastOfBarrier(p, n, dir);
+    it->piece = h->Last() ? (int)livefirst::kPieceLast : (int)livefirst::kPieceMore;
+    if (!h->Live()) return;
+    const std::vector<char>& f = h->Frame();
+    const char* b = &f[livefirst::kFrameHeader];
+    const size_t bytes = f.size() - livefirst::kFrameHeader;
+    const size_t head = dir == livefirst::kDirUp ? livefirst::kLiveUpHeader : livefirst::kLiveDownHeader;
+    it->line = livefirst::kLineLive;
+    it->kind = livefirst::KindOf(livefirst::kTypeLive, b, bytes, dir);
+    it->listOnly = livefirst::ListOnly(livefirst::kTypeLive, b, bytes, dir);
+    const int s = livefirst::SubjectsOf(livefirst::kTypeLive, b, h->Last() ? bytes : head, dir, &it->subjects, &it->origin);
+    if (h->Last()) { it->bySender = s == livefirst::kSubjSender; h->Reset(); }
+    else it->subjects.clear();   /* the envelope alone: its sender */
+}
 
 /* T-1320 (b): the area key (areafresh::Key) of a RECORD frame's head (frame header included; its first field is the record's id: u32
    length, then the id, zone.<X>.<Y> for an area): -1 for another type, an id that is not an area's, or - whole - one that cannot be
@@ -168,8 +199,9 @@ inline int AnswerAreaOf(const char* f, size_t n, bool* record)
 /* T-1320 fix 3 (owner 1607 a) - ONE QUEUED COPY OF AN AREA ANSWER PER LINK: a full answer RECORD (not a forward) put on the ANSWER-BULK
    line while an answer copy of the same record id waits there NOT STARTED: a newer one (its stamp above the queued copy's) replaces that
    copy in place (its queue position and put order kept, as forwards replace each other); the same or an older one adds nothing (the
-   game re-asks after ~10 s without an answer: T2314 queued 24.31's 108,843-byte record 12-17 times). No unsent copy waiting (none, or
-   the one waiting is partly sent - it finishes): appended as before. */
+   game re-asks after ~10 s without an answer: T2314 queued 24.31's 108,843-byte record 12-17 times). No unsent copy waiting: appended -
+   except while a copy that is the same or newer is partly sent (Outbox::AnsGoing): it finishes and is the answer, so the ask adds
+   nothing; only a newer copy goes after it. */
 enum { kAnsDupAppend = 0, kAnsDupReplace = 1, kAnsDupSkip = 2 };
 inline int AnswerDupRule(bool queuedUnsent, long long queuedStamp, long long newStamp)
 {
@@ -263,24 +295,38 @@ inline bool RecordFrameHead(const char* f, size_t n, std::string* id, long long*
      kBulkFrameBytes, when that kind from that sender put more than Budget() / kBulkShareDiv bytes here within the last
      kBulkWindowSec (straight out or waiting, this frame included), or when a frame of that kind from that sender still waits on the
      BULK line (sticky: same-kind frames keep their order). Take hands it over after the ANNOUNCE line and before the REST line,
-     whole, when it fits the budget (Fits); a barrier holds it as it holds the ANNOUNCE line. It goes straight out only while no
-     live, announcement, BULK or held frame and no barrier waits and it fits the budget. A waiting
+     whole, when it fits the budget (Fits) - one longer than livefirst::kChunkBytes (a big pack) in pieces cut as a REST frame's are,
+     so live messages go between them; a barrier holds it as it holds the ANNOUNCE line. It goes straight out only while no
+     live, announcement, BULK or held frame and no barrier waits, it fits the budget and it is not longer than one piece. A waiting
+     (or partly sent)
      BULK frame gates later live frames as an announcement does (the same books, kept apart so the holds can be counted: one naming
      any of its characters, and a sender-wide one when it names characters or speaks for its sender itself). Its line comes out as
      kLineBulk (Take), so the callers do not measure it as a live frame.
+     On a bridge the pieces of a live frame cut elsewhere wait on this line too (HandOnItem). The far end joins one frame at a time, so
+     they start only when no REST frame is in pieces, and either no piece waits on the REST line or their last piece is here with no
+     barrier before it: once they have started nothing in pieces can come between them, and nothing makes them wait for the REST line.
+   - ONE BIG FRAME, THEN ONE OF THE OTHERS: when a BULK frame has gone in pieces, an ANSWER-BULK frame that must be cut, or the oldest
+     REST frame if it was put before the next BULK frame in pieces, goes before that one (m_restTurn). So a steady row of big frames
+     holds the records back by one big frame each, never for ever; a REST frame put later never passes it (it may be a barrier).
    - the stats (livefirst::Stats): pieces cut, frames cut, live frames that passed waiting REST frames, the longest wait of a live
      frame here (SetNow gives the clock), the BULK line's counts.
    - T-1279 (T2290) THE ANSWER LINE (livefirst::kLineAnswer; livefirst.h AreaFreshLine): taken before every other reliable line,
      whole, in put order, with no byte budget (an AREA_FRESH is 25 bytes) and past REST barriers - except while a WELCOME waits on
      the REST line (a game hears nothing of a connection before its WELCOME). The put order of the last REST frame (RestPutSeq) and
      RestGoneTo tell the caller whether a frame it put there has left this queue whole (its last piece handed over, so anything
-     handed over after it reaches the game after it) - AnswerGate below. */
+     handed over after it reaches the game after it) - AnswerGate below.
+   - T-1342 THE OPENING TABLES GO AHEAD OF THE AREA ANSWERS: what a game that arrives or returns waits for (from its WELCOME to the
+     squad list's LIST END, all on the REST line, no record among them) stands in front of the ANSWER-BULK line until the last of it has
+     gone (OpeningEndsHere marks it, OpeningWaits asks). A town's answer is megabytes, the tables well under one, and the game builds no
+     squad until LIST END. The REST frames put after the mark - the record stream - stay behind the answers. */
 class Outbox
 {
 public:
     Outbox() : m_count(0), m_bytes(0), m_nextMark(kWaitLogFirst), m_was(false), m_liveFirst(false), m_budget(kNetBytesMax), m_now(0.0), m_seq(0), m_lastDirectBulk(false), m_restPutSeq(0),
                m_lastPutSeq(0), m_lastPutLine(-1), m_lastPutReplaced(0), m_lastPutReplacedBytes(0), m_lastPutAnsDup(0),
-               m_firstMapSeq(0), m_sectorsSlot(0), m_nextSectorsSlot(0), m_lastMapsRemoved(0), m_lastSectorsRemoved(0), m_lastMapTook(0)
+               m_firstMapSeq(0), m_sectorsSlot(0), m_nextSectorsSlot(0), m_lastMapsRemoved(0), m_lastSectorsRemoved(0), m_lastMapTook(0),
+               m_restRun(false), m_bulkRun(false), m_restTurn(false), m_openSeq(0), m_heldWalks(0),
+               m_paced(false), m_posRoom(0.0), m_posAt(0.0), m_posWaitMax(0.0), m_posReplaced(0), m_stateRoom(0.0), m_stateWaitMax(0.0)
                { std::memset(m_restOf, 0, sizeof(m_restOf)); }
     static bool NetFull(long long netCount, long long netBytes) { return netCount >= kNetCountMax || netBytes >= kNetBytesMax; }
     static bool Reliable(int channel) { return channel == kChannelReliable; }
@@ -290,6 +336,31 @@ public:
     void SetBudget(long long bytes) { m_budget = bytes < 1 ? 1 : bytes; }
     long long Budget() const { return m_budget; }
     void SetNow(double now) { m_now = now; }
+    /* The line is full (on): unreliable MOVE / STATE values go out at most at `perSec` bytes a second, by the clock of SetNow; what is not
+       used is kept for kPosBurstSec. A MOVE comes first: the STATEs (health, six times as long and told again every few seconds) wait on a
+       list of their own and take at most kStateShare of those bytes while a MOVE waits, and what the MOVEs leave otherwise.
+       Off: they go straight out, and what waits goes at the next Take. */
+    void SetPace(bool on, double perSec)
+    {
+        if (on && !m_paced) { m_posRoom = 0.0; m_stateRoom = 0.0; m_posAt = m_now; }
+        m_paced = on;
+        if (!on) return;
+        const double most = perSec * kPosBurstSec > 1500.0 ? perSec * kPosBurstSec : 1500.0;
+        if (m_now > m_posAt) { m_posRoom += (m_now - m_posAt) * perSec; m_stateRoom += (m_now - m_posAt) * perSec * kStateShare; }
+        if (m_posRoom > most) m_posRoom = most;
+        if (m_stateRoom > most * kStateShare) m_stateRoom = most * kStateShare;
+        m_posAt = m_now;
+    }
+    bool Paced() const { return m_paced; }
+    long long LooseCount() const { return (long long)(m_loose.size() + m_state.size()); }   /* unreliable messages waiting */
+    double PositionWaitNow() const   /* how long the one that waits longest has waited (s) */
+    {
+        const double a = m_loose.empty() ? 0.0 : m_now - m_loose.front().at, b = m_state.empty() ? 0.0 : m_now - m_state.front().at;
+        return a > b ? a : b;
+    }
+    long long PositionsReplaced() const { return m_posReplaced; }              /* bytes of positions and STATEs a newer one replaced before their turn came, since the line was opened */
+    double TakePositionWaitMax() { const double w = m_posWaitMax; m_posWaitMax = 0.0; return w; }   /* the longest a person's position waited here for its turn since the last call (s) */
+    double TakeStateWaitMax() { const double w = m_stateWaitMax; m_stateWaitMax = 0.0; return w; }   /* and a person's STATE */
     /* Straight to the network now? Never while the network queue is full. A reliable message only while nothing waits here
        (it may never overtake one that waits) - in live-first mode, a live one while no live one and no barrier waits, a REST one
        as above. An unreliable one (cls, key and channel of `it` are read; its bytes are not) passes the waiting line, unless a
@@ -301,6 +372,9 @@ public:
         m_lastDirectBulk = false;
         if (NetFull(netCount, netBytes)) return false;
         if (Reliable(it.channel) && !m_liveFirst) return m_count == 0;
+        const bool turn = m_paced && m_liveFirst && !Reliable(it.channel) && it.cls == kClassLatest;
+        const bool state = turn && IsState(it);
+        if (turn && (m_posRoom <= 0.0 || (state ? !m_state.empty() || (!m_loose.empty() && m_stateRoom <= 0.0) : !m_loose.empty()))) return false;   /* the line is full: it waits for its turn (Put) */
         if (Reliable(it.channel) && it.line == livefirst::kLineAnswer)   /* T-1279 (T2290): ahead of every line, never past a waiting WELCOME */
             return m_answer.empty() && m_restOf[livefirst::kTypeWelcome & 0xFF] == 0;
         if (Reliable(it.channel) && it.line == livefirst::kLineAnnounce)
@@ -309,12 +383,16 @@ public:
         if (Reliable(it.channel) && it.line != livefirst::kLineLive)
         {
             const size_t whole = it.len != 0 ? it.len : it.bytes.size();
-            return m_count == 0 && netBytes < m_budget && (!livefirst::CutsInto(whole) || it.type == livefirst::kMsgChunk);   /* a CHUNK handed on (a bridge) is never cut again */
+            if (m_count != 0 || netBytes >= m_budget || (Cuts(whole) && it.type != livefirst::kMsgChunk)) return false;   /* a CHUNK handed on (a bridge) is never cut again */
+            RunNote(it, &m_restRun);
+            return true;
         }
         const int why = BulkWhy(it, Reliable(it.channel));   /* T-1118 (c): 0 unless a measured guaranteed LIVE frame is bulk */
         if (why != livefirst::kBulkNot)
         {
-            if (!m_live.empty() || !m_announce.empty() || !m_bulk.empty() || !m_held.empty() || !m_barriers.empty() || !Fits(netBytes, it)) return false;
+            if (!m_live.empty() || !m_announce.empty() || !m_bulk.empty() || !m_held.empty() || !m_barriers.empty() || !Fits(netBytes, it)
+                || (it.piece == livefirst::kPieceNone && Cuts(it.len != 0 ? it.len : it.bytes.size()))) return false;   /* over one piece: it waits here and Take cuts it */
+            if (it.piece != livefirst::kPieceNone && !m_bulkRun && (RestOpen() || m_restOf[livefirst::kMsgChunk & 0xFF] != 0)) return false;   /* a frame's first piece: never among another frame's (Take) */
         }
         else
         {
@@ -323,6 +401,7 @@ public:
                 if (!m_barriers.empty()) ++m_stats.barrierHeld;
                 return false;
             }
+            if (m_paced && m_liveFirst && Reliable(it.channel) && netBytes >= m_budget) return false;   /* a full line: the LIVE line keeps to the budget too (TakeLiveFirst) */
             if (Reliable(it.channel) && Gated(it)) return false;   /* behind its character's waiting announcement or BULK frame (Put) */
             if (Reliable(it.channel) && it.line == livefirst::kLineLive && it.type == livefirst::kTypeAreaMap
                 && (m_restOf[livefirst::kTypeAreaMap & 0xFF] > 0 || m_restOf[livefirst::kTypePlayerSectors & 0xFF] > 0))
@@ -335,18 +414,19 @@ public:
             Index::iterator f = m_latest.find(it.key);
             if (f != m_latest.end())
             {
-                if (f->second.list != kListLoose) return false;
+                if (!IsLoose(f->second.list)) return false;
                 Unlink(f);
                 if (replaced) *replaced = true;
             }
         }
-        if (why != livefirst::kBulkNot) { BulkWhyCount(why); m_lastDirectBulk = true; }
+        if (why != livefirst::kBulkNot) { BulkWhyCount(why); m_lastDirectBulk = true; RunNote(it, &m_bulkRun); if (it.piece == livefirst::kPieceLast) m_restTurn = true; }
         else if (m_liveFirst && Reliable(it.channel))
         {
             if (!m_rest.empty()) ++m_stats.livePassed;
             if (netBytes > m_stats.liveAheadMaxBytes) m_stats.liveAheadMaxBytes = netBytes;
         }
         if (m_liveFirst && Reliable(it.channel) && it.line == livefirst::kLineLive) WindowAdd(it);
+        if (turn) TurnTaken(state, (double)(it.len != 0 ? it.len : it.bytes.size()));
         return true;
     }
     /* Appends: a reliable message to the back of its ordered line, an unreliable one to the unordered list. True when it
@@ -357,15 +437,26 @@ public:
         if (it.cls == kClassLatest)
         {
             Index::iterator f = m_latest.find(it.key);
+            if (f != m_latest.end() && m_paced && m_liveFirst && IsLoose(f->second.list) && !Reliable(it.channel))
+            {   /* the line is full: the newer value takes the waiting one's place (its put order and its time here kept) */
+                Entry& e = *f->second.at;
+                m_bytes += (long long)it.bytes.size() - (long long)e.it.bytes.size();
+                m_posReplaced += (long long)e.it.bytes.size();
+                e.it = it;
+                m_lastPutReplaced = 0; m_lastPutReplacedBytes = 0; m_lastRemoved.clear(); m_lastPutAnsDup = kAnsDupAppend;
+                m_lastMapsRemoved = 0; m_lastSectorsRemoved = 0; m_lastMapTook = 0; m_sectorsSlot = 0;
+                m_lastPutSeq = e.seq; m_lastPutLine = -1;
+                return true;
+            }
             if (f != m_latest.end())
             {
-                keepReliable = f->second.list != kListLoose;
+                keepReliable = !IsLoose(f->second.list);
                 Unlink(f);
                 replaced = true;
             }
         }
         const bool loose = !keepReliable && !Reliable(it.channel);   /* a newer unreliable value never makes a waiting reliable one (a sector crossing) unreliable */
-        int which = loose ? kListLoose : kListRest, why = livefirst::kBulkNot;
+        int which = loose ? (m_paced && m_liveFirst && IsState(it) ? (int)kListState : (int)kListLoose) : (int)kListRest, why = livefirst::kBulkNot;
         if (!loose && m_liveFirst && it.line == livefirst::kLineAnnounce) which = kListAnnounce;
         else if (!loose && m_liveFirst && it.line == livefirst::kLineAnswer) which = kListAnswer;   /* T-1279 (T2290) */
         else if (!loose && m_liveFirst && it.line == livefirst::kLineAnswerBulk) which = kListAnsBulk;   /* T-1320 B */
@@ -412,6 +503,12 @@ public:
         {   /* T-1320 fix 3 (owner 1607 a): one unsent copy of an area answer per link (AnswerDupRule) */
             std::map<std::string, std::list<Entry>::iterator>::iterator q = m_ansOf.find(it.recId);
             const int r = AnswerDupRule(q != m_ansOf.end(), q != m_ansOf.end() ? q->second->it.recStamp : 0, it.recStamp);
+            if (r == kAnsDupAppend && AnsGoing(it))
+            {
+                m_lastPutAnsDup = kAnsDupSkip;
+                m_lastPutSeq = m_ansBulk.front().seq; m_lastPutLine = (int)livefirst::kLineAnswerBulk;
+                return replaced;
+            }
             if (r != kAnsDupAppend)
             {
                 std::list<Entry>::iterator e = q->second;
@@ -470,7 +567,7 @@ public:
         e.passed = (which == kListLive || which == kListHeld) && !m_rest.empty();
         if (which == kListAnnounce) { AnnNote(e, true); ++m_stats.announceQueued; }
         if (which == kListHeld) { if (GatedByBulk(it)) ++m_stats.bulkHeld; HeldNote(e, 1); ++m_stats.gateHeld; }
-        if (which == kListBulk) { e.it.line = livefirst::kLineBulk; BulkNote(e, true); ++m_stats.bulkQueued; BulkWhyCount(why); }
+        if (which == kListBulk) { e.it.line = livefirst::kLineBulk; BulkNote(e, true); ++m_stats.bulkQueued; BulkWhyCount(why); if (it.piece == livefirst::kPieceLast) m_bulkLasts.push_back(e.seq); }
         ++m_count; m_bytes += (long long)it.bytes.size();
         if (keepReliable) e.it.channel = kChannelReliable;
         if (which == kListRest && m_liveFirst && it.barrier)
@@ -518,7 +615,7 @@ public:
     long long Clear()
     {
         const long long n = m_count;
-        m_rest.clear(); m_loose.clear(); m_live.clear(); m_barriers.clear(); m_latest.clear(); m_count = 0; m_bytes = 0; m_nextMark = kWaitLogFirst;
+        m_rest.clear(); m_loose.clear(); m_state.clear(); m_live.clear(); m_barriers.clear(); m_latest.clear(); m_count = 0; m_bytes = 0; m_nextMark = kWaitLogFirst;
         m_announce.clear(); m_held.clear(); m_annOf.clear(); m_annFrom.clear(); m_heldOf.clear(); m_heldScoped.clear();
         m_bulk.clear(); m_bulkOf.clear(); m_bulkFrom.clear(); m_bulkWait.clear(); m_window.clear(); m_bulkBare.clear(); m_heldBare.clear();
         std::memset(m_restOf, 0, sizeof(m_restOf));
@@ -526,6 +623,9 @@ public:
         m_ansBulk.clear(); m_recOf.clear(); m_lastRemoved.clear();   /* T-1320 B */
         m_barInfo.clear(); m_liveMaps.clear(); m_ansOf.clear();   /* T-1320 (b); fix 3 */
         m_firstMapSeq = 0; m_sectorsSlot = 0; m_nextSectorsSlot = 0;   /* T-1320 fix 3 fold 1 */
+        m_openSeq = 0;
+        m_paced = false; m_posRoom = 0.0; m_posWaitMax = 0.0; m_posReplaced = 0; m_stateRoom = 0.0; m_stateWaitMax = 0.0;
+        m_restRun = false; m_bulkRun = false; m_restTurn = false; m_bulkLasts.clear();   /* the far end's half-joined frame goes with the link too */
         return n;
     }
     /* +1 = messages started waiting (the link is congested), -1 = nothing waits any more, 0 = no change since the last call. */
@@ -550,6 +650,8 @@ public:
     bool RestWaiting() const { return !m_rest.empty(); }
     long long LiveCount() const { return (long long)m_live.size(); }
     long long AnnounceCount() const { return (long long)m_announce.size(); }   /* announcements waiting on the ANNOUNCE line */
+    long long HeldWalks() const { return m_heldWalks; }                        /* walks over the held list so far */
+    long long HeldFreeNow() { const size_t n = m_held.size(); ReleaseHeld(); return (long long)(n - m_held.size()); }   /* the tests: held frames nothing holds any more (0 = none was forgotten) */
     long long HeldCount() const { return (long long)m_held.size(); }           /* live frames held behind an announcement or a BULK frame */
     long long BulkCount() const { return (long long)m_bulk.size(); }           /* T-1118 (c): frames waiting on the BULK line */
     // PROBE-START: P223 - the bytes still to go on each list (walks every list; the caller limits how often). LOG ONLY.
@@ -562,7 +664,7 @@ public:
             const std::list<Entry>& q = const_cast<Outbox*>(this)->ListOf(which[k]);
             long long b = 0;
             for (std::list<Entry>::const_iterator i = q.begin(); i != q.end(); ++i) b += (long long)(i->it.bytes.size() - i->sent);
-            if (k == 0) { const std::list<Entry>& l = m_loose; for (std::list<Entry>::const_iterator i = l.begin(); i != l.end(); ++i) b += (long long)(i->it.bytes.size() - i->sent); }
+            for (int u = 0; k == 0 && u < 2; ++u) { const std::list<Entry>& l = u == 0 ? m_loose : m_state; for (std::list<Entry>::const_iterator i = l.begin(); i != l.end(); ++i) b += (long long)(i->it.bytes.size() - i->sent); }
             *out[k] = b;
         }
     }
@@ -590,6 +692,10 @@ public:
        a frame up to the mark that still waits count as gone. */
     unsigned long long RestPutSeq() const { return m_restPutSeq; }
     bool RestGoneTo(unsigned long long mark) const { return m_rest.empty() || m_rest.front().seq > mark; }
+    /* T-1342: the last opening table of this game (LIST END) was just handed to this queue: every REST frame put so far belongs to the
+       opening. OpeningWaits: one of them has not gone yet (whole, or its last piece). */
+    void OpeningEndsHere() { m_openSeq = m_restPutSeq; }
+    bool OpeningWaits() const { return m_openSeq != 0 && !RestGoneTo(m_openSeq); }
     long long AnswerCount() const { return (long long)m_answer.size(); }   /* frames waiting on the ANSWER line */
     /* T-1320 B: frames waiting on the ANSWER-BULK line; the put order and line of the last Put (LastPutLine: livefirst::kLineRest,
        kLineAnswerBulk, or -1 for any other line); and whether every frame put on that line up to a mark has left it (LineGoneTo -
@@ -648,7 +754,11 @@ public:
         m_stats = livefirst::Stats();
     }
 private:
-    enum { kListLoose = 0, kListLive = 1, kListRest = 2, kListAnnounce = 3, kListHeld = 4, kListBulk = 5, kListAnswer = 6, kListAnsBulk = 7 };
+    enum { kListLoose = 0, kListLive = 1, kListRest = 2, kListAnnounce = 3, kListHeld = 4, kListBulk = 5, kListAnswer = 6, kListAnsBulk = 7, kListState = 8 };
+    static bool IsLoose(int list) { return list == kListLoose || list == kListState; }
+    static bool IsState(const Item& it) { return it.cls == kClassLatest && (it.key.a & 0xFFFFFFFFull) == kTypeState; }
+    /* A MOVE or a STATE goes out on a full line: off the bytes both share, and a STATE that goes while a MOVE waits off its own part too. */
+    void TurnTaken(bool state, double bytes) { m_posRoom -= bytes; if (state && !m_loose.empty()) m_stateRoom -= bytes; }
     struct Entry
     {
         Item it; unsigned long long seq; double at; size_t sent; bool passed;   /* sent = bytes already cut off in CHUNKs; passed = REST frames waited when it was put */
@@ -662,7 +772,7 @@ private:
     typedef std::map<Key, Slot> Index;
     std::list<Entry>& ListOf(int which)
     {
-        return which == kListLoose ? m_loose : (which == kListLive ? m_live : (which == kListAnnounce ? m_announce
+        return which == kListState ? m_state : which == kListLoose ? m_loose : (which == kListLive ? m_live : (which == kListAnnounce ? m_announce
                : (which == kListHeld ? m_held : (which == kListBulk ? m_bulk : (which == kListAnswer ? m_answer : (which == kListAnsBulk ? m_ansBulk : m_rest))))));
     }
     typedef std::map<unsigned int, std::deque<unsigned long long> > SeqBook;   /* per character / sender: the put order of each waiting announcement, oldest first */
@@ -718,7 +828,7 @@ private:
        ORDER FAMILY (livefirst::BareFamily: its own kind, or the item road) and no other: a burst of price tables holds no item
        answer. Unmeasured frames (an AREAMAP repeat) are never Bare. BareKey: the books' key - the sender (an origin slot, 16 bits;
        0 toward the world server) and the family. */
-    static bool Bare(const Item& x) { return !x.bySender && x.subjects.empty() && x.kind != 0; }
+    static bool Bare(const Item& x) { return !x.bySender && x.subjects.empty() && x.kind != 0 && x.piece != livefirst::kPieceMore; }   /* a piece with more to follow holds nothing: its last one does */
     static unsigned int BareKey(const Item& x) { return ((x.origin & 0xFFFFu) << 16) | (livefirst::BareFamily(x.kind) & 0xFFFFu); }
     static bool Shares(const Item& a, const Item& b)
     {
@@ -766,11 +876,11 @@ private:
         v += add ? 1 : -1;
         if (v <= 0) m_bulkWait.erase(KindKey(e.it));
     }
-    /* An ANNOUNCE or BULK frame (whole, never cut) may start now when the network has room for it: the room asked for is the frame's
+    /* An ANNOUNCE frame, or a BULK frame of up to one piece (both whole), may start now when the network has room for it: the room asked for is the frame's
        own length, but never more than half the budget - the network's count may never fall near 0 while live traffic flows (ENet
        counts sent-but-unacknowledged bytes), so a long frame starts once half the budget is free and the network then holds at most
        half a budget plus the frame. A longer frame never asks for more room than a shorter one. The LIVE line has no byte limit;
-       REST pieces are cut to the room left. */
+       pieces (REST, ANSWER-BULK, a longer BULK frame) are cut to the room left. */
     bool Fits(long long netBytes, const Item& it) const
     {
         const long long whole = (long long)(it.len != 0 ? it.len : it.bytes.size());
@@ -784,6 +894,7 @@ private:
         if (!m_liveFirst || !reliable || it.line != livefirst::kLineLive || it.kind == 0) return livefirst::kBulkNot;
         const unsigned long long k = KindKey(it);
         const long long whole = (long long)(it.len != 0 ? it.len : it.bytes.size());
+        if (it.piece != livefirst::kPieceNone) return livefirst::kBulkSize;   /* of a frame over one piece, however short this piece is */
         if (m_bulkWait.find(k) != m_bulkWait.end()) return livefirst::kBulkSticky;
         if (whole > (long long)livefirst::kBulkFrameBytes) return livefirst::kBulkSize;
         if (WindowBytes(k) + whole > m_budget / livefirst::kBulkShareDiv) return livefirst::kBulkShare;
@@ -850,6 +961,7 @@ private:
     void ReleaseHeld()
     {
         if (m_held.empty()) return;
+        ++m_heldWalks;
         std::set<unsigned int> uids, scoped, bare;   /* the characters the frames still held so far name / the senders of the sender-wide ones / the sender-and-family keys of the no-character ones */
         std::list<Entry>::iterator h = m_held.begin();
         while (h != m_held.end())
@@ -889,6 +1001,16 @@ private:
             h = next;
         }
     }
+    /* A BULK frame has gone whole (its last piece handed over): off the books, and the live frames held behind it are let go - onto the
+       LIVE line, never this list, so `e` stays valid. */
+    void BulkGone(const Entry& e)
+    {
+        const double w = m_now - e.at;
+        BulkNote(e, false);
+        ++m_stats.bulkSent;
+        if (w > m_stats.bulkWaitMaxSec) m_stats.bulkWaitMaxSec = w;
+        ReleaseHeld();
+    }
     /* Hands over the head of one list whole. */
     bool TakeWhole(int which, Item* out)
     {
@@ -920,14 +1042,10 @@ private:
             if (w > m_stats.announceWaitMaxSec) m_stats.announceWaitMaxSec = w;
             ReleaseHeld();   /* onto the LIVE line, never this list: f stays valid */
         }
-        if (which == kListBulk)   /* T-1118 (c) */
-        {
-            const double w = m_now - f->at;
-            BulkNote(*f, false);
-            ++m_stats.bulkSent;
-            if (w > m_stats.bulkWaitMaxSec) m_stats.bulkWaitMaxSec = w;
-            ReleaseHeld();   /* onto the LIVE line, never this list: f stays valid */
-        }
+        if (which == kListBulk) BulkGone(*f);   /* T-1118 (c) */
+        if (which == kListBulk && f->it.piece == livefirst::kPieceLast) { m_bulkLasts.pop_front(); m_restTurn = true; }
+        if (which == kListBulk) RunNote(f->it, &m_bulkRun);
+        if (which == kListRest) { RunNote(f->it, &m_restRun); if (f->it.piece != livefirst::kPieceMore) m_restTurn = false; }
         m_bytes -= (long long)(f->it.bytes.size() - f->sent); --m_count;
         out->cls = f->it.cls; out->key = f->it.key; out->type = f->it.type; out->channel = f->it.channel; out->bytes.swap(f->it.bytes);
         out->line = f->it.line; out->barrier = f->it.barrier; out->len = 0;
@@ -943,7 +1061,18 @@ private:
     bool TakeLiveFirst(long long netCount, long long netBytes, bool any, Item* out)
     {
         if (!any && NetFull(netCount, netBytes)) return false;
-        if (!m_loose.empty()) return TakeWhole(kListLoose, out);
+        if ((!m_loose.empty() || !m_state.empty()) && (any || !m_paced || m_posRoom > 0.0))   /* a full line: only as far as the positions' bytes per second go, else the guaranteed lines */
+        {
+            const bool state = m_loose.empty() || (m_paced && !any && !m_state.empty() && m_stateRoom > 0.0);
+            if (m_paced)
+            {
+                const Entry& e = state ? m_state.front() : m_loose.front();
+                double& most = state ? m_stateWaitMax : m_posWaitMax;
+                TurnTaken(state, (double)e.it.bytes.size());
+                if (m_now - e.at > most) most = m_now - e.at;
+            }
+            return TakeWhole(state ? kListState : kListLoose, out);
+        }
         if (!m_answer.empty() && m_restOf[livefirst::kTypeWelcome & 0xFF] == 0) return TakeWhole(kListAnswer, out);   /* T-1279 (T2290): first, past barriers - after a waiting WELCOME */
         if (!m_held.empty() && m_announce.empty()) ReleaseHeld();   /* nothing left to wait for (each announcement's leaving already released them) */
         /* T-1320 fix 3: a changed AREAMAP at the head of the LIVE line waits for the ANSWER-BULK RECORDs of its areas put before it
@@ -955,6 +1084,9 @@ private:
         {
             if (m_barriers.empty() || m_live.front().seq < m_barriers.front())
             {
+                /* On a full line the budget holds the LIVE line as well: ENet's window alone is more than such a line and its queue hold,
+                   and what it sends past that is lost and sent again. The later lines have no room then either. */
+                if (m_paced && !any && netBytes >= m_budget) return false;
                 if (m_live.front().it.channel == kChannelReliable && netBytes > m_stats.liveAheadMaxBytes) m_stats.liveAheadMaxBytes = netBytes;
                 return TakeWhole(kListLive, out);
             }
@@ -969,37 +1101,58 @@ private:
            a changed AREAMAP only the RECORDs of the areas whose holder it changes). ONE FRAME IN PIECES AT A TIME on the link (the far end's Joiner joins one frame): a head
            that must be cut waits while a REST frame is partly cut - that frame's pieces finish first (BULK and REST go meanwhile; REST only
            finishes its open frame, below). A head that goes whole may go between pieces, as a live frame does. */
-        const bool restOpen = !m_rest.empty() && m_rest.front().sent > 0;
-        const bool bulkReady = !m_bulk.empty() && (firstHold == 0 || m_bulk.front().seq < firstHold);
+        const bool restOpen = RestOpen();
+        const bool bulkPiece = !m_bulk.empty() && m_bulk.front().it.piece != livefirst::kPieceNone;   /* cut elsewhere, handed on here (HandOnItem) */
+        const bool bulkOpen = !m_bulk.empty() && (m_bulk.front().sent > 0 || (bulkPiece && m_bulkRun));
+        const bool bulkHere = !bulkPiece || m_restOf[livefirst::kMsgChunk & 0xFF] == 0
+                              || (!m_bulkLasts.empty() && (firstHold == 0 || m_bulkLasts.front() < firstHold));   /* its pieces may start: nothing in pieces can come between them */
+        const bool bulkReady = !m_bulk.empty() && (bulkOpen || (bulkHere && (firstHold == 0 || m_bulk.front().seq < firstHold)));
+        const bool bulkCut = bulkReady && (bulkPiece || WillCut(m_bulk.front()));   /* it goes in pieces, or is going: no other frame starts in pieces before it has gone */
+        const bool othersTurn = m_restTurn && bulkCut && !bulkOpen;   /* the last frame in pieces was a BULK one: a waiting answer or an older REST frame goes first */
+        /* T-1342: while an opening table waits no answer starts (one already in pieces finishes first), so the REST line below goes on. While
+           a changed AREAMAP on the LIVE line waits for answers (liveHold) they go first as ever: the live line stands behind that map. */
+        const bool tables = OpeningWaits() && liveHold == 0 && !m_ansBulk.empty() && m_ansBulk.front().sent == 0;
         /* T-1320 (b): the frame taken is the first one free (AnsBulkPick) - a RECORD waits only for a barrier put before it that holds its
            area, so it may go ahead of an earlier answer of another area held by a map; it is moved to the head of the line first, so the
            frame in pieces is always the head */
-        const std::list<Entry>::iterator pick = AnsBulkPick(restOpen);
+        const std::list<Entry>::iterator pick = tables ? m_ansBulk.end() : AnsBulkPick(restOpen || (bulkCut && !othersTurn));
         if (pick != m_ansBulk.end() && pick != m_ansBulk.begin()) m_ansBulk.splice(m_ansBulk.begin(), m_ansBulk, pick);
         if (pick != m_ansBulk.end())
         {
             /* T-1320 fold 1 (review MEDIUM): BETWEEN AN ANSWER'S PIECES (its head partly sent) a waiting BULK frame goes first, whole, when it
                fits the budget - and while it does not fit, the answer's next piece waits for it (as BULK waits ahead of REST), so a long
                answer never holds BULK, and the live frames held behind a BULK frame (ReleaseHeld runs when one is taken), for its whole
-               send. Still one frame in pieces at a time: a BULK frame is never cut. An answer frame not started yet stays ahead of BULK. */
-            if (bulkReady && m_ansBulk.front().sent > 0) return (any || Fits(netBytes, m_bulk.front().it)) ? TakeWhole(kListBulk, out) : false;
+               send. Still one frame in pieces at a time: a BULK frame that must be cut waits for the answer in pieces to finish, then goes
+               before the next answer that must be cut. An answer frame not started yet that goes whole stays ahead of BULK. */
+            if (bulkReady && !bulkCut && m_ansBulk.front().sent > 0) return (any || Fits(netBytes, m_bulk.front().it)) ? TakeWhole(kListBulk, out) : false;
             if (!any && netBytes >= m_budget) return false;
             const bool took = TakeCut(kListAnsBulk, netBytes, any, out);
             return took;
         }
         /* T-1118 (c) the BULK line: after ANNOUNCE, before REST, a frame starting only when it fits the budget (Fits), held by a barrier as ANNOUNCE is */
-        if (bulkReady)
+        if (bulkReady && !bulkCut)
             return (any || Fits(netBytes, m_bulk.front().it)) ? TakeWhole(kListBulk, out) : false;
+        /* a BULK frame over one piece: cut as REST is, so the live messages put meanwhile go between its pieces; while a REST frame is in
+           pieces those go first (one frame in pieces at a time). The live frames it holds back wait until its last piece has gone. */
+        const bool restFirst = othersTurn && !m_rest.empty() && m_rest.front().seq < m_bulk.front().seq;
+        if (bulkCut && !restOpen && !restFirst) return (any || netBytes < m_budget) ? TakeCut(kListBulk, netBytes, any, out) : false;
         if (m_rest.empty() || (!any && netBytes >= m_budget)) return false;
         if (liveHold != 0 && m_rest.front().seq > liveHold) return false;   /* T-1320 fix 3: REST put after a waiting LIVE map stays behind it */
         if (!restOpen && !m_ansBulk.empty() && m_ansBulk.front().sent > 0 && WillCut(m_rest.front())) return false;   /* T-1320 B: never two frames in pieces at once */
         return TakeCut(kListRest, netBytes, any, out);
     }
+    /* A piece handed on leaves its line: *run = more of its frame follow. */
+    static void RunNote(const Item& it, bool* run) { if (it.piece != livefirst::kPieceNone) *run = it.piece == livefirst::kPieceMore; }
+    /* A frame of the REST line is in pieces on this link: its first piece has gone, its last has not. */
+    bool RestOpen() const { return m_restRun || (!m_rest.empty() && m_rest.front().sent > 0); }
+    /* A frame of this many bytes goes in pieces: one over kChunkBytes, and on a full line (SetPace) one over the smallest piece - whole, a
+       30 KB record is twice the budget of such a line and more than its queue holds. */
+    bool Cuts(size_t whole) const { return livefirst::CutsInto(whole) || (m_paced && whole > livefirst::kChunkMinBytes); }
     /* T-1320 B: the head of a line would be cut into pieces (not started yet), or is being cut (started). */
-    static bool WillCut(const Entry& h)
+    bool WillCut(const Entry& h) const
     {
         const size_t whole = h.it.bytes.size();
-        return h.sent > 0 || (livefirst::CutsInto(whole) && whole <= livefirst::kJoinMax && h.it.type != livefirst::kMsgChunk);
+        return h.sent > 0 || (Cuts(whole) && whole <= livefirst::kJoinMax && h.it.type != livefirst::kMsgChunk);
     }
     /* T-1320 (b): the put order of the first barrier waiting on the REST line, put before this ANSWER-BULK frame, that holds it (0 = none):
        a WELCOME, a PLAYER_GONE (any barrier not an AREAMAP) and every barrier for a frame whose area could not be read hold it; an AREAMAP
@@ -1070,14 +1223,14 @@ private:
         }
         return m_ansBulk.end();
     }
-    /* The head of the REST line (or, T-1320 B, of the ANSWER-BULK line): whole when it is not longer than one piece, else its next piece -
+    /* The head of the REST line (or, T-1320 B, of the ANSWER-BULK line; or of the BULK line): whole when it is not longer than one piece, else its next piece -
        at most the room left under the budget (livefirst::PieceBytes; full pieces at a close). The last piece removes the frame. */
     bool TakeCut(int which, long long netBytes, bool any, Item* out)
     {
         std::list<Entry>& q = ListOf(which);
         Entry& h = q.front();
         const size_t whole = h.it.bytes.size();
-        if (h.sent == 0 && (!livefirst::CutsInto(whole) || whole > livefirst::kJoinMax || h.it.type == livefirst::kMsgChunk)) return TakeWhole(which, out);   /* over 32 MiB: whole - ENet refuses it, counted by the caller; a CHUNK handed on is never cut again */
+        if (h.sent == 0 && (!Cuts(whole) || whole > livefirst::kJoinMax || h.it.type == livefirst::kMsgChunk)) return TakeWhole(which, out);   /* over 32 MiB: whole - ENet refuses it, counted by the caller; a CHUNK handed on is never cut again */
         if (h.sent == 0)
         {
             ++m_stats.cutFrames;
@@ -1094,7 +1247,7 @@ private:
         if (n == 0) return TakeWhole(which, out);   /* cannot happen (the checks above); never loops */
         h.sent += n; m_bytes -= (long long)n; ++m_stats.chunks;
         out->cls = kClassMust; out->key = Key(); out->type = livefirst::kMsgChunk; out->channel = kChannelReliable; out->bytes.swap(c);
-        out->line = which == kListAnsBulk ? (int)livefirst::kLineAnswerBulk : (int)livefirst::kLineRest; out->barrier = false; out->len = 0;
+        out->line = which == kListAnsBulk ? (int)livefirst::kLineAnswerBulk : (which == kListBulk ? (int)livefirst::kLineBulk : (int)livefirst::kLineRest); out->barrier = false; out->len = 0;
         // PROBE-START: P199 - a record piece carries no live stamp
         out->p199At = 0.0;
         // PROBE-END: P199
@@ -1102,6 +1255,8 @@ private:
         {
             if (which == kListRest && !m_barriers.empty() && m_barriers.front() == h.seq) { m_barInfo.erase(h.seq); m_barriers.pop_front(); }
             if (which == kListRest) --m_restOf[h.it.type & 0xFF];
+            if (which == kListBulk) BulkGone(h);
+            m_restTurn = which == kListBulk;   /* one big BULK frame, then one of the others */
             q.pop_front(); --m_count;
             if (m_count == 0) m_nextMark = kWaitLogFirst;
         }
@@ -1198,6 +1353,13 @@ private:
         for (size_t k = 0; *take != 0 && k < sectors.size(); ++k) if (sectors[k] > *take) { m_nextSectorsSlot = sectors[k]; break; }
         if (m_count == 0) m_nextMark = kWaitLogFirst;
     }
+    /* The answer in pieces now (the ANSWER-BULK line's head, partly sent) is a copy of `it` that is the same or newer. */
+    bool AnsGoing(const Item& it) const
+    {
+        if (m_ansBulk.empty() || m_ansBulk.front().sent == 0) return false;
+        const Item& h = m_ansBulk.front().it;
+        return h.recFull && !h.recForward && h.recId == it.recId && h.recStamp >= it.recStamp;
+    }
     /* T-1320 fix 3: an answer copy leaves the one-copy index (taken whole, or its first piece cut). */
     void AnsDrop(std::list<Entry>::iterator at)
     {
@@ -1227,14 +1389,18 @@ private:
                 if (*b == f->second.at->seq) { m_barInfo.erase(*b); m_liveMaps.erase(b); break; }
         if (f->second.list == kListRest) --m_restOf[f->second.at->it.type & 0xFF];
         const bool wasHeld = f->second.list == kListHeld, wasBulk = f->second.list == kListBulk;
+        /* A held frame of one character (or one sender) frees nobody: what holds it holds every later frame of that character too.
+           The walk over a long list costs near a millisecond, and a waiting position is replaced hundreds of times a second */
+        const bool several = wasHeld && f->second.at->it.subjects.size() > 1;
         if (wasHeld) HeldNote(*f->second.at, -1);
         if (wasBulk) BulkNote(*f->second.at, false);   /* T-1118 (c) */
         q.erase(f->second.at); m_latest.erase(f);
-        if (wasHeld || wasBulk) ReleaseHeld();   /* frames held behind this one alone may go now */
+        if (wasBulk || several) ReleaseHeld();   /* frames held behind this one alone may go now */
         if (m_count == 0) m_nextMark = kWaitLogFirst;
     }
     std::list<Entry> m_rest;    /* reliable messages, in the order they were sent (live-first mode: the REST line) */
-    std::list<Entry> m_loose;   /* unreliable messages that wait only because the network queue was full */
+    std::list<Entry> m_loose;   /* unreliable messages that wait because the network queue was full, or for their turn on a full line */
+    std::list<Entry> m_state;   /* the STATEs that wait for their turn on a full line */
     std::list<Entry> m_live;    /* T-1118 (b), live-first mode: the LIVE line */
     std::list<Entry> m_announce;   /* live-first mode: the ANNOUNCE line (CONTEXT, SPAWN, APPEARANCE, CLOTHING) */
     std::list<Entry> m_held;       /* live-first mode: live frames held behind an announcement of a character they name, in put order */
@@ -1251,6 +1417,7 @@ private:
     SeqBook m_bulkOf, m_bulkFrom;  /* the waiting BULK frames' put order per character named / per sender (BulkNote) */
     KindBook m_bulkWait;           /* BULK frames waiting per kind of each sender (sticky) */
     SeqBook m_bulkBare;            /* the waiting no-character BULK frames' put order per sender and order family (BareKey) */
+    long long m_heldWalks;         /* HeldWalks */
     CountBook m_heldBare;          /* held no-character frames per sender and order family (BareKey) */
     bool m_lastDirectBulk;         /* LastDirectBulk */
     unsigned long long m_restPutSeq;   /* T-1279 (T2290): the put order of the last frame put on the REST line (RestPutSeq) */
@@ -1264,8 +1431,13 @@ private:
     unsigned long long m_sectorsSlot;   /* T-1320 fix 3 fold 1: the put order the next Put takes if it is a LIVE PLAYERSECTORS (0 = none) */
     unsigned long long m_nextSectorsSlot;   /* T-1320 fix 3 fold 1: RestMapsSupersede's removed PLAYERSECTORS place, handed to m_sectorsSlot */
     long long m_lastMapsRemoved, m_lastSectorsRemoved; unsigned long long m_lastMapTook;   /* T-1320 fix 3 fold 1: LastPutMapsRemoved / ... */
+    bool m_restRun, m_bulkRun;   /* a bridge: a frame handed on in pieces from the REST / BULK line has started and not ended */
+    std::deque<unsigned long long> m_bulkLasts;   /* a bridge: the put order of each frame's last piece waiting on the BULK line */
+    bool m_restTurn;            /* the last frame that went in pieces was a BULK one (TakeLiveFirst othersTurn) */
+    unsigned long long m_openSeq;   /* T-1342: the put order of the last opening table on the REST line (OpeningEndsHere), 0 = none on this link */
     Index m_latest;             /* the one waiting entry of each latest-value subject */
     long long m_count, m_bytes, m_nextMark;
+    bool m_paced; double m_posRoom, m_posAt, m_posWaitMax; long long m_posReplaced; double m_stateRoom, m_stateWaitMax;   /* SetPace: the bytes positions may take now, the clock at the last refill, the longest wait, the bytes replaced while they waited; the STATEs' part of them, their longest wait */
     bool m_was;
     bool m_liveFirst; long long m_budget; double m_now; unsigned long long m_seq;
     livefirst::Stats m_stats;

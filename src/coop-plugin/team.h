@@ -19,6 +19,7 @@
 // queue kept), applies each tech a teammate finishes through the engine's setResearched, and sends the techs its own player
 // finishes (never one applied from a teammate). Leaving or removal takes nothing away.
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
 class Faction;   /* the engine's faction (game/Faction.h), global namespace */
@@ -50,6 +51,8 @@ unsigned TeamNoOfSlotAnyThread(int slot);
 bool TeamSameAnyThread(int a, int b);
 // MAIN THREAD: the slots that share this game's player's team on its copy of the table (none without a table or a team).
 std::vector<int> TeamMatesOfMine();
+// MAIN THREAD: every player in a team on this game's copy of the table -> its team's founder (a founder -> itself). Empty without a table.
+std::map<int, int> TeamFounderBySlot();
 // MAIN THREAD (476): this game's player is a member (not the founder) and `slot` is outside its team - its stance is the founder's.
 bool TeamStanceIsFounders(int slot);
 // MAIN THREAD (476, either side): the other members of `slot`'s team when this game's player is not in it (else none).

@@ -153,6 +153,25 @@ void TalkS6LeaderOrder(void* dlg, void* target);
 /* hire.cpp detour_doActions, OFF THE MAIN THREAD only, before the original: counts (log-only) a line carrying an action that
    builds or opens a window (0x1 trade, 0xB character editor, 0x29/0x2A/0x2B/0x30 popup); changes nothing. Defined in speech.cpp. */
 void TalkNoteOffMainActs(void* dlg, void* line);
+/* hire.cpp CopyLineHandled (detour_doActions, ANY THREAD, after every other road and before the original): true = the speaker is a copy
+   another game runs (coopsay::CopyLineDecide) - the original must NOT run on this line. part->run 1 = it must run once on part->line
+   instead: a private copy of the line that holds only its slave actions (cooptalk::TalkCopyLineKeeps).
+   Defined in speech.cpp. */
+struct TalkCopyPart
+{
+    __declspec(align(16)) char line[0x320];   /* speech.cpp kTkLineSize */
+    void* keep[32];                           /* the kept actions, line's action array points here */
+    int run;
+    int pad[3];   /* a multiple of 16 bytes */
+};
+bool TalkCopyLineRefused(void* dlg, void* line, TalkCopyPart* part);
+/* hire.cpp detour_doActions, ANY THREAD, for a line TalkCopyLineRefused left alone: true = the speaker is this game's, the listener another
+   game's, and the line does something to the listener. That part is noted for the listener's game (src/common/talkpart.h, sent at the safe
+   point), and the original must run on own->line - a private copy of the line without it - instead of on the line. */
+bool TalkListenerPartTaken(void* dlg, void* line, TalkCopyPart* own);
+/* ANY THREAD: event ev is about to be raised on the copy that owns dlg because its own game cannot be told - the lines of that
+   conversation run here whole (coopsay::CopyEventLocalLive). */
+void TalkCopyEventRunsHere(void* dlg, int ev);
 /* P26 stage 5 - defined in hire.cpp, namespace coop. HireCallDoActions: the engine's _doActions through the trampoline (1 ran,
    0 no trampoline, -1 faulted). HireForTalk: B - the other game's NPC hires itself into this game's squad through the
    owner-applied hire road (1 asked, 0 not: *why). MAIN THREAD. */

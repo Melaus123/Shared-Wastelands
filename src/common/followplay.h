@@ -345,6 +345,216 @@ inline int MovingSendEveryTicks(float speed, int base)
     const int n = (int)((float)base / speed + 0.5f);
     return n < 1 ? 1 : n;
 }
+/* THE LONGEST REAL TIME BETWEEN TWO REPORTS OF A MOVING CHARACTER OF THE PLAYER'S OWN.
+   The cadence above counts frames, so a game that draws fewer than kSendRefFps frames a second would report more rarely than
+   the copy's replay can bridge (the delay D is at most kDelayMaxSec, plus kExtrapMaxSec). kMovingSendMaxSec / speed, and never less than the frame cadence takes at kSendRefFps: at
+   that rate and above the frames always come first, and a slower game never sends more than one at that rate does. At a speed
+   under 1 it stays kMovingSendMaxSec, as the replay runs on real time. 0 = no limit by time: the world stands (speed 0) or the
+   speed is not a number. */
+const double kMovingSendMaxSec = 0.2;
+const double kSendRefFps       = 60.0;
+const double kSendClockEps     = 1.0e-6;   /* four frames of 0.05 s are 0.2 s, whatever the last digit of the sum says */
+inline double MovingSendMaxGapSec(float speed, int base)
+{
+    if (!FpFiniteF(speed) || !(speed > 0.0f)) return 0.0;
+    double k = speed > 1.0f ? (double)speed : 1.0;
+    if (k > (double)kSpeedMulMax) k = (double)kSpeedMulMax;
+    const double byTime = kMovingSendMaxSec / k;
+    const double byFrames = (double)MovingSendEveryTicks(speed, base) / kSendRefFps;
+    return byTime > byFrames ? byTime : byFrames;
+}
+/* THE SENDER'S PASS OF THIS FRAME, asked once a frame. By frames: a full pass (every character, INTENT, the probes) on every
+   base-th frame, a moving pass (only the characters that move) on every MovingSendEveryTicks-th. By the clock: a moving pass
+   for the player's own characters as soon as MovingSendMaxGapSec has gone by since they last went out, by either kind of pass.
+   The clock never brings a full pass on. Who goes with a pass: SendPassTakes.
+     one pass per gap    = the time counts from the pass just made, so one long frame (a load, a hitch) gives one pass.
+     no second report    = a frame pass that comes less than one frame cadence and less than the limit after a pass by the clock
+                           does not carry the player's own moving characters again: it answers kSendOwnDone. So their reports
+                           keep one spacing where the two rhythms do not meet. Everybody else goes with it as with any other.
+     the world stands    = frames only.
+     no usable time      = (0, not a number, no pass yet) frames only; a clock that stepped back counts from where it is now. */
+const int kSendNothing    = 0;
+const int kSendFullPass   = 1;
+const int kSendMovingPass = 2;
+const int kSendByClock    = 4;   /* with kSendMovingPass: the clock brought it, not the frame count */
+const int kSendOwnDone    = 8;   /* with a pass by frames: the player's own moving characters went out just before, by the clock */
+struct SendClock { double lastAt; long long lastTick; bool byClock; };   /* the last pass that carried the player's own moving characters */
+inline void SendClockReset(SendClock* c) { c->lastAt = 0.0; c->lastTick = 0; c->byClock = false; }
+inline int SendPassStep(SendClock* c, long long tick, double now, float speed, int base)
+{
+    if (base < 1) base = 1;
+    const int every = MovingSendEveryTicks(speed, base);
+    const bool full = (tick % base) == 0;
+    const bool byFrames = full || (tick % every) == 0;
+    const bool timed = FpFinite(now) && now > 0.0;
+    if (timed && now < c->lastAt) c->lastAt = now;
+    const double limit = MovingSendMaxGapSec(speed, base);
+    const bool due = timed && limit > 0.0 && c->lastAt > 0.0 && now - c->lastAt + kSendClockEps >= limit;
+    if (!byFrames && !due) return kSendNothing;
+    if (c->byClock && byFrames && !due && tick - c->lastTick < (long long)every) return (full ? kSendFullPass : kSendMovingPass) | kSendOwnDone;
+    c->byClock = !byFrames;
+    c->lastTick = tick;
+    if (timed) c->lastAt = now;
+    return full ? kSendFullPass : (byFrames ? kSendMovingPass : (kSendMovingPass | kSendByClock));
+}
+/* WHO GOES WITH A PASS, and with what. moving = moving at its last report; stopOwed = its stop is armed and not sent yet; own = a
+   character of this game's own player faction.
+     by frames     = everyone on a full pass, whoever moves (or owes its stop) on a moving pass.
+     by the clock  = the player's own characters alone. The engine updates those every frame, wherever the camera is. It moves the
+                     other people off camera in turns, several frames' way in one step: read more often than every 12 frames, such a
+                     body has not moved, or has moved too far for a walk. The first says it stands, the second gives no speed and is
+                     not recorded by its copy, which then falls behind. So nobody else is read, measured or sent by the clock.
+     kSendOwnDone  = the player's own moving characters leave their report out: a full pass still gives them the rest of what it
+                     carries, a moving pass has nothing for them. */
+const int kTakeNothing = 0;   /* not looked at on this pass */
+const int kTakeReport  = 1;   /* measured and sent, and whatever else the pass carries */
+const int kTakeRest    = 2;   /* what a full pass carries, without the report */
+inline int SendPassTakes(int pass, bool moving, bool stopOwed, bool own)
+{
+    if (pass == kSendNothing) return kTakeNothing;
+    const bool full = (pass & kSendFullPass) != 0;
+    if (!full && !moving && !stopOwed) return kTakeNothing;
+    if ((pass & kSendByClock) != 0) return own ? kTakeReport : kTakeNothing;
+    if ((pass & kSendOwnDone) != 0 && own && moving) return full ? kTakeRest : kTakeNothing;
+    return kTakeReport;
+}
+/* WHO STANDS, AND HOW OFTEN HE IS REPORTED (owner 2253). A person who stands still is reported every kStandSendSec of real time.
+   Everybody else keeps the full pass's rate, and so does one who has stood for less than kStandTailSec, so the last spot reaches
+   every game several times. Standing is read from the live game, never from how long nothing was sent; anything not readable counts
+   as not standing. Between two passes each such person is looked at every frame (StandFrameStep): on the first change one report goes
+   out in that frame, at the spot he has then and with no velocity, and he is back at the full pass's rate. The velocity is measured
+   on every full pass whether he is reported or not, so a walk's first moving report is the one the full pass's rate gives. */
+const double kStandSendSec   = 1.0;
+const double kStandTailSec   = 1.5;
+const double kStandGoneSec   = 3.0;      /* not looked at for this long (another game ran him, his area was away): he starts anew */
+const float  kStandMoved     = 0.1f;     /* further than this from the spot last sent: not standing (a slow push or creep) */
+const float  kStandTurnCos   = 0.9986f;  /* turned by more than about 3 degrees from the facing last sent */
+const float  kStandGaitDiff  = 0.01f;    /* the commanded speed differs from the one last sent */
+const float  kStandDestMoved = 0.5f;     /* his movement's destination moved by more than this: a new way to go */
+/* why somebody is not standing; kStandOk = he stands */
+enum { kStandOk = 0, kStandNew = 1, kStandOwn = 2, kStandAttached = 3, kStandBody = 4, kStandFight = 5, kStandWalk = 6, kStandOrder = 7,
+       kStandTurn = 8, kStandTail = 9, kStandReasons = 10 };
+enum { kStandReport = 0, kStandSkip = 1, kStandBeat = 2, kStandWake = 3 };   /* the full pass's report, none, the once-a-second one, a change's */
+struct StandFacts
+{
+    int own;                    /* a character of this game's own player faction; not readable counts as one */
+    int attached;               /* carried, carrying, in a cage, bed, seat or building slot */
+    int body;                   /* down, crawling, limp, or no trusted spot */
+    int fight;                  /* fights, swings, blocks, stumbles, or is somebody's target */
+    int walk;                   /* walks: the engine's moving flag, a moving sample, or a stop not sent yet */
+    int order;                  /* under a Move order */
+    int halted;                 /* the engine's 'officially stopped' flag */
+    int haveDest; float dx, dz; /* his movement's destination */
+    float x, y, z;
+    int look; float fx, fz, des;   /* look: facing and commanded speed were read (full pass) */
+};
+inline void StandFactsClear(StandFacts* f)
+{
+    f->own = f->attached = f->body = f->fight = f->walk = f->order = f->halted = f->haveDest = f->look = 0;
+    f->dx = f->dz = f->x = f->y = f->z = f->fx = f->fz = f->des = 0.0f;
+}
+struct StandSend
+{
+    unsigned int uid;
+    double busyAt, sentAt, seenAt;   /* last not standing, last reported, last looked at */
+    bool thin;                       /* reported once a second now */
+    bool haveSent; float x, y, z, fx, fz, des;   /* what the last report said */
+    int halted, haveDest; float dx, dz;          /* as they were when he became thin */
+};
+inline void StandReset(StandSend* s, unsigned int uid, double now)
+{
+    s->uid = uid; s->busyAt = now; s->sentAt = 0.0; s->seenAt = now; s->thin = false; s->haveSent = false;
+    s->x = s->y = s->z = s->fx = s->fz = s->des = 0.0f; s->halted = 0; s->haveDest = 0; s->dx = s->dz = 0.0f;
+}
+inline int StandBusyWhy(const StandSend& s, const StandFacts& f)
+{
+    if (f.own != 0) return kStandOwn;
+    if (f.attached != 0) return kStandAttached;
+    if (f.body != 0) return kStandBody;
+    if (f.fight != 0) return kStandFight;
+    if (f.walk != 0) return kStandWalk;
+    if (f.order != 0) return kStandOrder;
+    if (s.haveSent)
+    {
+        const float mx = f.x - s.x, my = f.y - s.y, mz = f.z - s.z;
+        if (!(mx * mx + my * my + mz * mz <= kStandMoved * kStandMoved)) return kStandWalk;   /* not a number: not standing */
+    }
+    if (s.thin)
+    {
+        if (s.halted != 0 && f.halted == 0) return kStandOrder;
+        if (s.haveDest != f.haveDest) return kStandOrder;
+        if (f.haveDest != 0)
+        {
+            const float ex = f.dx - s.dx, ez = f.dz - s.dz;
+            if (!(ex * ex + ez * ez <= kStandDestMoved * kStandDestMoved)) return kStandOrder;
+        }
+    }
+    if (f.look != 0 && s.haveSent)
+    {
+        const bool a = f.fx != 0.0f || f.fz != 0.0f, b = s.fx != 0.0f || s.fz != 0.0f;
+        if (a != b || (a && !(f.fx * s.fx + f.fz * s.fz >= kStandTurnCos))) return kStandTurn;
+        const float g = f.des - s.des;
+        if (!(g <= kStandGaitDiff && g >= -kStandGaitDiff)) return kStandTurn;
+    }
+    return kStandOk;
+}
+inline bool StandBeatDue(const StandSend& s, double now) { return !(now - s.sentAt + kSendClockEps < kStandSendSec); }
+/* A full pass: report him at its rate, once a second, or not. *why: the reason of a report at the full rate. */
+inline int StandPassStep(StandSend* s, unsigned int uid, const StandFacts& f, double now, int* why)
+{
+    if (s->uid != uid || !(now >= s->seenAt) || now - s->seenAt > kStandGoneSec) { StandReset(s, uid, now); *why = kStandNew; return kStandReport; }
+    s->seenAt = now;
+    *why = StandBusyWhy(*s, f);
+    if (*why != kStandOk) { s->busyAt = now; s->thin = false; return kStandReport; }
+    if (now - s->busyAt < kStandTailSec) { *why = kStandTail; s->thin = false; return kStandReport; }
+    if (!s->thin) { s->thin = true; s->haveDest = f.haveDest; s->dx = f.dx; s->dz = f.dz; }
+    s->halted = f.halted;
+    return StandBeatDue(*s, now) ? kStandBeat : kStandSkip;
+}
+/* A frame between two passes, for one who is thin: a change reports him in this frame and ends it; else the once-a-second report. */
+inline int StandFrameStep(StandSend* s, const StandFacts& f, double now, int* why)
+{
+    *why = kStandOk;
+    if (!s->thin) return kStandSkip;
+    s->seenAt = now;
+    *why = StandBusyWhy(*s, f);
+    if (*why != kStandOk) { s->busyAt = now; s->thin = false; return kStandWake; }
+    s->halted = f.halted;
+    return StandBeatDue(*s, now) ? kStandBeat : kStandSkip;
+}
+inline void StandSentNote(StandSend* s, double now, float x, float y, float z, float fx, float fz, float des)
+{
+    s->sentAt = now; s->haveSent = true; s->x = x; s->y = y; s->z = z; s->fx = fx; s->fz = fz; s->des = des;
+}
+/* Back at the full pass's rate for kStandTailSec: his report did not go out, or a game has just been given him. */
+inline void StandReportSoon(StandSend* s, double now) { s->busyAt = now; s->thin = false; }
+
+/* THE COPY'S SIDE OF IT. The gap between two standing reports says nothing about how often the owner's game reports somebody who
+   walks. cadence = that game's own (the gaps of its walking characters, OwnerCadenceStep), or this copy's measured interval, or
+   <= 0 = neither is known. A gap kStandGapTimes longer or shorter than that (a once-a-second report; the pass's report right after
+   a change's), or with no cadence one near a second, is a standing one: it is kept out of the interval the delay and the velocity's
+   horizon are read from. */
+const double kStandGapTimes   = 1.5;
+const double kStandGapUnknown = 0.9;
+inline bool StandingGap(bool wasStill, bool still, double gapSec, double cadence)
+{
+    if (!wasStill || !still) return false;
+    if (!(cadence > 0.0)) return gapSec > kStandGapUnknown;
+    return gapSec > cadence * kStandGapTimes || gapSec * kStandGapTimes < cadence;
+}
+inline double OwnerCadenceStep(double ema, double gapSec)
+{
+    if (!(gapSec > 0.005 && gapSec < 5.0)) return ema;
+    return ema <= 0.0 ? gapSec : ema * 0.8 + gapSec * 0.2;
+}
+/* The reports a standing gap left out, for a rule that counts reports: 0 with no cadence, at most kStandLeftOutMax. */
+const int kStandLeftOutMax = 20;
+inline int ReportsLeftOut(double gapSec, double cadence)
+{
+    if (!(cadence > 0.005) || !(gapSec > 0.0) || !(gapSec < 5.0)) return 0;
+    const int n = (int)(gapSec / cadence + 0.5) - 1;
+    return n < 0 ? 0 : (n > kStandLeftOutMax ? kStandLeftOutMax : n);
+}
 /* T-1494 attempt 2: THE INTERVAL THE DELAY IS READ FROM. The receiver's all-reports interval mixes a standing owner's reports
    (still every 12 frames) with a moving one's (every 12 / s), and D is re-read only while the owner stands - so at a sped-up
    speed D would keep the standing cadence. This one is the gap between two MOVING reports in a row, smoothed as the
@@ -362,7 +572,8 @@ inline double MovingIntervalStep(double ema, double* lastAt, double now, bool mo
     return ema;
 }
 /* The interval PlaybackDelay is given: the moving-report one while this game runs sped up (m > 1) and it was measured; else the
-   all-reports one, as before (at 1x both cadences are 12 frames, so 1x is unchanged). */
+   all-reports one. At 1x both are 12 frames of an owner at 60 frames a second or more; a slower owner's player characters report
+   more often while they move (SendPassStep), and either interval then gives the longest delay, kDelayMaxSec. */
 inline double DelayInterval(double movingIvl, double anyIvl, float m)
 {
     return (FpFiniteF(m) && m > 1.0f && movingIvl > 0.0) ? movingIvl : anyIvl;

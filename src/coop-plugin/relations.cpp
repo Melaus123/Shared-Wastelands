@@ -26,6 +26,7 @@
 #include "../common/saverel.h"   /* T-1383 (F1069): the creator's save standings - the merge rule and the walk line's tail */
 #include "../common/crimewire.h"   /* MSG_CRIME kind 2: standing events against another player */
 #include "../common/relside.h"   /* the entry a changer wrote: on the player faction's relations, the other faction's side */
+#include "../common/stancerule.h"   /* the two players' choices and the one stance in effect */
 #include "net/session.h"
 #include "../common/liveenvelope.h"   /* M7a fold F1: PeerInWorldAskDue */
 #include "coop_log.h"
@@ -38,6 +39,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <map>
 #include <set>   /* par24 */
 
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
@@ -49,6 +51,7 @@ static swlogbudget::Gate s_rlRefusedNotSender;   /* [REL] REFUSED */
 static swlogbudget::Gate s_rlRefusedOwnedHere;   /* [REL] REFUSED */
 static swlogbudget::Gate s_rlRelTeamQuiet;   /* [RELATE] their change not */
 static swlogbudget::Gate s_rlRelationsL310;   /* [REL] P081 reverted */
+static swlogbudget::Gate s_rlStanceWrites;   /* [STANCE] in effect */
 static swlogbudget::Gate s_rlUnresolved;   /* [REL] unresolved */
 static swlogbudget::Gate s_rlWrAppliedLines;   /* [WREL] applied */
 static swlogbudget::Gate s_rlWrMalformed;   /* [WREL] a malformed WORLD_REL */
@@ -56,6 +59,7 @@ static swlogbudget::Gate s_rlWrOnSession;   /* [REL] REFUSED */
 static swlogbudget::Gate s_rlWrSeedMoveLines;   /* [WREL] seed rows written */
 
 namespace coop { void TeamMarkOwn(::Faction* owner, ::Faction* other); }   /* T-546 step 5: defined with the shared standing below */
+namespace coop { void LayOwedSide(int slot, ::Faction* f); }   /* defined below RelationsOwnRestore */
 namespace {
 unsigned long long kAffectRva = 0; static coop::AddrReg kAffectRva_reg("Affect", &kAffectRva);   /* P8h: the address table fills this. Steam_1.0.65 0x6B2B50 */
 unsigned long long kAffectEvRva = 0; static coop::AddrReg kAffectEvRva_reg("AffectEv", &kAffectEvRva);   /* P8h: the address table fills this. Steam_1.0.65 0x6B29D0 */
@@ -291,6 +295,218 @@ std::string RecvKeyOfLocal(::Faction* owner, ::Faction* other)
 // first 3 lines with a move of at least 0.01 (T318: 40 lines of 1e-5 drift hid everything else)
 struct P081Pair { long long n; long long small; double sum; int lines; };
 std::map<std::string, P081Pair> g_p081;
+/* ---- THE STANCE BETWEEN TWO PLAYERS (src/common/stancerule.h) ----------------------------------------------------------------
+   A player's CHOICE towards another player is that player's own entry towards the other's faction on its own game - an entry its
+   engine never reads - set through the relate road (the PLAYERS tab, the pin, the team's record, a departure's sides) and forwarded
+   as it is. The other games hold what they hear in g_book and never write it into an entry as it came. The entries the engines
+   read hold the STANCE IN EFFECT of the pair: another player's faction towards this game's player (the one entry read for that
+   pair), and between two other players' factions both ways. ApplyPairs writes them whenever a choice, a team or the players here
+   moved (g_pairsDirty), and RevertPair puts them back to it when this game's engine moves one. A pair whose stance is not known
+   here (a side nobody has heard of, and neither side hostile) is left as it is, and none is moved before the world server's teams
+   are known (WaitsForTable). MAIN THREAD unless marked. */
+stancerule::Book g_book;                                /* the other players' choices as heard, or as the save carried them */
+std::map<std::pair<int, int>, Entry> g_inEffect;        /* (owner's slot, other's slot) -> the entry last written for the stance in effect */
+volatile LONG g_pairsDirty = 1;
+unsigned int g_pairsReg = 0;                            /* StandInRegistrations() at the last look: a player's faction that appeared */
+struct SaveSwap { ::Faction* owner; ::Faction* other; Entry result; };
+std::vector<SaveSwap> g_saveSwap;                       /* the entries holding a choice while the engine writes a save */
+std::map<int, coopown::FacRow> g_ownSideOwed;              /* slot -> the own record's row for a player whose faction this world does not hold yet */
+long long g_choicesHeard = 0, g_choicesSeeded = 0, g_pairApplies = 0, g_pairWrites = 0, g_pairUnknown = 0, g_pairPutBacks = 0, g_pairFaults = 0,
+          g_saveSwaps = 0, g_saveSwapOffMain = 0, g_pairWaits = 0, g_sidesLaidLate = 0;
+std::string g_pairLast;
+struct PlayerFac { int slot; ::Faction* f; };
+/* ANY THREAD: the stance in effect is written again on the next tick */
+void PairsDirty() { ::InterlockedExchange(&g_pairsDirty, 1); }
+/* a pair of two players' factions here: this game's own and another player's, or two other players'. ANY THREAD. */
+bool PlayerPairHere(::Faction* a, ::Faction* b)
+{
+    if (!Plaus(a) || !Plaus(b) || a == b) return false;
+    return (coop::IsPlayerFaction(a) || OtherPlayersFaction(a)) && (coop::IsPlayerFaction(b) || OtherPlayersFaction(b));
+}
+/* the slot whose player's faction `f` is; -1 none (or this game's slot is not known yet) */
+int PlayerSlotHere(::Faction* f)
+{
+    if (!Plaus(f)) return -1;
+    if (coop::IsPlayerFaction(f)) return coop::MySlotForWire();
+    const int s = coop::StandInSlotOf(f);
+    return s >= 0 ? s : coop::StandInRecordSlot(f);
+}
+stancerule::Row StRowOf(const Entry& e) { stancerule::Row r; r.relation = e.relation; r.trust = e.trust; r.trustNeg = e.trustNeg; r.flags = e.flags & 3u; return r; }
+Entry StEntryOf(const stancerule::Row& r) { Entry e; e.relation = r.relation; e.trust = r.trust; e.trustNeg = r.trustNeg; e.flags = r.flags & 3u; return e; }
+const char* StWord(int level)
+{
+    return level == nametag::kFriendly ? "ally" : level == nametag::kNeutral ? "neutral" : level == nametag::kHostile ? "hostile" : "unknown";
+}
+/* every player's faction on this game, one per slot: this game's own FIRST, then every other player's (met or carried by the save);
+   empty while there is no world, no player faction or no slot */
+std::vector<PlayerFac> PlayerFactionsHere()
+{
+    std::vector<PlayerFac> out;
+    const int me = coop::MySlotForWire();
+    ::Faction* mine = coop::LocalPlayerFaction();
+    if (me < 0 || !Plaus(mine) || !Plaus(coop::GameWorldPtr()) || !Plaus(coop::GameWorldPtr()->factionDirectory)) return out;
+    PlayerFac m; m.slot = me; m.f = mine; out.push_back(m);
+    void** arr = 0; unsigned n = 0;
+    if (!ReadFactionArrayPod(&arr, &n) || !Plaus(arr) || n > 4096) return out;
+    std::set<int> seen; seen.insert(me);
+    for (unsigned i = 0; i < n; ++i)
+    {
+        ::Faction* f = (::Faction*)arr[i];
+        if (!Plaus(f) || f == mine || !OtherPlayersFaction(f)) continue;
+        const int s = PlayerSlotHere(f);
+        if (s < 0 || !seen.insert(s).second) continue;
+        ::Faction* canon = StandInOrCarried(s);
+        PlayerFac p; p.slot = s; p.f = Plaus(canon) ? canon : f; out.push_back(p);
+    }
+    return out;
+}
+/* the entries between two players whose choice is not held yet, each still the owner's choice (the save's, or the engine's for a
+   faction made since): taken before a stance in effect is written over them */
+void SeedChoices(const std::vector<PlayerFac>& pf)
+{
+    const std::string world = coop::StoreNotebookDir();
+    const bool first = !g_book.Seeded();
+    g_book.SeedDone(world);
+    std::string said;
+    for (size_t j = 1; j < pf.size(); ++j)
+    {
+        void* rel = RelationsOfPod(pf[j].f);
+        for (size_t i = 0; Plaus(rel) && i < pf.size(); ++i)
+        {
+            Entry e;
+            if (i == j || g_book.Held(pf[j].slot, pf[i].slot) != 0 || ReadEntry(rel, pf[i].f, &e) != 1 || !g_book.Seed(world, pf[j].slot, pf[i].slot, StRowOf(e))) continue;
+            ++g_choicesSeeded;
+            said += " s" + S(pf[j].slot) + "->s" + S(pf[i].slot) + "=" + StWord(stancerule::LevelOfRow(StRowOf(e)));
+        }
+    }
+    if (!first && said.empty()) return;
+    ::InterlockedIncrement64(&g_playerPairEpoch);   /* what reads a choice asks again */
+    if (pf.size() > 1) DebugLog(std::string("[STANCE] the other players' choices as ") + (first ? "this save carries them:" : "their new faction here stands:") + (said.empty() ? std::string(" none taken (all heard already)") : said));
+}
+/* every choice known here - the other players' (g_book) and this game's player's own, read live from its own entries (the inserting
+   read the snapshot makes) - and the teams on this game's copy of the table */
+void GatherChoices(const std::vector<PlayerFac>& pf, stancerule::Choices* c, stancerule::Founders* t)
+{
+    c->clear();
+    g_book.Levels(c);
+    void* rm = pf.empty() ? 0 : RelationsOfPod(pf[0].f);
+    for (size_t i = 1; Plaus(rm) && i < pf.size(); ++i)
+    {
+        Entry e;
+        if (ReadEntry(rm, pf[i].f, &e) == 1) (*c)[std::make_pair(pf[0].slot, pf[i].slot)] = stancerule::LevelOfRow(StRowOf(e));
+    }
+    *t = coop::TeamFounderBySlot();
+}
+/* one entry the engine reads set to the stance in effect - a plain store, as a value from the wire is written. 1 written, 0 already
+   so, 2 left as it stands until the teams are known, -1 a fault */
+int WriteInEffect(const PlayerFac& owner, const PlayerFac& other, int level, bool tableIn)
+{
+    void* rel = RelationsOfPod(owner.f);
+    Entry cur;
+    if (!Plaus(rel) || ReadEntry(rel, other.f, &cur) != 1) return -1;
+    if (stancerule::WaitsForTable(stancerule::LevelOfRow(StRowOf(cur)), level, tableIn)) { g_inEffect[std::make_pair(owner.slot, other.slot)] = cur; return 2; }
+    const Entry e = StEntryOf(stancerule::InEffectRow(level, g_book.Held(owner.slot, other.slot), StRowOf(cur)));
+    g_inEffect[std::make_pair(owner.slot, other.slot)] = e;
+    if (e.relation == cur.relation && e.trust == cur.trust && e.trustNeg == cur.trustNeg && e.flags == (cur.flags & 3u)) return 0;
+    g_applying = true; const int w = WriteEntry(rel, other.f, e); g_applying = false;
+    if (w != 1) return -1;
+    TagNoteRelation(owner.f, other.f);
+    return 1;
+}
+/* the stance in effect of every pair of players written where this game's engine reads it. now: a choice has just moved; else only
+   when something moved since the last time. Owed while no world runs. */
+void ApplyPairs(bool now)
+{
+    const unsigned int reg = coop::StandInRegistrations();
+    if (reg != g_pairsReg) { g_pairsReg = reg; PairsDirty(); }
+    if (!now && g_pairsDirty == 0) return;
+    if (!g_on || !coop::GameplayRunning() || coop::EngineWritesBlocked() || kGetDataRva == 0 || coop::StoreOwnRestorePending()) { PairsDirty(); return; }   /* the own record's sides are laid first */
+    const std::vector<PlayerFac> pf = PlayerFactionsHere();
+    if (pf.empty()) { PairsDirty(); return; }
+    ::InterlockedExchange(&g_pairsDirty, 0);
+    for (size_t i = 1; i < pf.size() && !g_ownSideOwed.empty(); ++i) coop::LayOwedSide(pf[i].slot, pf[i].f);
+    SeedChoices(pf);
+    const bool tableIn = coop::TeamTableKnown();   /* its arrival marks the pairs dirty */
+    stancerule::Choices c; stancerule::Founders t;
+    GatherChoices(pf, &c, &t);
+    std::vector<int> slots;
+    for (size_t i = 0; i < pf.size(); ++i) slots.push_back(pf[i].slot);
+    std::vector<stancerule::Write> plan;
+    g_pairUnknown += stancerule::Plan(c, t, slots, &plan);
+    ++g_pairApplies;
+    g_inEffect.clear();
+    for (size_t k = 0; k < plan.size(); ++k)
+    {
+        size_t a = 0, b = 0;
+        while (a < pf.size() && pf[a].slot != plan[k].owner) ++a;
+        while (b < pf.size() && pf[b].slot != plan[k].other) ++b;
+        if (a >= pf.size() || b >= pf.size()) continue;
+        const int w = WriteInEffect(pf[a], pf[b], plan[k].level, tableIn);
+        if (w < 0) { ++g_pairFaults; continue; }
+        if (w == 2) { ++g_pairWaits; continue; }
+        if (w == 0) continue;
+        ++g_pairWrites;
+        g_pairLast = "s" + S(plan[k].owner) + "->s" + S(plan[k].other) + "=" + StWord(plan[k].level);
+        if (const int sw_qd = QuietLogDecide(&s_rlStanceWrites, "[STANCE] in effect", LogKeyOf(g_pairLast), LogKeyText(g_pairLast)))
+            RateLogOut(sw_qd, "[STANCE] in effect: " + g_pairLast + (b == 0 ? " (this game's player)" : "") + " - the choices: s" + S(plan[k].other) + " "
+                     + StWord(stancerule::SideTowards(c, t, plan[k].other, plan[k].owner)) + ", s" + S(plan[k].owner) + " " + StWord(stancerule::SideTowards(c, t, plan[k].owner, plan[k].other))
+                     + (stancerule::Teammates(t, plan[k].owner, plan[k].other) ? ", teammates" : "") + " (writes " + S(g_pairWrites) + ")");
+    }
+}
+/* the stance in effect between two players as the choices known now give it (kUnknown: not known) */
+int EffectiveNow(int a, int b)
+{
+    stancerule::Choices c; stancerule::Founders t;
+    GatherChoices(PlayerFactionsHere(), &c, &t);
+    return stancerule::Effective(c, t, a, b);
+}
+/* another player's choice from the wire: held, and the stance in effect written from it at once. *before = the choice held until now
+   (*rb = 1 when there was one); *allyLines = the engine's two ally sentences are true of it - one side's ALLY makes the two allies
+   only when the other chose it too. 1 taken, 0 not (a slot is not known) */
+int TakeChoice(::Faction* owner, ::Faction* other, const Entry& e, Entry* before, int* rb, bool* allyLines)
+{
+    const int a = PlayerSlotHere(owner), b = PlayerSlotHere(other);
+    if (a < 0 || b < 0 || a == b) return 0;
+    ApplyPairs(false);   /* the save's entries are taken before this one can be */
+    const stancerule::Row* held = g_book.Held(a, b);
+    *rb = held != 0 ? 1 : 0;
+    if (held != 0) *before = StEntryOf(*held);
+    const bool towardsMe = coop::IsPlayerFaction(other);
+    const bool wasAlly = towardsMe && EffectiveNow(b, a) == nametag::kFriendly;
+    g_book.Hear(coop::StoreNotebookDir(), a, b, StRowOf(e));
+    ++g_choicesHeard;
+    ::InterlockedIncrement64(&g_playerPairEpoch);   /* the PLAYERS tab's THEIR STANCE column */
+    if (towardsMe) *allyLines = wasAlly != (EffectiveNow(b, a) == nametag::kFriendly);
+    ApplyPairs(true);
+    return 1;
+}
+/* the readouts' words for a pair of two players' factions ("" otherwise): each choice, each side with its team, the stance in effect
+   by the rule, and the entries as they stand */
+std::string PairStanceText(::Faction* fa, ::Faction* fb)
+{
+    if (!PlayerPairHere(fa, fb)) return std::string();
+    const int a = PlayerSlotHere(fa), b = PlayerSlotHere(fb);
+    if (a < 0 || b < 0) return " stance=n/a(no slot)";
+    stancerule::Choices c; stancerule::Founders t;
+    GatherChoices(PlayerFactionsHere(), &c, &t);
+    const std::string na = "s" + S(a), nb = "s" + S(b);
+    std::string engine;
+    for (int k = 0; k < 2; ++k)
+    {   /* a player faction's own entry is not one its engine reads */
+        ::Faction* o = k == 0 ? fa : fb; ::Faction* x = k == 0 ? fb : fa;
+        if (coop::IsPlayerFaction(o)) continue;
+        void* rel = RelationsOfPod(o); Entry e;
+        engine += (engine.empty() ? "" : ",") + (k == 0 ? na + "->" + nb : nb + "->" + na) + " "
+                + (Plaus(rel) && ReadEntry(rel, x, &e) == 1 ? std::string(StWord(stancerule::LevelOfRow(StRowOf(e)))) + "(" + S(e.relation) + ")" : std::string("unread"));
+    }
+    return " stance choices[" + na + "," + nb + "]=" + StWord(stancerule::ChoiceOf(c, a, b)) + "," + StWord(stancerule::ChoiceOf(c, b, a))
+         + " sides=" + StWord(stancerule::SideTowards(c, t, a, b)) + "," + StWord(stancerule::SideTowards(c, t, b, a))
+         + " inEffect=" + StWord(stancerule::Effective(c, t, a, b)) + (stancerule::Teammates(t, a, b) ? " teammates" : "") + (coop::TeamTableKnown() ? "" : " (teams not known: nothing is moved)") + " engineReads=" + engine;
+}
+void StanceWorldGone()   /* the factions go with the world; what was heard stays, the next save is asked for the rest */
+{
+    g_book.WorldGone(); g_inEffect.clear(); g_saveSwap.clear(); g_ownSideOwed.clear(); PairsDirty();
+}
 /* This game's engine moved the other player's side towards this player through a changer that prints its notice: the player
    has been told about the engine's value (NoticeBook::EngineSaid). `from` is the owner's value the engine moved it from.
    MAIN THREAD. */
@@ -299,8 +515,8 @@ void NoteEngineNotice(::Faction* owner, ::Faction* other, const Entry& from, con
     if (!coop::IsPlayerFaction(other) || !OtherPlayersFaction(owner)) return;
     if (g_noticeBook.EngineSaid(RecvKeyOfLocal(owner, other), from.relation, to.relation, (to.flags & 1u) != 0)) ++g_relNoticesEngine;
 }
-/* The mod put the other player's side towards this player back to its owner's value: the book holds the value put back, with
-   no line, so it equals what this game shows and the owner's next change is counted from it. MAIN THREAD. */
+/* The mod put the entry of another player towards this player back: the book holds that player's own choice again, with no line, so
+   its owner's next change is counted from it. MAIN THREAD. */
 void NotePutBack(::Faction* owner, ::Faction* other, const Entry& put)
 {
     if (!coop::IsPlayerFaction(other) || !OtherPlayersFaction(owner)) return;
@@ -309,25 +525,40 @@ void NotePutBack(::Faction* owner, ::Faction* other, const Entry& put)
 /* `noticed`: the engine's changer that moved it calls the engine's notice (Forward's caller says) */
 int RevertPair(::Faction* owner, ::Faction* other, bool noticed)
 {
-    std::map<std::string, Entry>::const_iterator it = g_ownerValues.find(RecvKeyOfLocal(owner, other));
-    if (it == g_ownerValues.end()) { ++g_revertNoValue; return 0; }
+    Entry want, choice;   /* the value put back; the owner's own choice (what the player was told of) */
+    if (PlayerPairHere(owner, other))
+    {   /* between two players the entry holds the stance in effect: that goes back. None written yet: left as it is */
+        const std::pair<int, int> slots(PlayerSlotHere(owner), PlayerSlotHere(other));
+        const std::map<std::pair<int, int>, Entry>::const_iterator p = g_inEffect.find(slots);
+        if (p == g_inEffect.end()) { ++g_revertNoValue; return 0; }
+        want = p->second;
+        const stancerule::Row* held = g_book.Held(slots.first, slots.second);
+        choice = held != 0 ? StEntryOf(*held) : want;
+        ++g_pairPutBacks;
+    }
+    else
+    {
+        std::map<std::string, Entry>::const_iterator it = g_ownerValues.find(RecvKeyOfLocal(owner, other));
+        if (it == g_ownerValues.end()) { ++g_revertNoValue; return 0; }
+        want = it->second; choice = want;
+    }
     void* rel = RelationsOfPod(owner); if (!Plaus(rel)) return -1;
     Entry engine; const int rd = ReadEntry(rel, other, &engine);   // P081: the value the engine just wrote
-    if (noticed && rd == 1) NoteEngineNotice(owner, other, it->second, engine);
-    g_applying = true; const int w = WriteEntry(rel, other, it->second); g_applying = false;
-    if (w == 1) { ++g_reverted; TagNoteRelation(owner, other); NotePutBack(owner, other, it->second); }
-    if (w == 1 && rd == 1 && engine.relation != it->second.relation)
+    if (noticed && rd == 1) NoteEngineNotice(owner, other, want, engine);
+    g_applying = true; const int w = WriteEntry(rel, other, want); g_applying = false;
+    if (w == 1) { ++g_reverted; TagNoteRelation(owner, other); NotePutBack(owner, other, choice); }
+    if (w == 1 && rd == 1 && engine.relation != want.relation)
     {
         const std::string pair = SidOf(owner) + "->" + SidOf(other);
-        const float d = engine.relation - it->second.relation;
+        const float d = engine.relation - want.relation;
         P081Pair& pp = g_p081[pair];
         ++pp.n; pp.sum += d;
         if (d < 0.01f && d > -0.01f) ++pp.small;
         else if (QuietLogPass(&s_rlRelationsL310, "[REL] reverted", LogKeyOf(pair), LogKeyText(pair)) && g_p081.size() <= 20)
         {
             ++pp.lines;
-            DebugLog("[REL] reverted " + pair + " engine=" + S(engine.relation) + " owner=" + S(it->second.relation)
-                     + " (this game's engine moved a pair the other game owns; the owner's value was put back)");
+            DebugLog("[REL] reverted " + pair + " engine=" + S(engine.relation) + " owner=" + S(want.relation)
+                     + " (this game's engine moved a pair the other game owns; the owner's value - between two players the stance in effect - was put back)");
         }
     }
     return w;
@@ -466,6 +697,10 @@ void Forward(void* rel, ::Faction* other, unsigned reason, bool noticed = false,
             rel = wRel; other = wOther;
             noticed = false;   /* the engine's notice prints only when the faction it was called towards is the player's - here it was not */
         }
+    }
+    {   /* this player's own choice towards another player may have moved: the stance in effect is worked out again on the tick */
+        ::Faction* chooser = Plaus(rel) ? OwnerOf(rel) : 0;
+        if (Plaus(chooser) && Plaus(other) && coop::IsPlayerFaction(chooser) && OtherPlayersFaction(other)) PairsDirty();
     }
     if (reason == 0) OwnFacNote(rel, other);   /* mmo3: every detoured writer comes through here with reason 0 (the snapshot passes 1) */
     if (reason == 0) TagNoteRelation(Plaus(rel) ? OwnerOf(rel) : 0, other);
@@ -634,9 +869,10 @@ void detour_setRelation(void* self, ::Faction* f, float v) { orig_setRelation(se
 void detour_affectTrust(void* self, ::Faction* f, float amount, float mult) { orig_affectTrust(self, f, amount, mult); Forward(self, f, 0, false, relside::kAffectTrust); }
 
 // The owned snapshot: every faction's standing towards my player faction, and my player faction's own row towards every other
-// faction. This game's engine never reads that own row (the player's lookup reads X -> me), but the other games keep it as the
-// value their stand-in for this player puts back to - and the stand-in's table IS read there - so it is still sent; absent
-// entries are created at the engine's default, which is what the engine would do on first contact.
+// faction. This game's engine never reads that own row (the player's lookup reads X -> me). Towards an NPC faction the other games
+// keep it as the value their stand-in for this player puts back to - and the stand-in's table IS read there; towards another
+// player it is this player's CHOICE, from which every game works out the stance in effect. So it is still sent; absent entries are
+// created at the engine's default, which is what the engine would do on first contact.
 // E38 - THIS NOW REPORTS WHETHER IT ACTUALLY SENT ANYTHING. It used to return void, and RelationsTick fired it
 // exactly once, on the link-up edge. Under decision 42 that edge happens AT THE TITLE SCREEN, where there is no
 // world and therefore no local player faction, so the function returned at its second line and the standings
@@ -645,6 +881,8 @@ void detour_affectTrust(void* self, ::Faction* f, float amount, float mult) { or
 bool Snapshot()
 {
     if (!g_on || (!coop::net::SessionLinked() && !coop::StoreLiveReady())) return false;   /* M5a fold 1 (#4) */
+    if (coop::StoreLeftRefuses() != 0) return false;   /* the world was left: a blank world's standings are nobody's */
+    if (coop::StoreOwnRestorePending()) return false;   /* a load's own record is laid back first: it holds this player's choices towards the others, which the save does not */
     if (coop::MySlotForWire() < 0) return false;   /* stand1: my player faction travels by slot - the snapshot is owed until the notebook gives me one */
     ::Faction* mine = coop::LocalPlayerFaction();
     if (!Plaus(mine) || !Plaus(coop::GameWorldPtr()) || !Plaus(coop::GameWorldPtr()->factionDirectory)) return false;
@@ -690,6 +928,7 @@ void SendWorldRows(int kind, const std::vector<coopwrel::WireRow>& rows, long lo
 void WorldRelTick()
 {
     if (!g_on) { g_wrDirty.clear(); return; }
+    if (coop::StoreLeftRefuses() != 0) { g_wrDirty.clear(); return; }   /* the world was left: neither its changes nor the seed rows still waiting go up */
     if (!g_wrDirty.empty())
     {
         if (!g_wrTableApplied || !Plaus(coop::GameWorldPtr()) || !Plaus(coop::GameWorldPtr()->factionDirectory)) { g_wrChangeBeforeTable += (long long)g_wrDirty.size(); g_wrDirty.clear(); }
@@ -932,6 +1171,7 @@ void RelationsTick()
     if (g_mainThread == 0) { g_mainThread = ::GetCurrentThreadId(); }   // the tick is the main thread
     if (!g_queueLockInit) { ::InitializeCriticalSection(&g_queueLock); g_queueLockInit = true; }
     DrainQueue();
+    ApplyPairs(false);   /* the stance in effect between players, when a choice, a team or the players here moved */
     WorldRelTick();   /* par24: world pairs up to the notebook */
     RelEvTick();      /* MSG_CRIME kind 2: standing events against other players' stand-ins, to those players */
     /* E38 - RECURRENCE-COVERED, NOT AN EDGE. Under decision 42 the session link comes up at the TITLE SCREEN, so
@@ -989,7 +1229,7 @@ void RelationsTick()
             ++g_relationsSnapshotDeferredFrames;
             if (g_relationsSnapshotDeferredFrames == 1)
                 DebugLog("[REL] snapshot DEFERRED: the link is up but there is no local player faction to take a"
-                         " snapshot of yet - normal when the link came up at the title screen. It will be"
+                         " snapshot of yet, or the load's own record is not laid back yet - normal when the link came up at the title screen. It will be"
                          " re-attempted every tick until it goes; relationsSnapshotDeferredFrames in the report"
                          " counts PUMP FRAMES, not seconds and not attempts at a rate anyone chose.");
         }
@@ -1074,9 +1314,9 @@ int RelationsCopyDeathMark(int on)
 long long RelationsEvAppliedCount() { return g_evApplied; }
 
 void SetRelationsOn(bool on) { g_on = on; DebugLog(std::string("[REL] ") + (on ? "ON" : "OFF")); }
-void RelationsSendSnapshot() { Snapshot(); }
+void RelationsSendSnapshot() { if (!Snapshot()) g_snapshotSent = false; }   /* not sent now: the tick sends it */
 void RelationsNoteRelayedDropped() { g_relSyncOwed = true; ++g_relDroppedResync; }   /* M5a fold 1 (#2b) */
-void RelationsForgetQueue() { g_theirSideIn.clear();   /* T-947 fold 1: the next world's standings are a save's until the wire's come */ RelationsTeamForgetBase(); g_noticeBook.Clear(); g_wrApplyAll = true; g_wrTableApplied = false; g_wrSeedState = 0; g_wrSeedOut.clear(); g_wrDirty.clear(); g_wrPending.clear(); g_wrPendingChange.clear(); g_wrSent.Clear();   /* par24: the next world writes the notebook's whole table (g_wr is kept - the notebook's truth, not a pointer) and re-owes its walk */ if (!g_queueLockInit) return; ::EnterCriticalSection(&g_queueLock); g_queue.clear(); g_revertQueue.clear(); g_wrOffQueue.clear(); ::LeaveCriticalSection(&g_queueLock); }   // review-p3r M4: g_ownerValues (sids -> values) stays - the owner's truth, not a pointer   // review-p3o M3: old-world entries must not be re-resolved against the new world   // an event (a rename) - the owned entries carry "@player:<new name>"
+void RelationsForgetQueue() { g_theirSideIn.clear();   /* T-947 fold 1: the next world's standings are a save's until the wire's come */ StanceWorldGone(); RelationsTeamForgetBase(); g_noticeBook.Clear(); g_wrApplyAll = true; g_wrTableApplied = false; g_wrSeedState = 0; g_wrSeedOut.clear(); g_wrDirty.clear(); g_wrPending.clear(); g_wrPendingChange.clear(); g_wrSent.Clear();   /* par24: the next world writes the notebook's whole table (g_wr is kept - the notebook's truth, not a pointer) and re-owes its walk */ if (!g_queueLockInit) return; ::EnterCriticalSection(&g_queueLock); g_queue.clear(); g_revertQueue.clear(); g_wrOffQueue.clear(); ::LeaveCriticalSection(&g_queueLock); }   // review-p3r M4: g_ownerValues (sids -> values) stays - the owner's truth, not a pointer   // review-p3o M3: old-world entries must not be re-resolved against the new world   // an event (a rename) - the owned entries carry "@player:<new name>"
 
 void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSid, float relation, float trust, float trustNeg,
                          unsigned int flags, unsigned int reason)
@@ -1118,11 +1358,21 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
     if (!Plaus(rel)) { ::InterlockedIncrement64(&g_faults); return; }
     Entry e; e.relation = relation; e.trust = trust; e.trustNeg = trustNeg; e.flags = flags;
     const std::string ka = SideKey(ownerSid), kb = SideKey(otherSid);   /* stand1: keyed by SLOT - absolute on both games, and a rename keeps its key */
-    g_ownerValues[PairKey(ka, kb)] = e;
-    Entry before; const int rb = ReadEntry(rel, other, &before);
-    g_applying = true;
-    const int w = WriteEntry(rel, other, e);
-    g_applying = false;
+    /* A standing between two players is the sending player's CHOICE: it is held, and the entries the engine reads get the pair's
+       stance in effect (TakeChoice) - never the choice as it came. `before` is then the choice held until now. */
+    Entry before = { 0.0f, 0.0f, 0.0f, 0u };
+    int rb = 0, w = 0;
+    bool allyLines = true;
+    const bool isChoice = PlayerPairHere(owner, other);
+    if (isChoice) w = TakeChoice(owner, other, e, &before, &rb, &allyLines);
+    else
+    {
+        g_ownerValues[PairKey(ka, kb)] = e;
+        rb = ReadEntry(rel, other, &before);
+        g_applying = true;
+        w = WriteEntry(rel, other, e);
+        g_applying = false;
+    }
     if (w == 1 && coop::IsPlayerFaction(other) && OtherPlayersFaction(owner))
     {   /* T-947 fold 1: that player's own side towards this player came from the wire in this world - its standing is now theirs, not a
            save's (marked before the event below, which the map's show step follows) */
@@ -1135,6 +1385,7 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
        (its changers -> 0x6B25A0), fights included; this write is a plain store, so a live change is announced here in the engine's
        words: one line per change of level from what this player was last told (g_noticeBook, which follows what this game shows:
        a change one road already brought adds none, and an engine sentence the mod then put back counts from the value put back).
+       An ALLY choice of theirs is told only when the two become, or stop being, allies in effect.
        A snapshot's re-send only updates what was told. A teammate's side (or one within teamscreen::kMateQuietMs of the two
        joining or parting) moved by the team's own pin, unpin or restore is told nothing either: only the faction lines are. */
     if (w == 1 && coop::IsPlayerFaction(other) && OtherPlayersFaction(owner))
@@ -1156,7 +1407,7 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
             std::string name = coop::StandInDisplayName(owner);
             if (name.empty()) name = owner->getName();
             name = coop::TeamShownNameOfFaction(owner, name);   /* the faction name players see: the team's while that player is in one */
-            const std::vector<std::string> lines = g_noticeBook.Live(key, before.relation, (before.flags & 1u) != 0, relation, (flags & 1u) != 0, name);
+            const std::vector<std::string> lines = g_noticeBook.Live(key, before.relation, (before.flags & 1u) != 0, relation, (flags & 1u) != 0, name, allyLines);
             for (size_t i = 0; i < lines.size(); ++i)
             {
                 const int shown = coop::StoreShowPlayerLine(lines[i]);
@@ -1172,29 +1423,29 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
     {
         ++g_applied;
         const bool teamRow = reason == swteam::kRelReasonTeam;
-        g_lastApplied = ka + "->" + kb + "=" + S(relation) + (teamRow ? " (the team's write)" : reason ? " (snapshot)" : "");
+        g_lastApplied = ka + "->" + kb + "=" + S(relation) + (teamRow ? " (the team's write)" : reason ? " (snapshot)" : "") + (isChoice ? " (a player's choice)" : "");
         if (reason == 0 || (teamRow && OtherPlayersFaction(owner) && (OtherPlayersFaction(other) || coop::IsPlayerFaction(other)))) DebugLog("[REL] applied " + g_lastApplied);
     }
     else ::InterlockedIncrement64(&g_faults);
 }
 
-/* The name tag's level between this game's player faction and another player's faction: each direction judged by the game's
-   own ally / enemy levels, the worse of the two returned (nametag::WorseLevel). MAIN THREAD. Reading goes through the engine's
-   own accessor, which adds a missing entry at the faction's default relation - the value the engine would use anyway. */
+/* The name tag's level between this game's player faction and another player's faction: the stance in effect as this game's engine
+   reads it - that faction's entry towards this player (ApplyPairs writes it). This player's own entry is read as well, only so the
+   player's relation map holds the faction (the FACTION tab walks that map). MAIN THREAD. Reading goes through the engine's own
+   accessor, which adds a missing entry at the faction's default relation - the value the engine would use anyway. */
 int RelationsTagLevel(::Faction* mine, ::Faction* theirs, int* reads)
 {
-    int ab = nametag::kUnknown, ba = nametag::kUnknown;
+    int level = nametag::kUnknown;
     if (kGetDataRva != 0 && Plaus(mine) && Plaus(theirs))
     {
         Entry e = { 0.0f, 0.0f, 0.0f, 0u };
         void* rm = RelationsOfPod(mine);
-        if (Plaus(rm) && ReadEntry(rm, theirs, &e) == 1) ab = nametag::LevelOf(e.relation, (e.flags & 1u) != 0);
+        if (Plaus(rm)) ReadEntry(rm, theirs, &e);
         void* rt = RelationsOfPod(theirs);
-        if (Plaus(rt) && ReadEntry(rt, mine, &e) == 1) ba = nametag::LevelOf(e.relation, (e.flags & 1u) != 0);
-        ba = TeamFoldTheirs(theirs, ba);   /* T-546 step 5 (476): its side towards any member of this game's team counts */
+        if (Plaus(rt) && ReadEntry(rt, mine, &e) == 1) level = nametag::LevelOf(e.relation, (e.flags & 1u) != 0);
     }
-    if (reads != 0) *reads = (ab != nametag::kUnknown ? 1 : 0) + (ba != nametag::kUnknown ? 1 : 0);
-    return nametag::WorseLevel(ab, ba);
+    if (reads != 0) *reads = level != nametag::kUnknown ? 1 : 0;
+    return level != nametag::kUnknown ? level : (int)nametag::kNeutral;
 }
 
 long long RelationsPlayerPairEpoch() { return (long long)g_playerPairEpoch; }
@@ -1204,6 +1455,13 @@ int RelationsTheirSideRaw(::Faction* theirs, ::Faction* mine, float* v, unsigned
 {
     *v = 0.0f; *flags = 0u;
     if (kGetDataRva == 0 || !Plaus(mine) || !Plaus(theirs)) return 0;
+    if (g_book.Seeded() && OtherPlayersFaction(theirs) && PlayerPairHere(theirs, mine))
+    {   /* the entry holds the stance in effect: the choice is the one held. Before the save's entries are taken they still are the choices */
+        const stancerule::Row* held = g_book.Held(PlayerSlotHere(theirs), PlayerSlotHere(mine));
+        if (held == 0) return 0;
+        *v = held->relation; *flags = held->flags;
+        return 1;
+    }
     void* rt = RelationsOfPod(theirs);
     Entry e = { 0.0f, 0.0f, 0.0f, 0u };
     if (!Plaus(rt) || ReadEntry(rt, mine, &e) != 1) return 0;
@@ -1211,8 +1469,9 @@ int RelationsTheirSideRaw(::Faction* theirs, ::Faction* mine, float* v, unsigned
     return 1;
 }
 
-/* T-545: both directions between this game's player faction and another player's faction, each as the name tag judges it
-   (kUnknown when unread). MAIN THREAD - the same inserting accessor as RelationsTagLevel. */
+/* The two CHOICES between this game's player and another player, each as a level (kUnknown when unread) - never the stance in
+   effect: *you this player's own, *them the other player's (the worst of theirs towards this game's team). MAIN THREAD - the same
+   inserting accessor as RelationsTagLevel. */
 void RelationsStanceLevels(::Faction* mine, ::Faction* theirs, int* you, int* them)
 {
     *you = nametag::kUnknown; *them = nametag::kUnknown;
@@ -1220,10 +1479,67 @@ void RelationsStanceLevels(::Faction* mine, ::Faction* theirs, int* you, int* th
     Entry e = { 0.0f, 0.0f, 0.0f, 0u };
     void* rm = RelationsOfPod(mine);
     if (Plaus(rm) && ReadEntry(rm, theirs, &e) == 1) *you = nametag::LevelOf(e.relation, (e.flags & 1u) != 0);
-    void* rt = RelationsOfPod(theirs);
-    if (Plaus(rt) && ReadEntry(rt, mine, &e) == 1) *them = nametag::LevelOf(e.relation, (e.flags & 1u) != 0);
+    float v = 0.0f; unsigned fl = 0u;
+    if (RelationsTheirSideRaw(theirs, mine, &v, &fl) == 1) *them = nametag::LevelOf(v, (fl & 1u) != 0);
     *them = TeamFoldTheirs(theirs, *them);   /* T-546 step 5 (476): its side towards any member of this game's team counts */
 }
+
+/* the PLAYERS tab's three levels: this player's side and theirs, each with its team (a member's is its founder's), and the stance
+   in effect as this game's engine reads it. kUnknown when not known. MAIN THREAD. */
+void RelationsTabLevels(::Faction* mine, ::Faction* theirs, int* you, int* them, int* inEffect)
+{
+    *you = nametag::kUnknown; *them = nametag::kUnknown; *inEffect = nametag::kUnknown;
+    if (kGetDataRva == 0 || !Plaus(mine) || !Plaus(theirs)) return;
+    const int me = PlayerSlotHere(mine), ts = PlayerSlotHere(theirs);
+    if (me < 0 || ts < 0 || !g_book.Seeded()) { RelationsStanceLevels(mine, theirs, you, them); return; }
+    stancerule::Choices c; stancerule::Founders t;
+    GatherChoices(PlayerFactionsHere(), &c, &t);
+    *you = stancerule::SideTowards(c, t, me, ts);
+    *them = stancerule::SideTowards(c, t, ts, me);
+    int reads = 0;
+    const int level = RelationsTagLevel(mine, theirs, &reads);
+    if (reads > 0) *inEffect = level;
+}
+
+/* MAIN THREAD, around the engine's writing of a save (store.cpp detour_saveGame; the world is stopped in between). phase 0: every
+   entry between two players that holds a stance in effect gets its owner's choice back, so a save always carries choices - what the
+   next load, and an older build, takes them for; phase 1, on every way out of the save: the entries as they were. The engine saves
+   from its main loop only (SaveManager::execute 0x47BAA0, the one caller of saveGame 0x375220); a call from another thread is counted
+   and touches nothing. */
+void RelationsSaveChoices(int phase, int onMainThread)
+{
+    if (onMainThread == 0) { if (phase == 0) ::InterlockedIncrement64(&g_saveSwapOffMain); return; }
+    if (phase != 0)
+    {
+        g_applying = true;
+        for (size_t i = 0; i < g_saveSwap.size(); ++i)
+        {
+            void* rel = RelationsOfPod(g_saveSwap[i].owner);
+            if (!Plaus(rel) || WriteEntry(rel, g_saveSwap[i].other, g_saveSwap[i].result) != 1) ++g_pairFaults;
+        }
+        g_applying = false;
+        g_saveSwap.clear();
+        PairsDirty();   /* looked at once more: an entry that could not be put back is written again */
+        return;
+    }
+    g_saveSwap.clear();
+    if (!g_on || !g_book.Seeded() || kGetDataRva == 0) return;
+    const std::vector<PlayerFac> pf = PlayerFactionsHere();
+    for (size_t j = 1; j < pf.size(); ++j)
+    {
+        void* rel = RelationsOfPod(pf[j].f);
+        for (size_t i = 0; Plaus(rel) && i < pf.size(); ++i)
+        {
+            SaveSwap s; s.owner = pf[j].f; s.other = pf[i].f;
+            if (i == j || ReadEntry(rel, pf[i].f, &s.result) != 1) continue;
+            const Entry choice = StEntryOf(stancerule::SaveRow(g_book, pf[j].slot, pf[i].slot, StRowOf(s.result)));
+            g_applying = true; const int w = WriteEntry(rel, pf[i].f, choice); g_applying = false;
+            if (w == 1) g_saveSwap.push_back(s); else ++g_pairFaults;
+        }
+    }
+    ++g_saveSwaps;
+}
+void RelationsPlayerPairsDirty() { PairsDirty(); }
 
 // P079 (rel2): read-only. Reading through the engine's accessor seeds a missing entry at the faction's own default relation
 // (F617) - the value the engine would use anyway, and the link-up snapshot already reads every pair the same way.
@@ -1243,7 +1559,7 @@ std::string RelationProbe(const std::string& sid)
     ::Faction* peer = coop::PeerFaction();   /* stand1: ONE-OTHER-PLAYER, kept - a diagnostic of the game on the session link */
     DebugLog("[REL] relation " + sid + ":" + RelationPairText(f, me, "it->me") + RelationPairText(me, f, "me->it")
              + RelationPairText(f, peer, "it->peer") + RelationPairText(peer, f, "peer->it")
-             + RelationPairText(me, peer, "me->peer") + RelationPairText(peer, me, "peer->me") + " (read-only probe)");   /* rel3: the player pair */
+             + RelationPairText(me, peer, "me->peer") + RelationPairText(peer, me, "peer->me") + PairStanceText(me, peer) + " (read-only probe)");   /* rel3: the player pair */
     return "ok relation";
 }
 /* THE ALLY SWITCH IS ONLY THE PART OF TEAM MEMBERSHIP THAT TOUCHES STANDINGS: to players a member is IN the team's faction
@@ -1252,7 +1568,7 @@ std::string RelationProbe(const std::string& sid)
    THE ENGINE'S OWN ALLY TEST (FactionRelations 0x6B22E0, reached from Character::isAllyOf 0x791830 through 0x6B2460) reads the
    entry's ally FLAG (+0) first and otherwise answers ally when relation >= 50.0 (.rdata 0x1682170, Confirmed from the exe bytes).
    This switch moves only the RELATION VALUE, through the engine's own setRelation 0x6B4A30 - the hooked setter, so the existing
-   Forward sends MY "mine -> stand-in" entry and the other game writes it as "stand-in -> their faction" (ApplyRemoteRelation).
+   Forward sends MY "mine -> stand-in" entry - this player's choice, from which every game works out the stance in effect.
    The flag has no engine setter we know of, so it is never written here. MAIN THREAD (the command channel tick). */
 namespace {
 const float kAllyThreshold = 50.0f;   /* FactionRelations 0x6B22E0 compares against .rdata 0x1682170 = 50.0 */
@@ -1344,7 +1660,7 @@ std::string AllySet(bool on)
     g_allyLast = verb + " " + S(b.relation) + "->" + (ra == 1 ? S(a.relation) : std::string("n/a")) + " " + wire;
     DebugLog("[ALLY] " + verb + ": me->stand-in relation " + S(b.relation) + " -> " + (ra == 1 ? S(a.relation) : std::string("n/a"))
              + " flag=" + S((ra == 1 && (a.flags & 1u)) ? 1 : 0) + " engineAllyTest=" + S((ra == 1 && EngineAlly(a)) ? 1 : 0)
-             + " wire=" + wire + " (engine setRelation 0x6B4A30; the other game writes it as stand-in->them; their half is theirs to set)");
+             + " wire=" + wire + " (engine setRelation 0x6B4A30; this player's choice; the two are allies in effect only when both chose it)");
     RelateAnnounce(b.relation, a, ra, on ? std::string("ally") : (ra == 1 ? LevelOf(a.relation) : std::string("neutral")), wire, true, standin);   /* relate1: ally on|off is the alias */
     if (!on && ra == 1 && (a.flags & 1u))
         DebugLog("[ALLY] off: the entry's ally FLAG is set (not by this verb) - the engine still answers ally; this verb moves only the relation value");
@@ -1352,8 +1668,8 @@ std::string AllySet(bool on)
 }
 
 /* relate1: `relate <target> ally|neutral|hostile` - MY "mine -> stand-in" relation to +100 / 0 / -100 through the engine's own
-   setRelation 0x6B4A30 (the hooked setter, exactly as AllySet), so the existing Forward carries it and the other game writes
-   it as "stand-in -> their faction". REFUSED for any target that is not another player's stand-in (today: the one peer
+   setRelation 0x6B4A30 (the hooked setter, exactly as AllySet), so the existing Forward carries it. It is this player's CHOICE, an
+   entry this game's engine never reads; the stance in effect it gives is written at once (ApplyPairs). REFUSED for any target that is not another player's stand-in (today: the one peer
    faction; @slot:<n> arrives with step 3). MAIN THREAD (the command channel tick). */
 std::string RelateSet(const std::string& target, const std::string& level)
 {
@@ -1434,6 +1750,8 @@ std::string RelateSet(const std::string& target, const std::string& level)
         }
         g_relFanning = false;
         if (!more.empty()) DebugLog("[RELATE] " + level + " towards s" + S(ts) + " set towards the rest of its faction too (476): " + said);
+        ApplyPairs(true);   /* the stance in effect here at once; the other games work it out when the choice reaches them */
+        DebugLog("[STANCE] after this " + level + " choice:" + PairStanceText(me, standin));
     }
     return "ok relate " + level;
 }
@@ -1477,6 +1795,7 @@ std::string RelationPairProbe(const std::string& sa, const std::string& sb)
              + " a->b.engineEnemy=" + (r1 == 1 ? S(EngineEnemy(e1) ? 1 : 0) : std::string("n/a"))
              + RelationPairText(fb, fa, "b->a") + " b->a.engineAlly=" + (r2 == 1 ? S(EngineAlly(e2) ? 1 : 0) : std::string("n/a"))
              + " b->a.engineEnemy=" + (r2 == 1 ? S(EngineEnemy(e2) ? 1 : 0) : std::string("n/a"))
+             + PairStanceText(fa, fb)
              + " (ally1 pair readout; engineEnemy mirrors FactionRelations::_isEnemy 0x6B2280: relation <= -30; a missing row is created at the default - no non-inserting read exists)");
     return "ok relation";
 }
@@ -1525,6 +1844,7 @@ std::string EntryText(::Faction* a, ::Faction* b)
 }
 std::string FactionWords(::Faction* x) { return "'" + x->getName() + "' (" + SidOf(x) + ")"; }
 }
+::Faction* RelationsNpcFaction(const std::string& key) { return NpcFactionNamed(key); }   /* relations.h */
 std::string RelationChangeLever(const std::string& kind, const std::string& faction)
 {
     const int k = kind == "crime" ? 0 : kind == "war" ? 1 : kind == "peace" ? 2 : -1;
@@ -1588,6 +1908,9 @@ void ReportRelations()
              + " | seedState=" + S(g_wrSeedState) + " seedWalks=" + S(g_wrSeedWalks) + " worldPairsHeldHere=" + S(g_wrSeedHeldHere) + " seedAlreadyInTable=" + S(g_wrSeedKnown) + " seedOffered=" + S(g_wrSeedOffered) + " seedSent=" + S(g_wrSeedSent) + " walkFaults=" + S(g_wrWalkFaults)
              + " | onSessionRefused=" + S(g_wrOnSession) + " malformed=" + S(g_wrMalformed) + " testSets=" + S(g_wrTestSets)
              + " lastApplied='" + g_wrLastApplied + "' lastSent='" + g_wrLastSent + "' lastTest='" + g_wrLastTest + "'");
+    DebugLog("[STANCE] REPORT heard=" + S(g_choicesHeard) + " seeded=" + S(g_choicesSeeded) + " held=" + S((long long)g_book.Size()) + " applies=" + S(g_pairApplies)
+             + " writes=" + S(g_pairWrites) + " unknown=" + S(g_pairUnknown) + " putBacks=" + S(g_pairPutBacks) + " faults=" + S(g_pairFaults)
+             + " waits=" + S(g_pairWaits) + " sidesOwed=" + S((long long)g_ownSideOwed.size()) + " sidesLaidLate=" + S(g_sidesLaidLate) + " saveSwaps=" + S(g_saveSwaps) + " savesOffMain=" + S((long long)g_saveSwapOffMain) + " last='" + g_pairLast + "'");
     DebugLog("[ALLY] REPORT on=" + S(g_allyOn) + " off=" + S(g_allyOff) + " refused=" + S(g_allyRefused) + " faults=" + S(g_allyFaults)
              + " haveBefore=" + S(g_allyHaveBefore ? 1 : 0) + " last='" + g_allyLast + "'");
     DebugLog("[RELATE] REPORT ally=" + S(g_relSet[0]) + " neutral=" + S(g_relSet[1]) + " hostile=" + S(g_relSet[2]) + " viaAllyVerb=" + S(g_relViaAlly)
@@ -1823,12 +2146,14 @@ bool RelationsOwnRecord(coopown::FactionRec* out, std::string* why)
     for (unsigned i = 0; i < n; ++i)
     {
         ::Faction* f = (::Faction*)arr[i];
-        if (!Plaus(f) || f == mine || coop::IsPlayerFaction(f) || coop::IsPeerFaction(f)) continue;
+        if (!Plaus(f) || f == mine || coop::IsPlayerFaction(f)) continue;   /* another player's faction has a row too: this player's own choice towards them is in no save */
+        if (OtherPlayersFaction(f) && g_ownSideOwed.count(PlayerSlotHere(f)) != 0) continue;   /* its row is not laid yet: kept as it was, below */
         if (!ReadSidPod(f, buf, 160) || buf[0] == 0) continue;
         void* rf = RelationsOfPod(f);
         if (!Plaus(rf)) continue;
         Entry a, b;
         if (ReadEntry(rm, f, &a) != 1 || ReadEntry(rf, mine, &b) != 1) continue;
+        if (g_book.Seeded() && OtherPlayersFaction(f)) b = StEntryOf(stancerule::SaveRow(g_book, PlayerSlotHere(f), PlayerSlotHere(mine), StRowOf(b)));   /* their choice, as in a save - never the stance in effect */
         coopown::FacRow r;
         r.sid = buf; r.rel = a.relation; r.trust = a.trust; r.trustNeg = a.trustNeg; r.relBack = b.relation; r.trustBack = b.trust; r.trustNegBack = b.trustNeg;
         r.flags = (int)(a.flags & 3u); r.flagsBack = (int)(b.flags & 3u);   /* mmo3 fold 7 */
@@ -1836,6 +2161,7 @@ bool RelationsOwnRecord(coopown::FactionRec* out, std::string* why)
         if (RankPod(rf, 0, &rk) == 1 && coopown::RankUsable(rk)) { r.rank = rk; ++g_rankRowsWritten; } else ++g_rankUnread;
         out->rows.push_back(r);
     }
+    for (std::map<int, coopown::FacRow>::const_iterator it = g_ownSideOwed.begin(); it != g_ownSideOwed.end(); ++it) out->rows.push_back(it->second);
     std::sort(out->rows.begin(), out->rows.end(), coopown::FacRowLess);
     out->hasRank = true;   /* T-1580: this game's own record carries the rank (om3i); a team record (RecordOfFaction) never does */
     /* T-1580 piece 2: the player block rides the pp.faction write when it can be read; review fold (MED): when it cannot, the
@@ -1877,12 +2203,18 @@ bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::
     if (!Plaus(rm)) { *why = "no-relations"; return false; }
     long long rows = 0, missing = 0, relSet = 0, trustSet = 0, faults = 0;
     long long rankRec = 0, rankSet = 0, rankFaults = 0;   /* T-1580 (F2548 a) */
+    if (!g_teamWrite) g_ownSideOwed.clear();
     const bool layRank = rec.hasRank && !g_teamWrite;   /* the rank is this game's own player's: never from a team record */
     for (size_t i = 0; i < rec.rows.size(); ++i)
     {
         const coopown::FacRow& r = rec.rows[i];
         ::Faction* f = coop::GameWorldPtr()->factionDirectory->findFactionById(r.sid);
-        if (!Plaus(f) || f == mine || coop::IsPlayerFaction(f) || coop::IsPeerFaction(f)) { ++missing; continue; }
+        if (!Plaus(f) && !g_teamWrite)
+        {   /* a player met since this save was made: laid when their faction is made here (LayOwedSide), and kept in the record until then */
+            const int s = coopslot::StandInSlotOfId(r.sid);
+            if (s >= 0 && s != coop::MySlotForWire()) g_ownSideOwed[s] = r;
+        }
+        if (!Plaus(f) || f == mine || coop::IsPlayerFaction(f) || (g_teamWrite && coop::IsPeerFaction(f))) { ++missing; continue; }
         void* rf = RelationsOfPod(f);
         if (!Plaus(rf)) { ++missing; continue; }
         ++rows;
@@ -1899,6 +2231,7 @@ bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::
         OwnRestorePair(rf, mine, b, r.relBack, r.trustBack, r.trustNegBack, r.flagsBack, &relSet, &trustSet, &faults);
         OwnRestorePair(rm, f, a, r.rel, r.trust, r.trustNeg, r.flags, &relSet, &trustSet, &faults);   /* mmo3 fold 5/7 */
     }
+    PairsDirty();   /* a player the save carries has a row here too: both sides just laid are choices, the entries read get the stance in effect */
     int pid = 0, pidAfter = 0;
     if (OwnPlatoonIdsPod(mine, 0, &pid) == 1)
     {
@@ -1921,6 +2254,26 @@ bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::
              + " name[record,live]='" + rec.name + "','" + liveName + "'" + (rec.name == liveName ? std::string() : std::string(" (differs - not renamed here)"));
     if (rows > 0 && faults >= rows) { *why = "fault"; return false; }
     return true;
+}
+/* MAIN THREAD (ApplyPairs, before a choice is read there): the own record's row for player `slot`, whose faction was not in the loaded
+   save, laid on the faction made since - this player's choice towards them (forwarded to the other games) and theirs as last recorded */
+void LayOwedSide(int slot, ::Faction* f)
+{
+    const std::map<int, coopown::FacRow>::iterator it = g_ownSideOwed.find(slot);
+    ::Faction* mine = LocalPlayerFaction();
+    if (it == g_ownSideOwed.end() || !Plaus(f) || !Plaus(mine) || kSetRelationRva == 0) return;
+    void* rm = RelationsOfPod(mine); void* rf = RelationsOfPod(f);
+    Entry a, b;
+    if (!Plaus(rm) || !Plaus(rf) || ReadEntry(rm, f, &a) != 1 || ReadEntry(rf, mine, &b) != 1) { ++g_pairFaults; return; }
+    const coopown::FacRow r = it->second;
+    g_ownSideOwed.erase(it);   /* the writes below mark the record due: it reads the live row again */
+    long long relSet = 0, trustSet = 0, faults = 0;
+    const bool was = g_noTeamMark; g_noTeamMark = true;   /* a restore is never this game's own change */
+    OwnRestorePair(rf, mine, b, r.relBack, r.trustBack, r.trustNegBack, r.flagsBack, &relSet, &trustSet, &faults);
+    OwnRestorePair(rm, f, a, r.rel, r.trust, r.trustNeg, r.flags, &relSet, &trustSet, &faults);
+    g_noTeamMark = was;
+    ++g_sidesLaidLate; g_pairFaults += faults;
+    DebugLog("[STANCE] player s" + S(slot) + "'s faction is here now: this player's recorded choice " + S(r.rel) + " and theirs " + S(r.relBack) + " laid (faults " + S(faults) + ")");
 }
 
 /* T-1580 (F2548 a), ANY THREAD, no C++ object (SEH): the faction of the Dialogue's own character (Dialogue +0x150 'me', its vt+0x58 -
@@ -2072,8 +2425,8 @@ void TeamMarkOwn(::Faction* owner, ::Faction* other)
         if (s >= 0) { g_teamDirtySide.insert(s); ++g_teamMarks; g_sideOwnNo[s] = ++g_sideNo; }
     }
 }
-/* 476: another player's side towards THIS game's team - its side towards this game's player (`level`) and towards every
-   teammate's faction here, the worst of them. A teammate's own faction is left as it is (the pin's). */
+/* 476: another player's side towards THIS game's team - its choice towards this game's player (`level`) and towards every
+   teammate, the worst of them. A teammate's own is left as it is (the pin's). */
 int TeamFoldTheirs(::Faction* theirs, int level)
 {
     const int me = coop::MySlotForWire();
@@ -2082,14 +2435,12 @@ int TeamFoldTheirs(::Faction* theirs, int level)
     if (ts < 0 || coop::TeamSameAnyThread(me, ts)) return level;
     const std::vector<int> mates = coop::TeamMatesOfMine();
     if (mates.empty()) return level;
-    void* rt = RelationsOfPod(theirs);
-    if (!Plaus(rt)) return level;
     std::vector<int> lv(1, level);
     for (size_t i = 0; i < mates.size(); ++i)
     {
         ::Faction* m = StandInOrCarried(mates[i]);
-        Entry e;
-        if (Plaus(m) && m != theirs && ReadEntry(rt, m, &e) == 1) lv.push_back(nametag::LevelOf(e.relation, (e.flags & 1u) != 0));
+        float v = 0.0f; unsigned fl = 0u;
+        if (Plaus(m) && m != theirs && RelationsTheirSideRaw(theirs, m, &v, &fl) == 1) lv.push_back(nametag::LevelOf(v, (fl & 1u) != 0));
     }
     return swteam::TheirSideTowardsTeam(lv);
 }
@@ -2159,6 +2510,7 @@ int RelationsSetMineTowards(int slot, float v, int flags, bool asTeam, float* be
     if (asTeam) g_teamWrite = true; else g_noTeamMark = true;
     const int w = WriteSide(rel, t, b, v, flags);
     g_teamWrite = false; g_noTeamMark = false;
+    PairsDirty();   /* a side whose ally flag alone was cleared is forwarded by nothing */
     if (w != 1) { *why = "the engine's setter raised"; return -2; }
     ++g_teamSideWrites;
     return 1;

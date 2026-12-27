@@ -28,6 +28,18 @@ std::wstring U8W(const char* path);              /* UTF-8 (or, when malformed, A
 std::string  U8FromW(const wchar_t* w);          /* UTF-16 -> UTF-8 */
 extern volatile LONG g_u8AnsiFallback;          /* how many non-empty, non-ASCII paths U8W read in the ANSI code page (not UTF-8) */
 
+/* THE FILE CALLS OF ONE THREAD, COUNTED: from U8TimeThread(id) to U8TimeThread(0) each question, open, move, copy and delete below by that thread
+   counts, with its time, and so does what a U8Timed stands around (store.cpp ReadFileBytes: a whole file read). U8TimeRead: how many and how
+   long, since the program began. The writing into an open file is not in it */
+struct U8Timed   /* one call; the call's own error stays the last one */
+{
+    int on; LARGE_INTEGER t0;
+    U8Timed();
+    ~U8Timed();
+};
+void   U8TimeThread(DWORD thread);
+void   U8TimeRead(long long* calls, double* ms);
+
 DWORD  U8GetFileAttributes(const char* path);
 BOOL   U8GetFileAttributesEx(const char* path, GET_FILEEX_INFO_LEVELS level, LPVOID info);
 HANDLE U8CreateFile(const char* path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disposition, DWORD flags, HANDLE tmpl);

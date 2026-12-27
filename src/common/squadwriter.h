@@ -14,6 +14,7 @@
 #ifndef COOP_COMMON_SQUADWRITER_H
 #define COOP_COMMON_SQUADWRITER_H
 
+#include <string>
 #include "arearec.h"   /* T-1084 step 3: the off-screen authority's build arm (AuthorityArm) */
 namespace coopsquad {
 /* M7a A1 build 2 [a1b2-sw0]: the put-away / owed / hand-back / mark decisions are RETIRED (design 2.2) - their replacements are in
@@ -133,6 +134,15 @@ inline unsigned int AgreedSquadLeader(unsigned int mineLead, unsigned int peerLe
     if (peerLead == 0) return mineLead;
     return mineLead < peerLead ? mineLead : peerLead;
 }
+/* WHO MAY BE NAMED LEADER AT A HAND-OVER. This game's engine can list another game's people in a squad of this game (its merge
+   of a small squad into another), and their announced leader is then no leader of this squad. lead: the leader named; runHere: this game
+   runs him (its own engine's word stands); leadSquad: the world squad the records place him in, "" not known; squad: the world squad
+   handed over, "" not known. The leader, or 0 (none named) when both squads are known and differ. An unknown answer keeps him. */
+inline unsigned int LeaderOfSquad(unsigned int lead, int runHere, const std::string& leadSquad, const std::string& squad)
+{
+    if (lead == 0 || runHere != 0 || leadSquad.empty() || squad.empty()) return lead;
+    return leadSquad == squad ? lead : 0u;
+}
 
 /* T-1 B1 restructure (point 4): CROSSING follow transfers. While announcements lag, each game can send its members of one squad
    to the other at once (a swap). A game that receives a follow-leader XFER keyed incomingLeader (a leader it runs) while its own
@@ -155,6 +165,17 @@ inline int EngineLeaderChoice(int a0Present, int a0Out, int a8Usable)
     if (a0Present != 0 && a0Out == 0) return kEngineLeadA0;
     if (a0Present != 0 && a8Usable != 0) return kEngineLeadA8;
     return kEngineLeadNone;
+}
+/* The person a SQUAD's ownership falls to: getSquadLeader's own order (0x791FF0) - the leader above, else the first standing member (looked
+   for only while the formal leader is in no cage or bed: its loop tests his +0x2F8), else the formal leader. 0x5A4050 hands a slave over to
+   him only when he is alive, so a dead one is nobody. */
+enum { kSquadOwnerA0 = 0, kSquadOwnerA8 = 1, kSquadOwnerMember = 2, kSquadOwnerNone = 3 };
+inline int SquadOwnerChoice(int engineLead, int memberStanding, int a0Living, int a0Held)
+{
+    if (engineLead == kEngineLeadA0) return kSquadOwnerA0;
+    if (engineLead == kEngineLeadA8) return kSquadOwnerA8;
+    if (memberStanding != 0 && a0Held == 0) return kSquadOwnerMember;
+    return a0Living != 0 ? kSquadOwnerA0 : kSquadOwnerNone;
 }
 
 
@@ -427,6 +448,13 @@ inline int ContextSweepAdopt(int isContext, int lastSleepHeldMine, int sleptChar
     if (lastSleepHeldMine != 0 && sleptChars > 0 && sleptKnown == sleptChars && sleptMine == sleptKnown) return kCtxSweepTakeBack;
     return kCtxSweepRefuse;
 }
+/* 1 = a context platoon whose people arrive by SPAWN: a newer store record is never loaded into it (ContextRecordApply). A copy whose last
+   sleep here put away this game's people only (the sweep's take-back: its rebuilt people are adopted) is this game's own squad: 0, and it
+   takes a newer record like any other squad - another game may have run it and written it since that sleep. */
+inline int ContextOthersSquad(int isContext, int lastSleepHeldMine, int sleptChars, int sleptKnown, int sleptMine)
+{
+    return ContextSweepAdopt(isContext, lastSleepHeldMine, sleptChars, sleptKnown, sleptMine) == kCtxSweepRefuse ? 1 : 0;
+}
 /* One step of a queued removal, from fresh reads. stillContext: the context map still holds the platoon (an announcement that superseded,
    retired or hired from it has taken it out); sleptMine: its last sleep here held a person this game runs; readable: its state and faction
    were read; awake: it is awake (a wake the rule refused, or an announcement that reused it); asleepListed: asleep and found in its own
@@ -686,11 +714,13 @@ inline int SweepRetireRoad(int held, int leftover)
    NpcCopyFresh: 1 = this copy may write, publish or wipe-out-mark the squad - there is no record, the newest record is this game's own,
      or this copy wrote or loaded it (stamp >= recordAt); no slot of my own: 1. Else 0 - refused, and the copy loads the record at its next
      wake. Asked after NpcSquadWriter, so it also stops a stale copy this game adopts when an area changes hands (its stamp bump would
-     otherwise win) and one of two drifted copies of one squad.
+     otherwise win) and one of two drifted copies of one squad. behind 1 = this copy woke while the newest record's set could not be laid
+     (store.cpp WokeBehindMark): its people are older than that record whoever wrote it, this game too - refused until a wake loads it.
    NpcRecordOtherNewer: 1 = the newest record was written by another game (a real slot, not mine) and is newer than this copy's stamp (no
      stamp: newer). */
-inline int NpcCopyFresh(int mySlot, int haveRecord, int owner, long long recordAt, int haveStamp, long long stamp)
+inline int NpcCopyFresh(int mySlot, int haveRecord, int owner, long long recordAt, int haveStamp, long long stamp, int behind = 0)
 {
+    if (behind != 0) return 0;
     if (mySlot < 0 || haveRecord == 0 || owner == mySlot) return 1;
     return (haveStamp != 0 && stamp >= recordAt) ? 1 : 0;
 }

@@ -50,7 +50,7 @@ struct RestSlot
 {
     void* volatile ragdoll;   /* the copy's RagdollClass (AnimationClass +0x2E8) - the key */
     void* volatile anim;      /* the AnimationClass that owned it when posted (notifyRagdollNeedsAnUpdate's this) */
-    volatile float d[3];      /* the TOTAL move: owner's rest - the copy's AnimationClass +0x98 */
+    volatile float d[3];      /* the TOTAL move: the owner's rest - the place of the copy's own root part */
     volatile long  steps;     /* decision 61: the move is made in this many equal steps, one per hook call */
     volatile long  done;      /* steps made so far - written only by the thread holding the slot TAKING */
     volatile long  state;
@@ -84,6 +84,80 @@ inline long RestStepsFor(float len)
     const float n = len / (float)kRestStepUnits;
     if (n >= (float)kRestMaxSteps) return kRestMaxSteps;
     return (n < 1.0f) ? 1 : (long)n;
+}
+
+/* THE PLACE OF A FALLEN BODY is the place of its ragdoll's root part, on the owner's game and on a copy's alike, so both
+   sides always compare the same part. A place is KNOWN only when that part was found and read; whether it is known never
+   depends on the numbers, so 0,0,0 read from a real part is a place like any other. */
+
+/* Is there a part the engine's own root-place call (row RagdollRootPlace) reads? It takes the part named after the
+   skeleton's root bone, else the first attached one, and answers 0,0,0 when there is neither - so this is asked first.
+   `ready` = the ragdoll's physics object says its parts have arrived (the engine's own walking-place read asks that too).
+   kRestPlaceKnown, or why the place is not known. */
+enum { kRestPlaceKnown = 0, kRestPlaceNoEngine = 1, kRestPlaceNoRagdoll = 2, kRestPlaceNotReady = 3, kRestPlaceNoParts = 4,
+       kRestPlaceNoRootBone = 5, kRestPlaceNoAttached = 6, kRestPlaceUnread = 7 };
+inline int RestPlaceWhy(bool ready, bool haveParts, bool haveRootBone, bool rootPartFound, int attachedParts)
+{
+    if (!ready) return kRestPlaceNotReady;
+    if (!haveParts) return kRestPlaceNoParts;
+    if (!haveRootBone) return kRestPlaceNoRootBone;
+    return (rootPartFound || attachedParts > 0) ? kRestPlaceKnown : kRestPlaceNoAttached;
+}
+inline const char* RestPlaceWhyText(int why)
+{
+    switch (why)
+    {
+    case kRestPlaceKnown:      return "known";
+    case kRestPlaceNoEngine:   return "the engine's functions were not found";
+    case kRestPlaceNoRagdoll:  return "no ragdoll";
+    case kRestPlaceNotReady:   return "its physics object is not ready";
+    case kRestPlaceNoParts:    return "no parts";
+    case kRestPlaceNoRootBone: return "no root bone";
+    case kRestPlaceNoAttached: return "no root part and no attached part";
+    default:                   return "the read failed";
+    }
+}
+/* A place that STAYS not known is said once for a character: not before it has been unknown for `limitMs`, and never for a game
+   version without the engine's functions (that is one line at the start, for all). */
+inline bool RestUnknownSayNow(int why, bool saidBefore, unsigned long unknownMs, unsigned long limitMs)
+{
+    return why != kRestPlaceKnown && why != kRestPlaceNoEngine && !saidBefore && unknownMs >= limitMs;
+}
+
+/* OWNER: what a settled body's place means for the rest position the other games were sent. */
+enum { kRestSendNothing = 0, kRestSendSame = 1, kRestSendNew = 2 };
+inline int RestSendDecide(bool known, const float* now, bool haveSent, const float* sent, float resendDist)
+{
+    if (!known) return kRestSendNothing;
+    if (!haveSent) return kRestSendNew;
+    const float dx = now[0] - sent[0], dy = now[1] - sent[1], dz = now[2] - sent[2];
+    return (dx * dx + dy * dy + dz * dz <= resendDist * resendDist) ? kRestSendSame : kRestSendNew;
+}
+
+/* COPY: the move that lays the body where its owner's lies. `d` receives owner's rest - own place, 0 unless kRestMoveGo. */
+enum { kRestMoveUnknown = 0, kRestMoveRight = 1, kRestMoveGo = 2 };
+inline int RestMoveDecide(bool known, const float* want, const float* here, float minMove, float* d)
+{
+    d[0] = 0.0f; d[1] = 0.0f; d[2] = 0.0f;
+    if (!known) return kRestMoveUnknown;
+    const float dx = want[0] - here[0], dy = want[1] - here[1], dz = want[2] - here[2];
+    if (dx * dx + dy * dy + dz * dz <= minMove * minMove) return kRestMoveRight;
+    d[0] = dx; d[1] = dy; d[2] = dz;
+    return kRestMoveGo;
+}
+
+/* COPY, after the move: landed = the part, read again, lies within `tol` of the owner's rest over the ground (x, z). An
+   unknown place judges nothing; when it is still unknown at the time limit the judging ends without a verdict. */
+enum { kRestJudgeWait = 0, kRestJudgeLanded = 1, kRestJudgeMissed = 2, kRestJudgeUnread = 3 };
+inline int RestJudgeDecide(bool known, const float* want, const float* here, float tol, unsigned long waitedMs, unsigned long limitMs)
+{
+    if (known)
+    {
+        const float dx = here[0] - want[0], dz = here[2] - want[2];
+        if (dx * dx + dz * dz <= tol * tol) return kRestJudgeLanded;
+    }
+    if (waitedMs < limitMs) return kRestJudgeWait;
+    return known ? kRestJudgeMissed : kRestJudgeUnread;
 }
 
 enum { kRestPostFull = 0, kRestPosted = 1, kRestPostBusy = -1 };

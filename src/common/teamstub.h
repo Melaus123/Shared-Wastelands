@@ -33,6 +33,53 @@ const int kHaulSearchOrigLen = 10;
  * rows hold it, the patch does not check it (only the test and the je's opcode) */
 const int kHaulSearchSkipRel = 0xBC;
 
+/* A TURRET OR A LAMP ON A TEAMMATE'S WALL: the build cursor puts a piece that goes on a wall onto the wall under the mouse
+ * (1.0.65 0x4DCD10 / 1.0.68 0x4DD7A0) only when that wall's faction has a PlayerInterface: at 1.0.65 0x4DCEDD / 1.0.68 0x4DD96D
+ * `cmp qword [rax+0x250], 0` (rax = the wall's faction, vt+0x58) then `je` (0F 84 rel32, +0x380) to "not put on it". The same 10
+ * bytes as the research bench's tests, checked separately so either can change alone. The stub replaces the 8-byte test and
+ * returns to the je at site + 8. */
+const unsigned char kMountWallTestOrig[10] = { 0x48, 0x83, 0xB8, 0x50, 0x02, 0x00, 0x00, 0x00, 0x0F, 0x84 };
+const int kMountWallTestLen = 8;   /* the test the stub re-does; the je after it stays */
+const int kMountWallOrigLen = 10;
+/* TEST-ONLY: a page that runs the very code standing at such a site and answers with its flag: 1 = the je is not taken (the wall
+ * passes), 0 = it is taken. `now` = the site's 8 bytes. The original test: copied. A jump to a stub: `stub` = a copy of the stub's whole
+ * page (its cells with it), whose way back - the last 8 of its stubLen bytes, which must name site + 8 - is turned to this page's own end.
+ * pg = the page (kMountAskPage bytes) to be written, pgAt = the address it runs at; it is called at pg + kMountAskHead with the
+ * faction as the one argument. Returns 1 written, 0 = neither the test nor such a stub stands there. */
+const int kMountAskPage = 0x1000, kMountAskTail = 0xF00, kMountAskHead = 0xF80;
+inline void MountAskJump(unsigned char* pg, int at, int to)
+{
+    const unsigned int v = (unsigned int)(to - (at + 5));
+    pg[at] = 0xE9;
+    for (int i = 0; i < 4; ++i) pg[at + 1 + i] = (unsigned char)((v >> (8 * i)) & 0xFF);
+}
+inline int MountAskBuild(unsigned char* pg, unsigned long long pgAt, const unsigned char* now, const unsigned char* stub, int stubLen, unsigned long long site)
+{
+    int plain = 1;
+    for (int i = 0; i < kMountWallTestLen; ++i) if (now[i] != kMountWallTestOrig[i]) plain = 0;
+    if (plain != 0)
+    {
+        for (int i = 0; i < kMountWallTestLen; ++i) pg[i] = now[i];
+        MountAskJump(pg, kMountWallTestLen, kMountAskTail);
+    }
+    else
+    {
+        if (now[0] != 0xE9 || stub == 0 || stubLen < 8 || stubLen > kMountAskTail) return 0;
+        unsigned long long back = 0;
+        for (int i = 0; i < 8; ++i) back |= (unsigned long long)stub[stubLen - 8 + i] << (8 * i);
+        if (back != site + (unsigned long long)kMountWallTestLen) return 0;
+        for (int i = 0; i < kMountAskPage; ++i) pg[i] = stub[i];
+        const unsigned long long end = pgAt + (unsigned long long)kMountAskTail;
+        for (int i = 0; i < 8; ++i) pg[stubLen - 8 + i] = (unsigned char)((end >> (8 * i)) & 0xFF);
+    }
+    static const unsigned char tail[7] = { 0x0F, 0x95, 0xC0, 0x0F, 0xB6, 0xC0, 0xC3 };   /* setne al / movzx eax, al / ret */
+    static const unsigned char head[3] = { 0x48, 0x8B, 0xC1 };                           /* mov rax, rcx */
+    for (int i = 0; i < 7; ++i) pg[kMountAskTail + i] = tail[i];
+    for (int i = 0; i < 3; ++i) pg[kMountAskHead + i] = head[i];
+    MountAskJump(pg, kMountAskHead + 3, 0);
+    return 1;
+}
+
 /* The teammate cells of one stub (cell k at cells[k], cap cells) set to the first n factions in facs, the rest 0; a cell is written
  * only when it changes (a stub on another thread reads them). Returns the number of non-zero factions held. */
 inline int MateCellsWrite(void* volatile* cells, int cap, void* const* facs, int n)

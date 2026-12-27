@@ -21,8 +21,10 @@
 // nearby player's CURRENT log,
 // asked for by LOG_ASK through the world server (route AREA - the games that have this player's sector in their delivery area)
 // and answered in LOG_PARTs by slot, without telling that player (377). Every log has its IP addresses replaced and every
-// player identity code cut to its first 8 characters before it is compressed (coopbug::ScrubIps) - an answering game scrubs its
-// own. Everything goes into one zip under coopbug::kPackLimit,
+// player identity code cut to its first 8 characters, and the Windows user name in every folder path replaced, before it is
+// compressed (coopbug::ScrubLog) - an answering game scrubs its own. The log of the world server this game plays on, when the report
+// does not hold it, is uploaded into the report's thread by that world server itself (src/common/serverlog.h).
+// Everything goes into one zip under coopbug::kPackLimit,
 // each log keeping a share of the room through the first pass (coopbug::SetBudgetFloors), the earlier launches' logs cut
 // first, oldest part first (coopbug::PlanBudget, coopbug::EarlierLogOrder), with report.txt
 // saying what is in it and what
@@ -92,24 +94,10 @@ namespace coop { std::string ItemsKeeperRepairToken(); }   /* T-910: items.cpp (
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
-#include <winhttp.h>
 #include <process.h>
-#pragma comment(lib, "winhttp.lib")
-#ifndef WINHTTP_OPTION_SECURE_PROTOCOLS
-#define WINHTTP_OPTION_SECURE_PROTOCOLS 84
-#endif
-#ifndef WINHTTP_QUERY_RETRY_AFTER
-#define WINHTTP_QUERY_RETRY_AFTER 36
-#endif
-#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1
-#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1 0x00000080
-#endif
-#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1
-#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1 0x00000200
-#endif
-#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
-#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
-#endif
+#include "../common/reportsend.h"           /* the read of a log's newest part and the HTTPS post, shared with the world server */
+#include "../common/serverlog.h"            /* the world server's log for a report: its message, the wait for the world */
+#include "../common/datadir.h"              /* the default data folder - a worlds folder of the player's own choice is not told */
 
 #include <string>
 #include <vector>
@@ -223,7 +211,8 @@ struct Shared
     std::string nearbyNote;
     std::vector<unsigned char> body;  /* the last packed upload, kept in memory for TRY AGAIN */
     std::string boundary;
-    Shared() : gen(0), phase(0), pct(0), ok(0), failKind(0), failCode(0), nearbyFinal(0) {}
+    int serverIn;                     /* 1 = that upload holds the world server's log */
+    Shared() : gen(0), phase(0), pct(0), ok(0), failKind(0), failCode(0), nearbyFinal(0), serverIn(0) {}
 };
 Shared g_sh;
 /* a report's stop flag, by generation: CANCEL raises it, the worker reads it between segments and between upload chunks */
@@ -235,7 +224,7 @@ volatile long g_testBusy = 0;   /* 1 while a test pack is being made */
 struct TestNearby { int done; std::vector<NearbyLog> nearby; std::string note; TestNearby() : done(1) {} };
 TestNearby g_testNb;
 /* T-1401 2c: a sent report's thread, from its worker to the main thread (g_cs); ThreadTick takes it (ready -> 0) */
-struct SentThread { long gen; int ready; unsigned long long thread; SentThread() : gen(0), ready(0), thread(0) {} };
+struct SentThread { long gen; int ready; unsigned long long thread; int serverIn; SentThread() : gen(0), ready(0), thread(0), serverIn(0) {} };
 SentThread g_sent;
 
 /* ---- the nearby players' answers to this game's ask: MAIN THREAD ---- */
@@ -266,6 +255,21 @@ struct LastAsk
     LastAsk() : valid(0), askId(0), askAt(0) { std::memset(label, 0, sizeof(label)); }
 };
 LastAsk g_lastAsk;
+/* the last player report, for the world server it was made on (ServerLogReport): TRY AGAIN posts the same report, so it keeps its
+   label and world. MAIN THREAD. */
+struct ServerReport
+{
+    long gen;
+    unsigned char label[coopbug::kLogLabelBytes];
+    std::string world;       /* the id of the world it was made in; "" = made outside one */
+    std::string logPath;     /* the log of the world server this game started ("" = none) */
+    std::string serverDir;   /* the folder of the world server this game plays on, when this computer runs it */
+    ServerReport() : gen(0) { std::memset(label, 0, sizeof(label)); }
+};
+ServerReport g_srvReport;
+/* the threads that wait for their world to let this game in again (srvlog::WaitingDecide), oldest first. MAIN THREAD. */
+struct ServerWaiting { long gen; std::string world; srvlog::ReportThread t; unsigned int sinceMs; int said; ServerWaiting() : gen(0), sinceMs(0), said(0) {} };
+std::vector<ServerWaiting> g_srvWaiting;
 
 /* ---- this game's answer to another game's ask ---- */
 struct Answer
@@ -295,43 +299,8 @@ long long FileTimeSec(const FILETIME& ft) { return (long long)((((unsigned long 
 /* =========================================================================================================================
    FILES (worker threads)
    ========================================================================================================================= */
-/* The newest `window` bytes of a file as it is now (a log being written is read up to its size at the moment it is opened),
-   starting after a line end when the start was cut. */
-bool ReadTail(const std::wstring& path, unsigned long long window, std::string* out, unsigned long long* total,
-              unsigned long long* dropped, long long* lastWriteSec)
-{
-    out->clear(); *total = 0; *dropped = 0; if (lastWriteSec) *lastWriteSec = 0;
-    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                             FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz; sz.QuadPart = 0;
-    FILETIME wt; std::memset(&wt, 0, sizeof(wt));
-    if (!::GetFileSizeEx(h, &sz)) { ::CloseHandle(h); return false; }
-    if (lastWriteSec && ::GetFileTime(h, NULL, NULL, &wt)) *lastWriteSec = FileTimeSec(wt);
-    const unsigned long long size = (unsigned long long)sz.QuadPart;
-    const unsigned long long start = size > window ? size - window : 0;
-    LARGE_INTEGER at; at.QuadPart = (LONGLONG)start;
-    if (start > 0 && !::SetFilePointerEx(h, at, NULL, FILE_BEGIN)) { ::CloseHandle(h); return false; }
-    out->resize((size_t)(size - start));
-    size_t got = 0;
-    while (got < out->size())
-    {
-        DWORD want = (DWORD)((out->size() - got) > (4u << 20) ? (4u << 20) : (out->size() - got)), n = 0;
-        if (!::ReadFile(h, &(*out)[got], want, &n, NULL) || n == 0) break;
-        got += n;
-    }
-    ::CloseHandle(h);
-    out->resize(got);
-    *total = size;
-    *dropped = start;
-    if (start > 0)
-    {
-        const size_t off = coopbug::WindowStart(out->data(), out->size());
-        out->erase(0, off);
-        *dropped += off;
-    }
-    return true;
-}
+using reportsend::ReadTail;
+using reportsend::Widen;
 std::string Narrow(const std::wstring& w)
 {
     if (w.empty()) return std::string();
@@ -340,15 +309,6 @@ std::string Narrow(const std::wstring& w)
     std::string s((size_t)n, '\0');
     ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, NULL, NULL);
     return s;
-}
-std::wstring Widen(const std::string& s)
-{
-    if (s.empty()) return std::wstring();
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), NULL, 0);
-    if (n <= 0) return std::wstring();
-    std::wstring w((size_t)n, L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
-    return w;
 }
 /* The game's folder (where kenshi_x64.exe is, and where Kenshi writes its crash file), with a trailing backslash. */
 std::wstring GameFolder()
@@ -413,126 +373,15 @@ void Finish(long gen, int ok, int kind, int code)
     if (g_sh.gen != gen) return;
     g_sh.phase = kPhDone; g_sh.ok = ok; g_sh.failKind = kind; g_sh.failCode = code;
 }
-/* Decision 952 a: WinHTTP's secure-failure report. Registered on the request for WINHTTP_CALLBACK_FLAG_SECURE_FAILURE only; the
-   session is synchronous, so it runs on Post's own thread inside WinHttpSendRequest. dwContext = the address of Post's local
-   flags DWORD (passed to WinHttpSendRequest); it touches only that. */
-void CALLBACK OnSecureFailure(HINTERNET, DWORD_PTR ctx, DWORD status, LPVOID info, DWORD infoLen)
-{
-    if (status == WINHTTP_CALLBACK_STATUS_SECURE_FAILURE && ctx != 0 && info != 0 && infoLen >= sizeof(DWORD))
-        *(DWORD*)ctx |= *(const DWORD*)info;
-}
-/* T-1401 2c: what one POST got back - the Windows error (0 = an answer came), the answer's status, its Retry-After in seconds (0 =
-   none), its first 4096 bytes of text, and relayErr (coopbug::kErrNoRelay / kErrBadRelay: the address itself was refused). */
-struct PostOut
-{
-    int winErr, status, retryAfterSec, relayErr;
-    std::string reply;
-    PostOut() : winErr(0), status(0), retryAfterSec(0), relayErr(0) {}
-};
-/* 1 answered 2xx; 0 failed (*o says why); -1 stopped by `stop`. *trace = the step it ended in, its times and the bytes handed to Windows
-   (coopbug::SendTraceText), for the log line. progressGen != 0: a player's report, whose "Sending your report... n%" follows the
-   upload; 0: a friend's thread upload (T-1401 2c), which writes nothing the screen reads. */
+using reportsend::PostOut;
+/* a player's report on its way: the percent the screen reads (`ctx` = its generation) */
+void PostProgress(void* ctx, int percent) { SetPhase(*(const long*)ctx, kPhSending, percent); }
+/* 1 answered 2xx; 0 failed (*o says why); -1 stopped by `stop` (reportsend::PostTo). progressGen != 0: a player's report, whose
+   "Sending your report... n%" follows the upload; 0: a friend's thread upload, which writes nothing the screen reads. */
 int PostTo(const std::string& url, long progressGen, volatile long* stop, const std::string& boundary, const std::vector<unsigned char>& body,
            PostOut* o, std::string* trace)
 {
-    o->winErr = 0; o->status = 0; o->retryAfterSec = 0; o->relayErr = 0; o->reply.clear();
-    const DWORD t0 = ::GetTickCount();
-    DWORD tStep = t0;
-    int step = coopbug::kStepOpen;
-    size_t sent = 0;
-    *trace = coopbug::SendTraceText(step, 0, 0, 0, (unsigned long)body.size());
-    if (url.empty()) { o->relayErr = coopbug::kErrNoRelay; return 0; }
-    /* HTTPS only: the report carries the players' logs and their words */
-    const std::wstring wurl = Widen(url);
-    URL_COMPONENTS uc; std::memset(&uc, 0, sizeof(uc));
-    uc.dwStructSize = sizeof(uc);
-    uc.dwSchemeLength = (DWORD)-1; uc.dwHostNameLength = (DWORD)-1; uc.dwUrlPathLength = (DWORD)-1; uc.dwExtraInfoLength = (DWORD)-1;
-    if (!::WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc) || uc.lpszHostName == 0 || uc.dwHostNameLength == 0)
-    { o->relayErr = coopbug::kErrBadRelay; return 0; }
-    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
-    /* T-1401 2c: plain HTTP only to the local TEST service of the bench (bugrelayport=, coopbug::RelayPlainOk) */
-    const int secure = uc.nScheme == INTERNET_SCHEME_HTTPS ? 1 : 0;
-    std::string hostA;   /* the host name in ASCII (anything else becomes '?', never the loopback name) */
-    for (size_t i = 0; i < host.size(); ++i) hostA += (host[i] > 0 && host[i] < 128) ? (char)host[i] : '?';
-    if (secure == 0 && coopbug::RelayPlainOk(uc.nScheme == INTERNET_SCHEME_HTTP ? 1 : 0, hostA) == 0)
-    { o->relayErr = coopbug::kErrBadRelay; return 0; }
-    std::wstring path = uc.lpszUrlPath ? std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) : std::wstring();
-    if (uc.lpszExtraInfo) path += std::wstring(uc.lpszExtraInfo, uc.dwExtraInfoLength);
-    if (path.empty()) path = L"/";
-    int winErr = 0, status = 0, stopped = 0;
-    DWORD secureFlags = 0;   /* OnSecureFailure's flags: why a secure connection was refused (12175) */
-    HINTERNET s = ::WinHttpOpen(swnames::kBugReportAgentW, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    HINTERNET c = 0, r = 0;
-    if (s == 0) winErr = (int)::GetLastError();
-    if (s != 0)
-    {
-        DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-        ::WinHttpSetOption(s, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));   /* refused on a Windows without TLS 1.2: its default stays */
-        ::WinHttpSetTimeouts(s, 15000, 15000, 30000, 30000);
-        c = ::WinHttpConnect(s, host.c_str(), uc.nPort, 0);   /* names the server only: nothing goes out until the request is sent */
-        if (c == 0) winErr = (int)::GetLastError();
-    }
-    if (c != 0)
-    {
-        r = ::WinHttpOpenRequest(c, L"POST", path.c_str(), NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                 secure != 0 ? WINHTTP_FLAG_SECURE : 0);   /* 0: the local test service only (above) */
-        if (r == 0) winErr = (int)::GetLastError();
-    }
-    if (r != 0)
-    {
-        const std::wstring head = L"Content-Type: multipart/form-data; boundary=" + Widen(boundary);
-        step = coopbug::kStepReach; tStep = ::GetTickCount();
-        ::WinHttpSetStatusCallback(r, OnSecureFailure, WINHTTP_CALLBACK_FLAG_SECURE_FAILURE, 0);
-        if (!::WinHttpSendRequest(r, head.c_str(), (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, (DWORD)body.size(), (DWORD_PTR)&secureFlags))
-            winErr = (int)::GetLastError();
-        if (winErr == 0) { step = coopbug::kStepUpload; tStep = ::GetTickCount(); }
-        while (winErr == 0 && sent < body.size())
-        {
-            if (*stop != 0) { stopped = 1; break; }
-            const DWORD chunk = (DWORD)((body.size() - sent) > 65536u ? 65536u : (body.size() - sent));
-            DWORD wrote = 0;
-            if (!::WinHttpWriteData(r, &body[sent], chunk, &wrote)) { winErr = (int)::GetLastError(); break; }
-            sent += wrote;
-            if (progressGen != 0) SetPhase(progressGen, kPhSending, (int)((unsigned long long)sent * 100ull / (unsigned long long)body.size()));
-        }
-        if (winErr == 0 && !stopped) { step = coopbug::kStepAnswer; tStep = ::GetTickCount(); }
-        if (winErr == 0 && !stopped && !::WinHttpReceiveResponse(r, NULL)) winErr = (int)::GetLastError();
-        if (winErr == 0 && !stopped)
-        {
-            step = coopbug::kStepRead; tStep = ::GetTickCount();
-            DWORD st = 0, sz = sizeof(st);
-            if (::WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &sz, WINHTTP_NO_HEADER_INDEX))
-                status = (int)st;
-            else winErr = (int)::GetLastError();
-            /* T-1401 2c: the service's Retry-After (seconds) on a 503, read as TEXT - WinHTTP refuses WINHTTP_QUERY_FLAG_NUMBER
-               for this header (error 12154; run T2569 waited the 5 s default although the service sent 3) */
-            wchar_t raBuf[64]; DWORD raSz = sizeof(raBuf);
-            if (winErr == 0 && ::WinHttpQueryHeaders(r, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_HEADER_NAME_BY_INDEX, raBuf, &raSz, WINHTTP_NO_HEADER_INDEX))
-            {
-                std::string raText;
-                for (DWORD i = 0; i < raSz / sizeof(wchar_t) && i < 63; ++i) raText += (raBuf[i] > 0 && raBuf[i] < 128) ? (char)raBuf[i] : (char)63;
-                o->retryAfterSec = coopbug::RetryAfterSeconds(raText);
-            }
-            char buf[4096];
-            DWORD avail = 0, total = 0;
-            while (winErr == 0 && total < 65536 && ::WinHttpQueryDataAvailable(r, &avail) && avail != 0)
-            {
-                DWORD n = 0;
-                if (!::WinHttpReadData(r, buf, avail > sizeof(buf) ? (DWORD)sizeof(buf) : avail, &n) || n == 0) break;
-                if (o->reply.size() < 4096) o->reply.append(buf, (o->reply.size() + n) > 4096 ? 4096 - o->reply.size() : n);   /* T-1401 2c: the answer's text is kept */
-                total += n;
-            }
-        }
-    }
-    if (r != 0) ::WinHttpCloseHandle(r);
-    if (c != 0) ::WinHttpCloseHandle(c);
-    if (s != 0) ::WinHttpCloseHandle(s);
-    const DWORD tEnd = ::GetTickCount();
-    *trace = coopbug::SendTraceText(step, (unsigned long)(tEnd - t0), (unsigned long)(tEnd - tStep), (unsigned long)sent, (unsigned long)body.size());
-    if (winErr == ERROR_WINHTTP_SECURE_FAILURE) *trace += "; " + coopbug::SecureFailureText((unsigned long)secureFlags);
-    o->winErr = winErr; o->status = status;
-    if (stopped) return -1;
-    return coopbug::SendSucceeded(winErr, status) ? 1 : 0;
+    return reportsend::PostTo(url, stop, 0, progressGen != 0 ? &PostProgress : 0, &progressGen, boundary, body, o, trace);
 }
 /* A player's report: 1 sent; 0 failed (*kind, *code as the box says them); -1 stopped by CANCEL. *reply = the answer's text. */
 int Post(long gen, const std::string& url, const std::string& boundary, const std::vector<unsigned char>& body, int* kind, int* code,
@@ -568,6 +417,7 @@ struct Job
     std::string keeperText;  /* T-910: every [KEEPER] line of this launch (LogKeeperLinesText), for keeper-lines.txt */
     std::string perfHead;    /* owner 2041: report.txt's frame-time lines (coop::PerfReportText), read on the main thread */
     std::string bodyText;    /* owner 2038: report.txt's body-part block (medical.cpp MedicalBodyReportText), read in FillJob */
+    coopbug::ScrubWords words;  /* the folders the logs must not tell (LogScrubWords), read on the main thread */
     std::wstring crashFolder;   /* <mod folder>\crashes\ (src/common/crashkeep.h); empty = the mod folder could not be read */
     int testPack;               /* 1 = the TEST-ONLY bugpack lever: packed as a report is, listed in the log, never sent */
     int relayMode;              /* T-1401 2c: coopbug::kRelay* from the TEST-ONLY cfg bugrelay= (0 = the real service) */
@@ -828,7 +678,7 @@ struct KeptLaunch
    crash file whole (at most 4 MB). `size1`/`end1`, `size2`/`end2`: copy 1's and copy 2's size and last write (0 = absent).
    False = the report was stopped. */
 bool ReadKept(const std::wstring& folder, unsigned long long size1, long long end1, unsigned long long size2, long long end2,
-              volatile long* stop, std::vector<KeptLaunch>* out)
+              const coopbug::ScrubWords& words, volatile long* stop, std::vector<KeptLaunch>* out)
 {
     out->clear();
     if (folder.empty()) return true;
@@ -872,7 +722,7 @@ bool ReadKept(const std::wstring& folder, unsigned long long size1, long long en
             any = true;
             if (k == (int)cooplogrot::kPartCurrent && swcrashkeep::SameLog(p.rawTotal, end, size1, end1)) { e.state = 1; e.sameAs = swnames::kLogPrev; }
             else if (k == (int)cooplogrot::kPartCurrent && swcrashkeep::SameLog(p.rawTotal, end, size2, end2)) { e.state = 1; e.sameAs = swnames::kLogPrev2; }
-            else if (!coopbug::PackLog(raw, &p, stop)) return false;
+            else if (!coopbug::PackLog(raw, &p, stop, &words)) return false;
         }
         if (e.state != 0)
         {
@@ -918,11 +768,13 @@ void RunJob(Job& j)
 {
     std::vector<unsigned char> body;
     std::string boundary;
+    int serverIn = 0;   /* 1 = a part of the world server's log is in the zip */
     if (j.sendOnly)
     {
         Lock l;
         body = g_sh.body;
         boundary = g_sh.boundary;
+        serverIn = g_sh.serverIn;
     }
     else
     {
@@ -933,18 +785,18 @@ void RunJob(Job& j)
         std::string raw;
         long long prevEnd = 0, olderEnd = 0;
         const bool haveCur = ReadTail(j.log0, coopbug::kRawLogWindow, &raw, &cur.rawTotal, &cur.rawDropped, 0);
-        if (haveCur && !coopbug::PackLog(raw, &cur, stop)) return;
+        if (haveCur && !coopbug::PackLog(raw, &cur, stop, &j.words)) return;
         const bool havePrev = ReadTail(j.log1, coopbug::kRawLogWindow, &raw, &prev.rawTotal, &prev.rawDropped, &prevEnd);
         const long long prevCrashAt = havePrev ? swcrashkeep::CrashLineUtcSec(raw.data(), raw.size()) : 0;   /* T-1374 fold: its [CRASH] time */
-        if (havePrev && !coopbug::PackLog(raw, &prev, stop)) return;
+        if (havePrev && !coopbug::PackLog(raw, &prev, stop, &j.words)) return;
         const bool haveOlder = ReadTail(j.log2, coopbug::kRawLogWindow, &raw, &older.rawTotal, &older.rawDropped, &olderEnd);
         const long long olderCrashAt = haveOlder ? swcrashkeep::CrashLineUtcSec(raw.data(), raw.size()) : 0;
-        if (haveOlder && !coopbug::PackLog(raw, &older, stop)) return;
+        if (haveOlder && !coopbug::PackLog(raw, &older, stop, &j.words)) return;
         /* the world server's log, newest bytes kept like the game's logs, scrubbed by the same PackLog (it names players by their
            identity code); no file there (no world server started, or one that never wrote) = no part and no line */
         coopbug::LogPack server;
         const bool haveServer = !j.serverLog.empty() && ReadTail(j.serverLog, coopbug::kRawLogWindow, &raw, &server.rawTotal, &server.rawDropped, 0);
-        if (haveServer && !coopbug::PackLog(raw, &server, stop)) return;
+        if (haveServer && !coopbug::PackLog(raw, &server, stop, &j.words)) return;
         /* a launch whose log grew past 2 MB is in up to three parts: its opening (.start, the first 2 MB), its middle (.prev)
            and its newest part (the log itself, read above) - packed the same way, sent in that order, in that launch's share */
         coopbug::LogPack opening[3], middle[3];
@@ -952,9 +804,9 @@ void RunJob(Job& j)
         for (int L = 0; L < 3; ++L)
         {
             haveOpening[L] = !j.logStart[L].empty() && ReadTail(j.logStart[L], coopbug::kRawLogWindow, &raw, &opening[L].rawTotal, &opening[L].rawDropped, 0);
-            if (haveOpening[L] && !coopbug::PackLog(raw, &opening[L], stop)) return;
+            if (haveOpening[L] && !coopbug::PackLog(raw, &opening[L], stop, &j.words)) return;
             haveMiddle[L] = !j.logMiddle[L].empty() && ReadTail(j.logMiddle[L], coopbug::kRawLogWindow, &raw, &middle[L].rawTotal, &middle[L].rawDropped, 0);
-            if (haveMiddle[L] && !coopbug::PackLog(raw, &middle[L], stop)) return;
+            if (haveMiddle[L] && !coopbug::PackLog(raw, &middle[L], stop, &j.words)) return;
         }
         raw.clear();
         std::string crashName; std::vector<unsigned char> crash;
@@ -964,7 +816,7 @@ void RunJob(Job& j)
            repeated (that log is in the report already) */
         std::vector<KeptLaunch> kept;
         if (!ReadKept(j.crashFolder, havePrev ? prev.rawTotal : 0, havePrev ? prevEnd : 0, haveOlder ? older.rawTotal : 0, haveOlder ? olderEnd : 0,
-                      stop, &kept)) return;
+                      j.words, stop, &kept)) return;
         /* T-1402: the stored copy of the reporter's map square (reading only; the files whole, never scrubbed) */
         std::vector<AreaFile> area;
         std::string areaText;
@@ -1089,7 +941,7 @@ void RunJob(Job& j)
         }
         /* T-910: every [KEEPER] line of this launch, kept in memory (coop_log.h LogKeeperLinesText); its IP addresses removed as a log's are; never cut */
         std::string keeperClean;
-        coopbug::ScrubIps(j.keeperText, &keeperClean);
+        coopbug::ScrubLog(j.keeperText, &j.words, &keeperClean);
         const std::vector<unsigned char> keeperRaw(keeperClean.begin(), keeperClean.end());
         if (!keeperRaw.empty())
         {
@@ -1231,10 +1083,12 @@ void RunJob(Job& j)
         }
         DebugLog("[BUG] report packed: zip " + Num(zip.size()) + " bytes (limit " + Num(coopbug::kPackLimit) + "), " + Num(es.size()) + " files, "
                  + (cut.fits ? "within the limit" : "STILL OVER the limit after every cut") + "; nearby: " + nearbyNote);
+        for (size_t k = 0; k < parts.size(); ++k) if (parts[k].order == coopbug::kOrderServerLog && !coopbug::PartLeftOut(bp, cut, k)) serverIn = 1;
         Lock l;
         if (g_sh.gen != j.gen) return;
         g_sh.body = body;   /* kept in memory only (373), for TRY AGAIN */
         g_sh.boundary = boundary;
+        g_sh.serverIn = serverIn;
     }
     if (body.empty()) { Finish(j.gen, 0, coopbug::kFailOther, 0); return; }
     SetPhase(j.gen, kPhSending, 0);
@@ -1246,7 +1100,7 @@ void RunJob(Job& j)
     if (r == 1)
     {   /* T-1401 2c: the thread goes to the main thread (ThreadTick), which tells the nearby games that answered this report's ask */
         Lock l;
-        g_sent.gen = j.gen; g_sent.ready = 1; g_sent.thread = thread;
+        g_sent.gen = j.gen; g_sent.ready = 1; g_sent.thread = thread; g_sent.serverIn = serverIn;
     }
     Finish(j.gen, r == 1 ? 1 : 0, kind, code);
     DebugLog(r == 1 ? std::string("[BUG] report sent (") + Num(body.size()) + " bytes; " + trace + ") to the " + coopbug::RelayServiceName(j.relayMode, j.relayPort)
@@ -1277,7 +1131,31 @@ unsigned __stdcall TestPackMain(void* arg)
 /* =========================================================================================================================
    THIS GAME'S ANSWER TO ANOTHER GAME'S ASK (worker thread, then the main thread sends it)
    ========================================================================================================================= */
-struct AnswerJob { std::string name; std::wstring log0; unsigned int cap; };
+struct AnswerJob { std::string name; std::wstring log0; unsigned int cap; coopbug::ScrubWords words; AnswerJob() : cap(0) {} };
+/* MAIN THREAD: the folders this computer's logs must not tell - the user's profile folder when it does not lie under \Users, and the
+   worlds folder when the player keeps it somewhere of his own (not on a switched-off game, which reads no store setting). */
+int Runs(int step);   /* below */
+coopbug::ScrubWords LogScrubWords()
+{
+    coopbug::ScrubWords w;
+    wchar_t v[1024];
+    std::string env[2];
+    const wchar_t* const names[2] = { L"USERPROFILE", L"LOCALAPPDATA" };
+    for (int i = 0; i < 2; ++i)
+    {
+        const DWORD n = ::GetEnvironmentVariableW(names[i], v, 1024);
+        if (n != 0 && n < 1024) env[i] = Narrow(std::wstring(v, n));
+        w.AddProfile(env[i]);
+    }
+    if (Runs(coopreport::kStepServerLog))
+    {
+        std::string data;
+        coopdata::DataDirChoose("", env[1].empty() ? 0 : env[1].c_str(), env[0].empty() ? 0 : env[0].c_str(), &data);
+        const std::string mine = StoreTopDir(), usual = coopdata::WorldsDir(data);
+        if (usual.empty() || coopbug::FolderAt(mine, 0, usual) == 0) w.Add(mine, coopbug::kWorldFolderTag);
+    }
+    return w;
+}
 unsigned __stdcall AnswerMain(void* arg)
 {
     AnswerJob* a = (AnswerJob*)arg;
@@ -1287,7 +1165,7 @@ unsigned __stdcall AnswerMain(void* arg)
         coopbug::LogPack p;
         std::string raw;
         if (ReadTail(a->log0, coopbug::kRawLogWindow, &raw, &p.rawTotal, &p.rawDropped, 0))
-            coopbug::PackLogNewest(raw, &p, a->cap > 4096u ? a->cap - 4096u : a->cap);   /* room for the bundle's own header */
+            coopbug::PackLogNewest(raw, &p, a->cap > 4096u ? a->cap - 4096u : a->cap, &a->words);   /* room for the bundle's own header */
         bundle = coopbug::BundleEncode(a->name, p);
     }
     catch (...) { bundle.clear(); }
@@ -1394,6 +1272,7 @@ void AnswerDecide(const coopbug::AskWaiting& w, bool fromQueue)
     AnswerJob* a = new AnswerJob;
     a->name = ConfigFilePlayerName();
     a->log0 = log0;
+    a->words = LogScrubWords();
     a->cap = maxBytes < coopbug::kNearbyLogMax ? maxBytes : coopbug::kNearbyLogMax;
     { Lock l; g_ans.ready = 0; g_ans.bundle.clear(); }
     g_ans.askId = askId; g_ans.slot = slot; g_ans.next = 0; g_ans.parts = 0; g_ans.askAtMs = w.arrivedMs;   /* the asker's 20 s count from its ask */
@@ -1487,6 +1366,21 @@ void AnswerTick()
 /* =========================================================================================================================
    THIS GAME'S ASK (MAIN THREAD)
    ========================================================================================================================= */
+/* a report's label: 16 bytes mixed from the clocks, the process and the ask number - a tag, nothing personal, never all zero */
+void NewLabel(unsigned char* label)
+{
+    LARGE_INTEGER qpc; qpc.QuadPart = 0; ::QueryPerformanceCounter(&qpc);
+    unsigned int x = (unsigned int)qpc.LowPart ^ ((unsigned int)qpc.HighPart * 2654435761u) ^ (::GetTickCount() * 40503u) ^ (::GetCurrentProcessId() << 7) ^ (g_askNext * 97u);
+    unsigned int any = 0;
+    for (size_t k = 0; k < coopbug::kLogLabelBytes; ++k)
+    {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        if (x == 0) x = 1u;   /* xorshift never leaves 0 */
+        label[k] = (unsigned char)(x >> 24);
+        any |= label[k];
+    }
+    if (any == 0) label[0] = 1;
+}
 /* 1 = asked: the nearby players' answers are awaited; 0 = nobody to ask (the main thread hands over an empty list at once). */
 int AskNearby(long gen, int test, std::string* note)
 {
@@ -1505,16 +1399,7 @@ int AskNearby(long gen, int test, std::string* note)
     if (++g_askNext == 0) ++g_askNext;
     coopbug::LogAsk ask;
     ask.askId = g_askNext; ask.maxBytes = coopbug::kNearbyLogMax; ask.sx = s.x; ask.sy = s.y;
-    {   /* the report's label (for step 2c): 16 bytes mixed from the clocks, the process and the ask number - a tag, nothing personal */
-        LARGE_INTEGER qpc; qpc.QuadPart = 0; ::QueryPerformanceCounter(&qpc);
-        unsigned int x = (unsigned int)qpc.LowPart ^ ((unsigned int)qpc.HighPart * 2654435761u) ^ (::GetTickCount() * 40503u) ^ (::GetCurrentProcessId() << 7) ^ (g_askNext * 97u);
-        for (size_t k = 0; k < coopbug::kLogLabelBytes; ++k)
-        {
-            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-            if (x == 0) x = 1u;   /* xorshift never leaves 0 */
-            ask.label[k] = (unsigned char)(x >> 24);
-        }
-    }
+    NewLabel(ask.label);
     std::vector<char> in;
     coopbug::LogAskEncode(&in, ask);
     if (!StoreSendLive(cooplive::kRouteArea, cooplive::AreaTarget(key, -1), cooplive::kInnerLogAsk, in, true))
@@ -1627,6 +1512,7 @@ void FillJob(Job* j)
     j->perfHead = coop::PerfReportText();   /* owner 2041: the latest [PERF] line and the 10-minute summary */
     j->info = InfoLine(j->where);
     j->bodyText = MedicalBodyReportText();   /* owner 2038: on the main thread, as the selection is read */
+    j->words = LogScrubWords();
     j->relayMode = ConfigBugRelay();   /* T-1401 2c: TEST-ONLY bugrelay= picks the test service */
     j->relayPort = ConfigBugRelayPort();   /* ... and TEST-ONLY bugrelayport= its local copy (coopbug::RelayAddress) */
     if (Runs(coopreport::kStepKeeper))   /* T-1457: not on a switched-off game */
@@ -1687,6 +1573,22 @@ void FillJob(Job* j)
             j->areaMirrorState = ReadWhole(Widen(j->areaMirror), areareport::kFileMax, &j->areaMirrorBytes, &j->areaMirrorErr, &j->areaMirrorTooBig);
     }
 }
+/* MAIN THREAD, at SEND: what the world server's log needs of this report (its label, its world, this computer's own world server);
+   TRY AGAIN keeps what the report had. A report made in a world whose link is down belongs to that world still. */
+void ServerLogReport(long gen, int sendOnly, int asked)
+{
+    if (sendOnly) { g_srvReport.gen = gen; return; }
+    g_srvReport = ServerReport();
+    g_srvReport.gen = gen;
+    if (!Runs(coopreport::kStepLiveTicks)) return;   /* a switched-off game has no world server */
+    if (asked) std::memcpy(g_srvReport.label, g_col.label, sizeof(g_srvReport.label));
+    else NewLabel(g_srvReport.label);
+    g_srvReport.world = StoreLinkWorldId();
+    if (g_srvReport.world.empty() && GameplayRunning()) g_srvReport.world = StoreHeldWorldId();
+    g_srvReport.logPath = UiServerLogPath();
+    std::string mirror; int owner = -1; long long at = 0; unsigned long long seq = 0;
+    StoreAreaReportFiles(0, 0, &mirror, &g_srvReport.serverDir, &owner, &at, &seq);   /* the server's folder is the same whatever the square */
+}
 void StartJob(const std::string& desc, int sendOnly)
 {
     const long gen = ++g_genNext;
@@ -1695,6 +1597,7 @@ void StartJob(const std::string& desc, int sendOnly)
     std::string note;
     if (!sendOnly && !Runs(coopreport::kStepAskNearby)) note = "none asked (the mod is switched off in this game)";   /* T-1457 */
     const int asked = (sendOnly || !Runs(coopreport::kStepAskNearby)) ? 0 : AskNearby(gen, 0, &note);
+    ServerLogReport(gen, sendOnly, asked);
     {
         Lock l;
         g_sh.gen = gen; g_sh.phase = sendOnly ? kPhSending : kPhPreparing; g_sh.pct = 0; g_sh.ok = 0; g_sh.failKind = 0; g_sh.failCode = 0;
@@ -1732,13 +1635,64 @@ void CancelJob(const char* why)
 /* =========================================================================================================================
    T-1401 STEP 2c: THE REPORT'S THREAD (owner 1784, F1277 design a)
    ========================================================================================================================= */
+/* THE WORLD SERVER'S LOG (src/common/serverlog.h). MAIN THREAD: a sent report's thread goes to the world server of the world the report
+   was made in, which uploads its own log into it - unless the report holds that log already. No answer comes back, nothing is shown:
+   log lines only. */
+void ServerThreadHave(long gen, unsigned long long thread, int serverIn)
+{
+    if (g_srvReport.gen != gen || !Runs(coopreport::kStepLiveTicks)) return;
+    const std::string head = "[BUG] report " + NumI(gen) + ": the world server's log ";
+    if (srvlog::ReportHoldsServerLog(serverIn != 0, g_srvReport.logPath, g_srvReport.serverDir)) { DebugLog(head + "is in the report already - the world server is not asked"); return; }
+    ServerWaiting w;
+    w.gen = gen;
+    w.world = g_srvReport.world;   /* never the world of now: another one may have been joined since the report was made */
+    if (w.world.empty()) { DebugLog(head + "is not asked for - the report was made outside a multiplayer world"); return; }
+    std::memcpy(w.t.label, g_srvReport.label, sizeof(w.t.label));
+    w.t.thread = thread;
+    w.t.test = ConfigBugRelay() != coopbug::kRelayReal ? 1 : 0;
+    if (!srvlog::ReportThreadOk(w.t)) { DebugLog(head + "is not asked for - the report service named no thread a world server takes"); return; }
+    w.sinceMs = (unsigned int)::GetTickCount();
+    if (g_srvWaiting.size() >= srvlog::kWaitingMax) g_srvWaiting.erase(g_srvWaiting.begin());   /* the oldest gives way */
+    g_srvWaiting.push_back(w);
+}
+/* every bug-report tick: a waiting thread goes out once its own world has this game in, and is forgotten after 30 minutes */
+void ServerThreadTick()
+{
+    if (g_srvWaiting.empty()) return;
+    const std::string in = StoreLinkWorldId();
+    for (size_t i = 0; i < g_srvWaiting.size();)
+    {
+        ServerWaiting& w = g_srvWaiting[i];
+        const unsigned int age = (unsigned int)::GetTickCount() - w.sinceMs;
+        const int d = srvlog::WaitingDecide(w.world, in, age);
+        const std::string head = "[BUG] report " + NumI(w.gen) + " thread " + coopbug::ThreadText(w.t.thread) + ": ";
+        if (d == srvlog::kWaitDrop)
+            DebugLog(head + "its world did not let this game in again within 30 minutes - its world server is not asked for its log");
+        else if (d == srvlog::kWaitSend)
+        {
+            std::vector<char> b;
+            if (!srvlog::ReportThreadEncode(&b, w.t) || !StoreSendReportThread(b)) { ++i; continue; }   /* the link fell this moment: it waits on */
+            DebugLog(head + "REPORT_THREAD sent - the world server is asked to upload its log into it (report label " + coopbug::LabelHex(w.t.label)
+                     + ", " + Num(age / 1000u) + " s after the report was sent" + (w.t.test ? ", a test game" : "") + ")");
+        }
+        else
+        {
+            if (!w.said) { w.said = 1; DebugLog(head + "this game is not in the report's world now - its world server is asked once it is again (at most 30 minutes)"); }
+            ++i;
+            continue;
+        }
+        g_srvWaiting.erase(g_srvWaiting.begin() + (long)i);
+    }
+}
 /* THE REPORTER, MAIN THREAD: once its report is answered with a thread, each game that answered its ask gets one LOG_THREAD (route
    SLOT). Log lines only; the reporter's own screens are those of any sent report. */
 void ThreadTick()
 {
     unsigned long long thread = 0;
     long gen = 0;
-    { Lock l; if (!g_sent.ready) return; g_sent.ready = 0; thread = g_sent.thread; gen = g_sent.gen; }
+    int serverIn = 0;
+    { Lock l; if (!g_sent.ready) return; g_sent.ready = 0; thread = g_sent.thread; gen = g_sent.gen; serverIn = g_sent.serverIn; }
+    ServerThreadHave(gen, thread, serverIn);
     if (!g_lastAsk.valid)
     {
         DebugLog("[BUG] report " + NumI(gen) + ": no nearby game is told its thread - none was asked (or the wait for their answers did not finish)");
@@ -1793,6 +1747,7 @@ struct ThreadJob
     unsigned long long thread;
     unsigned int askId, fromSlot;
     int relayMode;
+    coopbug::ScrubWords words;   /* the folders these logs must not tell (LogScrubWords) */
 };
 volatile long g_thrBusy = 0;   /* 1 while an upload into a report's thread runs (one at a time) */
 volatile long g_thrStop = 0;   /* never raised: such an upload runs to its end */
@@ -1845,7 +1800,7 @@ void ThreadUploadRun(const ThreadJob& t)
     coopbug::LogPack cur, prev, start;
     std::string raw;
     const bool haveCur = !t.log0.empty() && ReadTail(t.log0, coopbug::kRawLogWindow, &raw, &cur.rawTotal, &cur.rawDropped, 0);
-    if (haveCur) coopbug::PackLogNewest(raw, &cur, kThreadCurLogCap);
+    if (haveCur) coopbug::PackLogNewest(raw, &cur, kThreadCurLogCap, &t.words);
     const unsigned long long curBytes = coopbug::PackBytes(cur, 0) + sizeof(coopbug::kFinalBlock);
     unsigned long long room = coopbug::kPackLimit - kThreadSlack - (curBytes < coopbug::kPackLimit - kThreadSlack ? curBytes : coopbug::kPackLimit - kThreadSlack);
     /* T-1485 (owner 1912): this launch's opening part next (the load, the first [TOWNLINK] lines - F2104), before the previous launch's
@@ -1853,12 +1808,12 @@ void ThreadUploadRun(const ThreadJob& t)
     const bool haveStart = !t.logStart0.empty() && ReadTail(t.logStart0, coopbug::kRawLogWindow, &raw, &start.rawTotal, &start.rawDropped, 0);
     if (haveStart)
     {
-        coopbug::PackLogNewest(raw, &start, room < kThreadStartLogCap ? room : kThreadStartLogCap);
+        coopbug::PackLogNewest(raw, &start, room < kThreadStartLogCap ? room : kThreadStartLogCap, &t.words);
         const unsigned long long startBytes = coopbug::PackBytes(start, 0) + sizeof(coopbug::kFinalBlock);
         room = startBytes < room ? room - startBytes : 0;
     }
     const bool havePrev = !t.log1.empty() && ReadTail(t.log1, coopbug::kRawLogWindow, &raw, &prev.rawTotal, &prev.rawDropped, 0);
-    if (havePrev) coopbug::PackLogNewest(raw, &prev, room);
+    if (havePrev) coopbug::PackLogNewest(raw, &prev, room, &t.words);
     raw.clear();
     std::string m = "Logs from a nearby player's game for the bug report in this thread (report label " + t.labelHex + ", ask " + Num(t.askId) + ").\r\n"
                     + t.info + "\r\n\r\n";
@@ -1924,6 +1879,7 @@ void ThreadUploadLaunch(const coopbug::LogThread& lt, unsigned int fromSlot, con
     ThreadJob* t = new ThreadJob;
     t->name = ConfigFilePlayerName();
     t->info = InfoLine(WhereNow());
+    t->words = LogScrubWords();
     t->relayMode = ConfigBugRelay();
     t->url = coopbug::RelayAddress(t->relayMode, ConfigBugRelayPort());
     t->labelHex = coopbug::LabelHex(lt.label);
@@ -2472,17 +2428,19 @@ void TitleVersionBuild(MyGUI::Widget* art, int pw, int ph, int margin)
              + " w=" + NumI(w) + " h=" + NumI(h) + (ver != 0 ? " above the game's version text" : " in the corner (no game version text found)"));
 }
 
-/* The note is hidden while Kenshi's CREDITS panel (the main menu layout's CreditsPanel, a child of the title art) is up, and shown
-   again when it closes. */
-void NoteCreditsSync(MyGUI::Gui* gui, MyGUI::Widget* art)
+/* The note is hidden while Kenshi's CREDITS panel (the main menu layout's CreditsPanel, a child of the title art) or any window of the
+   mod is up on the title screen, and shown again when the last of them closes. Asked every title frame, from the windows themselves. */
+void NoteSync(MyGUI::Gui* gui, MyGUI::Widget* art)
 {
     MyGUI::Widget* np = Find(gui, kTitleNoteP);
     if (np == 0 || art == 0) return;
     MyGUI::Widget* credits = UiFindLayoutSuffix(art, "CreditsPanel");
-    const bool want = !(credits != 0 && credits->getVisible());
+    const std::string why = swtitle::TitleNoteHideWhy(UiTitleWindowsUp() | (g_st != kStClosed ? (int)swtitle::kTwBugReport : 0),
+                                                      (credits != 0 && credits->getVisible()) ? 1 : 0);
+    const bool want = why.empty();
     if (np->getVisible() == want) return;
     np->setVisible(want);
-    DebugLog(want ? "[UI] title note shown again: the CREDITS panel closed" : "[UI] title note hidden: the CREDITS panel is open");
+    DebugLog(want ? std::string("[UI] title note shown again: no window is open over the title screen") : "[UI] title note hidden: " + why);
 }
 
 /* THE TITLE SCREEN'S BUTTON (369): bottom-left, Kenshi's message-box button (Kenshi_Button2, its caption lit by hand), a child of
@@ -2501,7 +2459,7 @@ void TitleButtonTick(MyGUI::Gui* gui)
                      + ": REPORT A BUG and the note are placed again");
             resized = 1;
         }
-        else { NoteCreditsSync(gui, art); return; }
+        else { NoteSync(gui, art); return; }
     }
     if (b != 0)
     {
@@ -2537,7 +2495,7 @@ void TitleButtonTick(MyGUI::Gui* gui)
     g_titleH = ph;
     TitleNoteBuild(art, pw, ph, margin, btn->getCoord());
     TitleVersionBuild(art, pw, ph, margin);
-    NoteCreditsSync(gui, art);
+    NoteSync(gui, art);
     if (!g_titleLogged)
     {
         g_titleLogged = 1;
@@ -2802,6 +2760,8 @@ void BugReportTick(int atTitle)
     CsInit();
     try { if (Runs(coopreport::kStepLiveTicks)) { CollectTick(); AnswerTick(); ThreadTick(); ThreadUploadPump(); } }   /* T-1457: not on a switched-off game */
     catch (...) { DebugLog("[BUG] a C++ exception in the nearby-log step; nothing more done this frame"); }
+    try { if (Runs(coopreport::kStepLiveTicks)) ServerThreadTick(); }
+    catch (...) { g_srvWaiting.clear(); DebugLog("[BUG] a C++ exception in the world server's log step; no waiting thread is sent"); }
     if (UiGuarded(atTitle) != 0) Latch(atTitle ? "the title screen" : "a world");
 }
 

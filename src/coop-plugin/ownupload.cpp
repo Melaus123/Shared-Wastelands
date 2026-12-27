@@ -44,6 +44,7 @@
 static swlogbudget::Gate s_rlTkSendFailed;   /* [OWNREC] take */
 static swlogbudget::Gate s_rlFetchNoNote;    /* [OWNREC] fetch (T-1578 second re-check fold: a world copy not filed for want of its own.fromworld note) */
 
+namespace coop { void HolderTakeBegins(); void HolderRowsAtIndex(const swholder::Views& v, unsigned long long top); }   /* store.cpp: the person holder table (src/common/personholder.h, in ownrecwire.h) */
 namespace coop {
 
 bool StoreSendAdmin(unsigned type, const std::vector<char>& payload);   /* store.cpp (store.h): one message up the world-server link; false = down or not welcomed */
@@ -217,7 +218,7 @@ int SendOne(const std::string& key)
     if (m.bytes.size() > ownrecw::kMaxRecord)
     {
         ++g_upTooBig;
-        ErrorLog("[OWNREC] " + key + " W=" + U(m.w) + " is " + N((long long)m.bytes.size()) + " bytes, over the 1 MB cap - not sent (counted tooBig)");
+        ErrorLog("[OWNREC] " + key + " W=" + U(m.w) + " is " + N((long long)m.bytes.size()) + " bytes, over the " + N((long long)ownrecw::kMaxRecord) + "-byte cap - not sent (counted tooBig)");
         g_upSettled[key] = ver;
         return 0;
     }
@@ -232,6 +233,7 @@ int SendOne(const std::string& key)
     ownrecw::FlightSent(&g_upFlight, key, m.w, m.crc);
     if (g_upSentLog.size() < ownrecw::kSentLogKeys || g_upSentLog.count(key) != 0) ownrecw::SentLogNote(&g_upSentLog[key], m.w, m.crc);   /* T-1578 group D: this session's copies (StaleBaseRoad) */
     ++g_upSentN;
+    WentBackSentNote(key);
     if (LineDue()) DebugLog("[OWNREC] sent " + key + " W=" + U(m.w) + " bytes=" + N((long long)m.len) + " crc=" + H8(m.crc) + " people=" + N((long long)m.people) + " sent=" + N(g_upSentN));
     return 1;
 }
@@ -247,6 +249,21 @@ void AllKeys(std::vector<std::string>* out)
 }
 
 }   // namespace
+
+/* a copy sent and not answered yet (own.sent's copy in flight) is not confirmed */
+bool OwnUpConfirmedW(const std::string& key, unsigned long long* w)
+{
+    if (g_upDir.empty() || g_upSentState == ownrecw::kSentUnreadable) return false;
+    const std::map<std::string, ownrecw::SentRow>::const_iterator s = g_upSent.find(key);
+    if (s == g_upSent.end() || s->second.w == 0) return false;
+    *w = s->second.w;
+    return true;
+}
+
+bool OwnUpIdleNow()
+{
+    return g_upDir.empty() || (g_upPending.empty() && g_upRetry.empty() && g_upResendDue == 0 && g_upFlight.inflight.empty() && g_upFlight.waiting.empty());
+}
 
 void OwnUpOnWelcome()
 {
@@ -280,6 +297,7 @@ void OwnUpTick()
     for (size_t i = 0; i < notes.size(); ++i) if (ownrecw::IsTravelKey(notes[i])) g_upPending.insert(notes[i]);
     if (g_upSentState == ownrecw::kSentUnreadable) { g_upPending.clear(); return; }
     if (g_upHold != 0) return;   /* TEST-ONLY hold: notes pile up in g_upPending */
+    if (WentBackHeld()) return;   /* the world went back: nothing goes up before the people here are checked; the notes stay pending */
     if (!OwnWorldLive() && !OwnTakeDoneFor(g_upStore, StoreNotebookLinkGen())) return;   /* T-885 piece 2: at the title nothing goes up on a link before its take has finished */
     if (!g_tkNoUpStore.empty() && g_tkNoUpStore == g_upStore) return;   /* fold round 2: its take was refused - nothing goes up until a take of it ends clean */
     if (StoreLinkWorldId().empty() || g_upStore != OwnAutoStoreWant()) return;   /* this link's world's own store only */
@@ -396,6 +414,7 @@ static void TakeBegin(long linkGen, const std::string& want, unsigned int restar
 {
     g_tk = TakeSt(); g_tk.token = ++g_tkToken; g_tk.linkGen = linkGen; g_tk.store = want; g_tk.startMs = g_tk.progressMs = ::GetTickCount(); g_tk.restarts = restarts;
     g_tkNoList = false; g_tkAskDropped = false;
+    coop::HolderTakeBegins();
     ownrecw::IndexAsk a; a.token = g_tk.token; a.store = want;
     if (g_tkDropList)
     {   /* TEST-ONLY `ownrec droplist on`: the index ask is not sent - the take waits as for a list that does not come (T-1578 group D proving lever) */
@@ -564,6 +583,7 @@ static void TakeOnIndex(const ownrecw::IndexMsg& m)
 {
     if (g_tk.phase != kTkAsked || m.token != g_tk.token) { ++g_tkStale; return; }
     g_tk.idx = m; g_tk.progressMs = ::GetTickCount();
+    if (m.status != (unsigned int)ownrecw::kIdxProfile) coop::HolderRowsAtIndex(m.holders, m.holderTop);   /* the person holder table comes with every answer to a known player, whatever became of his records */
     if (m.status != (unsigned int)ownrecw::kIdxOk)
     {
         ++g_tkStatusBad;
@@ -807,6 +827,7 @@ static bool TakeOwnCopyKept(const ownrecw::RecMsg& m, const ownrecw::Held& named
 }
 static void TakeOnRec(const ownrecw::RecMsg& m)
 {
+    const OwnFilingWorldCopy filing;
     if (g_tk.phase != kTkFetch || m.token != g_tk.token) { ++g_tkStale; return; }
     bool inBatch = false;
     for (size_t i = 0; i < g_tk.batch.size(); ++i) if (g_tk.batch[i] == m.key) { inBatch = true; break; }
@@ -838,6 +859,7 @@ static void TakeOnRec(const ownrecw::RecMsg& m)
    next load's take, seeing the world moved on, lays the world's copy even if the running game writes the key again before then. */
 static void FetchOnRec(const ownrecw::RecMsg& m)
 {
+    const OwnFilingWorldCopy filing;
     std::map<unsigned int, UpFetch>::iterator f = g_upFetch.find(m.token);
     if (f == g_upFetch.end() || f->second.key != m.key) { ++g_tkStale; return; }
     const UpFetch want = f->second; g_upFetch.erase(f);
@@ -918,6 +940,15 @@ bool OwnTakeServerRow(const std::string& store, long linkGen, const std::string&
     *w = it->second.w; *at = it->second.at;
     return true;
 }
+int OwnTakeSquadRows(const std::string& store, long linkGen)
+{
+    if (!OwnTakeCleanFor(store, linkGen)) return -1;
+    int n = 0;
+    for (std::map<std::string, ownrecw::Held>::const_iterator it = g_tk.idx.rows.begin(); it != g_tk.idx.rows.end(); ++it)
+        if (it->second.have && coopown::IsSquadKey(it->first)) ++n;
+    return n;
+}
+long long OwnTakeGotCount() { return (long long)g_tk.taken.size(); }
 bool OwnTakeCleanFor(const std::string& store, long linkGen)
 {
     return OwnTakeDoneFor(store, linkGen) && !g_tkDoneRefused && g_tk.phase == kTkDone && g_tk.store == store && g_tk.idx.status == (unsigned int)ownrecw::kIdxOk;

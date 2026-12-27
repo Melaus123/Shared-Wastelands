@@ -128,10 +128,13 @@ static unsigned long long kMig3CloseTheOtherBits = 0; static coop::AddrReg kMig3
 #include "../common/uidrive.h"           /* pp1: the TEST-ONLY UI driver verbs' name table (uiclick / uipick / uitype / uistate) */
 #include "../common/pausemenu.h"         /* T-514: where the pause menu's rows go, hidden three or not */
 #include "../common/playerstab.h"         /* EscapeHash: a '#' in a caption */
+#include "../common/modskeep.h"           /* the copy kept of a mods.txt that gives no list, before the host's YES takes its place */
 #include "../common/modsask.h"            /* T-1634: mods-ask.cfg - the worlds whose mods question is not asked again */
 #include "../common/tagcfg.h"            /* T-1153: tags.cfg - the three name-tag parts the MULTIPLAYER window keeps */
 #include "../common/ownrec.h"            /* uishot: the host-left texts the uipreview verb shows (coopown::HostLeftTitle ...) */
 #include "../common/worldreset.h"        /* RESET WORLD: the name the world as it was keeps (ResetCountNext, ResetOldWorldPick) */
+#include "../common/worldsaveui.h"      /* SAVES OF <WORLD>, SAVE GAME and the line after the world went back: their words and decisions */
+#include "../common/titleleave.h"        /* a world left for the title: the refusal, its words, whether the world server is stopped */
 #include "../common/keeprun.h"           /* HOST GAME's keep-running box: host.key, "running now", stop.request and their words */
 #include "../common/storelink.h"         /* T-1578 fold 2: coopstore::ModVersionText - the world's mod version a refusal named */
 #include "../common/modversion.h"        /* T-1578 fold 2: this game's own mod version (older or newer world server) */
@@ -142,6 +145,10 @@ static unsigned long long kMig3CloseTheOtherBits = 0; static coop::AddrReg kMig3
 #include "../common/bugreport.h"          /* T-290: coopbug::CaptionToPlain - a PASSWORD box's text without MyGUI's text tags */
 #include "playerstab.h"                   /* T-545: the PLAYERS tab's counters on the readout */
 #include "chat.h"                         /* the open chat window takes ESC before the pause menu's show */
+#include "build.h"                        /* the Level Editor window: BdAdminSelTick, BdAdminSelGet */
+/* admin.cpp: a save of the running world asked of the world server - 1 sent, 0 no link, -1 not the world's owner, -2 one is asked already; and its
+   answer - a worldsave::SaveCode, -1 none asked, -2 not answered yet, -3 the link ended first (*folder = the save made). MAIN THREAD. */
+namespace coop { int AdminWorldSaveAsk(); int AdminWorldSaveState(std::string* folder); }
 #include "admin.h"                        /* the MULTIPLAYER window's ADMIN PASSWORD: AdminOwnerNow, AdminSetPassword */
 #include "../common/adminwords.h"         /* the ADMIN PASSWORD part's words and its DONE rule */
 #include "tags.h"                         /* T-1153: TagPartsSet - the MULTIPLAYER window's tick boxes */
@@ -204,7 +211,7 @@ struct UiNames
     std::string worldLabel, worldEdit, slotLabel, slotEdit;
     std::string status, goBtn, closeBtn, notice, backdrop;
     std::string landGroup, nameLabel, nameEdit, nameHint, landBackBtn, screenTitle, tryBtn;   /* mp1 */
-    std::string worldsLabel, worldList, worldEmpty, newWorldBtn, optionsBtn, deleteBtn, resetBtn, renameBtn;   /* mp3; ui2: one scrolling list; T-1505 RENAME WORLD */
+    std::string worldsLabel, worldList, worldEmpty, newWorldBtn, optionsBtn, deleteBtn, resetBtn, renameBtn, savesBtn;   /* mp3; ui2: one scrolling list; T-1505 RENAME WORLD */
     std::string resetKeepTick, resetKeepLabel, resetTail;   /* RESET WORLD?'s keep-buildings tick box, its label, its last paragraph */
     std::string resetDeadTick, resetDeadLabel, resetRelTick, resetRelLabel;   /* T-1383: RESET WORLD?'s keep-dead and keep-relations tick boxes */
     std::string keepTick, keepLabel, keepNote;              /* HOST GAME's keep-running tick box, its label, its note */
@@ -218,6 +225,7 @@ struct UiNames
     std::string optLabel[coopui::kOptRowsShown], optDec[coopui::kOptRowsShown], optVal[coopui::kOptRowsShown];
     std::string optInc[coopui::kOptRowsShown], optTick[coopui::kOptRowsShown];
     std::string profGroup, profList, profPlay, profNew, profDelete;          /* prof3; ui2: one scrolling list */
+    std::string saveGroup, saveList, saveEmpty, saveLoad, saveDelete;        /* SAVES OF <WORLD>: its list, the line in its place, LOAD, DELETE */
     std::string hostProfLabel, hostProfValue, hostProfChangeBtn;             /* T-201 PP6': HOST GAME's PROFILE row */
     std::string startLabel, startDec, startVal, startInc, startHint;         /* T-1096 part 3: NEW PROFILE's START WITH row and its hint */
     std::string impList, impEmpty, impCarry, impArrival;                    /* T-1096 part 3: IMPORT FROM SINGLE PLAYER (T-1383: one sentence for its two boxes) */
@@ -276,6 +284,7 @@ struct UiNames
            painted text with no box - kenshi_templates.xml Kenshi_TextboxPaintedText - not the beige value box. */
         skinCaption = "Kenshi_TextboxPaintedText";
         newWorldBtn = "CoopNewWorldBtn"; optionsBtn = "CoopGameOptionsBtn"; deleteBtn = "CoopDeleteWorldBtn"; resetBtn = "SWResetWorldBtn"; renameBtn = "SWRenameWorldBtn";
+        savesBtn = "SWSavesBtn"; saveGroup = "SWSaveGroup"; saveList = "SWSaveList"; saveEmpty = "SWSaveEmptyText"; saveLoad = "SWSaveLoadBtn"; saveDelete = "SWSaveDeleteBtn";
         resetKeepTick = "SWResetKeepTick"; resetKeepLabel = "SWResetKeepLabel"; resetTail = "SWResetDlgTail";
         resetDeadTick = "SWResetDeadTick"; resetDeadLabel = "SWResetDeadLabel"; resetRelTick = "SWResetRelTick"; resetRelLabel = "SWResetRelLabel";   /* T-1383 */
         keepTick = "SWKeepRunTick"; keepLabel = "SWKeepRunLabel"; keepNote = "SWKeepRunNote";
@@ -610,7 +619,8 @@ enum UiActionCode
     kActOptDec10 = 88, kActOptInc10 = 89, kActOptTick10 = 90,         /* T-1392: GAME OPTIONS' eleventh row (MULTIPLAYER with MENUS AND BUILDING shown) */
     kActResetDead = 91, kActResetRel = 92, kActImpDead = 93, kActImpRel = 94,   /* T-1383's four tick boxes; T-1394 (F1117): were 83..86, the MODS tab's numbers, so GAME OPTIONS took their clicks */
     kActOptDec11 = 96, kActOptInc11 = 97, kActOptTick11 = 98,         /* T-1550: GAME OPTIONS' twelfth row (MULTIPLAYER with MENUS AND BUILDING and LOADING AREAS shown) */
-    kActRenameWorld = 95                                              /* T-1505: HOST GAME's RENAME WORLD */
+    kActRenameWorld = 95,                                             /* T-1505: HOST GAME's RENAME WORLD */
+    kActSaves = 99, kActSavePick = 100, kActSaveLoad = 101, kActSaveDelete = 102   /* HOST GAME's SAVES; its window's row picked, LOAD, DELETE */
 };
 /* T-1394 (F1117): EVERY CLICK CODE IS ONE NUMBER.  A switch may not hold two cases of one value (MSVC C2196), so two codes that share a
    number stop the build here.  Every UiActionCode name is a case, and every member of a range (GAME OPTIONS' rows 0..8, its first three
@@ -639,6 +649,7 @@ inline int UiActionCodesUnique(int a)
     case kActOptDec10: case kActOptInc10: case kActOptTick10:
     case kActOptDec11: case kActOptInc11: case kActOptTick11:
     case kActResetDead: case kActResetRel: case kActImpDead: case kActImpRel: case kActRenameWorld:
+    case kActSaves: case kActSavePick: case kActSaveLoad: case kActSaveDelete:
         return 1;
     }
     return 0;
@@ -773,6 +784,17 @@ static int PanelKeepPickRunning() { return (!g_keepPickFolder.empty() && g_keepP
 static std::string g_keepOlderFolder, g_keepOlderToken, g_pressKeepFolder, g_pressKeepToken;
 static int PanelKeepPickOlder() { return keeprun::OlderRunningNow(PanelKeepPickRunning(), g_keepOlderFolder, g_keepOlderToken, g_keepPickFolder, g_keepPickToken); }
 static int PanelWorldRunningAt(size_t k) { return (k < g_worldRunning.size() && g_worldRunning[k] != 0) ? 1 : 0; }
+/* SAVES OF <WORLD> (screen coopui::kScreenSaves): the world it was opened for, that world's saves newest first as last read, the picked
+   one's folder, and the last line said there. The list's rows are filled again when g_saveListGen moved. */
+static std::string      g_saveFolder, g_saveWorld;     /* the world's folder and name */
+static std::vector<worldsave::SaveRow> g_saves;
+static std::string      g_saveSel, g_saveSay;
+static long long        g_saveListGen = 0, g_saveListShown = -1;
+static int              g_saveRead = 0;                /* 1 = g_saves is what the disk held; 0 = still being read */
+static int              g_saveJob = 0;                 /* g_resetProc runs: 1 --load-save, 2 --delete-save, 0 neither */
+static std::string      g_saveJobWhen;                 /* the MADE text of the save it runs on */
+static std::string      g_saveHalfLoaded;              /* a load that stopped between its two renames and is being finished: the world ("" = none) */
+static volatile LONG64  g_savesLoaded = 0, g_saveLoadFailed = 0, g_savesDeleted = 0, g_saveDeleteFailed = 0;
 static HANDLE          g_resetProc = 0;        /* the world server running --reset-world (or T-1505 --rename-world) for this panel (0 = none) */
 static bool            g_resetRename = false;  /* T-1505: g_resetProc runs --rename-world (its end is PanelRenameEnd, not PanelResetEnd) */
 static std::string     g_renameTo;             /* T-1505: the name it gives the world g_resetName names */
@@ -913,6 +935,10 @@ static void OnCoopNewWorldClicked(MyGUI::Widget*)     { UiQueue(kActNewWorld); }
 static void OnCoopDeleteWorldClicked(MyGUI::Widget*)  { UiQueue(kActDeleteWorld); }
 static void OnResetWorldClicked(MyGUI::Widget*)       { UiQueue(kActResetWorld); }
 static void OnRenameWorldClicked(MyGUI::Widget*)      { UiQueue(kActRenameWorld); }   /* T-1505 */
+static void OnSavesClicked(MyGUI::Widget*)            { UiQueue(kActSaves); }
+static void OnSaveListPicked(MyGUI::MultiListBox*, size_t) { UiQueue(kActSavePick); }   /* SAVES OF <WORLD>'s list */
+static void OnSaveLoadClicked(MyGUI::Widget*)         { UiQueue(kActSaveLoad); }
+static void OnSaveDeleteClicked(MyGUI::Widget*)       { UiQueue(kActSaveDelete); }
 static void OnResetKeepClicked(MyGUI::Widget*)        { UiQueue(kActResetKeep); }
 static void OnResetDeadClicked(MyGUI::Widget*)        { UiQueue(kActResetDead); }   /* T-1383 */
 static void OnResetRelClicked(MyGUI::Widget*)         { UiQueue(kActResetRel); }
@@ -984,6 +1010,9 @@ static void OnCoopWorldListLess(MyGUI::MultiListBox*, size_t col, const MyGUI::U
 { UiListLess(g_worldPlayedKey, 1, col, a, b, less); }   /* WORLD / LAST PLAYED */
 static void OnCoopProfListLess(MyGUI::MultiListBox*, size_t col, const MyGUI::UString& a, const MyGUI::UString& b, bool& less)
 { UiListLess(g_profPlayedKey, 2, col, a, b, less); }    /* NAME / FACTION / LAST PLAYED */
+static std::map<std::string, long long> g_saveMadeKey, g_saveSizeKey;   /* the saves list's MADE words -> the time, its SIZE words -> the bytes */
+static void OnSaveListLess(MyGUI::MultiListBox*, size_t col, const MyGUI::UString& a, const MyGUI::UString& b, bool& less)
+{ UiListLess(col == 2 ? g_saveSizeKey : g_saveMadeKey, col == 1 ? MyGUI::ITEM_NONE : col, col, a, b, less); }   /* MADE newest first, SIZE largest first, HOW by its words */
 static void OnCoopProfPlayClicked(MyGUI::Widget*)   { UiQueue(kActProfPlay); }
 static void OnCoopProfNewClicked(MyGUI::Widget*)    { UiQueue(kActProfNew); }
 /* T-1096 part 3: NEW PROFILE's START WITH arrows; IMPORT FROM SINGLE PLAYER's list pick (read back on the title pump) and its two boxes
@@ -1103,6 +1132,7 @@ static int UiCloseFromEngine(int engineClosed)
    coop::TitleScreen if the include above ever moved, and that is the C2668 class this project keeps
    hitting. */
 static bool (*orig_titleCloseOtherBits)(::TitleScreen*) = 0;
+static int UiModsTitleAskTakesEscape();   /* below, with the mods question on HOST GAME */
 static int g_escGateOn = 0;   /* InstallUiTitleClose hooked it (UiTitleEscGateOn) */
 
 static bool detour_titleCloseOtherBits(::TitleScreen* thisptr)
@@ -1110,6 +1140,7 @@ static bool detour_titleCloseOtherBits(::TitleScreen* thisptr)
     /* T-461: the REPORT A BUG window (or one of its boxes) is on top of everything, so ESC is its CANCEL / BACK / OK, never Kenshi's
        quit and never the panel's close; nothing under it is closed by the same press */
     if (BugReportTakesEscape() != 0) return true;
+    if (UiModsTitleAskTakesEscape() != 0) return true;   /* the mods question on HOST GAME: ESC is its X; HOST GAME under it stays */
     bool engine = false;
     if (orig_titleCloseOtherBits != 0) engine = orig_titleCloseOtherBits(thisptr);
     const int ours = UiCloseFromEngine(engine ? 1 : 0);
@@ -1277,6 +1308,8 @@ static void PanelStartLoad();
 static void LoadBegin(int mode);
 static const coopworld::WorldRow* PanelPickedRow();
 static int PanelResetLit();   /* RESET WORLD's lit rule (beside its press) */
+static int PanelSavesLit();   /* SAVES' (beside its press) */
+static void PanelSavesReadStart();
 /* the dialog number PanelLayoutOf and PanelScreenTitle take: the world dialog's on screen 4, PROFILES' elsewhere */
 static int PanelDlgSub() { return (g_panelScreen == 3 || g_panelScreen == 4) ? (int)g_worldDlg : (int)g_profDlg; }   /* T-1505: screen 3 is NEW WORLD or RENAME WORLD */
 static int PanelHostProfChoice(coopprof::HostProfileChoice* c);
@@ -1395,6 +1428,23 @@ static bool IdBoxRefuseHostJoin(const char* what)
 static void PanelIntro()
 {
     PanelSetStatus(std::string());
+}
+/* THIS GAME WENT BACK TO THE TITLE from a world, multiplayer or single player: no HOST (mode 0) or JOIN (mode 1) until Kenshi is restarted - asked at each press
+   before anything is written or started. 1 = refused and said: JOIN GAME on its status line; everywhere else in the refusal box, since
+   HOST GAME's keep-running lines and PROFILES' own text can stand over that line. A box is hidden while the panel is up (UiBoxBlockTick),
+   so the panel goes down with it, and its OK brings back HOST GAME, or JOIN GAME for a join (PressBoxReturnTick) - from PROFILES too, whose
+   list belongs to a press that is over. */
+static int PanelTitleLeftRefuses(int mode)
+{
+    if (titleleave::PressRefused(StoreLeftForTitle()) == 0) return 0;
+    ::InterlockedIncrement64(&g_panelArmRefused);
+    DebugLog(std::string("[UI] ") + (mode == 0 ? "HOST" : "JOIN") + " refused: this game went back to the title screen from a world - nothing was written or started");
+    if (g_panelScreen == 2) { PanelSetStatus(titleleave::kRestartText); return 1; }
+    ::InterlockedExchange(&g_panelWanted, 0);
+    UiRaiseNoticeTitled(titleleave::kRestartText, coopui::PressBoxTitle(mode));
+    g_pressBoxReturn = titleleave::RefusalReturn(mode);
+    PanelIntro();
+    return 1;
 }
 
 /* mp3 - F874: A GAME THAT HAS USED ONE WORLD CANNOT MOVE TO ANOTHER WITHOUT A RESTART (ConfigRearmFromFile refuses the
@@ -1690,6 +1740,7 @@ static void PanelPushStatus(MyGUI::Gui* gui, int force)
     if (g_panelScreen == 5) text = PanelHostingStatus(gui);   /* mp4: the live block above still ran (the verdict state) */
     if (g_panelScreen == 7) text = PanelProfStatus();   /* prof3: the cap line and the world's answers */
     if (g_panelScreen == 9) text = g_inviteSay;   /* INVITE FRIENDS: the last invite's answer */
+    if (g_panelScreen == coopui::kScreenSaves) text = saveui::ListStatus(g_saveSay);   /* SAVES OF <WORLD>: its own line, a delete's under it */
     if (g_panelScreen == 1)   /* HOST GAME: a picked world running now says so; the keep-running box ticked with no password says the world will be open */
     {
         const coopworld::WorldRow* kr = PanelPickedRow();
@@ -1799,9 +1850,10 @@ static void PanelPushWorlds(MyGUI::Gui* gui)
     const int resetRunning = g_resetProc != 0 ? 1 : 0;
     b = UiBtn(gui, n.newWorldBtn); if (b) b->setEnabled(coopui::WorldButtonLit(1, resetRunning) != 0);
     b = UiBtn(gui, n.deleteBtn);  if (b) b->setEnabled(coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, resetRunning) != 0 && StoreUpdateBackupBusy(0) == 0);   /* T-1584: greyed while a backup runs */
-    if (b) b->setCaption(MyGUI::UString(PanelKeepPickRunning() != 0 ? keeprun::kStopBtn : "DELETE WORLD"));   /* STOP WORLD for a world running now */
+    if (b) b->setCaption(MyGUI::UString(PanelKeepPickRunning() != 0 ? keeprun::kStopBtn : saveui::kDeleteBtn));   /* STOP WORLD for a world running now */
     b = UiBtn(gui, n.resetBtn);   if (b) b->setEnabled(PanelResetLit() != 0);   /* greyed: no pick, this game hosts or has opened a world, or a reset runs */
     b = UiBtn(gui, n.renameBtn);  if (b) b->setEnabled(PanelResetLit() != 0);   /* T-1505 (decision 1954): RESET WORLD's rule exactly */
+    b = UiBtn(gui, n.savesBtn);   if (b) b->setEnabled(PanelSavesLit() != 0);
     b = UiBtn(gui, n.optionsBtn); if (b) b->setEnabled(coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, resetRunning) != 0);   /* mp5: Game options is for the picked world */
     PanelKeepPush(gui);
 }
@@ -2005,6 +2057,54 @@ static std::string PanelProfTitleWorld()
     const coopworld::WorldRow* r = PanelPickedRow();
     return (r != 0 && r->folder == g_hostProfWorld) ? r->name : g_hostProfWorld;
 }
+/* SAVES OF <WORLD>: MADE / HOW / SIZE, the rows filled again only when the saves were read again; any other push moves the pick only. */
+static std::string PanelSaveWhen(const worldsave::SaveRow& r)
+{
+    std::tm t, now;
+    const __time64_t at = (__time64_t)r.notes.atUnix, n = (__time64_t)std::time(0);
+    if (r.notes.atUnix == 0 || _localtime64_s(&t, &at) != 0 || _localtime64_s(&now, &n) != 0) return r.notes.localText;
+    const std::string s = saveui::WhenText(t, now.tm_year + 1900);
+    return s.empty() ? r.notes.localText : s;
+}
+static const worldsave::SaveRow* PanelPickedSave()
+{
+    for (size_t i = 0; i < g_saves.size(); ++i) if (g_saves[i].folder == g_saveSel) return &g_saves[i];
+    return 0;
+}
+static void PanelPushSaves(MyGUI::Gui* gui)
+{
+    const UiNames& n = NM();
+    MyGUI::MultiListBox* ml = UiMulti(gui, n.saveList);
+    if (ml != 0)
+    {
+        if (g_saveListShown != g_saveListGen)
+        {
+            g_saveMadeKey.clear(); g_saveSizeKey.clear();
+            for (size_t k = 0; k < g_saves.size(); ++k)
+            {
+                UiPlayedKeyNote(g_saveMadeKey, PanelSaveWhen(g_saves[k]), (long long)g_saves[k].notes.atUnix);
+                UiPlayedKeyNote(g_saveSizeKey, saveui::SizeText(g_saves[k].notes.bytes), (long long)g_saves[k].notes.bytes);
+            }
+            ml->removeAllItems();
+            for (size_t k = 0; k < g_saves.size(); ++k)
+            {
+                ml->addItem(MyGUI::UString(PanelSaveWhen(g_saves[k]).c_str()));
+                ml->setSubItemNameAt(1, k, MyGUI::UString(saveui::HowText(g_saves[k].notes.kind)));
+                ml->setSubItemNameAt(2, k, MyGUI::UString(saveui::SizeText(g_saves[k].notes.bytes).c_str()));
+            }
+            g_saveListShown = g_saveListGen;
+        }
+        size_t want = MyGUI::ITEM_NONE;
+        for (size_t k = 0; k < g_saves.size(); ++k) if (g_saves[k].folder == g_saveSel) want = k;
+        if (ml->getIndexSelected() != want) ml->setIndexSelected(want);
+    }
+    MyGUI::EditBox* e = UiEdit(gui, n.saveEmpty);
+    if (e) e->setVisible(g_saveRead != 0 && g_saves.empty());
+    const bool lit = saveui::RowBtnLit(PanelPickedSave() != 0 ? 1 : 0, PanelSavesLit()) != 0;
+    MyGUI::Button* b;
+    b = UiBtn(gui, n.saveLoad);   if (b) b->setEnabled(lit);
+    b = UiBtn(gui, n.saveDelete); if (b) b->setEnabled(lit);
+}
 /* ui5: the PROFILES titles are coopui::PanelScreenTitle's (panelstatus.h), with every other screen's. */
 static void PanelPushProfiles(MyGUI::Gui* gui)
 {
@@ -2173,6 +2273,7 @@ static void PanelProfAction(int act, size_t picked)   /* ui2: picked = the list'
     if (act == kActProfPlay)
     {
         DebugLog("[UI] prof3: PLAY pressed" + which);
+        if (PanelTitleLeftRefuses((int)g_panelMode) != 0) return;
         if (r == 0 || g_profBusy != 0) return;
         if (!StoreProfilePickFromPanel(r->num))
         {
@@ -2659,6 +2760,16 @@ static void PanelLayout(MyGUI::Gui* gui)
         PanelPlace(gui, n.profNew,    0,            pkb.top, btnW,   pkb.h);
         PanelPlace(gui, n.profDelete, btnW + gap,   pkb.top, btnW,   pkb.h);
     }
+    if (lay == coopui::kLaySaves)   /* the list (or the line in its place), DELETE under it, LOAD bottom-right; BACK and the status line are the shared ones */
+    {
+        const coopui::PanelBand slb = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH, live);
+        const coopui::PanelBand skb = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH, live);
+        const coopui::PanelSpan sd = coopui::PanelRowBtnAt(W, gap, 3, 2);
+        PanelPlace(gui, n.saveList,   0,        slb.top,      W,      slb.h);
+        PanelPlace(gui, n.saveEmpty,  12,       slb.top + 40, W - 44, rowH);
+        PanelPlace(gui, n.saveDelete, sd.x,     skb.top,      sd.w,   skb.h);
+        PanelPlace(gui, n.saveLoad,   W - btnW, bb.top,       btnW,   bb.h);
+    }
     /* ui5d: HOSTING's PLAYERS box at its live band (PanelBuild made it at the list's value).  The STEAM row: its label and INVITE
        FRIENDS one row tall at the row's top, the line between them from PanelSteamLineDy down to the row's bottom, so it wraps to
        a second line beside the label column with its first line level with both. */
@@ -2755,17 +2866,17 @@ static void PanelLayout(MyGUI::Gui* gui)
                                                                  coopui::PanelPortBoxW(W), 0);
         PanelPlace(gui, n.worldList,   0,                  lb.top,      W,         lb.h);
         PanelPlace(gui, n.worldEmpty,  12,                 lb.top + 40, W - 44,    rowH);
-        {   /* NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD across the whole row (T-1505), and
+        {   /* NEW WORLD, GAME OPTIONS, SAVES, RENAME, RESET, DELETE across the whole row (T-1505), and
                each world button's width beside its caption's drawn width (MyGUI TextBox::getTextSize, as the hover notes measure
                theirs) - log only, said once per change of what it reads */
-            const std::string* const wb[5] = { &n.newWorldBtn, &n.optionsBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };
-            for (int k = 0; k < 5; ++k)
+            const std::string* const wb[6] = { &n.newWorldBtn, &n.optionsBtn, &n.savesBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };
+            for (int k = 0; k < 6; ++k)
             {
-                const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, 5, k);
+                const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, 6, k);
                 PanelPlace(gui, *wb[k], sp.x, kb.top, sp.w, kb.h);
             }
             std::string fit = "[UI] world buttons fit: W=" + coopui::PanelNum((long long)W);
-            for (int k = 0; k < 5; ++k)
+            for (int k = 0; k < 6; ++k)
             {
                 MyGUI::Button* fb = UiBtn(gui, *wb[k]);
                 if (fb == 0) { fit += " " + *wb[k] + "=missing"; continue; }
@@ -2878,7 +2989,8 @@ static void PanelPush(MyGUI::Gui* gui)
     e = UiEdit(gui, n.resetTail);   if (e) e->setCaption(MyGUI::UString(g_dlgTail.c_str()));   /* RESET WORLD?'s last paragraph */
 
     MyGUI::Button* b;
-    b = UiBtn(gui, n.dlgOk);       if (b) b->setCaption(MyGUI::UString(g_panelScreen == 4 ? (g_worldDlg == coopui::kWorldDlgReset ? "RESET" : g_worldDlg == coopui::kWorldDlgStop ? keeprun::kStopBtn : "DELETE WORLD") : (g_panelScreen == 7 && g_profDlg == 2) ? "DELETE PROFILE" : (g_panelScreen == 3 && g_worldDlg == coopui::kWorldDlgRename) ? "RENAME" : "CREATE"));   /* ui1; T-1505 */
+    b = UiBtn(gui, n.dlgOk);       if (b) b->setCaption(MyGUI::UString(g_panelScreen == 4 ? (g_worldDlg == coopui::kWorldDlgReset ? "RESET" : g_worldDlg == coopui::kWorldDlgStop ? keeprun::kStopBtn
+                                                                                : g_worldDlg == coopui::kWorldDlgLoadSave ? saveui::kLoadBtn : g_worldDlg == coopui::kWorldDlgDeleteSave ? saveui::kDeleteBtn : "DELETE WORLD") : (g_panelScreen == 7 && g_profDlg == 2) ? "DELETE PROFILE" : (g_panelScreen == 3 && g_worldDlg == coopui::kWorldDlgRename) ? "RENAME" : "CREATE"));   /* ui1; T-1505 */
     /* T-290: HOST GAME's PASSWORD box - stars, or its text while SHOW is pressed (the engine's password mode, set before the text) -
        and SHOW / HIDE; PASSWORD REQUIRED's box, always stars. */
     e = UiEdit(gui, n.hostPwEdit); if (e) { e->setEditPassword(g_hostPwShown == 0); e->setCaption(MyGUI::UString(coopui::PanelPwCaption(g_fHostPw).c_str())); }
@@ -2890,6 +3002,7 @@ static void PanelPush(MyGUI::Gui* gui)
     PanelPushFriends(gui);    /* JOIN GAME's friends list */
     PanelPushInvite(gui);     /* INVITE FRIENDS' list */
     PanelPushProfiles(gui);   /* prof3 */
+    PanelPushSaves(gui);      /* SAVES OF <WORLD> */
     PanelPushStart(gui);      /* T-1096 part 3: NEW PROFILE's START WITH row; IMPORT FROM SINGLE PLAYER */
     {
         /* mp4: the Hosting screen's address line, Copy (greyed with no address) and INTERNET ADDRESS.  ui5d: the game port
@@ -2929,6 +3042,7 @@ static void PanelPush(MyGUI::Gui* gui)
         g = UiFind(gui, n.dlgCancel); if (g) g->setVisible(g_panelScreen != 8);
     }
     g = UiFind(gui, n.profGroup); if (g) g->setVisible(g_panelScreen == 7 && g_profDlg == 0);   /* prof3 */
+    g = UiFind(gui, n.saveGroup); if (g) g->setVisible(g_panelScreen == coopui::kScreenSaves);
     g = UiFind(gui, n.hostingGroup); if (g) g->setVisible(g_panelScreen == 5);   /* mp4 */
     g = UiFind(gui, n.inviteGroup);  if (g) g->setVisible(g_panelScreen == 9);   /* INVITE FRIENDS */
     {   /* HOSTING's STEAM row: its line shows only while Steam is not running (PanelLayout makes the row two rows tall then); INVITE FRIENDS is greyed without Steam */
@@ -2953,7 +3067,7 @@ static void PanelPush(MyGUI::Gui* gui)
         const std::string* hostOrJoin[3] = { &n.status, &n.goBtn, &n.closeBtn };
         int i;
         /* mp4: the Hosting screen keeps the status area and Back; its left button is Choose my profile, not Host. */
-        for (i = 0; i < 3; ++i) { g = UiFind(gui, *hostOrJoin[i]); if (g) g->setVisible(g_panelScreen == 1 || g_panelScreen == 2 || (g_panelScreen == 5 && i != 1) || (g_panelScreen == 9 && i != 1) || (g_panelScreen == 7 && g_profDlg == 0 && i != 1)); }   /* prof3: status and Leave */
+        for (i = 0; i < 3; ++i) { g = UiFind(gui, *hostOrJoin[i]); if (g) g->setVisible(g_panelScreen == 1 || g_panelScreen == 2 || (g_panelScreen == 5 && i != 1) || (g_panelScreen == 9 && i != 1) || (g_panelScreen == coopui::kScreenSaves && i != 1) || (g_panelScreen == 7 && g_profDlg == 0 && i != 1)); }   /* prof3: status and Leave */
         /* ui5: no title row - the window's caption names the screen (below). */
         g = UiFind(gui, n.dlgNameLabel); if (g) g->setVisible(g_panelScreen == 3 || g_panelScreen == 8 || (g_panelScreen == 7 && g_profDlg == 1));   /* T-290: PASSWORD */
         g = UiFind(gui, n.dlgNameEdit);  if (g) g->setVisible(g_panelScreen == 3 || (g_panelScreen == 7 && g_profDlg == 1));
@@ -2966,7 +3080,7 @@ static void PanelPush(MyGUI::Gui* gui)
     {
         MyGUI::Window* pwin = (g != 0) ? g->castType<MyGUI::Window>(false) : 0;
         const std::string title = coopui::PanelTitleFit((g_panelScreen == 8 && g_pwAdmin != 0) ? std::string(coopmods::kModsAdminJoinTitle)   /* T-247 */
-                                                        : coopui::PanelScreenTitle((int)g_panelScreen, PanelDlgSub(), g_panelMode == 0 ? 1 : 0, PanelProfTitleWorld(), PanelOptWorldName()),
+                                                        : coopui::PanelScreenTitle((int)g_panelScreen, PanelDlgSub(), g_panelMode == 0 ? 1 : 0, PanelProfTitleWorld(), g_panelScreen == coopui::kScreenSaves ? g_saveWorld : PanelOptWorldName()),
                                                         g_layGeom.rowH > 0 ? coopui::PanelScreenRect(g_layGeom, g_layParentH, PanelLayNow(), g_layChromeH).w
                                                                            : g_layGeom.maxRect.w);   /* ui5b: a long world name is cut with "..."; T-1631: at this screen's width */
         if (pwin) pwin->setCaption(MyGUI::UString(title.c_str()));
@@ -3245,6 +3359,90 @@ static int PanelNotebookRunningPort()
    Returns 1 when a process was created, 0 when it was not, 2 when ours is already running.
    ------------------------------------------------------------------------------------------------ */
 static void PanelOptTakeStored();   /* below: the rows the world stored join g_optHanded (T-1399: the press that starts the server reads them) */
+/* THE MODS QUESTION ON HOST GAME (modlist.h ModsTitleAskDecide): the question on screen, then its answer until the world server is
+   started. g_mtUp / g_mtEsc are read by the title's ESC gate on whatever thread the engine calls it; the rest is the title pump's. */
+static volatile LONG g_mtUp = 0;    /* the question is on screen */
+static volatile LONG g_mtEsc = 0;   /* ESC was pressed over it */
+static int g_mtGo = 0;              /* the press is being made again with its answer */
+static int g_mtAnswer = coopmods::kMaNone;
+static std::string g_mtFolder, g_mtWorldId;   /* the world asked about: its folder's name and its id */
+static std::string g_mtShown;                 /* what its player was shown of the world's list (coopmods::ModsShownOf) */
+static coopmods::ModList g_mtOwn;             /* this game's own list, as the world server gets it */
+static long long g_mtAsked = 0, g_mtYes = 0, g_mtNo = 0, g_mtBack = 0;
+static bool UiMpCfgWrite(const std::string& path, const std::string& body);   /* below: the whole file through a rename */
+static int PanelWorldLockHeld(const std::string& folder);   /* below: 1 = a world server runs this world, -1 = could not be checked */
+struct ModsTitleFile
+{
+    int held, have, tell;
+    coopmods::ModList list;
+    std::string shown;
+    ModsTitleFile() : held(0), have(0), tell(coopmods::kMtNothing) {}
+};
+static std::string ModsTitlePath(const std::string& folder) { return StoreTopDir() + "\\" + folder + "\\mods.txt"; }
+/* a world's mods.txt as it is on this computer now, judged as the world server judges it at a greeting */
+static void ModsTitleRead(const std::string& folder, ModsTitleFile* f)
+{
+    const coopstore::FileProbe p = coopstore::ProbeFile(ModsTitlePath(folder));
+    std::string bad;
+    f->held = p.kind == coopstore::kFileUnreadable ? 1 : 0;
+    if (p.kind == coopstore::kFileReadable)
+    {
+        const std::string text(p.bytes.begin(), p.bytes.end());
+        f->have = coopmods::ModListFromText(text, &f->list) ? 1 : 0;
+        if (f->have == 0) bad = coopmods::ModListTextBad(text);
+    }
+    f->tell = coopmods::ModsTellAdminOf(f->have, f->held, bad);
+    f->shown = coopmods::ModsShownOf(f->have, f->tell == coopmods::kMtUnreadable ? 1 : 0, f->list);
+}
+/* THE ANSWER USED, once, just before the world server of `folder` is started (its rules.txt is written, no game can connect yet): YES
+   writes this game's list into the world's mods.txt. 1 = the question is answered for this stay, 0 = none was, or its YES could not be
+   carried out: the question in the game follows. */
+static int ModsTitleAnswerUse(const std::string& folder)
+{
+    const int answer = g_mtAnswer;
+    g_mtAnswer = coopmods::kMaNone;
+    if (answer == coopmods::kMaNone) return 0;
+    ModsTitleFile now;
+    ModsTitleRead(g_mtFolder, &now);
+    const int lock = answer == coopmods::kMaYes ? PanelWorldLockHeld(folder) : 0;   /* a running world server alone writes its mods.txt */
+    const int use = coopmods::ModsTitleUse(answer, folder == g_mtFolder ? 1 : 0, (now.held != 0 || lock != 0) ? 1 : 0, g_mtShown, now.shown);
+    if (use == coopmods::kMtuDone) return 1;
+    if (use == coopmods::kMtuAskInGame)
+    {
+        ErrorLog("[MODS] the YES given on HOST GAME is NOT carried out for world folder '" + folder + "': "
+                 + (folder != g_mtFolder ? "it was given for '" + g_mtFolder + "'" : lock != 0 ? std::string(lock > 0 ? "a world server runs this world now" : "the world's lock could not be checked")
+                    : now.held != 0 ? std::string("another program holds mods.txt")
+                    : "mods.txt said '" + g_mtShown + "' when it was asked and says '" + now.shown + "' now") + " - nothing written; asked again in the game");
+        return 0;
+    }
+    const std::string path = ModsTitlePath(folder);
+    if (now.tell == coopmods::kMtUnreadable)
+    {   /* as the world server does before it writes over a file that gives no list */
+        const modskeep::Kept k = modskeep::Keep(path, std::string(), (long long)::time(0));
+        if (k.ok == 0)
+        {
+            ErrorLog("[MODS] the YES given on HOST GAME is NOT carried out: the mods.txt that could not be read as a list could not be kept (Windows error "
+                     + coopui::PanelNum((long long)k.err) + ") - nothing is written over it; asked again in the game");
+            return 0;
+        }
+        DebugLog("[MODS] the mods.txt that could not be read as a list is kept as " + coopstore::ProbeLeafName(k.path));
+    }
+    SYSTEMTIME st;
+    ::GetSystemTime(&st);
+    char at[16];
+    _snprintf(at, 15, "%04u-%02u-%02u", (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay);
+    at[15] = 0;
+    std::string by = coopcfg::CfgTrim(g_fName);
+    if (by.empty()) by = "player";   /* as the world server names a player it has no name of */
+    if (!UiMpCfgWrite(path, coopmods::ModListToText(g_mtOwn, by, at)))
+    {
+        ErrorLog("[MODS] the YES given on HOST GAME is NOT carried out: mods.txt could not be written in world folder '" + folder + "' - asked again in the game");
+        return 0;
+    }
+    DebugLog("[MODS] the world's list is written before its world server starts (YES on HOST GAME): folder '" + folder + "', by=" + by + " at=" + at + " ("
+             + coopui::PanelNum((long long)g_mtOwn.active.size()) + " mods, " + coopui::PanelNum((long long)g_mtOwn.plugins.size()) + " plugin DLLs)");
+    return 1;
+}
 static int PanelStartNotebook(unsigned short port)
 {
     if (coopdata::IdentityRefusesHostJoin(IdentitySessionOnlyKind()))   /* PP3d: never a world server under a session-only owner id */
@@ -3343,6 +3541,15 @@ static int PanelStartNotebook(unsigned short port)
                  + coopui::PanelNum((long long)(g_walkHoldAt > 0 ? g_walkHoldAt : g_walkSlowSec)) + " (used once)");
         g_walkSlowSec = 0; g_walkHoldAt = 0;
     }
+    /* TEST ONLY (bugrelay=): a game in test mode starts its world server in test mode too - it then uploads its log for a bug report to
+       the test report service on this computer's bugrelayport= alone, and with none to no service at all, never to the real one */
+    if (ConfigBugRelay() != 0)
+    {
+        const size_t used = ::wcslen(wWalk);
+        _snwprintf(wWalk + used, 63 - used, L" --bugrelay-local %d", ConfigBugRelayPort());
+        wWalk[63] = 0;
+        DebugLog("[UI] TEST-ONLY bugrelay: this world server is started in test mode too (--bugrelay-local " + coopui::PanelNum((long long)ConfigBugRelayPort()) + ")");
+    }
     int cmdLen = -1;
     for (int withRules = wHostRules.empty() ? 0 : 1; withRules >= 0 && cmdLen < 0; --withRules)
     {
@@ -3434,6 +3641,8 @@ static int PanelStartNotebook(unsigned short port)
         }
     }
 
+    const int modsAnswered = ModsTitleAnswerUse(coopworld::WorldFolderName(worldArg));
+
     STARTUPINFOW si;
     ::ZeroMemory(&si, sizeof si);
     si.cb = sizeof si;
@@ -3463,6 +3672,7 @@ static int PanelStartNotebook(unsigned short port)
     }
 
     ::CloseHandle(pi.hThread);      /* design 2.2: the thread handle at once, the process handle kept */
+    if (modsAnswered != 0) StoreModsAskedAtTitle();
     g_nbProc     = pi.hProcess;
     g_nbPid      = pi.dwProcessId;
     g_nbStartedKept = keep;   /* a world kept running holds its own router entry (PanelGo: coopupnp::MapOnHostStart) */
@@ -3612,6 +3822,22 @@ static void HostLeave(const char* why)
     ConfigLeave(why);
     if (g_nbStopFailedKept == 0) PanelStopNotebook(why, n > 0 ? n : 0);
 }
+/* MAIN THREAD (store.cpp StoreTitleReturnTick): the leave after a return to the title. The world server this game started ends as it does
+   after EXIT GAME: one started for this hosting is stopped, a world kept running without its host goes on. The closing word and every
+   queued record go out before the link closes (ConfigLeave waits a moment for the far end), so before any stop. How it ended, for the log. */
+std::string UiLeaveForTitle()
+{
+    const char* const why = "a return to the title";
+    if (ConfigRole() != kRoleHost) { ConfigLeave(why); return "the link to the world server is closed"; }
+    if (titleleave::StopsServer(g_nbProc != 0 ? 1 : 0, g_nbStartedKept) == 0)
+    {
+        ConfigLeave(why);
+        return g_nbProc != 0 ? "the link is closed; the world keeps running without its host, so its world server was not stopped"
+                             : "the link is closed; this game started no world server, so none was stopped";
+    }
+    HostLeave(why);
+    return g_nbStopping != 0 ? "the link is closed and the world server this game started was asked to stop" : "the link is closed; the world server this game started has ended";
+}
 
 /* TITLE PUMP, and the in-world tick (UiHostingServerWatch) - both MAIN THREAD: has the notebook we started stopped - on its own, or
    by a stop this game asked (PanelStopNotebookStep, which this poll asks too)?  The
@@ -3748,6 +3974,7 @@ static void PanelKeepPickRefresh()
 }
 
 static void PanelRenameFinishLook(const std::vector<coopworld::WorldFolderInput>& in);   /* T-1505 fold: below, beside RENAME WORLD */
+static std::string g_renameFinishFolder, g_renameFinishTo;   /* a rename that stopped half-way, waiting for its tick ("" = none) */
 static void PanelScanWorlds()
 {
     ::InterlockedIncrement64(&g_worldScans);
@@ -4123,6 +4350,225 @@ static void PanelResetPress(MyGUI::Gui* gui)
     g_panelScreen = 4;
     DebugLog("[UI] RESET WORLD? opened for '" + r->name + "' (the world as it was would be kept as '" + oldName + "')");
 }
+/* SAVES (HOST GAME) - THE PICKED WORLD'S SAVES: listed from their notes files, one loaded or deleted. The world server program does both
+   (--load-save / --delete-save, under the world's lock), started and watched exactly as RESET WORLD's (g_resetProc, PanelPollReset), so
+   everything a reset greys is greyed. MAIN THREAD, title pump; only the listing reads the disk on a thread of its own. */
+static int PanelSavesLit() { return saveui::SavesLit(PanelResetLit(), PanelKeepPickRunning(), StoreUpdateBackupBusy(0) != 0 ? 1 : 0); }
+
+/* One listing: filled by its own thread, read by the title tick once `done` is 1. The thread touches nothing else of this file. */
+struct SavesRead
+{
+    std::string worldDir;
+    long long gen;
+    std::vector<worldsave::SaveRow> rows;
+    int folders, noNotes;     /* folders with a save's name; those whose notes could not be read */
+    int failed;               /* 1 = an exception stopped it */
+    unsigned long ms;
+    volatile LONG done;
+    SavesRead() : gen(0), folders(0), noNotes(0), failed(0), ms(0), done(0) {}
+};
+static SavesRead* g_savesReading = 0;      /* at most one at a time */
+static long long  g_savesReadGen = 0;      /* the listing wanted last: an older one's answer is dropped and the wanted one started */
+static bool SavesReadText(const std::string& path, std::string* out)   /* a whole small file, 256 KB at most */
+{
+    FILE* f = U8fopen(path.c_str(), "rb");
+    if (f == 0) return false;
+    out->clear();
+    char buf[4096];
+    size_t got = 0;
+    while (out->size() < 262144 && (got = std::fread(buf, 1, sizeof buf, f)) > 0) out->append(buf, got);
+    const bool ok = std::ferror(f) == 0;
+    std::fclose(f);
+    return ok;
+}
+static void SavesReadRun(SavesRead* j)
+{
+    std::string world;
+    if (!SavesReadText(j->worldDir + "\\world.txt", &world)) return;   /* no ids to tell this world's saves by: none listed */
+    const std::string dir = worldsave::SavesDirFor(j->worldDir);
+    std::vector<worldsave::SaveRow> found;
+    U8FindData fd;
+    HANDLE h = U8FindFirstFile((dir + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        int kind = 0;
+        const std::string name(fd.cFileName);
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || !worldsave::FolderNameParse(name, &kind)) continue;
+        ++j->folders;
+        worldsave::SaveRow r;
+        std::string t;
+        r.folder = name;
+        if (!SavesReadText(dir + "\\" + name + "\\" + worldsave::kNotesFile, &t) || !worldsave::NotesParse(t, &r.notes)) { ++j->noNotes; continue; }
+        found.push_back(r);
+    } while (U8FindNextFile(h, &fd));
+    ::FindClose(h);
+    j->rows = worldsave::ListOf(found, worldsave::WorldIdsOf(world));
+}
+static DWORD WINAPI SavesReadThread(void* p)
+{
+    SavesRead* const j = (SavesRead*)p;
+    const DWORD t0 = ::GetTickCount();
+    try { SavesReadRun(j); }
+    catch (...) { j->failed = 1; }
+    j->ms = (unsigned long)(::GetTickCount() - t0);
+    ::InterlockedExchange(&j->done, 1);   /* the last touch: the title tick owns it from here */
+    return 0;
+}
+/* The saves of g_saveFolder wanted afresh. With a listing still running (another world's, or this one's before a delete) nothing is
+   started now: its end starts the wanted one (PanelSavesPoll). */
+static void PanelSavesReadStart()
+{
+    ++g_savesReadGen;
+    if (g_savesReading != 0) return;
+    SavesRead* const j = new SavesRead();
+    j->worldDir = StoreTopDir() + "\\" + g_saveFolder;
+    j->gen = g_savesReadGen;
+    g_savesReading = j;
+    HANDLE t = ::CreateThread(0, 0, SavesReadThread, j, 0, 0);
+    if (t != 0) { ::CloseHandle(t); return; }
+    ErrorLog("[UI] SAVES: no thread for the listing (Windows error " + coopui::PanelNum((long long)::GetLastError()) + ") - read on the title tick");
+    SavesReadThread(j);
+}
+/* Title tick: a listing that has ended is taken over. 1 = the panel shows something new. */
+static int PanelSavesPoll()
+{
+    if (g_savesReading == 0 || ::InterlockedCompareExchange(&g_savesReading->done, 0, 0) == 0) return 0;
+    SavesRead* const j = g_savesReading;
+    g_savesReading = 0;
+    if (j->gen != g_savesReadGen) { delete j; --g_savesReadGen; PanelSavesReadStart(); return 0; }   /* asked again meanwhile */
+    g_saves.swap(j->rows);
+    g_saveSel = saveui::PickAfterRead(g_saves, g_saveSel);
+    g_saveRead = 1;
+    ++g_saveListGen;
+    int manual = 0;
+    for (size_t i = 0; i < g_saves.size(); ++i) if (g_saves[i].notes.kind == worldsave::kManual) ++manual;
+    const std::string line = "[UI] SAVES of '" + g_saveWorld + "' listed: " + coopui::PanelNum((long long)g_saves.size()) + " (" + coopui::PanelNum((long long)manual)
+        + " manual) of " + coopui::PanelNum((long long)j->folders) + " save folders in " + worldsave::SavesDirFor(j->worldDir) + ", "
+        + coopui::PanelNum((long long)j->noNotes) + " without readable notes, in " + coopui::PanelNum((long long)j->ms) + " ms off the main thread, picked '" + g_saveSel + "'";
+    if (j->failed != 0) ErrorLog(line + " - STOPPED by an exception, the list is not whole"); else DebugLog(line);
+    delete j;
+    return g_panelScreen == coopui::kScreenSaves ? 1 : 0;
+}
+static void PanelSavesPress()
+{
+    const coopworld::WorldRow* r = PanelPickedRow();
+    if (g_panelScreen != 1 || r == 0) return;
+    if (PanelSavesLit() == 0) { DebugLog("[UI] SAVES pressed while greyed ('" + r->name + "') - nothing opened"); return; }
+    g_saveFolder = r->folder;
+    g_saveWorld = r->name;
+    g_saves.clear();
+    g_saveSel.clear();
+    g_saveSay.clear();
+    g_saveRead = 0;
+    ++g_saveListGen;
+    g_panelScreen = coopui::kScreenSaves;
+    DebugLog("[UI] SAVES opened for '" + r->name + "'");
+    PanelSavesReadStart();
+}
+/* The picked row's save with the world still the picked one, or 0 with the reason said in the log. */
+static const worldsave::SaveRow* PanelSaveForPress(const char* what)
+{
+    const coopworld::WorldRow* r = PanelPickedRow();
+    const worldsave::SaveRow* s = PanelPickedSave();
+    if (r == 0 || r->folder != g_saveFolder || s == 0) { DebugLog(std::string("[UI] ") + what + ": no save of the picked world is picked - nothing done"); return 0; }
+    if (PanelSavesLit() == 0) { DebugLog(std::string("[UI] ") + what + " while greyed ('" + r->name + "') - nothing done"); return 0; }
+    return s;
+}
+/* LOAD on the list: the question, with the name the world server will give the world as it is now (worldsave::OldWorldPick over what is
+   in the worlds folder now, as the server asks it). */
+static void PanelSaveLoadPress()
+{
+    if (g_panelScreen != coopui::kScreenSaves) return;
+    const worldsave::SaveRow* s = PanelSaveForPress("LOAD pressed");
+    if (s == 0) return;
+    std::vector<std::string> taken;
+    U8FindData fd;
+    HANDLE h = U8FindFirstFile((StoreTopDir() + "\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do taken.push_back(std::string(fd.cFileName)); while (U8FindNextFile(h, &fd));
+        ::FindClose(h);
+    }
+    const std::string oldName = worldsave::OldWorldPick(g_saveWorld, taken);
+    if (oldName.empty())   /* the server has no name either and would refuse (exit code 7) */
+    {
+        g_saveSay = saveui::LoadLine(g_saveWorld, PanelSaveWhen(*s), 7);
+        ErrorLog("[UI] LOAD SAVE: no free name to keep '" + g_saveWorld + "' under - nothing opened");
+        return;
+    }
+    g_dlgText = saveui::LoadQuestion(g_saveWorld, PanelSaveWhen(*s), oldName);
+    g_worldDlg = coopui::kWorldDlgLoadSave;
+    g_panelScreen = 4;
+    DebugLog("[UI] LOAD SAVE opened for '" + g_saveWorld + "', save '" + s->folder + "' (the world as it is would be kept as '" + oldName + "')");
+}
+static void PanelSaveDeletePress()
+{
+    if (g_panelScreen != coopui::kScreenSaves) return;
+    const worldsave::SaveRow* s = PanelSaveForPress("DELETE pressed");
+    if (s == 0) return;
+    g_dlgText = saveui::DeleteQuestion(PanelSaveWhen(*s));
+    g_worldDlg = coopui::kWorldDlgDeleteSave;
+    g_panelScreen = 4;
+    DebugLog("[UI] DELETE SAVE opened for '" + g_saveWorld + "', save '" + s->folder + "'");
+}
+static int PanelSaveDlgUp() { return (g_panelScreen == 4 && (g_worldDlg == coopui::kWorldDlgLoadSave || g_worldDlg == coopui::kWorldDlgDeleteSave)) ? 1 : 0; }
+/* The end of a load or a delete. A load leaves the panel on HOST GAME with the loaded world picked (it keeps the world's folder name); a
+   delete reads the saves again. A load that stopped between its two renames has left <world>.loading alone in the worlds folder: the
+   worlds list, read here, notes the world that was moved away and the next tick starts the world server on it (PanelRenameFinishStart),
+   which finishes the load; its outcome is said then. */
+static void PanelSaveJobEnd(int job, long long exitCode)
+{
+    const int out = saveui::LoadOutcome(exitCode);
+    const std::string end = (exitCode < 0 ? std::string("the world server was not started")
+                             : "the world server ended with exit code " + coopui::PanelNum(exitCode) + " (its own lines are in the world's server log)")
+                          + " - " + saveui::OutcomeName(out);
+    if (job == 2)
+    {
+        ::InterlockedIncrement64(out == saveui::kDone ? &g_savesDeleted : &g_saveDeleteFailed);
+        const std::string say = saveui::DeleteLine(g_saveJobWhen, exitCode);
+        if (g_panelScreen == coopui::kScreenSaves || PanelSaveDlgUp() != 0) g_saveSay = say;
+        else if (!say.empty()) PanelSetStatus(say);
+        PanelSavesReadStart();
+        const std::string line = "[UI] DELETE SAVE '" + g_resetName + "' of " + g_saveJobWhen + ": " + end + " - says '" + say + "'";
+        if (out == saveui::kDone) DebugLog(line); else ErrorLog(line);
+        return;
+    }
+    PanelScanWorlds();
+    if (out == saveui::kHalfway && !g_renameFinishFolder.empty() && coopworld::WorldNamesCollide(g_renameFinishTo, g_resetName))
+    {
+        g_saveHalfLoaded = g_resetName;
+        ErrorLog("[UI] LOAD SAVE '" + g_resetName + "' of " + g_saveJobWhen + ": " + end + "; it is finished next");
+        return;
+    }
+    ::InterlockedIncrement64(out == saveui::kDone ? &g_savesLoaded : &g_saveLoadFailed);
+    g_resetSay = saveui::LoadLine(g_resetName, g_saveJobWhen, exitCode);
+    PanelSetStatus(g_resetSay);
+    const std::string line = "[UI] LOAD SAVE '" + g_resetName + "' of " + g_saveJobWhen + ": " + end + " - picked world '" + g_worldSel + "', status '" + g_resetSay + "'";
+    if (out == saveui::kDone) DebugLog(line); else ErrorLog(line);
+}
+static bool PanelWorldServerMode(const coopworld::WorldRow* r, const char* what, const std::wstring& tail, const std::string& tailSaid,
+                                 const std::string& pidSaid);
+/* The questions' LOAD and DELETE. */
+static void PanelSaveConfirmed()
+{
+    const int job = g_worldDlg == coopui::kWorldDlgLoadSave ? 1 : 2;
+    const char* const what = job == 1 ? "LOAD SAVE" : "DELETE SAVE";
+    g_panelScreen = coopui::kScreenSaves;
+    g_worldDlg = 0;
+    const worldsave::SaveRow* s = PanelSaveForPress(job == 1 ? "LOAD SAVE confirmed" : "DELETE SAVE confirmed");
+    if (s == 0) return;
+    const coopworld::WorldRow* r = PanelPickedRow();
+    const char* const arg = job == 1 ? worldsave::kArgLoad : worldsave::kArgDelete;
+    const std::string tail = std::string(" ") + arg + " \"" + s->folder + "\"";
+    g_resetName = r->name;
+    g_saveJobWhen = PanelSaveWhen(*s);
+    if (job == 1) g_panelScreen = 1;
+    if (!PanelWorldServerMode(r, what, U8W(tail.c_str()), tail, std::string())) { PanelSaveJobEnd(job, -1); return; }
+    g_saveJob = job;
+    if (job == 1) { g_resetSay = coopui::ProfLoadingText(r->name); PanelSetStatus(g_resetSay); }
+    else g_saveSay.clear();   /* a delete says nothing while it runs */
+}
 /* The reset's end: its status line, the world list read again (both worlds listed after a split). exitCode -1 = not started; the
    world server's own code is its DWORD as it is (a crash code such as 0xC0000005 is 3221225477, never negative). */
 static void PanelResetEnd(long long exitCode)
@@ -4218,11 +4664,10 @@ static std::string g_renameFolder;   /* the world the dialog was opened for (its
    HOST GAME opened, and after each NEW WORLD, DELETE WORLD, RESET WORLD and RENAME WORLD) notes a folder whose world.txt names a world
    with no folder of its own (coopworld::WorldRenameUnfinished); the next title tick with no reset or rename running (PanelPollReset)
    starts the world server's --rename-world with that name on it - the same command's resume (store_main.cpp KeepRenameWorld: under the
-   world's lock, only the folder rename left). Once per folder per Kenshi session, never a loop; its end (PanelRenameEnd) reads the list
+   world's lock, only the folder rename left). Once per reading of the list by the player, never a loop; its end (PanelRenameEnd) reads the list
    again, the world back in it, and says nothing to the player (the log does). */
 static bool g_renameFinishing = false;               /* g_resetProc finishes a rename that stopped half-way */
-static std::string g_renameFinishFolder, g_renameFinishTo;   /* the one noted, waiting for its tick ("" = none) */
-static std::vector<std::string> g_renameFinishTried;         /* the folders a finish was started for in this Kenshi session */
+static std::vector<std::string> g_renameFinishTried;         /* the folders a finish was started for; one that failed is taken out again (PanelRenameEnd) */
 static bool PanelRenameFinishTried(const std::string& lf)
 {
     for (size_t i = 0; i < g_renameFinishTried.size(); ++i) if (g_renameFinishTried[i] == lf) return true;
@@ -4260,7 +4705,14 @@ static int PanelRenameFinishStart()
     g_renameTo = to;
     if (!PanelWorldServerMode(&r, "RENAME WORLD (finishing)", L" --rename-world \"" + U8W(to.c_str()) + L"\"", " --rename-world \"" + to + "\"",
                               std::string()))
-        return 0;
+    {
+        if (g_saveHalfLoaded.empty()) return 0;
+        ::InterlockedIncrement64(&g_saveLoadFailed);
+        g_resetSay = saveui::LoadLine(g_saveHalfLoaded, g_saveJobWhen, -1);
+        PanelSetStatus(g_resetSay);
+        g_saveHalfLoaded.clear();
+        return 1;
+    }
     g_resetRename = true;
     g_renameFinishing = true;
     return 1;
@@ -4294,7 +4746,18 @@ static void PanelRenameEnd(long long exitCode)
         std::string err;
         if (ConfigRenameWorld(g_resetName, g_renameTo, &err)) cfgSaid = "; the HOST GAME settings now name '" + g_renameTo + "'";
     }
+    if (finishing && !g_saveHalfLoaded.empty())   /* it finished a load: the loaded world picked, the load's own line said */
+    {
+        const long long code = saveui::FinishedCode(exitCode, U8GetFileAttributes((StoreTopDir() + "\\" + g_resetName).c_str()) != INVALID_FILE_ATTRIBUTES);
+        if (exitCode == 0) g_worldSel = coopworld::WorldFolderName(g_renameTo);
+        ::InterlockedIncrement64(code == 0 ? &g_savesLoaded : &g_saveLoadFailed);
+        g_resetSay = saveui::LoadLine(g_saveHalfLoaded, g_saveJobWhen, code);
+        PanelSetStatus(g_resetSay);
+        DebugLog("[UI] LOAD SAVE '" + g_saveHalfLoaded + "': the load that stopped half-way " + (code == 0 ? "is finished" : "could not be finished") + " - status '" + g_resetSay + "'");
+        g_saveHalfLoaded.clear();
+    }
     PanelScanWorlds();
+    if (finishing && exitCode != 0 && !g_renameFinishTried.empty()) g_renameFinishTried.pop_back();   /* this one, the last started: tried again when the list is read next */
     const std::string say = finishing ? std::string() : coopui::RenameWorldOutcomeText(g_resetName, exitCode);   /* a finish nobody pressed says nothing */
     if (!say.empty()) PanelSetStatus(say);
     const std::string line = "[UI] RENAME WORLD " + std::string(finishing ? "(finishing a rename that stopped half-way) " : "") + "'" + g_resetName
@@ -4348,13 +4811,18 @@ static int PanelPollReset()
     const long long exitCode = ::GetExitCodeProcess(g_resetProc, &code) != 0 ? (long long)code : -1;   /* the DWORD as it is */
     ::CloseHandle(g_resetProc);
     g_resetProc = 0;
-    if (g_resetRename) PanelRenameEnd(exitCode); else PanelResetEnd(exitCode);   /* T-1505: the same world server, run to rename */
+    const int saveJob = g_saveJob;
+    g_saveJob = 0;
+    if (saveJob != 0) PanelSaveJobEnd(saveJob, exitCode);
+    else if (g_resetRename) PanelRenameEnd(exitCode); else PanelResetEnd(exitCode);   /* T-1505: the same world server, run to rename */
     return 1;
 }
 
 /* T-201 N1 - THE PRESS: begin, cancel, and the per-tick verdict (coopui::PressVerdictOf - pure, swept offline). */
+static std::string g_pressTyped;   /* the JOIN in progress: the ADDRESS box as the player left it ("" = a friend's game, or HOST) */
 static void PressBegin(int mode, const std::string& world, const std::string& addr)
 {
+    g_pressTyped = (mode == 2 && g_friendJoinId == 0) ? coopcfg::CfgTrim(g_fJoinAddr) : std::string();
     g_pressBusy = mode;
     g_pressAtMs = ::GetTickCount();
     startprog::WatchStart(&g_pressWatch, (unsigned)g_pressAtMs);   /* T-1403: no progress read yet = not moved since the press */
@@ -4486,6 +4954,8 @@ static int PressTick()
     p.notebookUp      = (StoreWelcomedThisLink() != 0 && StoreLinkIsUp()) ? 1 : 0;
     p.dials           = ConfigDialCount();
     p.dialCap         = ConfigDialCap();
+    p.lookupFailed    = ConfigJoinLookupError() != 0 ? 1 : 0;   /* this press's first dial only: a re-dial never sets it */
+    p.typedAddr       = g_pressTyped;
     p.refusal         = StoreRefusedReason();
     p.versionText     = StoreModVersionRefusal();   /* T-1578: refusal 17's sentence */
     p.wrongWorld      = StoreWrongWorldRefusal(&p.openedWorld, &p.theirWorld);   /* T-201 N1 fold */
@@ -4587,6 +5057,9 @@ static int PressTick()
             return 1;
         }
     }
+    if (p.mode == 1 && p.lookupFailed != 0 && box == coopui::PressCantFindText(p.typedAddr))
+        DebugLog("[UI] JOIN: the typed address could not be looked up (Windows error " + coopui::PanelNum((long long)ConfigJoinLookupError())
+                 + ") - the press ends after " + coopui::PanelNum(p.dials) + " re-dials and the CAN'T JOIN box is shown for it");
     ErrorLog("[UI] " + what + " FAILED after " + ms + " ms - the " + coopui::PressBoxTitle(p.mode) + " box: " + box);
     if (mode == 1) HostLeave("a failed HOST"); else ConfigLeave("a failed JOIN");
     ::InterlockedExchange(&g_panelWanted, 0);   /* the box shows once the panel is down; its OK brings the screen back */
@@ -4943,6 +5416,7 @@ static void PanelPwFocusTick(MyGUI::Gui* gui)
    implementation, in src/common/cfgtext.cpp), and on a refusal write NO FILE and change NOTHING. */
 static void PanelGo()
 {
+    if (PanelTitleLeftRefuses((int)g_panelMode) != 0) return;
     if (g_panelMode == 0 && g_resetProc != 0)   /* HOST while a reset runs: its world server has the world's files open */
     {
         DebugLog("[UI] HOST pressed while a reset runs - nothing started");
@@ -5077,7 +5551,7 @@ static void PanelGo()
     {
         ::InterlockedIncrement64(&g_panelArmRefused);
         static const char kSwitchRefused[] = "This game already opened world \"";   /* config.cpp ConfigRearmFromFile's whole sentence */
-        if (armErr.compare(0, sizeof(kSwitchRefused) - 1, kSwitchRefused) == 0) { PanelSetStatus(armErr); return; }   /* words1b (owner 2026-09-27): said as it is */
+        if (armErr.compare(0, sizeof(kSwitchRefused) - 1, kSwitchRefused) == 0 || armErr == titleleave::kRestartText) { PanelSetStatus(armErr); return; }   /* words1b (owner 2026-09-27): said as it is */
         ErrorLog("[UI] the " + std::string(f.role == coopcfg::kCfgHost ? "HOST" : "JOIN") + " press could not arm: " + armErr);   /* the internal reason is the log's */
         PanelSetStatus(f.role == coopcfg::kCfgHost ? coopui::PanelNotebookText(coopui::kNbSpawnFailed, 0, 0) : std::string(coopui::kPressJoinLateText));   /* the approved box words for the mode */
         return;
@@ -5299,6 +5773,145 @@ static void UpdateBackupPanel(int running)
     g_ubPanelOn = 0; g_ubPanelTriedAt = 0; g_ubPanelWords.clear();
     (void)UiLoadPanel("", 0, 0);
 }
+/* THE MODS QUESTION ON HOST GAME: asked by the HOST press, before the backup, the settings and the world server. The box is the one the
+   game shows in a world (UiModsAskShow), here over HOST GAME and modal, so nothing under it is clicked. NO and YES make the same press
+   again with the answer in hand (ModsTitleAskTick); the X and Escape go back to HOST GAME with nothing started. */
+static void PanelApply(MyGUI::Gui* gui, int act, int havePanel);
+static MyGUI::Widget* UiModsAskWindow(MyGUI::Gui* gui);   /* below, with the box */
+static int UiModsTitleAskTakesEscape()
+{
+    if (::InterlockedCompareExchange(&g_mtUp, 0, 0) == 0) return 0;
+    ::InterlockedExchange(&g_mtEsc, 1);
+    return 1;
+}
+static void ModsTitleAskCloseBody()
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    MyGUI::Widget* w = gui != 0 ? UiModsAskWindow(gui) : 0;
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    if (w != 0 && im != 0) im->removeWidgetModal(w);
+}
+static int ModsTitleAskCloseCatching()
+{
+    try { ModsTitleAskCloseBody(); return 1; }
+    catch (...) { return -1; }
+}
+// The SEH frame. No local object with a destructor may appear here, and none does.
+static int ModsTitleAskCloseGuarded()
+{
+    __try { return ModsTitleAskCloseCatching(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+/* the box taken down, by whichever road: its hold on the mouse first, then the window */
+static void ModsTitleAskClose()
+{
+    ::InterlockedExchange(&g_mtUp, 0);
+    ::InterlockedExchange(&g_mtEsc, 0);
+    const int m = ModsTitleAskCloseGuarded();
+    const int r = UiModsWarnClose();
+    if (m < 0 || r < 0) ErrorLog("[MODS] the mods question on HOST GAME could not be taken down cleanly (rc=" + coopui::PanelNum((long long)m) + "," + coopui::PanelNum((long long)r) + ")");
+}
+void UiModsTitleAskDrop(const char* why)
+{
+    if (::InterlockedCompareExchange(&g_mtUp, 0, 0) == 0) return;
+    ModsTitleAskClose();
+    DebugLog(std::string("[MODS] the mods question on HOST GAME is taken down, not answered: ") + why);
+}
+/* 1 = the question is on screen and the press waits for it; 0 = the press goes on */
+static int ModsTitleAskStart(const coopworld::WorldRow& r)
+{
+    if (g_mtGo != 0)
+    {
+        g_mtGo = 0;
+        if (r.folder == g_mtFolder) return 0;   /* this press carries the answer */
+    }
+    g_mtAnswer = coopmods::kMaNone;
+    coopmods::ModsTitleFacts f;
+    unsigned short port = 0;
+    std::string why, worldId, txt;
+    bool upgraded = false;
+    const std::string opened = StoreIndexWorld();   /* a world this game already opened: any other one is refused until a restart */
+    const int lock = PanelWorldLockHeld(r.folder);   /* held by this game's own world server = that one ends before this press starts the next */
+    f.startsServer = (g_pressBusy == 0 && g_loadStage == 0 && PanelKeepPickRunning() == 0 && g_nbStopFailedKept == 0 && g_resetProc == 0
+                      && (lock == 0 || (lock > 0 && g_nbProc != 0))
+                      && coopcfg::CfgPortFieldOk(g_fPort, &port, &why) && coopworld::WorldFolderName(coopworld::WorldOrDefault(r.name, 0)) == r.folder
+                      && (opened.empty() || opened == r.folder)) ? 1 : 0;
+    f.idKnown = (PanelReadSmall(StoreTopDir() + "\\" + r.folder + "\\world.txt", &txt) && coopworld::WorldTxtParseId(txt, &worldId, &upgraded) && !worldId.empty()) ? 1 : 0;
+    ModsTitleFile file;
+    coopmods::ModList read, own;
+    if (f.startsServer != 0 && f.idKnown != 0)
+    {
+        ModsTitleRead(r.folder, &file);
+        SettingsModListRead(&read);
+        if (!coopmods::ModListAsSent(read, &own)) own = coopmods::ModList();
+        f.held = file.held; f.haveList = file.have; f.tell = file.tell;
+        f.ownWhole = coopmods::ModListEveryRowRead(own);
+        f.same = (file.have != 0 && own.known && coopmods::ModListSame(file.list, own)) ? 1 : 0;
+        f.ticked = UiModsAskTicked(worldId);
+    }
+    const int pick = coopmods::ModsTitleAskDecide(f);
+    const std::string facts = "startsServer=" + coopui::PanelNum((long long)f.startsServer) + " idKnown=" + coopui::PanelNum((long long)f.idKnown) + " held=" + coopui::PanelNum((long long)f.held)
+        + " worldHasList=" + coopui::PanelNum((long long)f.haveList) + " same=" + coopui::PanelNum((long long)f.same) + " ownListWhole=" + coopui::PanelNum((long long)f.ownWhole)
+        + " ticked=" + coopui::PanelNum((long long)f.ticked);
+    if (!coopmods::ModsAskIsQuestion(pick))
+    {
+        DebugLog("[MODS] HOST on '" + r.name + "': no mods question on HOST GAME (" + coopmods::ModsAskVerdictWord(pick) + "; " + facts + ")");
+        return 0;
+    }
+    const coopmods::ModsAskWords w = coopmods::ModsAskWordsOf(pick, file.have != 0 ? coopmods::ModListDiff(file.list, own) : coopmods::ModDiff());
+    g_mtFolder = r.folder; g_mtWorldId = worldId; g_mtShown = file.shown; g_mtOwn = own;
+    const int shown = UiModsAskShow(w.title.c_str(), w.line1.c_str(), w.line2.c_str());
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    MyGUI::Widget* box = (shown == 1 && gui != 0) ? UiModsAskWindow(gui) : 0;
+    if (box == 0)
+    {
+        ErrorLog("[MODS] the mods question could not be shown on HOST GAME (rc=" + coopui::PanelNum((long long)shown) + ") - the world is started and the question comes in the game");
+        return 0;
+    }
+    ::InterlockedExchange(&g_mtEsc, 0);
+    ::InterlockedExchange(&g_mtUp, 1);   /* before the box takes the mouse: from here on it is polled, and taken down after a fault */
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    if (im != 0) { im->addWidgetModal(box); im->setKeyFocusWidget(box); }
+    ++g_mtAsked;
+    DebugLog("[MODS] " + std::string(coopmods::ModsAskVerdictWord(pick)) + " is on screen on HOST GAME, before the world is started: \"" + w.title + "\" / \"" + w.line1 + "\" / \"" + w.line2
+             + "\" world='" + worldId + "' (" + facts + ") modsAskTitle=" + coopui::PanelNum(g_mtAsked));
+    return 1;
+}
+/* TITLE PUMP, every tick while the question is up */
+static void ModsTitleAskTick(MyGUI::Gui* gui, MyGUI::Widget* panel)
+{
+    g_mtGo = 0;   /* a fault in the repeated press can leave it set: the next HOST press asks again */
+    if (::InterlockedCompareExchange(&g_mtUp, 0, 0) == 0) return;
+    int ticked = 0;
+    int answer = UiModsAskPoll(&ticked);
+    if (::InterlockedExchange(&g_mtEsc, 0) != 0 && answer == coopmods::kMaNone) answer = coopmods::kMaClose;
+    const coopworld::WorldRow* r = PanelPickedRow();
+    const int stands = (panel != 0 && ::InterlockedCompareExchange(&g_panelWanted, 0, 0) != 0 && g_panelScreen == 1 && g_pressBusy == 0 && g_loadStage == 0
+                        && r != 0 && r->folder == g_mtFolder && UiModsAskWindow(gui) != 0) ? 1 : 0;
+    const int step = coopmods::ModsTitleStep(answer, stands);
+    if (step == coopmods::kMtsStay) return;
+    if (step == coopmods::kMtsDrop) { UiModsTitleAskDrop("HOST GAME with that world is not on screen any more"); return; }
+    ModsTitleAskClose();
+    if (step == coopmods::kMtsBack)
+    {
+        ++g_mtBack;
+        DebugLog("[MODS] the mods question on HOST GAME: closed with its X or Escape - not answered, nothing started; back on HOST GAME. modsAskTitleBack=" + coopui::PanelNum(g_mtBack));
+        UiFocusPanel(gui);
+        return;   /* its tick, if set, belonged to a question that was not answered */
+    }
+    if (ticked != 0)
+        DebugLog("[MODS] the mods question's tick is set on HOST GAME: this computer will not ask about world '" + g_mtWorldId + "' again while this player is its admin"
+                 + (UiModsAskTickStore(g_mtWorldId) != 0 ? "" : " - but it could NOT be stored, so it will ask again"));
+    if (answer == coopmods::kMaYes) ++g_mtYes; else ++g_mtNo;
+    DebugLog(std::string("[MODS] the mods question on HOST GAME: ") + (answer == coopmods::kMaYes ? "YES - this game's mods become the world's list before its world server starts"
+                                                                                                 : "NO - the world's list is left as it is")
+             + "; HOST goes on. modsAskTitleYes=" + coopui::PanelNum(g_mtYes) + " modsAskTitleNo=" + coopui::PanelNum(g_mtNo));
+    UiFocusPanel(gui);
+    g_mtAnswer = answer;
+    g_mtGo = 1;
+    PanelApply(gui, kActGo, 1);
+    g_mtGo = 0;
+}
 /* T-1584: the world a HOST press hosts once its one-time update backup has ended (UiTitleTickInner polls StoreUpdateBackupPoll) */
 static void PanelHostGo(const std::string& name)
 {
@@ -5342,6 +5955,7 @@ static void PanelHostPress()
         ubFound = found;
         ubDue = upbackup::HostDue(upcopy::HoldsWorld(StoreTopDir() + "\\" + r->folder, found), found);
     }
+    if (ModsTitleAskStart(*r) != 0) return;   /* the press goes on with the answer (ModsTitleAskTick) */
     /* T-1584: not while a reset runs or while any world server holds the world's lock (PanelGo says why then) - no attempt, no mark */
     const int ubNotNow = ubDue ? upbackup::HostNotNow(g_resetProc != 0, PanelWorldLockHeld(r->folder) != 0) : -1;
     if (ubNotNow >= 0)
@@ -5609,7 +6223,7 @@ static void PanelOptAction(int act)
         if (act == kActModsUse) { g_optModsAsking = kOptModsAskUse; DebugLog("[UI] MODS tab: USE MY MODS FOR THIS WORLD pressed - the question is up"); return; }
         g_optModsAsking = 0;
         if (act == kActModsNo) { DebugLog("[UI] MODS tab: USE MY MODS - NO, nothing sent"); return; }
-        AdminUseMyMods("GAME OPTIONS' MODS tab (YES)");
+        AdminUseMyMods("GAME OPTIONS' MODS tab (YES)", StoreModsShown());
         return;
     }
     if (act == kActOptDone) { if (g_optInWorld != 0) PanelOptDoneInWorld(); else PanelOptDone(); return; }
@@ -5653,6 +6267,7 @@ static void PanelPwCancel()
 static void PanelPwJoin()
 {
     if (g_fJoinPw.empty()) return;   /* JOIN is greyed while the box is empty (PanelPwJoinLit) */
+    if (StoreLeftForTitle() != 0) { g_pwAdmin = 0; g_fJoinPw.clear(); g_panelMode = 1; g_panelScreen = 2; PanelIntro(); (void)PanelTitleLeftRefuses(1); return; }   /* back on JOIN GAME, which says it; the typed text goes */
     if (IdBoxRefuseHostJoin("JOIN")) { g_fJoinPw.clear(); return; }   /* PP3d, as on JOIN GAME; the panel closes, the text goes */
     if (g_pwAdmin != 0)
     {   /* T-247 (owner 1692): JOIN AS ADMIN's JOIN - the world's password (if any) stays as the last join had it; the typed one is the door's login */
@@ -5938,7 +6553,8 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
                hosting and goes to the Multiplayer screen, like Escape / MULTIPLAYER / X; leaving is the in-game EXIT GAME. A port
                that could not be opened never reaches HOSTING now (it is a CAN'T HOST box), so its branch is gone. */
             if (g_panelScreen == 5) DebugLog("[UI] BACK on HOSTING - still hosting; the Multiplayer screen");
-            g_panelScreen = (g_panelScreen == 3 || g_panelScreen == 4 || g_panelScreen == 6) ? 1 : 0;   /* mp5: Game options' Back is Host a game, nothing kept */
+            if (PanelSaveDlgUp() != 0) { g_panelScreen = coopui::kScreenSaves; if (havePanel) PanelPush(gui); return; }   /* the questions' way back is their list */
+            g_panelScreen = (g_panelScreen == 3 || g_panelScreen == 4 || g_panelScreen == 6 || g_panelScreen == coopui::kScreenSaves) ? 1 : 0;   /* mp5: Game options' Back is Host a game, nothing kept */
             if (havePanel) PanelPush(gui);
             return;
         case kActHostProfChange:   /* T-201 PP6' (owner 143) */
@@ -5970,6 +6586,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             return;
         case kActGo:
         {
+            if (PanelTitleLeftRefuses((g_panelScreen != 1 && g_panelMode == 1) ? 1 : 0) != 0) { if (havePanel) PanelPush(gui); return; }   /* before the name is kept, a backup or a world server started */
             /* T-201 N1b (owner 166): HOST / JOIN wait for PLAYER NAME and keep it BEFORE the press (JOIN sends it). */
             std::string nameErr;
             if ((g_panelScreen == 1 || g_panelScreen == 2) && PanelNameCommit(&nameErr) == 0) { if (havePanel) PanelNameCheck(gui); return; }
@@ -6077,6 +6694,16 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
         case kActDeleteWorld:  PanelDeletePress();      if (havePanel) PanelPush(gui); return;
         case kActResetWorld:   PanelResetPress(havePanel ? gui : 0); if (havePanel) PanelPush(gui); return;
         case kActRenameWorld:  PanelRenamePress();      if (havePanel) PanelPush(gui); return;   /* T-1505 */
+        case kActSaves:        PanelSavesPress();       if (havePanel) PanelPush(gui); return;
+        case kActSaveLoad:     PanelSaveLoadPress();    if (havePanel) PanelPush(gui); return;
+        case kActSaveDelete:   PanelSaveDeletePress();  if (havePanel) PanelPush(gui); return;
+        case kActSavePick:     /* SAVES OF <WORLD>'s selected row, read back here as the worlds list's */
+        {
+            const size_t k = havePanel ? UiListPicked(gui, NM().saveList) : MyGUI::ITEM_NONE;
+            if (g_panelScreen == coopui::kScreenSaves && k < g_saves.size() && g_saveListShown == g_saveListGen) g_saveSel = g_saves[k].folder;
+            if (havePanel) { PanelPush(gui); UiFocusPanel(gui); }
+            return;
+        }
         case kActResetKeep:    PanelResetKeepToggle(havePanel ? gui : 0); return;
         case kActResetDead:    PanelResetTickToggle(havePanel ? gui : 0, NM().resetDeadTick, "keep named characters who died"); return;   /* T-1383 */
         case kActResetRel:     PanelResetTickToggle(havePanel ? gui : 0, NM().resetRelTick, "keep how the factions feel about each other"); return;
@@ -6126,12 +6753,14 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             else if (g_panelScreen == 3) PanelCreateWorld();
             else if (g_panelScreen == 4 && g_worldDlg == coopui::kWorldDlgReset) PanelResetConfirmed(havePanel ? gui : 0);
             else if (g_panelScreen == 4 && g_worldDlg == coopui::kWorldDlgStop) PanelStopWorldConfirmed();
+            else if (PanelSaveDlgUp() != 0) PanelSaveConfirmed();
             else if (g_panelScreen == 4) PanelDeleteConfirmed();
             else if (g_panelScreen == 7) PanelProfDlgOk();   /* prof3 */
             if (havePanel) PanelPush(gui);
             return;
         case kActDlgCancel:
             if (g_panelScreen == 8) PanelPwCancel();   /* T-290: PASSWORD REQUIRED's CANCEL - JOIN GAME */
+            if (PanelSaveDlgUp() != 0) { DebugLog(std::string("[UI] CANCEL on ") + (g_worldDlg == coopui::kWorldDlgLoadSave ? "LOAD SAVE" : "DELETE SAVE")); g_panelScreen = coopui::kScreenSaves; }
             if (g_panelScreen == 3 || g_panelScreen == 4) g_panelScreen = 1;
             if (g_panelScreen == 7 && g_profDlg == coopui::kProfDlgImport)   /* T-1096 part 3: IMPORT FROM SINGLE PLAYER's CANCEL - back to NEW PROFILE, the name kept */
             { DebugLog("[UI] CANCEL on IMPORT FROM SINGLE PLAYER - NEW PROFILE again"); g_profDlg = 1; g_dlgText.clear(); }
@@ -6383,6 +7012,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     const int wHosting = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayHosting), wInvite = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayInvite);
     const int wOpt = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayOptions), wProf = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayProfiles);
     const int wLand = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayLanding), wImp = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLaySpImport);
+    const int wSaves = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLaySaves);
     const int labelCol0 = coopui::PanelLabelColOf(4 * rowH, rowH, wHost);   /* until PanelLayout measures the labels */
 
     MyGUI::Widget* hg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.hostGroup);
@@ -6415,10 +7045,10 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         Mk(hg, n.typeMulti,  n.skinMulti,   0,                  lb.top,      W,         lb.h, n.worldList);
         /* ...and the empty-list line over the list's first rows (created after it), shown only with no worlds. */
         Mk(hg, n.typeEdit,   n.skinWrap,    12,                 lb.top + 40, W - 44,    rowH, n.worldEmpty);
-        const std::string* const wb[5] = { &n.newWorldBtn, &n.optionsBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };   /* T-1505 */
-        for (int k = 0; k < 5; ++k)
+        const std::string* const wb[6] = { &n.newWorldBtn, &n.optionsBtn, &n.savesBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };
+        for (int k = 0; k < 6; ++k)
         {
-            const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, 5, k);
+            const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, 6, k);
             Mk(hg, n.typeButton, n.skinBtn1, sp.x, kb.top, sp.w, kb.h, *wb[k]);
         }
         Mk(hg, n.typeText,   n.skinCaption, pp.labelX,          pp.top,      pp.labelW, pp.h, n.portLabel);
@@ -6630,6 +7260,21 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         Mk(fg, n.typeButton, n.skinBtn1,  W - btnW,     bb.top, btnW,   bb.h, n.profPlay);
     }
 
+    /* SAVES OF <WORLD>: the list (MADE / HOW / SIZE) or the line in its place, DELETE under it, LOAD bottom-right; PanelLayout places them. */
+    {
+        MyGUI::Widget* sg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.saveGroup);
+        if (sg == 0) { PanelBuildFailed(gui, raw, "the SAVES screen's group could not be created"); return; }
+        const int W = wSaves, btnW = coopui::PanelBottomBtnW(wSaves);
+        const coopui::PanelBand lb = coopui::PanelSlotBand(coopui::kLaySaves, coopui::kSlotList, rowH);
+        const coopui::PanelBand kb = coopui::PanelSlotBand(coopui::kLaySaves, coopui::kSlotListBtns, rowH);
+        const coopui::PanelBand bb = coopui::PanelSlotBand(coopui::kLaySaves, coopui::kSlotButtons, rowH);
+        const coopui::PanelSpan sd = coopui::PanelRowBtnAt(W, gap, 3, 2);
+        Mk(sg, n.typeMulti,  n.skinMulti, 0,        lb.top,      W,      lb.h, n.saveList);
+        Mk(sg, n.typeEdit,   n.skinWrap,  12,       lb.top + 40, W - 44, rowH, n.saveEmpty);
+        Mk(sg, n.typeButton, n.skinBtn1,  sd.x,     kb.top,      sd.w,   kb.h, n.saveDelete);
+        Mk(sg, n.typeButton, n.skinBtn1,  W - btnW, bb.top,      btnW,   bb.h, n.saveLoad);
+    }
+
     /* [7] JOIN GAME: the friends list (FRIEND / WORLD / PLAYERS / PASSWORD - or the line in its place), REFRESH under it at the right,
        JOIN BY ADDRESS, then IP ADDRESS level with its box, PASTE on the right. */
     {
@@ -6739,7 +7384,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
        0.871 0.845 0.810), not the skin's near-black, which was unreadable on the dark panel. */
     {
         const std::string* const bodies[] = { &n.status, &n.nameHint, &n.steamLine, &n.playersBox,
-                                              &n.dlgText, &n.resetTail, &n.keepNote, &n.worldEmpty,
+                                              &n.dlgText, &n.resetTail, &n.keepNote, &n.worldEmpty, &n.saveEmpty,
                                               &n.friendEmpty,     /* JOIN GAME's line in the friends list's place */
                                               &n.inviteEmpty };   /* INVITE FRIENDS' line in the list's place */
         for (size_t bi = 0; bi < sizeof(bodies) / sizeof(bodies[0]); ++bi)
@@ -6831,9 +7476,23 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         b = UiBtn(gui, n.optDefaultsBtn); if (b) { b->setCaption(MyGUI::UString("DEFAULTS")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopOptDefaults); }
         b = UiBtn(gui, n.optDoneBtn);     if (b) { b->setCaption(MyGUI::UString("DONE")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopOptDone); }
     }
-    b = UiBtn(gui, n.deleteBtn);   if (b) { b->setCaption(MyGUI::UString("DELETE WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopDeleteWorldClicked); }
-    b = UiBtn(gui, n.resetBtn);    if (b) { b->setCaption(MyGUI::UString("RESET WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnResetWorldClicked); }
-    b = UiBtn(gui, n.renameBtn);   if (b) { b->setCaption(MyGUI::UString("RENAME WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnRenameWorldClicked); }   /* T-1505 */
+    b = UiBtn(gui, n.deleteBtn);   if (b) { b->setCaption(MyGUI::UString(saveui::kDeleteBtn)); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopDeleteWorldClicked); }
+    b = UiBtn(gui, n.resetBtn);    if (b) { b->setCaption(MyGUI::UString("RESET")); b->eventMouseButtonClick += MyGUI::newDelegate(OnResetWorldClicked); }
+    b = UiBtn(gui, n.renameBtn);   if (b) { b->setCaption(MyGUI::UString("RENAME")); b->eventMouseButtonClick += MyGUI::newDelegate(OnRenameWorldClicked); }   /* T-1505 */
+    b = UiBtn(gui, n.savesBtn);    if (b) { b->setCaption(MyGUI::UString(saveui::kSavesBtn)); b->eventMouseButtonClick += MyGUI::newDelegate(OnSavesClicked); }
+    b = UiBtn(gui, n.saveLoad);    if (b) { b->setCaption(MyGUI::UString(saveui::kLoadBtn)); b->eventMouseButtonClick += MyGUI::newDelegate(OnSaveLoadClicked); }
+    b = UiBtn(gui, n.saveDelete);  if (b) { b->setCaption(MyGUI::UString(saveui::kDeleteBtn)); b->eventMouseButtonClick += MyGUI::newDelegate(OnSaveDeleteClicked); }
+    {   /* the saves list's columns, 39 / 35 / 26 of the inner width, and its pick */
+        const int inner = wSaves - 32, c0 = (inner * 39) / 100, c1 = (inner * 35) / 100;
+        MyGUI::MultiListBox* ml = UiMulti(gui, n.saveList);
+        if (ml) { ml->addColumn(MyGUI::UString(saveui::kColMade), c0); ml->addColumn(MyGUI::UString(saveui::kColHow), c1);
+                  ml->addColumn(MyGUI::UString(saveui::kColSize), inner - c0 - c1);
+                  ml->eventListChangePosition += MyGUI::newDelegate(OnSaveListPicked);
+                  ml->requestOperatorLess = MyGUI::newDelegate(OnSaveListLess); }
+        e = UiEdit(gui, n.saveEmpty);
+        if (e) { e->setEditStatic(true); e->setEditReadOnly(true); e->setEditMultiLine(true); e->setEditWordWrap(true);
+                 e->setCaption(MyGUI::UString(saveui::kNewNoSaves)); e->setVisible(false); }
+    }
     b = UiBtn(gui, n.resetKeepTick); if (b) b->eventMouseButtonClick += MyGUI::newDelegate(OnResetKeepClicked);   /* RESET WORLD?'s keep-buildings tick box */
     b = UiBtn(gui, n.resetDeadTick); if (b) b->eventMouseButtonClick += MyGUI::newDelegate(OnResetDeadClicked);   /* T-1383 */
     b = UiBtn(gui, n.resetRelTick);  if (b) b->eventMouseButtonClick += MyGUI::newDelegate(OnResetRelClicked);
@@ -6935,6 +7594,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     g_panelStatusCaption.clear();   /* ui7 fold (review-ui7 #4): the new status widget is empty - no old text to measure (a false fallback) */
     g_worldListShown = -1;   /* ui2: both lists were just created empty - the push below fills them */
     g_profListShown = -1;
+    g_saveListShown = -1;
     PanelPush(gui);
 
     /* THE LAST TWO STEPS, and their order is the whole of "exists implies wired": anything that threw
@@ -7853,6 +8513,7 @@ static void UiLatchPutBack()
         ErrorLog("[UI] ui6: removing the box's click-blocking strips after the UI shut itself off faulted as well: given up,"
                  " not retried - Kenshi's title menu may stay unclickable around the box until this title screen is rebuilt.");
     }
+    UiModsTitleAskDrop("the UI shut itself off after a fault");   /* it holds the mouse, and no tick reads its buttons any more */
     if (g_uiMenuHeld == 0) return;
     if (UiMenuLatchPutBackGuarded() != 0)
     {
@@ -8047,7 +8708,9 @@ static int  g_optTipFails = 0;          /* builds failed in a row; at 3 it is gi
 static std::string g_optTipText;        /* the text the note on screen was built with ("" while none is) */
 static volatile LONG64 g_uiOptTipShows = 0;   /* times a note was put up - the ui[] readout's optNotes= */
 static int  g_optTipForced = -1;        /* TEST LEVER (KENSHI_SW_TEST_OPT_NOTE=<row key>, e.g. resurrectgrowth or gp.nnm): that row's note stays up while its tab is open, placed for a pointer at its label's centre */
+#ifdef SW_DEV_BUILD
 static bool g_optTipForcedRead = false;
+#endif
 static bool g_optTipForcedOrder = false;   /* T-1375 TEST LEVER (KENSHI_SW_TEST_OPT_NOTE=modsorder): the MODS tab's PUT MY MODS IN THE WORLD'S ORDER note stays up while the button is on screen, placed for a pointer at its centre */
 static int  g_rectOptTip[4] = { -1, -1, -1, -1 };
 
@@ -8103,9 +8766,10 @@ static int UiOptHovered(MyGUI::Gui* gui, MyGUI::IntPoint* at)
 /* Every title tick (UiTitleTickInner), `panel` the MULTIPLAYER panel or 0: up while a noted row is hovered, down otherwise. */
 static void UiOptTipTick(MyGUI::Gui* gui, MyGUI::Widget* panel)
 {
+#ifdef SW_DEV_BUILD
     if (!g_optTipForcedRead)
     {
-        /* TEST LEVER: read once per run, never stored anywhere; unset or an unknown key leaves the hover-only notes */
+        /* TEST LEVER, the TEST build only: read once per run, never stored anywhere; unset or an unknown key leaves the hover-only notes */
         g_optTipForcedRead = true;
         char lv[40] = { 0 };
         const DWORD ln = ::GetEnvironmentVariableA("KENSHI_SW_TEST_OPT_NOTE", lv, (DWORD)sizeof(lv));
@@ -8124,6 +8788,7 @@ static void UiOptTipTick(MyGUI::Gui* gui, MyGUI::Widget* panel)
             }
         }
     }
+#endif
     MyGUI::IntPoint m;
     const int i = (panel != 0 && g_panelScreen == 6 && g_optTipFails < 3) ? UiOptHovered(gui, &m) : -1;
     bool useHover = false;   /* T-247: USE MY MODS FOR THIS WORLD's own note (the approved page, version 2 section 1), greyed or lit */
@@ -8480,7 +9145,8 @@ static void UiCreateButton(MyGUI::Widget* parent, MyGUI::Widget* exitBtn)
         b->setEnabled(false);
         const LONG64 made = ::InterlockedIncrement64(&g_uiCreated);
         ::InterlockedIncrement64(&g_uiRefused);
-        /* ui98 TEST LEVER. Exactly "1" turns it on; unset or any
+#ifdef SW_DEV_BUILD
+        /* ui98 TEST LEVER, the TEST build only. Exactly "1" turns it on; unset or any
            other value leaves today's hover-only note. Read once per run, never stored anywhere. */
         if (!g_refuseTipForcedRead)
         {
@@ -8493,6 +9159,7 @@ static void UiCreateButton(MyGUI::Widget* parent, MyGUI::Widget* exitBtn)
                 DebugLog(std::string("[UI] TEST LEVER: the refusal note is forced visible (KENSHI_COOP_TEST_SHOW_REFUSAL_NOTE)"));
             }
         }
+#endif
         /* P8h-b (review-p8h H-1) - THE REFUSAL BUTTON IS FINISHED, SO THE FLAG GOES UP ON THIS PATH TOO.
            It used to be raised only on the healthy path below, so UiTitleTickInner found a button with the
            flag down and did what that means everywhere else: destroyed it and built it again - on EVERY
@@ -8659,6 +9326,7 @@ static __declspec(noinline) void UiTitleTickInner()
     }
     /* RESET WORLD: the reset's world server asked whether it has ended; its status line and the world list read again are pushed at once */
     if (PanelPollReset() != 0 && panel != 0) PanelPush(gui);
+    if (PanelSavesPoll() != 0 && panel != 0) PanelPush(gui);   /* SAVES OF <WORLD>: a listing has ended */
 
     /* Same rule for the notice: looked for only when there could be one, and it can outlive the panel by
        design - it exists precisely for the frames on which there is no panel.  Only the LOOKUP happens
@@ -8678,6 +9346,7 @@ static __declspec(noinline) void UiTitleTickInner()
         ::InterlockedIncrement64(&g_uiActionsRun);
         PanelApply(gui, (int)act, panel != 0 ? 1 : 0);
     }
+    ModsTitleAskTick(gui, panel);   /* the mods question over HOST GAME: its answer makes the HOST press go on */
     if (panel != 0 && g_profPushWanted != 0) { g_profPushWanted = 0; PanelPush(gui); }   /* prof3: a PROFILES answer came in (UiProfilesPoll) */
     UiOptTipTick(gui, panel);   /* GAME OPTIONS' hover notes: up while a noted row is hovered, down otherwise */
     UiDlgTipTick(gui, panel);   /* T-1383: the new tick boxes' hover notes */
@@ -9132,6 +9801,22 @@ const char* UiHostLeftLayer() { return g_hlLayerUsed; }   /* ui1 */
 static const char* const kMwWinName  = "CoopModsWarnWindow";   /* no '_' in any of our names (RE_Kenshi's suffix match) */
 static const char* const kMwLineName = "CoopModsWarnLine";
 static const char* const kMwBtnName  = "CoopModsWarnOk";
+static MyGUI::Widget* UiModsAskWindow(MyGUI::Gui* gui) { return gui->findWidgetT(std::string(kMwWinName), false); }
+/* The title screen's EXPERIMENTAL note asks this every frame (bugreport.cpp NoteSync). The panel's flag goes up as the last step of its
+   build and comes down with its window; a box is looked up only while one is built, and one kept hidden under the panel does not count. */
+int UiTitleWindowsUp()
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) return 0;
+    int up = 0;
+    if (::InterlockedCompareExchange(&g_panelBuiltOk, 0, 0) != 0) up |= swtitle::kTwPanel;
+    MyGUI::Widget* w = g_noticeShown >= 0 ? gui->findWidgetT(NM().notice, false) : 0;
+    if (w != 0 && w->getVisible()) up |= swtitle::kTwBox;
+    w = g_idBoxShownKind != 0 ? gui->findWidgetT(std::string(kIdBoxName), false) : 0;
+    if (w != 0 && w->getVisible()) up |= swtitle::kTwIdentity;
+    if (::InterlockedCompareExchange(&g_mtUp, 0, 0) != 0) up |= swtitle::kTwModsAsk;
+    return up;
+}
 static volatile LONG g_mwOkClickedFlag = 0;
 static void OnCoopModsWarnOkClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_mwOkClickedFlag, 1); }
 /* 1 built, 0 refused, 2 the layer is unknown; whatever was made is handed back to be dropped. */
@@ -9237,7 +9922,7 @@ int UiModsWarnClose() { return UiModsWarnCloseGuarded(); }
    with an X), two lines at the left, RESET WORLD?'s tick box with its words, NO at the left and YES at the right. Sized to its text
    (coopui::ModsAskLayoutOf) at the build and on the next three polls, when MyGUI has settled its wrapped size. It takes no key focus, so
    Escape is the game's own, as with the notice; it does not pause and blocks nothing. The clicks are only recorded: store.cpp's
-   ModsAskTick polls them and closes it. */
+   ModsAskTick polls them and closes it. On HOST GAME the same box is modal and Escape is its X (ModsTitleAskStart / ModsTitleAskTick). */
 static const char* const kMqLine1Name = "SWModsAskLine1";
 static const char* const kMqLine2Name = "SWModsAskLine2";
 static const char* const kMqTickName  = "SWModsAskTick";
@@ -9494,13 +10179,15 @@ int UiModsAskTickStore(const std::string& worldId)
    notice's recipe (one root Kenshi_WindowC on "Info", made again on "Popup" when Info is unknown; not movable; the words centred in the
    message box's colour; one OK bottom-right, lit by hand). It does not pause and blocks nothing. OK only records the click; ResetBoxTick
    closes it. */
-static const char* const kRbWinName  = "SWResetBoxWindow";
-static const char* const kRbLineName = "SWResetBoxLine";
-static const char* const kRbBtnName  = "SWResetBoxOk";
-static volatile LONG g_rbOkClicked = 0;
-static void OnResetBoxOkClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_rbOkClicked, 1); }
+/* The same window, under names of its own, says that the world was set back to a save (UiWentBackTick): box 0 the reset box, 1 that. */
+static const char* const kRbWinName[2]  = { "SWResetBoxWindow", "SWWentBackWindow" };
+static const char* const kRbLineName[2] = { "SWResetBoxLine", "SWWentBackLine" };
+static const char* const kRbBtnName[2]  = { "SWResetBoxOk", "SWWentBackOk" };
+static volatile LONG g_rbOkClicked[2] = { 0, 0 };
+static void OnResetBoxOkClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_rbOkClicked[0], 1); }
+static void OnWentBackOkClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_rbOkClicked[1], 1); }
 /* 1 built, 0 refused, 2 the layer is unknown; whatever was made is handed back to be dropped. */
-static int UiResetBoxMake(MyGUI::Gui* gui, const char* layer, int vw, int vh, const std::string& title, const std::string& text, MyGUI::Widget** winOut)
+static int UiResetBoxMake(MyGUI::Gui* gui, int box, const char* layer, int vw, int vh, const std::string& title, const std::string& text, MyGUI::Widget** winOut)
 {
     const UiNames& n = NM();
     int w = (vw * 34) / 100; if (w < 520) w = 520; if (w > vw - 20) w = vw - 20;
@@ -9508,7 +10195,7 @@ static int UiResetBoxMake(MyGUI::Gui* gui, const char* layer, int vw, int vh, co
     if (w < 200 || h < 120) return 0;
     int y = (vh * 14) / 100; if (y > vh - h) y = vh - h; if (y < 0) y = 0;
     MyGUI::Widget* raw = gui->createWidgetT(n.typeWindow, std::string("Kenshi_WindowC"), MyGUI::IntCoord((vw - w) / 2, y, w, h),
-                                            MyGUI::Align::Default, std::string(layer), std::string(kRbWinName));
+                                            MyGUI::Align::Default, std::string(layer), std::string(kRbWinName[box]));
     *winOut = raw;
     if (raw == 0) { ::InterlockedIncrement64(&g_uiCreateNull); return 0; }
     if (raw->getLayer() == 0) return 2;
@@ -9522,8 +10209,8 @@ static int UiResetBoxMake(MyGUI::Gui* gui, const char* layer, int vw, int vh, co
     if (W < 120 || H < 60) return 0;
     const coopui::NoticeLayout lay = coopui::NoticeLayoutIn(H);
     int btnW = W / 4; if (btnW < 120) btnW = 120; if (btnW > W - 16) btnW = W - 16;
-    MyGUI::Widget* l = Mk(c, n.typeEdit, n.skinWrap, 8, lay.textY, W - 16, lay.textH, kRbLineName);
-    MyGUI::Widget* b = Mk(c, n.typeButton, n.skinBtn2, W - btnW - 8, lay.btnY, btnW, lay.btnH, kRbBtnName);
+    MyGUI::Widget* l = Mk(c, n.typeEdit, n.skinWrap, 8, lay.textY, W - 16, lay.textH, kRbLineName[box]);
+    MyGUI::Widget* b = Mk(c, n.typeButton, n.skinBtn2, W - btnW - 8, lay.btnY, btnW, lay.btnH, kRbBtnName[box]);
     MyGUI::EditBox* le = (l != 0) ? l->castType<MyGUI::EditBox>(false) : 0;
     MyGUI::Button* bb = (b != 0) ? b->castType<MyGUI::Button>(false) : 0;
     if (le == 0 || bb == 0) return 0;
@@ -9533,15 +10220,16 @@ static int UiResetBoxMake(MyGUI::Gui* gui, const char* layer, int vw, int vh, co
     le->setCaption(MyGUI::UString(text.c_str()));
     bb->setCaption(MyGUI::UString("OK"));
     bb->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));   /* Kenshi_Button2's own caption colour is dim - lit by hand */
-    bb->eventMouseButtonClick += MyGUI::newDelegate(OnResetBoxOkClicked);
+    if (box == 0) bb->eventMouseButtonClick += MyGUI::newDelegate(OnResetBoxOkClicked);
+    else          bb->eventMouseButtonClick += MyGUI::newDelegate(OnWentBackOkClicked);
     return 1;
 }
-static int UiResetBoxBody(const char* title, const char* text)
+static int UiResetBoxBody(int box, const char* title, const char* text)
 {
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui == 0) return 0;
     {   /* a window already there (a close that failed) is dropped and built again with these words */
-        MyGUI::Widget* old = gui->findWidgetT(std::string(kRbWinName), false);
+        MyGUI::Widget* old = gui->findWidgetT(std::string(kRbWinName[box]), false);
         if (old != 0) UiHostLeftDrop(gui, 0, old);
     }
     int vw = 1280, vh = 720;
@@ -9552,50 +10240,107 @@ static int UiResetBoxBody(const char* title, const char* text)
     for (int k = 0; k < 2; ++k)
     {
         MyGUI::Widget* raw = 0;
-        const int rc = UiResetBoxMake(gui, layers[k], vw, vh, ti, t, &raw);
-        if (rc == 1) { ::InterlockedExchange(&g_rbOkClicked, 0); raw->setVisible(true); return 1; }
+        const int rc = UiResetBoxMake(gui, box, layers[k], vw, vh, ti, t, &raw);
+        if (rc == 1) { ::InterlockedExchange(&g_rbOkClicked[box], 0); raw->setVisible(true); return 1; }
         UiHostLeftDrop(gui, 0, raw);
         if (rc != 2) return 0;
     }
     return 0;
 }
-static int UiResetBoxCatching(const char* title, const char* text)
+static int UiResetBoxCatching(int box, const char* title, const char* text)
 {
-    try { return UiResetBoxBody(title, text); }
+    try { return UiResetBoxBody(box, title, text); }
     catch (...) { return -1; }
 }
 // The SEH frame. No local object with a destructor may appear here, and none does.
-static int UiResetBoxGuarded(const char* title, const char* text)
+static int UiResetBoxGuarded(int box, const char* title, const char* text)
 {
-    __try { return UiResetBoxCatching(title, text); }
+    __try { return UiResetBoxCatching(box, title, text); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
 }
-int UiResetBoxShow(const char* title, const char* text) { return UiResetBoxGuarded(title != 0 ? title : "", text != 0 ? text : ""); }
-int UiResetBoxOkClicked() { return ::InterlockedExchange(&g_rbOkClicked, 0) != 0 ? 1 : 0; }
-static int UiResetBoxCloseBody()
+int UiResetBoxShow(const char* title, const char* text) { return UiResetBoxGuarded(0, title != 0 ? title : "", text != 0 ? text : ""); }
+int UiResetBoxOkClicked() { return ::InterlockedExchange(&g_rbOkClicked[0], 0) != 0 ? 1 : 0; }
+static int UiResetBoxCloseBody(int box)
 {
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui == 0) return 0;
-    ::InterlockedExchange(&g_rbOkClicked, 0);
-    MyGUI::Widget* raw = gui->findWidgetT(std::string(kRbWinName), false);
+    ::InterlockedExchange(&g_rbOkClicked[box], 0);
+    MyGUI::Widget* raw = gui->findWidgetT(std::string(kRbWinName[box]), false);
     if (raw == 0) return 0;
     MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
     if (im != 0) im->resetKeyFocusWidget();
     UiHostLeftDrop(gui, 0, raw);
     return 1;
 }
-static int UiResetBoxCloseCatching()
+static int UiResetBoxCloseCatching(int box)
 {
-    try { return UiResetBoxCloseBody(); }
+    try { return UiResetBoxCloseBody(box); }
     catch (...) { return -1; }
 }
 // The SEH frame. No local object with a destructor may appear here, and none does.
-static int UiResetBoxCloseGuarded()
+static int UiResetBoxCloseGuarded(int box)
 {
-    __try { return UiResetBoxCloseCatching(); }
+    __try { return UiResetBoxCloseCatching(box); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
 }
-int UiResetBoxClose() { return UiResetBoxCloseGuarded(); }
+int UiResetBoxClose() { return UiResetBoxCloseGuarded(0); }
+/* THE WORLD WAS SET BACK TO A SAVE: the line a player sees once (ui.h UiWorldSetBackNotice; the caller decides who and when). Shown as soon
+   as the world runs in front of the player and the engine may be written; it neither pauses nor blocks anything; OK, or leaving the
+   world, takes it down. A game that hosts is not told: its player loaded the save. */
+static std::string g_wentBackText;         /* waiting to be shown ("" = none) */
+static int g_wentBackUp = 0;               /* 1 = on screen */
+static DWORD g_wentBackFirstTry = 0;
+static volatile LONG64 g_wentBackShown = 0;
+void UiWorldSetBackNotice(const std::string& world, long long savedAtUnix, int inSave)
+{
+    std::tm t, now;
+    const __time64_t at = (__time64_t)savedAtUnix, n = (__time64_t)std::time(0);
+    std::string when;
+    if (savedAtUnix > 0 && _localtime64_s(&t, &at) == 0 && _localtime64_s(&now, &n) == 0) when = saveui::WhenText(t, now.tm_year + 1900);
+    g_wentBackText = saveui::WentBackLine(world, when, inSave);
+    if (g_wentBackText.empty()) { ErrorLog("[UI] the world was set back to a save, but the save's time is not known - the player is not told"); return; }
+    g_wentBackFirstTry = 0;
+    DebugLog("[UI] the world was set back to a save: the line is wanted once the world runs: '" + g_wentBackText + "'");
+}
+void UiWorldSetBackForget() { g_wentBackText.clear(); }
+static void UiWentBackTick(int atTitle)    /* the title's and the in-world pump's tail */
+{
+    if (g_wentBackUp != 0)
+    {
+        const bool inWorld = atTitle == 0 && GameplayRunning();
+        const bool ok = ::InterlockedExchange(&g_rbOkClicked[1], 0) != 0;
+        if (!ok && inWorld) return;
+        const int r = UiResetBoxCloseGuarded(1);
+        g_wentBackUp = 0;
+        DebugLog("[UI] the set-back line closed (" + std::string(ok ? "OK" : "the world went") + ", rc=" + coopui::PanelNum((long long)r) + ")");
+        return;
+    }
+    if (g_wentBackText.empty()) return;
+    if (atTitle != 0)   /* on the way into its world it waits; a join that ended takes it along */
+    {
+        if (ConfigRole() == kRoleSingle) { DebugLog("[UI] the set-back line is not shown: this game did not get into the world"); g_wentBackText.clear(); }
+        return;
+    }
+    if (PanelHostingNow()) { DebugLog("[UI] the set-back line is not shown: this game hosts the world"); g_wentBackText.clear(); return; }
+    if (!HandSaveBlocked()) { DebugLog("[UI] the set-back line is not shown: this game is not in the multiplayer world"); g_wentBackText.clear(); return; }
+    if (!GameplayRunning() || EngineWritesBlocked()) return;
+    const DWORD nowMs = ::GetTickCount();
+    if (g_wentBackFirstTry == 0) g_wentBackFirstTry = nowMs == 0 ? 1 : nowMs;
+    const int r = UiResetBoxGuarded(1, saveui::kWentBackTitle, g_wentBackText.c_str());
+    if (r == 1)
+    {
+        g_wentBackUp = 1;
+        ::InterlockedIncrement64(&g_wentBackShown);
+        DebugLog("[UI] the set-back line shown: '" + g_wentBackText + "'");
+        g_wentBackText.clear();
+        return;
+    }
+    if ((DWORD)(nowMs - g_wentBackFirstTry) >= 10000)
+    {
+        ErrorLog("[UI] the set-back line could not be built for 10 s (rc=" + coopui::PanelNum((long long)r) + ") - it has stopped trying; the player was NOT shown: '" + g_wentBackText + "'");
+        g_wentBackText.clear();
+    }
+}
 /* T-1462 (owner 1838): THE LEVEL EDITOR WINDOW IN A MULTIPLAYER WORLD - what the Level Editor key opens there once store.cpp has closed the
    real editor (F1770: it is never left open). The reset box's recipe (one root Kenshi_WindowC on "Info", made again on "Popup" when Info
    is unknown; not movable; the words centred in the message box's colour; Kenshi_Button2 buttons lit by hand) with the approved words
@@ -9610,6 +10355,24 @@ static const char* const kEtCloseName    = "SWLevelEditorClose";
 static const char* const kEtTipName      = "SWLevelEditorTip";
 static const char* const kEtTipTextName  = "SWLevelEditorTipText";
 static volatile LONG g_etRegenClicked = 0, g_etCloseClicked = 0;
+/* an admin's window: a line, 'Building' with the selected one, 'Regenerate sector' and 'Delete building' side by side, 'Close'; and
+   the question 'Delete building' asks first. The words are coopprof::kEditorAdmin* / kEditorAsk*. */
+static const char* const kEtBldName      = "SWLevelEditorBuilding";
+static const char* const kEtSelName      = "SWLevelEditorSelected";
+static const char* const kEtDeleteName   = "SWLevelEditorDelete";
+static const char* const kEtAskWinName   = "SWLevelEditorAsk";
+static const char* const kEtAskLineName  = "SWLevelEditorAskLine";
+static const char* const kEtAskTextName  = "SWLevelEditorAskText";
+static const char* const kEtAskNoName    = "SWLevelEditorAskNo";
+static const char* const kEtAskYesName   = "SWLevelEditorAskYes";
+static volatile LONG g_etDeleteClicked = 0, g_etAskNoClicked = 0, g_etAskYesClicked = 0;
+static int g_etAdmin = 0;                               /* the window on screen is an admin's */
+static std::string g_etSelKey, g_etSelLabel;            /* the building the window shows; "" = none selected */
+static int g_etSelTown = 0;
+static unsigned g_etSelAt = 0;                          /* GetTickCount at the last look at the selection */
+static std::string g_etAskKey, g_etAskLabel;            /* the building the open question names */
+static int g_etAskTown = 0;
+const unsigned kEtSelLookMs = 150;
 static int  g_etUp = 0, g_etTipUp = 0, g_etTipFails = 0;
 static bool g_etDead = false;
 static long long g_etCount[6] = { 0, 0, 0, 0, 0, 0 };   /* opened, 'Regenerate sector' presses, closes, notes shown, faults, not built */
@@ -9617,6 +10380,9 @@ static long long g_etLines = 0;
 void BdRegenSectorPress();   /* build.cpp (build.h) */
 static void OnEditorToolRegen(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etRegenClicked, 1); }
 static void OnEditorToolClose(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etCloseClicked, 1); }
+static void OnEditorToolDelete(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etDeleteClicked, 1); }
+static void OnEditorAskNo(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etAskNoClicked, 1); }
+static void OnEditorAskYes(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etAskYesClicked, 1); }
 static void UiEtLine(const std::string& s)
 {
     ++g_etLines;
@@ -9672,6 +10438,156 @@ static int UiEditorToolMake(MyGUI::Gui* gui, const char* layer, int vw, int vh, 
     bb->eventMouseButtonClick += MyGUI::newDelegate(OnEditorToolClose);
     return 1;
 }
+/* a root window of the admin's two: caption, size, not movable; its client area in *client. 1 built, 0 refused, 2 the layer is unknown */
+static int UiEtAdminWindow(MyGUI::Gui* gui, const char* layer, const char* name, const char* title, int vw, int vh, int w, int h, int topPct,
+                           MyGUI::Widget** winOut, MyGUI::Widget** client)
+{
+    *client = 0;
+    if (w > vw - 20) w = vw - 20;
+    if (h > vh - 20) h = vh - 20;
+    if (w < 200 || h < 120) return 0;
+    int y = (vh * topPct) / 100; if (y > vh - h) y = vh - h; if (y < 0) y = 0;
+    MyGUI::Widget* raw = gui->createWidgetT(NM().typeWindow, std::string("Kenshi_WindowC"), MyGUI::IntCoord((vw - w) / 2, y, w, h),
+                                            MyGUI::Align::Default, std::string(layer), std::string(name));
+    *winOut = raw;
+    if (raw == 0) { ::InterlockedIncrement64(&g_uiCreateNull); return 0; }
+    if (raw->getLayer() == 0) return 2;
+    MyGUI::Window* win = raw->castType<MyGUI::Window>(false);
+    if (win == 0) return 0;
+    win->setMovable(false);
+    win->setCaption(MyGUI::UString(title));
+    MyGUI::Widget* c = win->getClientWidget();
+    if (c == 0 || c->getWidth() < 200 || c->getHeight() < 60) return 0;
+    *client = c;
+    return 1;
+}
+static MyGUI::TextBox* UiEtText(MyGUI::Widget* c, int x, int y, int w, int h, const char* name, const std::string& text, bool centred)
+{
+    MyGUI::Widget* l = Mk(c, NM().typeText, std::string("Kenshi_TextboxStandardText"), x, y, w, h, name);
+    MyGUI::TextBox* t = (l != 0) ? l->castType<MyGUI::TextBox>(false) : 0;
+    if (t == 0) return 0;
+    t->setTextAlign(centred ? MyGUI::Align(MyGUI::Align::Center) : MyGUI::Align(MyGUI::Align::Left | MyGUI::Align::VCenter));
+    t->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));
+    t->setCaption(MyGUI::UString(text.c_str()));
+    return t;
+}
+static MyGUI::Button* UiEtButton(MyGUI::Widget* c, int x, int y, int w, int h, const char* name, const char* caption)
+{
+    MyGUI::Widget* r = Mk(c, NM().typeButton, NM().skinBtn2, x, y, w, h, name);
+    MyGUI::Button* b = (r != 0) ? r->castType<MyGUI::Button>(false) : 0;
+    if (b == 0) return 0;
+    b->setCaption(MyGUI::UString(caption));
+    b->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));   /* Kenshi_Button2's own caption colour is dim - lit by hand */
+    return b;
+}
+/* the selected building's name and the 'Delete building' button: lit with one, grey with none */
+static void UiEtSelShow(MyGUI::Gui* gui)
+{
+    MyGUI::Widget* v = gui->findWidgetT(std::string(kEtSelName), false);
+    MyGUI::Widget* d = gui->findWidgetT(std::string(kEtDeleteName), false);
+    MyGUI::TextBox* t = (v != 0) ? v->castType<MyGUI::TextBox>(false) : 0;
+    MyGUI::Button* b = (d != 0) ? d->castType<MyGUI::Button>(false) : 0;
+    if (t != 0) t->setCaption(MyGUI::UString(playerstab::EscapeHash(coopprof::EditorBuildingShown(g_etSelLabel)).c_str()));
+    if (b == 0) return;
+    const bool on = !g_etSelKey.empty();
+    b->setEnabled(on);
+    b->setTextColour(on ? MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f) : MyGUI::Colour(0.400f, 0.390f, 0.375f, 1.0f));
+}
+static int UiEditorToolAdminMake(MyGUI::Gui* gui, const char* layer, int vw, int vh, MyGUI::Widget** winOut)
+{
+    const int rowH = coopui::kNoticeLineH + 8, btnH = coopui::NoticeBtnHOf(0), gap = coopui::NoticeGapOf(0);
+    int w = (vw * 34) / 100; if (w < 520) w = 520;
+    MyGUI::Widget* c = 0;
+    const int rc = UiEtAdminWindow(gui, layer, kEtWinName, coopprof::kEditorToolTitle, vw, vh, w, coopui::kNoticeFramePx + rowH * 2 + btnH * 2 + gap * 5, 14, winOut, &c);
+    if (rc != 1) return rc;
+    const int W = c->getWidth(), half = (W - 24) / 2, labelW = W / 4;
+    int y = gap;
+    if (UiEtText(c, 8, y, W - 16, rowH, kEtLineName, coopprof::kEditorAdminText, true) == 0) return 0;
+    y += rowH + gap;
+    if (UiEtText(c, 8, y, labelW, rowH, kEtBldName, coopprof::kEditorAdminBuilding, false) == 0) return 0;
+    if (UiEtText(c, 16 + labelW, y, W - labelW - 24, rowH, kEtSelName, coopprof::kEditorAdminNone, false) == 0) return 0;
+    y += rowH + gap;
+    MyGUI::Button* r = UiEtButton(c, 8, y, half, btnH, kEtRegenName, coopprof::kEditorToolRegenCaption);
+    MyGUI::Button* d = UiEtButton(c, W - half - 8, y, half, btnH, kEtDeleteName, coopprof::kEditorAdminDelete);
+    y += btnH + gap;
+    MyGUI::Button* b = UiEtButton(c, W - half - 8, y, half, btnH, kEtCloseName, coopprof::kEditorToolCloseCaption);
+    if (r == 0 || d == 0 || b == 0) return 0;
+    r->eventMouseButtonClick += MyGUI::newDelegate(OnEditorToolRegen);
+    d->eventMouseButtonClick += MyGUI::newDelegate(OnEditorToolDelete);
+    b->eventMouseButtonClick += MyGUI::newDelegate(OnEditorToolClose);
+    return 1;
+}
+static void UiEtAskDrop(MyGUI::Gui* gui)
+{
+    ::InterlockedExchange(&g_etAskNoClicked, 0); ::InterlockedExchange(&g_etAskYesClicked, 0);
+    MyGUI::Widget* q = gui->findWidgetT(std::string(kEtAskWinName), false);
+    if (q != 0) UiHostLeftDrop(gui, 0, q);
+}
+/* the question over the window, for the building selected now */
+static void UiEtAskShow(MyGUI::Gui* gui)
+{
+    UiEtAskDrop(gui);
+    g_etAskKey = g_etSelKey; g_etAskLabel = g_etSelLabel; g_etAskTown = g_etSelTown;
+    int vw = 1280, vh = 720;
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    if (rm != 0) { const MyGUI::IntSize& vs = rm->getViewSize(); if (vs.width > 0 && vs.height > 0) { vw = vs.width; vh = vs.height; } }
+    const int rowH = coopui::kNoticeLineH + 8, btnH = coopui::NoticeBtnHOf(0), gap = coopui::NoticeGapOf(0);
+    int w = (vw * 34) / 100; if (w < 520) w = 520;
+    const char* layers[2] = { kHlLayer, kHlLayerAlt };
+    for (int k = 0; k < 2; ++k)
+    {
+        MyGUI::Widget* raw = 0; MyGUI::Widget* c = 0;
+        int rc = UiEtAdminWindow(gui, layers[k], kEtAskWinName, coopprof::kEditorAskTitle, vw, vh, w, coopui::kNoticeFramePx + rowH * 2 + btnH + gap * 4, 40, &raw, &c);
+        if (rc == 1)
+        {
+            const int W = c->getWidth(), bw = (W - 24) / 3;
+            const bool lines = UiEtText(c, 8, gap, W - 16, rowH, kEtAskLineName, playerstab::EscapeHash(coopprof::EditorAskLine(g_etAskLabel)), true) != 0
+                               && UiEtText(c, 8, gap * 2 + rowH, W - 16, rowH, kEtAskTextName, coopprof::kEditorAskText, true) != 0;
+            MyGUI::Button* no = UiEtButton(c, 8, gap * 3 + rowH * 2, bw, btnH, kEtAskNoName, coopprof::kEditorAskCancel);
+            MyGUI::Button* yes = UiEtButton(c, W - bw - 8, gap * 3 + rowH * 2, bw, btnH, kEtAskYesName, coopprof::kEditorAskDelete);
+            if (lines && no != 0 && yes != 0)
+            {
+                no->eventMouseButtonClick += MyGUI::newDelegate(OnEditorAskNo);
+                yes->eventMouseButtonClick += MyGUI::newDelegate(OnEditorAskYes);
+                raw->setVisible(true);
+                UiEtLine("[EDITOR] question shown: '" + coopprof::EditorAskLine(g_etAskLabel) + "' key='" + g_etAskKey + "' (" + (g_etAskTown != 0 ? "a town's" : "a player's") + ")");
+                return;
+            }
+            rc = 0;
+        }
+        UiHostLeftDrop(gui, 0, raw);
+        if (rc != 2) break;
+    }
+    ErrorLog("[EDITOR] the 'Delete building' question could not be built - nothing asked");
+}
+/* each frame of an admin's window: the player's clicks followed, the name kept up to date, the three buttons acted on */
+static void UiEtAdminTick(MyGUI::Gui* gui)
+{
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    BdAdminSelTick((im == 0 || im->isModalAny() || im->getMouseFocusWidget() != 0) ? 1 : 0);
+    const unsigned now = ::GetTickCount();
+    if ((unsigned)(now - g_etSelAt) >= kEtSelLookMs)
+    {
+        std::string key, label;
+        int town = 0;
+        (void)BdAdminSelGet(&key, &town, &label);
+        g_etSelAt = now;
+        if (key != g_etSelKey || label != g_etSelLabel || town != g_etSelTown)
+        {
+            g_etSelKey = key; g_etSelLabel = label; g_etSelTown = town;
+            UiEtSelShow(gui);
+            UiEtLine("[EDITOR] selected: " + coopprof::EditorBuildingShown(label) + (key.empty() ? std::string() : " key='" + key + "'"));
+        }
+    }
+    if (::InterlockedExchange(&g_etDeleteClicked, 0) != 0 && !g_etSelKey.empty()) UiEtAskShow(gui);
+    const bool yes = ::InterlockedExchange(&g_etAskYesClicked, 0) != 0, no = ::InterlockedExchange(&g_etAskNoClicked, 0) != 0;
+    if (!yes && !no) return;
+    if (im != 0) im->resetKeyFocusWidget();
+    UiEtAskDrop(gui);
+    UiEtLine(std::string("[EDITOR] question answered '") + (yes ? coopprof::kEditorAskDelete : coopprof::kEditorAskCancel) + "' key='" + g_etAskKey + "'");
+    if (yes && !g_etAskKey.empty()) AdminDeleteAsk(g_etAskKey, g_etAskTown, "the Level Editor window");
+    g_etAskKey.clear();
+}
 static int UiEditorToolShowBody()
 {
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
@@ -9680,7 +10596,11 @@ static int UiEditorToolShowBody()
         MyGUI::Widget* old = gui->findWidgetT(std::string(kEtWinName), false);
         if (old != 0) { UiEtTipDrop(gui); UiHostLeftDrop(gui, 0, old); }
     }
+    UiEtAskDrop(gui);
     g_etUp = 0;
+    g_etAdmin = AdminNow() ? 1 : 0;   /* everybody else sees the window with its one tool */
+    g_etSelKey.clear(); g_etSelLabel.clear(); g_etSelTown = 0; g_etSelAt = 0;
+    ::InterlockedExchange(&g_etDeleteClicked, 0);
     int vw = 1280, vh = 720;
     MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
     if (rm != 0) { const MyGUI::IntSize& vs = rm->getViewSize(); if (vs.width > 0 && vs.height > 0) { vw = vs.width; vh = vs.height; } }
@@ -9688,13 +10608,21 @@ static int UiEditorToolShowBody()
     for (int k = 0; k < 2; ++k)
     {
         MyGUI::Widget* raw = 0;
-        const int rc = UiEditorToolMake(gui, layers[k], vw, vh, &raw);
+        const int rc = (g_etAdmin != 0) ? UiEditorToolAdminMake(gui, layers[k], vw, vh, &raw) : UiEditorToolMake(gui, layers[k], vw, vh, &raw);
         if (rc == 1)
         {
             ::InterlockedExchange(&g_etRegenClicked, 0); ::InterlockedExchange(&g_etCloseClicked, 0);
             raw->setVisible(true);
             g_etUp = 1;
             ++g_etCount[0];
+            if (g_etAdmin != 0)
+            {
+                BdAdminSelReset();
+                UiEtSelShow(gui);
+                UiEtLine(std::string("[EDITOR] Level Editor window opened for an admin on layer ") + layers[k] + ": '" + coopprof::kEditorAdminText + "' with '" + coopprof::kEditorToolRegenCaption
+                         + "', '" + coopprof::kEditorAdminDelete + "' and '" + coopprof::kEditorToolCloseCaption + "' (opened=" + coopui::PanelNum(g_etCount[0]) + ")");
+                return 1;
+            }
             UiEtLine(std::string("[EDITOR] Level Editor window opened (multiplayer world) on layer ") + layers[k]
                      + ": '" + coopprof::kEditorToolTitle + "' - '" + coopprof::kEditorToolText + "' with '" + coopprof::kEditorToolRegenCaption
                      + "' and '" + coopprof::kEditorToolCloseCaption + "' (opened=" + coopui::PanelNum(g_etCount[0]) + ")");
@@ -9732,8 +10660,15 @@ static void UiEditorToolTickBody()
         g_etUp = 0;
         ::InterlockedExchange(&g_etRegenClicked, 0); ::InterlockedExchange(&g_etCloseClicked, 0);
         UiEtTipDrop(gui);
+        UiEtAskDrop(gui);
         return;
     }
+    if ((AdminNow() ? 1 : 0) != g_etAdmin)
+    {   /* this player became an admin, or is one no more: the window that player sees */
+        UiEditorToolShowBody();
+        return;
+    }
+    if (g_etAdmin != 0) UiEtAdminTick(gui);
     if (::InterlockedExchange(&g_etRegenClicked, 0) != 0)
     {
         ++g_etCount[1];
@@ -9746,6 +10681,7 @@ static void UiEditorToolTickBody()
         UiEtTipDrop(gui);
         MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
         if (im != 0) im->resetKeyFocusWidget();
+        UiEtAskDrop(gui);
         UiHostLeftDrop(gui, 0, win);
         g_etUp = 0;
         UiEtLine("[EDITOR] Level Editor window closed by its 'Close' (closes=" + coopui::PanelNum(g_etCount[2]) + ")");
@@ -9786,6 +10722,7 @@ static void UiEditorToolForgetBody()
     ::InterlockedExchange(&g_etRegenClicked, 0); ::InterlockedExchange(&g_etCloseClicked, 0);
     if (gui == 0) return;
     UiEtTipDrop(gui);
+    UiEtAskDrop(gui);
     MyGUI::Widget* win = gui->findWidgetT(std::string(kEtWinName), false);
     if (win != 0) UiHostLeftDrop(gui, 0, win);
 }
@@ -10737,6 +11674,56 @@ static bool UiDrivePointOnScreen(int x, int y, std::string* why)
     *why = "off screen (the view is " + coopui::PanelNum((long long)vs.width) + "x" + coopui::PanelNum((long long)vs.height) + ")";
     return false;
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (`buildingclick`, build.cpp), MAIN THREAD: MyGUI's mouse moved to x, y (the wheel unchanged). *w, *h = the screen; *over = the
+   widget there that takes the mouse, "" = none. 0 = no GUI, or the point is off the screen */
+int UiTestMouseTo(int x, int y, int* w, int* h, std::string* over)
+{
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    MyGUI::LayerManager* lm = MyGUI::LayerManager::getInstancePtr();
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    over->clear();
+    std::string why;
+    if (im == 0 || lm == 0 || rm == 0 || x < 0 || y < 0 || !UiDrivePointOnScreen(x, y, &why)) return 0;
+    const MyGUI::IntSize vs = rm->getViewSize();
+    *w = vs.width; *h = vs.height;
+    MyGUI::Widget* top = lm->getWidgetFromPoint(x, y);
+    if (top != 0) *over = top->getName().empty() ? std::string("unnamed") : top->getName();
+    const int z = im->*UiModalRootsGet(UiOldAbsZTag());
+    im->injectMouseMove(x, y, z);
+    return 1;
+}
+/* T-1224 TEST-ONLY (`handclick`, items.cpp), MAIN THREAD: the same, with everything known about the widget there ("" = none takes the
+   mouse) and MyGUI's own mouse focus afterwards: *focus 1 = a window has it (the engine's 'a window is under the mouse' byte) */
+int UiHandMouseTo(int x, int y, int* w, int* h, std::string* hit, int* focus)
+{
+    std::string over;
+    *focus = 0;
+    hit->clear();
+    if (UiTestMouseTo(x, y, w, h, &over) == 0) return 0;
+    MyGUI::Widget* const top = MyGUI::LayerManager::getInstancePtr()->getWidgetFromPoint(x, y);
+    if (top != 0) *hit = "'" + over + "'" + UiDriveHitDesc(top);
+    *focus = (MyGUI::InputManager::getInstancePtr()->getMouseFocusWidget() != 0) ? 1 : 0;
+    return 1;
+}
+/* T-1224 TEST-ONLY: a point no window takes, with 24 pixels free around it; 0 = none on the screen */
+int UiHandOpenSpot(int* x, int* y)
+{
+    MyGUI::LayerManager* lm = MyGUI::LayerManager::getInstancePtr();
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    if (lm == 0 || rm == 0) return 0;
+    const MyGUI::IntSize vs = rm->getViewSize();
+    for (int py = vs.height * 3 / 10; py < vs.height * 7 / 10; py += 16)
+        for (int px = 40; px < vs.width - 40; px += 16)
+        {
+            if (lm->getWidgetFromPoint(px, py) != 0 || lm->getWidgetFromPoint(px - 24, py) != 0 || lm->getWidgetFromPoint(px + 24, py) != 0
+                || lm->getWidgetFromPoint(px, py - 24) != 0 || lm->getWidgetFromPoint(px, py + 24) != 0) continue;
+            *x = px; *y = py;
+            return 1;
+        }
+    return 0;
+}
+#endif
 /* T-903 (T1343) - TEST-ONLY `uiclick point:<x>,<y>`: a REAL mouse click at a screen point, for a window that is neither ours nor an
    engine: layout widget (RE_Kenshi's own settings window over the title, closed by its X). Delivered as the player's mouse is - into
    MyGUI's InputManager: injectMouseMove to the point (the wheel's z unchanged), then injectMousePress and injectMouseRelease with the
@@ -10993,7 +11980,13 @@ static bool UiDriveClick(MyGUI::Gui* gui, const std::string& name)
         DebugLog("[UI] uiclick " + name + " QUEUED (screen " + screen + ", widget " + widget + ") - it fires at the end of this frame");
         return true;
     }
-    w->eventMouseButtonClick(w);
+    if (coopui::UiDriveSendsLine(name) != 0)   /* the Enter in a typing line */
+    {
+        MyGUI::EditBox* line = w->castType<MyGUI::EditBox>(false);
+        if (line == 0) return UiDriveRefuse("uiclick", name, "the widget is not a text box");
+        line->eventEditSelectAccept(line);
+    }
+    else w->eventMouseButtonClick(w);
     DebugLog("[UI] uiclick " + name + " FIRED (screen " + screen + ", widget " + widget + ")");
     return true;
 }
@@ -11362,6 +12355,10 @@ static bool UiDriveState(MyGUI::Gui* gui)
     if (g_panelScreen == 8) line += " pwline='" + g_dlgText + "'";   /* T-290: PASSWORD REQUIRED's line (never the box's text) */
     line += " reset='" + g_resetSay + "' resetBusy=" + (g_resetProc != 0 ? "1" : "0") + " resetLit=" + (PanelResetLit() != 0 ? "1" : "0")
           + " resetKeep=" + (PanelResetKeepTicked(gui) != 0 ? "1" : "0");   /* RESET WORLD's last status line; its dialog's tick box as it reads */
+    line += std::string(" savesLit=") + (PanelSavesLit() != 0 ? "1" : "0") + " saveJob=" + coopui::PanelNum((long long)g_saveJob);
+    if (g_panelScreen == coopui::kScreenSaves || PanelSaveDlgUp() != 0)   /* SAVES OF <WORLD>: read yet, how many, the picked one, its line, the open question */
+        line += " saves=" + (g_saveRead != 0 ? coopui::PanelNum((long long)g_saves.size()) : std::string("reading")) + " savepick='" + g_saveSel + "' savesay='" + g_saveSay + "'"
+              + (PanelSaveDlgUp() != 0 ? " savedlg='" + g_dlgText + "'" : std::string());
     line += " buttons=";
     size_t n = 0;
     const coopui::UiDriveName* t = coopui::UiDriveTable(&n);
@@ -11496,20 +12493,30 @@ static int UiMenuShowPod(uintptr_t fn, void* panel)
 static volatile LONG g_hostingAsk = 0;
 static volatile LONG g_optWorldAsk = 0;   /* the MULTIPLAYER window's GAME OPTIONS: screen 6 opens in the HOSTING window's place (UiOptWorldOpen) */
 static void OnHostingRowClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_hostingAsk, 1); }
-static MyGUI::Widget* UiPauseHostingMake(MyGUI::Widget* pp, MyGUI::Widget* options)
+typedef void (*PauseRowClickFn)(MyGUI::Widget*);
+static MyGUI::Widget* UiPauseRowMake(MyGUI::Widget* pp, MyGUI::Widget* options, const char* name, const char* caption, PauseRowClickFn click)
 {
     const MyGUI::IntCoord o = options->getCoord();
-    MyGUI::Widget* x = Mk(pp, "Button", "Kenshi_Button1", o.left, o.top, o.width, o.height, pausemenu::kHostingButtonName);
+    MyGUI::Widget* x = Mk(pp, "Button", "Kenshi_Button1", o.left, o.top, o.width, o.height, name);
     MyGUI::Button* b = x != 0 ? x->castType<MyGUI::Button>(false) : 0;
     if (b == 0) { if (x != 0) MyGUI::Gui::getInstancePtr()->destroyWidget(x); return 0; }
     b->setVisible(false);   /* shown only once the arranging has placed it */
     b->setEnabled(false);
-    b->setCaption(MyGUI::UString("HOSTING"));
+    b->setCaption(MyGUI::UString(caption));
     MyGUI::TextBox* ot = options->castType<MyGUI::TextBox>(false);
     if (ot != 0) b->setTextColour(ot->getTextColour());   /* OPTIONS' own lettering, read from it (else the skin's own) */
-    b->eventMouseButtonClick += MyGUI::newDelegate(OnHostingRowClicked);
+    b->eventMouseButtonClick += MyGUI::newDelegate(click);
     return b;
 }
+static MyGUI::Widget* UiPauseHostingMake(MyGUI::Widget* pp, MyGUI::Widget* options)
+{ return UiPauseRowMake(pp, options, pausemenu::kHostingButtonName, "HOSTING", OnHostingRowClicked); }
+/* SAVE GAME, THE ROW DIRECTLY BELOW HOSTING: the mod's own button in the place of Kenshi's, which stays hidden in a multiplayer world and
+   is Kenshi's alone in single player. Shown exactly while HOSTING is. Its click is one interlocked write; the in-world tick
+   (UiSaveGameTick) asks the world server for a save and closes the menu. */
+static volatile LONG g_saveGameAsk = 0;
+static void OnSaveGameRowClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_saveGameAsk, 1); }
+static MyGUI::Widget* UiPauseSaveMake(MyGUI::Widget* pp, MyGUI::Widget* options)
+{ return UiPauseRowMake(pp, options, pausemenu::kSaveButtonName, saveui::kSaveGameBtn, OnSaveGameRowClicked); }
 /* T-1153 (owner 1245) - MULTIPLAYER, THE ROW DIRECTLY BELOW OPTIONS ON THE PAUSE MENU IN A MULTIPLAYER WORLD.  Made by the
    arranging below, once per menu, as HOSTING is (OPTIONS' size, Kenshi_Button1, OPTIONS' caption colour); shown and enabled
    while HandSaveBlocked() (a multiplayer world, the host's and a joiner's alike) and the rows were placed; hidden and disabled
@@ -11518,19 +12525,7 @@ static MyGUI::Widget* UiPauseHostingMake(MyGUI::Widget* pp, MyGUI::Widget* optio
 static volatile LONG g_mpAsk = 0;
 static void OnMpRowClicked(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_mpAsk, 1); }
 static MyGUI::Widget* UiPauseMpMake(MyGUI::Widget* pp, MyGUI::Widget* options)
-{
-    const MyGUI::IntCoord o = options->getCoord();
-    MyGUI::Widget* x = Mk(pp, "Button", "Kenshi_Button1", o.left, o.top, o.width, o.height, pausemenu::kMultiplayerButtonName);
-    MyGUI::Button* b = x != 0 ? x->castType<MyGUI::Button>(false) : 0;
-    if (b == 0) { if (x != 0) MyGUI::Gui::getInstancePtr()->destroyWidget(x); return 0; }
-    b->setVisible(false);   /* shown only once the arranging has placed it */
-    b->setEnabled(false);
-    b->setCaption(MyGUI::UString("MULTIPLAYER"));
-    MyGUI::TextBox* ot = options->castType<MyGUI::TextBox>(false);
-    if (ot != 0) b->setTextColour(ot->getTextColour());   /* OPTIONS' own lettering, read from it (else the skin's own) */
-    b->eventMouseButtonClick += MyGUI::newDelegate(OnMpRowClicked);
-    return b;
-}
+{ return UiPauseRowMake(pp, options, pausemenu::kMultiplayerButtonName, "MULTIPLAYER", OnMpRowClicked); }
 static long long g_hiddenOpens = 0;
 static int g_arrangeLastLogged = -100;
 static int g_pmOurs = 0;                      /* 1 = the menu carries changes of the mod's */
@@ -11547,9 +12542,9 @@ static int g_pauseMenuShowHooked = 0;   /* T-927: 1 = AddHook on the menu's show
 static int g_pmReportOnly = 0;          /* T-1457: 1 = the switched-off game's report-only hook (InstallUiPauseMenuReportOnly): never a
                                            multiplayer world, nothing of another feature asked */
 /* Result bits: 1 a multiplayer world (the three hidden), 2 REPORT A BUG on the panel, 4 every row placed, 8 * (found of the three,
-   0..3), 32 HOSTING on the panel, 64 MULTIPLAYER on the panel; or, in single player, kPmResLeft (left alone) or kPmResPutBack + (the
+   0..3), 32 HOSTING on the panel, 64 MULTIPLAYER on the panel, 128 SAVE GAME on the panel; or, in single player, kPmResLeft (left alone) or kPmResPutBack + (the
    positions left where something else had moved them, 0..8). < 0: -3 the panel holds no widget, -1 a MyGUI throw, -2 a fault. */
-static const int kPmResLeft = 128, kPmResPutBack = 256;
+static const int kPmResLeft = 256, kPmResPutBack = 512;
 static const char* const kPmSuffix[6] = { "NewGameButton", "SaveGameButton", "LoadGameButton", "OptionsButton", "ExitGameButton", "ResumeButton" };
 static int UiPauseStepNow()
 {
@@ -11557,7 +12552,7 @@ static int UiPauseStepNow()
     return pausemenu::OpenStep(g_pmReportOnly != 0, block, g_pmOurs != 0);
 }
 /* T-1666: the mod's changes taken back - the three rows shown, LOAD GAME enabled, every row's top and the panel's top and height as
-   recorded, each only while it is still what the mod set (what another mod moved stays); the mod's three buttons hidden and
+   recorded, each only while it is still what the mod set (what another mod moved stays); the mod's four buttons hidden and
    disabled. NEW GAME's and SAVE GAME's enabled state is the engine's: its show, which runs right after this, sets both. */
 static int UiPausePutBackBody(MyGUI::Widget* root)
 {
@@ -11588,8 +12583,8 @@ static int UiPausePutBackBody(MyGUI::Widget* root)
         if (top != pc.top || height != pc.height) pp->setCoord(MyGUI::IntCoord(pc.left, top, pc.width, height));
     }
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
-    const char* const mine[3] = { pausemenu::kBugButtonName, pausemenu::kHostingButtonName, pausemenu::kMultiplayerButtonName };
-    for (int i = 0; i < 3; ++i)
+    const char* const mine[4] = { pausemenu::kBugButtonName, pausemenu::kHostingButtonName, pausemenu::kMultiplayerButtonName, pausemenu::kSaveButtonName };
+    for (int i = 0; i < 4; ++i)
     {
         MyGUI::Widget* b = gui != 0 ? gui->findWidgetT(std::string(mine[i]), false) : 0;
         if (b != 0) { b->setVisible(false); b->setEnabled(false); }
@@ -11656,6 +12651,12 @@ static int UiPauseArrangeBody(void* panel)
     if (hostRow && hosting == 0) hosting = UiPauseHostingMake(pp, w[3]);
     const bool hasHosting = hostRow && hosting != 0;
     if (hosting != 0 && !hasHosting) { hosting->setVisible(false); hosting->setEnabled(false); }
+    /* SAVE GAME below HOSTING, on the hosting game's menu only, made once per menu */
+    MyGUI::Widget* save = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kSaveButtonName), false) : 0;
+    if (save != 0 && save->getParent() != pp) { gui->destroyWidget(save); save = 0; }
+    if (hostRow && save == 0) save = UiPauseSaveMake(pp, w[3]);
+    const bool hasSave = hostRow && save != 0;
+    if (save != 0 && !hasSave) { save->setVisible(false); save->setEnabled(false); }
     /* T-1153: MULTIPLAYER below OPTIONS in a multiplayer world, made once per menu */
     MyGUI::Widget* mp = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kMultiplayerButtonName), false) : 0;
     if (mp != 0 && mp->getParent() != pp) { gui->destroyWidget(mp); mp = 0; }
@@ -11664,9 +12665,10 @@ static int UiPauseArrangeBody(void* panel)
     if (mp != 0 && !hasMp) { mp->setVisible(false); mp->setEnabled(false); }
     const MyGUI::IntCoord pc = pp->getCoord();
     pausemenu::Placement p;
-    if (!pausemenu::Place(g_pmKenshi, block, bug != 0, hasHosting, hasMp, pc.top, pc.height, &p))
+    if (!pausemenu::Place(g_pmKenshi, block, bug != 0, hasHosting, hasSave, hasMp, pc.top, pc.height, &p))
     {
         if (hosting != 0) { hosting->setVisible(false); hosting->setEnabled(false); }   /* refused rows: HOSTING is not shown over OPTIONS */
+        if (save != 0) { save->setVisible(false); save->setEnabled(false); }
         if (mp != 0) { mp->setVisible(false); mp->setEnabled(false); }                  /* nor MULTIPLAYER over EXIT GAME */
         return r;
     }
@@ -11682,6 +12684,13 @@ static int UiPauseArrangeBody(void* panel)
         if (!hosting->getVisible()) hosting->setVisible(true);
         if (!hosting->getEnabled()) hosting->setEnabled(true);
         r += 32;
+    }
+    if (hasSave)
+    {
+        if (save->getTop() != p.save || save->getLeft() != w[3]->getLeft()) save->setPosition(w[3]->getLeft(), p.save);
+        if (!save->getVisible()) save->setVisible(true);
+        if (!save->getEnabled()) save->setEnabled(true);
+        r += 128;
     }
     if (hasMp)
     {
@@ -11725,9 +12734,9 @@ static void UiPauseArrangeLog(int r)
                  + coopui::PanelNum((long long)(r - kPmResPutBack)) + " position(s) left where something else had moved them)");
         return;
     }
-    const bool block = (r & 1) != 0, bug = (r & 2) != 0, placed = (r & 4) != 0, hosting = (r & 32) != 0, mprow = (r & 64) != 0;
+    const bool block = (r & 1) != 0, bug = (r & 2) != 0, placed = (r & 4) != 0, hosting = (r & 32) != 0, mprow = (r & 64) != 0, saverow = (r & 128) != 0;
     const int found = (r / 8) & 3;
-    const std::string rows = std::string(hosting ? "HOSTING, " : "") + (block ? (mprow ? "OPTIONS, MULTIPLAYER, EXIT GAME, " : "OPTIONS, EXIT GAME, ") : "NEW GAME, SAVE GAME, LOAD GAME, OPTIONS, EXIT GAME, ")
+    const std::string rows = std::string(hosting ? "HOSTING, " : "") + (saverow ? "SAVE GAME, " : "") + (block ? (mprow ? "OPTIONS, MULTIPLAYER, EXIT GAME, " : "OPTIONS, EXIT GAME, ") : "NEW GAME, SAVE GAME, LOAD GAME, OPTIONS, EXIT GAME, ")
                              + (bug ? "REPORT A BUG, " : "") + "RESUME";
     const std::string where = placed
         ? rows + " at pitch " + coopui::PanelNum((long long)g_pmLast.pitch) + ", gap " + coopui::PanelNum((long long)g_pmLast.gap) + " before "
@@ -11736,7 +12745,7 @@ static void UiPauseArrangeLog(int r)
         : std::string("rows NOT moved (a row not found under MainMenuPopupPanel, or its rows out of Kenshi's order)");
     if (block)
     {
-        const std::string s = "[UI] pause menu in a multiplayer world: NEW GAME, SAVE GAME and LOAD GAME hidden and disabled (" + coopui::PanelNum((long long)found)
+        const std::string s = "[UI] pause menu in a multiplayer world: Kenshi's NEW GAME, SAVE GAME and LOAD GAME hidden and disabled (" + coopui::PanelNum((long long)found)
                               + " of 3 found); " + where + " (hiddenOpens=" + coopui::PanelNum(g_hiddenOpens) + ")";
         if (found == 3 && placed) DebugLog(s);
         else ErrorLog(s + " - a button not found stays clickable; the save / load / new-game refusals still stand");
@@ -11899,6 +12908,78 @@ static void UiPauseMenuRearrange()
     int fault = 0;
     void* panel = UiMenuGetPod(get, &fault);
     if (panel != 0 && UiMenuVisiblePod(panel) == 1) UiPauseMenuArrange(panel);
+}
+/* THE PAUSE MENU CLOSED AS RESUME CLOSES IT: RESUME's own click fired, found under the menu's own root. 1 fired, 0 the menu is not open or
+   has no RESUME that can be clicked, -1 a MyGUI throw, -2 a fault. At the end of the frame only, as an engine button's click is
+   (UiDriveEngineClickFire). MAIN THREAD. */
+static int UiPauseResumeBody(void* panel)
+{
+    MyGUI::Widget* root = *(MyGUI::Widget**)((char*)panel + 8);
+    MyGUI::Widget* w = root != 0 ? FindByLayoutSuffix(root, "ResumeButton", 0) : 0;
+    if (w == 0 || !w->getInheritedVisible() || !w->getInheritedEnabled()) return 0;
+    w->eventMouseButtonClick(w);
+    return 1;
+}
+static int UiPauseResumeCatching(void* panel)
+{
+    try { return UiPauseResumeBody(panel); }
+    catch (...) { return -1; }
+}
+// The SEH frame. No local object with a destructor may appear here, and none does.
+static int UiPauseResumeGuarded(void* panel)
+{
+    __try { return UiPauseResumeCatching(panel); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+static int UiPauseMenuResume()
+{
+    const uintptr_t get = (uintptr_t)AddrAbs(kT228MenuGet);
+    if (get == 0) return 0;
+    int fault = 0;
+    void* panel = UiMenuGetPod(get, &fault);
+    if (panel == 0 || UiMenuVisiblePod(panel) != 1) return fault != 0 ? -2 : 0;
+    return UiPauseResumeGuarded(panel);
+}
+/* SAVE GAME (the in-world pump's tail): a press asks the world server for a save (admin.cpp) and closes the menu; the answer is looked for
+   each frame and said in this player's chat. A press while a save runs asks for nothing. A save still unanswered when this game leaves its
+   world is not said. */
+static int g_saveGameWaits = 0;            /* 1 = a save this game asked for has no answer yet */
+static DWORD g_saveGameAtMs = 0;
+static void UiSaveGameSay(int say, const std::string& why)
+{
+    const std::string line = saveui::SaveSayLine(say);
+    ChatNoticeLine(-1, std::string(), line);
+    const std::string log = "[UI] SAVE GAME: " + why + " - the chat says '" + line + "'";
+    if (say == saveui::kSaySaved) DebugLog(log); else ErrorLog(log);
+}
+static void UiSaveGameTick(int atTitle)
+{
+    const int pressed = ::InterlockedExchange(&g_saveGameAsk, 0) != 0 ? 1 : 0;
+    if (atTitle != 0 || !HandSaveBlocked())
+    {
+        if (g_saveGameWaits != 0) DebugLog("[UI] SAVE GAME: this game left its world before the save was answered - nothing said");
+        g_saveGameWaits = 0;
+        return;
+    }
+    if (pressed != 0)
+    {
+        const int ask = AdminWorldSaveAsk();
+        const int closed = UiPauseMenuResume();
+        const int say = saveui::AfterAsk(ask);
+        DebugLog("[UI] SAVE GAME pressed: asked=" + coopui::PanelNum((long long)ask) + (ask == 1 ? " (sent to the world server)" : ask == -2 ? " (a save runs already - nothing more asked)"
+                 : ask == -1 ? " (this game is not the world's owner)" : " (no link to the world server)") + ", menu closed=" + coopui::PanelNum((long long)closed));
+        if (say == saveui::kSayWait) { g_saveGameWaits = 1; g_saveGameAtMs = ::GetTickCount(); return; }
+        if (say != saveui::kSayNothing) UiSaveGameSay(say, "not asked");
+    }
+    if (g_saveGameWaits == 0) return;
+    std::string folder;
+    const int state = AdminWorldSaveState(&folder);
+    const int say = saveui::AfterState(state);
+    if (say == saveui::kSayWait) return;
+    g_saveGameWaits = 0;
+    UiSaveGameSay(say, "answered after " + coopui::PanelNum((long long)(DWORD)(::GetTickCount() - g_saveGameAtMs)) + " ms: "
+                       + (state >= 0 ? std::string(worldsave::SaveCodeName(state)) : state == -3 ? std::string("the link ended first") : std::string("no save is known"))
+                       + (folder.empty() ? std::string() : ", save '" + folder + "'"));
 }
 static MyGUI::Widget* UiHostingRootMake(MyGUI::Gui* gui, int vw, int vh)
 {
@@ -12867,6 +13948,8 @@ void UiDriveEngineClickFlush(int atTitle)
     UiHostingWorldTick(atTitle);   /* T-524: the HOSTING window over the pause menu (the in-world pump's tail); at the title a window left open from the world closes */
     UiMpWindowTick();              /* T-1153: the MULTIPLAYER window over the pause menu; tags.cfg read once in a multiplayer world. At the title too: not in
                                       a multiplayer world there (HandSaveBlocked false), so a window left open from the world closes and nothing opens */
+    try { UiSaveGameTick(atTitle); UiWentBackTick(atTitle); }   /* SAVE GAME's press and answer; the line after the world went back */
+    catch (...) { DebugLog("[UI] a C++ exception in SAVE GAME's or the set-back line's tick; nothing more done this frame"); }
     try { LoadTailAct(atTitle); }
     catch (...) { DebugLog("[AUTOLOAD] a C++ exception at the end of the frame; nothing more done"); }
     if (atTitle == 0 && g_prepPhase != coopui::kPrepNone) { g_prepAtWorldPhase = g_prepPhase; g_prepAtWorldMode = g_prepMode; }   /* T-1055: for the [WORLD] started line */
@@ -12884,7 +13967,7 @@ void UiDriveEngineClickFlush(int atTitle)
 
 /* settings5 S5 - A MODS REFUSAL IS SAID ON THE TITLE SCREEN. store.cpp keeps the sentence (StoreModsRefusal); this raises it
    in the title-screen notice (CoopNoticeText) and the panel's status area when it changes, and takes the notice down when
-   a later WELCOME lets the game in. Outside the SEH frame (it builds strings - C2712). */
+   a later WELCOME lets the game in or a new press starts. Outside the SEH frame (it builds strings - C2712). */
 static long long g_modsRefusalShown = -1;
 static int g_modsNoticeRaised = 0;
 static std::string g_modsNoticeText;   /* settings5 fold: what WE put in the notice, so clearing never takes down another feature's */
@@ -12893,6 +13976,9 @@ static void UiModsRefusalPoll()
     long long seq = 0;
     const std::string text = StoreModsRefusal(&seq);
     if (seq == g_modsRefusalShown) return;
+    /* the game that was refused leaves the world in the same tick, and the leave empties the sentence (StoreLeftAtTitle): that is no answer
+       from the world, so the box stays until its OK or the next press, which sets the role again */
+    if (text.empty() && g_modsNoticeRaised != 0 && ConfigRole() == kRoleSingle) return;
     g_modsRefusalShown = seq;
     if (!text.empty() && g_pressBusy != 0) { DebugLog("[MODS] a refusal during a press - PressTick's box says it, no second notice"); return; }
     if (!text.empty()) { /* mp1: the panel's status says it through PanelLiveBlock's refusal line */ UiRaiseNotice(text); g_modsNoticeText = text; g_modsNoticeRaised = 1; DebugLog("[MODS] the refusal is on the title screen"); }
@@ -12958,7 +14044,8 @@ static void UiProfilesPoll()
         }
         /* The host's first list leaves the Hosting screen (or INVITE FRIENDS over it) up - its address is what the friends need - with
            Choose my profile lit; every other case, and every later answer, shows the profiles. */
-        else if (!((g_panelScreen == 5 || g_panelScreen == 9) && g_profEverShown == 0) && g_panelScreen != 3 && g_panelScreen != 4 && g_panelScreen != 6)
+        else if (!((g_panelScreen == 5 || g_panelScreen == 9) && g_profEverShown == 0) && g_panelScreen != 3 && g_panelScreen != 4 && g_panelScreen != 6
+                 && g_panelScreen != coopui::kScreenSaves)
             PanelProfOpen();
         /* T-201 PP6' (owner 159): a joiner with no profile in this world gets the NEW PROFILE box, filled with PLAYER NAME - once. */
         if (g_panelMode == 1 && g_panelScreen == 7 && g_profList.empty() && g_profDlg == 0 && g_profPrefillDone == 0

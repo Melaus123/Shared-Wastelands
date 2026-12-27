@@ -179,7 +179,7 @@ void SessionCatchupApplyTick();   /* M7a2 fold 1 [m7a2f-ap3]: MAIN THREAD, Comma
 bool SendContext(unsigned int uid, const std::string& squadSid, int squadType, const std::string& townSid,
                  const unsigned char* handRaw32, const unsigned char* charRaw32, float bx, float by, float bz, int memberType,
                  const std::string& platoonId, unsigned int loadAgeMs, unsigned int birthWire, unsigned int originWire, const std::string& campKey,
-                 unsigned int keySerial, unsigned int keyType, unsigned int keyIndex);   // T-1575 F2495: + the key's index (dlglk::kNoKeyIndex: an old key); + the character's lasting dialogue lock key (dlglockwire.h KeyBook; 0 / 0 none - T-1429 s14, F1907 SHOULD-FIX 2); + the home camp's world camp list key (T-929 part 6, "" = none); + where the sender's copy came from (sameidpair.h WireOfOrigin); + the squad's birth flag (squadbirth.h WireOfBirth). M-B / P064 / H027; P1: + the sender's platoon id (the squad's world id); + the age of the sender's current world load in ms (squadorigin.h OwnIdLiftedByLoadAge)
+                 unsigned int keySerial, unsigned int keyType, unsigned int keyIndex, const std::string& townKey);   // + the home town's placed key (hometownrec.h HtCtxPlacePut, "" not known); T-1575 F2495: + the key's index (dlglk::kNoKeyIndex: an old key); + the character's lasting dialogue lock key (dlglockwire.h KeyBook; 0 / 0 none - T-1429 s14, F1907 SHOULD-FIX 2); + the home camp's world camp list key (T-929 part 6, "" = none); + where the sender's copy came from (sameidpair.h WireOfOrigin); + the squad's birth flag (squadbirth.h WireOfBirth). M-B / P064 / H027; P1: + the sender's platoon id (the squad's world id); + the age of the sender's current world load in ms (squadorigin.h OwnIdLiftedByLoadAge)
 bool SendRelSync();   // ask the peer to re-send its owned standings (after my world was rebuilt)
 bool SessionPeerRelayOk();   // M5a fold 1, MAIN THREAD: the session peer is KNOWN reachable through the notebook (a relayed standing stamped with its slot arrived on this session link and this welcomed notebook link)
 void SetRecordTownLookup(std::string (*fn)(const std::string&));   /* decision 34: the store supplies each note's home town to the encoder */
@@ -231,6 +231,9 @@ int SendCrimeRelEvent(const coopcrime::CrimeRelEvent& e, int toSlot);
 int SendCrimeCaught(unsigned int thiefUid, const coopcrime::CrimeState& s, const coopcrime::CrimeCaught& c);
 // T-1131: is there a road to this uid's owner now (the character stream's road open, another game on record as its owner)? MAIN THREAD.
 bool CaughtRouteOpen(unsigned int uid);
+// another game runs uid now and can be told: a road is open, its recorded owner is another player's slot, and that game's last word was
+// not that it runs uid nowhere. false = nobody this game can reach runs it. MAIN THREAD (speech.cpp CopyRunnerTick).
+bool UidRunnerReachable(unsigned int uid);
 // crime5: a character's bounty list (kind 0, owner) or a copy's additions (kind 1) - src/common/bountywire.h. RELIABLE; false
 // when the link is down or the list does not encode. MAIN THREAD (CrimeTick).
 bool SendBounty(unsigned int uid, unsigned char kind, const std::vector<coopbounty::BountyEntry>& list,
@@ -247,6 +250,11 @@ bool SendPrison(const cooprison::PrisonMsg& m, unsigned int askerPeer = 0);
 // when the link is down (a message that does not encode is dropped and reads as sent). MAIN THREAD (TreatTick).
 bool SendName(unsigned int uid, const std::string& name, bool afterSpawn = false);   // names1: MSG_NAME - the owner's character name (<= 64 bytes, cut by the caller)
 bool SendTalk(const cooptalk::TalkMsg& m);   // P26 stages 1-3: MSG_TALK PROMPT/ANSWER/END, by SLOT to the other side's owner. False when the character stream's road is closed, that owner is unknown or not in the world, or it does not encode. MAIN THREAD
+// A line's listener part (src/common/talkpart.h): to the game that runs m.targetUid, and its answer back to the game it came from (the message's
+// sender key). False when no road is open, that player is not in the world or it does not encode. TalkRoadOpen: a road is open. MAIN THREAD
+bool SendTalkPart(const cooptalk::TalkMsg& m);
+bool SendTalkPartAnswer(const cooptalk::TalkMsg& m, unsigned int toPeer);
+bool TalkRoadOpen();
 const unsigned int kHireNoAsker = 0xFFFFFFFFu;   // SendHire's toPeer when there is none: a REQ goes to the person's owner, a DONE to every game
 bool SendHire(const coophire::HireMsg& m, unsigned int toPeer);   // recruit1: MSG_HIRE REQ/OK/NO/DONE; OK / NO / DONE to toPeer (the asker's key). False when no road or no player to address (not encodable: dropped, reads as sent)
 bool SendGive(const swgive::GiveMsg& m, int toSlot);   // T-1135: a give OFFER / ANSWER / RESULT on MSG_HIRE, to the player in toSlot (the character stream's road, as SendTalk). False when that road is closed, the player is not in the world, or it does not encode. MAIN THREAD
@@ -291,12 +299,12 @@ void LeasePlanConfirmed(unsigned int planNo);   /* T-1586: store.cpp PumpLink - 
 void LeaseWorldTeardown();   /* T-1586 gap 1 fold: store.cpp's world teardown - the lease and its stilled rows are forgotten (the gate table goes with the world) */   /* T-1586 gap 1 (F2563): store.cpp NotebookLinkDown - the lease's edge (time, slot, roster's IN_WORLD slots, frozen area map). MAIN THREAD */
 /* A MOVE arrived for `uid` (replicate.cpp ApplyRemoteMove, before its puppet is looked up): a lost row whose copy is back counts it
    (lostcopy::LostHereMoveSeen). */
-void LostCopyMoveSeen(unsigned int uid);
+void LostCopyMoveSeen(unsigned int uid, int n = 1);   /* n: the MOVEs this one stands for */
 /* The road to one asking game for a character's state (a RESEND ask, or one a hand-over held back): its slot while the character
    stream rides the world road, -1 (the session link) while it rides that and the asker is the session peer, -2 for no road to that
    game alone. MAIN THREAD. */
 int CharStreamSlotFor(int askerSlot);
-bool SendSlave(unsigned int uid, int state, unsigned int ownerUid, bool afterSpawn = false);   // slave1: MSG_SLAVE - the owner's SlaveStateEnum (0..3) for one of its characters
+bool SendSlave(unsigned int uid, int state, unsigned int ownerUid, bool afterSpawn = false, bool ownerSquad = false);   // slave1: MSG_SLAVE - the owner's SlaveStateEnum (0..3) for one of its characters
 bool SendTreat(const cooptreat::TreatMsg& m);
 // M7b slice 4 fold 1 (F6) + fold 2 (D1): a BUILD message to one player (HELP_WORK to the piece's owner, HAND_ACK to the placer).
 // slot: a slot, -2 = the session peer before its slot was known (cooplive::kAddrOwnerSessionPeer), -1 = not known. By SLOT while
@@ -326,7 +334,8 @@ long long FarmUnencodableCount();
 // animations and portrait state once it is in combat mode against a target it can resolve.
 // RELIABLE - entering combat is an edge, and a dropped edge leaves one screen fighting and
 // the other standing still.
-bool SendCombatMode(unsigned int uid, bool on, unsigned int targetUid);
+// `number`: the change number (fightwish.h). `reliable`: false for a word said again.
+bool SendCombatMode(unsigned int uid, bool on, unsigned int targetUid, unsigned int number, bool reliable);
 
 // F348 - the authority's character has begun a blow against `targetUid`. Sent on the transition
 // INTO the engine's attack state, so it reports a swing that actually started rather than one the
@@ -352,8 +361,10 @@ bool SendBlockPick(unsigned int defenderUid, unsigned int attackerUid, const cha
 // MSG_SHOT_FIRED: our character's engine fired one bolt at targetUid (0 = no replicated character), aimed at aim3; targetAt3 is
 // that target's position here. On the character stream's road (the shooter's area); every game there fires its copy of the
 // shooter's bolt at that target (shotgate.h). RELIABLE. False: no road, or not encodable. MAIN THREAD (combat.cpp
-// RangedEventsDrain).
-bool SendShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3);
+// RangedEventsDrain). turretKey: the turret he mans, by its position key, and turretOuter the building it stands in or on (0 or "" none);
+// ahead 1: his engine started the bolt ahead of the barrel's joint (shotgate.h Turret::ahead). whole 1: the target's game decides the
+// whole shot (shotgate.h kTailWhole).
+bool SendShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, const char* turretKey, const char* turretOuter, int ahead, int whole);
 
 // MSG_HAND: what our character uid holds in its hands now - has 1: the item in `section` at slot (x, y) whose base sid is `sid`;
 // has 0: bare hands (section / sid unused). On the character stream's road (its area); every game there makes its copy hold the
@@ -424,6 +435,7 @@ bool SendClothing(unsigned int uid, const GarmentSet& set);
 // MAIN THREAD, after the ownership test - never from the detour that saw the move. RELIABLE and ordered:
 // a remove that overtook its add would leave the ghost holding an item the owner no longer has.
 bool SendItemMove(const ItemMoveMsg& m);
+int ItemMoveFail(const char** why, int* areaKey);   /* LOG ONLY: why the last SendItemMove answered false; its area, -1 = not known; 1 = no road to another game now */
 // The same ITEM_MOVE to ONE game, the player askerKey names (the ground catch-up's ADD / GONE answer to an arrival's listing).
 bool SendItemMoveTo(const ItemMoveMsg& m, unsigned int askerKey);
 /* The same ITEM_MOVE to every game but the one `exceptKey` names (cooplive::ItemExceptRoad); *whyOut: its kExceptWhy*; *planOut
@@ -556,18 +568,16 @@ long OwnedMirrorStat(int which);
 bool UidOwnedByPeer(unsigned int uid, unsigned int fromPeer);
 // tags1: WHICH peer told us it owns this uid (g_owner). False when none has. MAIN THREAD.
 bool UidOwnerPeer(unsigned int uid, unsigned int* peer);
+bool OwnerKeyMatches(unsigned int recorded, unsigned int sender);   // a recorded owner key (UidOwnerPeer's) and a message's sender key: one player? MAIN THREAD
 // P25 fold 1 M1 [p25f1-h]: is this recorded owner key (UidOwnerPeer's) the session peer - the one game SendTalk reaches? MAIN THREAD.
 bool OwnerIsSessionPeer(unsigned int recorded);
 // M5b proof verb 'livemove <n>': this game's next n MOVEs go through the notebook (LIVE, route WORLD) instead of the session
 // link - one road each; 0 stops it. MAIN THREAD.
 void SessionMoveViaLive(int n);
 
-// Round-robin over the uids WE own, for the periodic state push. Returns false when we own
-// none. Main thread only.
-bool NextOwnedUid(unsigned int* out);
-// S1: every uid this game drives, in one copy (empty when the link is down). MAIN THREAD.
+// S1: every uid this game drives, in one copy, ascending (empty when the link is down). MAIN THREAD.
 void OwnedUidsSnapshot(std::vector<unsigned int>* out);
-int  OwnedUidCount();   // H032: how many uids this instance owns (sizes the STATE refresh per tick)
+int  OwnedUidCount();   // H032: how many uids this instance owns (0 when the link is down)
 
 // Record that WE own a uid we just created. Must be called on every local creation, not
 // only when a SPAWN is successfully sent: authorship is what confers authority, and

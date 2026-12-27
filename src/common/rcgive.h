@@ -55,6 +55,29 @@ inline int EntryGain(int op, int quantity, int qtyBefore)
 /* One object in the destination that gained units in the window, and how many. */
 struct Piece { unsigned long long obj; int gain; };
 
+/* One end of a click may be a pack: a worn backpack's own window. It is then its carrier's container with the pack named (a stack in it
+   loses its units to the same raw write a stack of the carrier's own grid does, and nothing rings for it). isPack: the window's
+   inventory is a backpack's; onMain: this is the main thread, the only one the carrier can be looked up on. */
+inline int PackEnd(int isPack, int onMain)
+{
+    return (isPack != 0 && onMain != 0) ? 1 : 0;
+}
+
+/* Two changes of one carrier are in the same container only when both are in the same pack, or neither is in one: the carrier's own
+   grid and each pack in it are different containers. */
+inline int SamePack(int inPackA, unsigned long long packA, int inPackB, unsigned long long packB)
+{
+    if ((inPackA != 0) != (inPackB != 0)) return 0;
+    return (inPackA == 0 || packA == packB) ? 1 : 0;
+}
+
+/* Whether a destination change is refused by AddEntry for being in a pack: a click's destination change is already known to be in the
+   very container the click named (SamePack), pack or not, so it counts; the net's rows take no change in a pack. */
+inline int PackUncounted(int net, int inPack)
+{
+    return (net != 0 && inPack != 0) ? 1 : 0;
+}
+
 /* Folds one destination change into the pieces. 1 = counted; 0 = not counted (not a gain, inside a pack, or more objects than `cap`). */
 inline int AddEntry(Piece* pieces, int* count, int cap, unsigned long long obj, int op, int quantity, int qtyBefore, int inPack)
 {
@@ -102,6 +125,16 @@ inline int PieceRoad(int give, int gone, int now, int gain)
     if (gone == 0) return kPrSplit;
     if (now <= gain) return kPrWhole;
     return (give != 0) ? kPrMergedGive : kPrMergedTake;
+}
+
+/* Whether a row's source object is gone when its turn comes. One shift-click can move a stack into two containers (a pack and its
+   carrier's own grid): two rows of one stack, and only the row of the last unit was recorded `gone`. The other row's stack is gone by
+   the drain too - its units cannot go back onto it. net: the net's row (it keeps its own record: a split part's stack may have been
+   rebuilt in its square); gone: as recorded; read: the source section was found now; still: the object is in its cell now. */
+inline int SourceGone(int net, int gone, int read, int still)
+{
+    if (gone != 0 || net != 0) return gone;
+    return (read != 0 && still == 0) ? 1 : 0;
 }
 
 /* A take merged onto our own stack, undone before the ask: our stack of `now` keeps *keep, and *back units are made again in their cell.
@@ -176,6 +209,29 @@ inline int RowFull(int calls, int cap)
 inline int RefuseOffMain(int thisRoad, int onMain)
 {
     return (thisRoad != 0 && onMain == 0) ? 1 : 0;
+}
+
+/* 1 = refuse a click out of a pack this game cannot name (a pack inside another pack, or one whose carrier is not found) into a container
+   another game writes: the unit's origin could not be recorded, so nothing could put it back or ask for it. srcPack: the window clicked
+   in is a pack's; srcNamed / dstNamed: the end was named; dstOther: the receiving container is one this game does not write. */
+inline int RefuseUnnamedPack(int srcPack, int srcNamed, int dstNamed, int dstOther)
+{
+    return (srcPack != 0 && srcNamed == 0 && dstNamed != 0 && dstOther != 0) ? 1 : 0;
+}
+
+/* 1 = a click between two of this game's own characters (or a pack and its own carrier's grid) off a stack in a pack: both containers
+   are this game's to publish, but the engine's raw write to the stack rang nothing and no baseline covers a pack - its count is owed. */
+inline int PackCountOwed(int srcOurs, int dstOurs, int srcInPack)
+{
+    return (srcOurs != 0 && dstOurs != 0 && srcInPack != 0) ? 1 : 0;
+}
+
+/* 1 = a gain of a box is a dropped click row's own units (the box turned out to be this game's to write, so the click is not the request
+   road's): the row is a give dropped in this very drain, the gain was rung inside its window, in the container it clicked into, of the
+   item it clicked. Its character and section are then the origin of those units. */
+inline int OriginIsTheRow(int dropped, int give, int inWindow, int sameContainer, int sameItem)
+{
+    return (dropped != 0 && give != 0 && inWindow != 0 && sameContainer != 0 && sameItem != 0) ? 1 : 0;
 }
 
 /* THE BACK ROAD'S ONE RULE: a destination object gives back only what is taken out of it, and the source gets exactly that.

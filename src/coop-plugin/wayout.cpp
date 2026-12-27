@@ -33,18 +33,22 @@
    THE COST. A frame's part ends after wayout::kStepMs plus the part it was in: at most two floor searches and two route tests, 256 faces
    of a piece or 64 of a walk. A free character: at most 64 route tests in all. A trapped one: one outdoor piece a frame (the map files hold
    at most 6262 faces in one), one to four pieces within 1000 and up to nine within 3500, then at most 16384 faces for each candidate.
+   Under Owner only, each reading also lists the locked doors near the character, one area's buildings a part, and, when there is one, walks
+   from the character's face: at most 16384 faces, for one in the open only until it is 900 away.
 
    /UNSTUCK. The state of the character is read first (WoHeldOf), then the search runs with `use`, and the move waits for the K2 safe point
-   (WayOutSafePointDrain): there the character, its owner, its state, its place and the map are looked at once more. That point is in the
-   engine's main loop outside what a pause leaves out (1.0.65 0x7880B9), so a paused game moves the character too. A character that is no
-   longer this player's ends the search in that frame. The move is AdminMoveCharacter
+   (WayOutSafePointDrain): there the character, its owner, its state, its place, the map and the locked doors that held it in are looked at
+   once more. That point is in the engine's main loop outside what a pause leaves out (1.0.65 0x7880B9), so a paused game moves the
+   character too. A character that is no longer this player's ends the search in that frame. The move is AdminMoveCharacter
    (handoff.cpp), the road of /bring and /tp: the engine's whole-character teleport to the terrain's height, the camera after it; the
    other games' copies and the stored record follow through this game's own move records. Its orders end after the move. */
 #include <windows.h>
 #include <stdio.h>
+#include <vector>
 #include "wayout.h"
 #include "addresses.h"
 #include "coop_log.h"
+#include "doors.h"      /* DoorsLockedIn, DoorsStillHold - the doors this game's player may not open now */
 #include "spawn.h"
 #include "identity.h"   /* CaptureObjId */
 #include "store.h"      /* EngineWritesBlocked, StoreWorldGenNow, StoreIsDeadPod */
@@ -329,6 +333,7 @@ struct WoEngine : public wayout::Asker
         const int got = GroundTerrainHeightAt(at.p[0], at.p[2], height);
         return got == 1 ? wayout::kYes : (got == 0 ? wayout::kNo : wayout::kUnasked);
     }
+    int DoorsIn(const wayout::Spot& at, int area, wayout::Doors* list) { return DoorsLockedIn(at, area, list) != 0 ? wayout::kYes : wayout::kUnasked; }
 };
 
 /* the one search; g_woWho is asked of the engine (WoNow) before anything reads it */
@@ -438,6 +443,7 @@ struct WoAsk
     WayOutSay say;
     wayout::Spot from, to;      /* where the character stood at the last reading; the spot */
     unsigned int map;           /* the map the answers are about */
+    std::vector<wayout::Door> doors;   /* the locked doors that hold it in; none = the map alone does */
     DWORD since;                /* the move began to wait */
     WoAsk() : on(false), moving(false), who(0), uid(0), serial(0), world(0), say(0), map(0), since(0) { from.p[0] = from.p[1] = from.p[2] = 0.0f; to = from; }
 };
@@ -471,6 +477,15 @@ std::string WoFramesText(const wayout::Search& s)
     _snprintf_s(l, sizeof l, _TRUNCATE, "frames=%d waits=%d restarts=%d usedMs=%.2f worstFrameMs=%.2f tookMs=%.0f", s.steps, s.waits, s.restarts, s.usedMs, s.worstStepMs, g_woEngine.Ms() - s.startMs);
     return l;
 }
+/* the locked doors in one line: how many were listed and how many could not be read, how many the character's walk ended at, what each of
+   the two readings says of them and how many faces its walk read */
+std::string WoDoorsText(const wayout::Search& s)
+{
+    char l[200];
+    _snprintf_s(l, sizeof l, _TRUNCATE, "doors[listed,unread,full,met]=%d,%d,%d,%d first=%s second=%s walked=%d,%d", s.doors.n, s.doors.unread, s.doors.more, s.doors.met, wayout::LockWord(s.lock[0]),
+                s.second.outers >= 0 && s.locked != 0 ? wayout::LockWord(s.lock[1]) : "not-asked", s.lockWalked[0], s.lockWalked[1]);
+    return l;
+}
 void WoAskDone(void*, const wayout::Search& s)
 {
     char l[300];
@@ -478,7 +493,9 @@ void WoAskDone(void*, const wayout::Search& s)
     _snprintf_s(l, sizeof l, _TRUNCATE, "[WAYOUT] unstuck search uid=%u end=%s verdict=%s second=%s move=%s pos=(%.1f,%.1f,%.1f) outerAsked=%d ", g_woAsk.uid, wayout::EndWord(s.end), wayout::VerdictWord(r.verdict),
                 s.second.outers >= 0 ? wayout::VerdictWord(s.second.verdict) : "not-asked", wayout::MoveWord(s.move), r.pos.p[0], r.pos.p[1], r.pos.p[2], r.outers);
     DebugLog(std::string(l) + WoSearchText(s) + " " + WoFramesText(s));
+    if (s.lock[0] != wayout::kLockNone || s.doors.unread != 0) DebugLog("[WAYOUT] unstuck " + WoDoorsText(s));
     if (s.ready == 0) { WoAskEnd(wayout::SearchSay(s), wayout::EndWord(s.end)); return; }
+    if (s.locked != 0) for (int i = 0; i < s.doors.n; ++i) if (s.doors.door[i].met != 0) g_woAsk.doors.push_back(s.doors.door[i]);
     g_woAsk.moving = true; g_woAsk.from = s.second.pos; g_woAsk.to = s.again.at; g_woAsk.map = s.map; g_woAsk.since = ::GetTickCount();
 }
 /* 1 = the engine still knows the asked character as the one the search was about, this player's own, alive and still in its place; its
@@ -538,6 +555,7 @@ void WayOutSafePointDrain()
     const int m = now.Map(&mark);
     if (m == wayout::kBusy || m == wayout::kRebuilding) return;   /* the next safe point; WayOutTick ends a wait that is too long */
     if (m != wayout::kYes || mark != g_woAsk.map) { WoAskEnd(wayout::kSayCant, "map-changed"); return; }
+    if (!g_woAsk.doors.empty() && DoorsStillHold(&g_woAsk.doors[0], (int)g_woAsk.doors.size()) == 0) { WoAskEnd(wayout::kSayCant, "door-changed"); return; }
     ::Character* c = (::Character*)g_woAsk.who;
     const wayout::Spot to = g_woAsk.to;
     float y = to.p[1];
@@ -621,7 +639,17 @@ void WoTestLines(const std::string& tag, void* c, const wayout::Search& s)
                     WoMarkText(o.mark).c_str(), o.goalOk == wayout::kYes ? "found" : "not-found", wayout::AnswerWord(o.route));
         DebugLog(std::string(l));
     }
-    if (r.verdict == wayout::kTrapped) WoTestCands(tag, s);
+    if (s.lock[0] != wayout::kLockNone || s.doors.unread != 0) DebugLog("[WAYOUT] " + tag + " " + WoDoorsText(s));
+    for (int i = 0, shown = 0; i < s.doors.n && shown < kWoCandShown; ++i)
+    {
+        const wayout::Door& d = s.doors.door[i];
+        if (d.met == 0) continue;
+        ++shown;
+        _snprintf_s(l, sizeof l, _TRUNCATE, "[WAYOUT] %s locked door %d area=%d,%d at=(%.1f,%.1f,%.1f) box=(%.1f,%.1f,%.1f)", tag.c_str(), shown, d.area[0], d.area[1], d.at[0], (d.lo[1] + d.hi[1] + wayout::kDoorUnder) * 0.5f, d.at[1],
+                    d.hi[0] - d.lo[0], d.hi[1] - d.lo[1], d.hi[2] - d.lo[2]);
+        DebugLog(std::string(l));
+    }
+    if (r.verdict == wayout::kTrapped || s.locked != 0) WoTestCands(tag, s);
     int used, none;
     if (s.second.outers >= 0)
     {

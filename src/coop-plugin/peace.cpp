@@ -122,6 +122,17 @@ typedef void* (*GetRelDataFn)(void* self, ::Faction* other);
 IsEnemyFn orig_isEnemy = 0;
 IsAllyFn  orig_isAlly  = 0;
 PlanEnemyFn orig_planEnemy = 0;
+/* T-1537: iShouldntAggravateThisTarget and the two places detour_noTarget answers at; asked = questions from those two with the lever
+   on, dropped = of those, answered "no target", doubt = a faction would not read (the engine's answer stood) */
+unsigned long long kScoreRet = 0; static coop::AddrReg kScoreRet_reg("AI_scoreTargetAggrRet", &kScoreRet);
+unsigned long long kNeutralRet = 0; static coop::AddrReg kNeutralRet_reg("AI_findNeutralAggrRet", &kNeutralRet);
+int g_noTargetHook = -1;   /* -1 not reached (a players' build never places it), 0 NOT installed, 1 the prologue verified and patched */
+volatile LONG64 g_noTargetAsked = 0, g_noTargetDropped = 0, g_noTargetDoubt = 0;
+#ifdef SW_DEV_BUILD
+typedef char (*NoTargetFn)(void* self, void* who);
+NoTargetFn orig_noTarget = 0;
+unsigned long long kNoTargetRva = 0; static coop::AddrReg kNoTargetRva_reg("Character_dontAggravate", &kNoTargetRva);
+#endif
 
 /* THE GATE. 0 = the engine answers, unmodified. Written only by SetPeaceOn (main thread), read by the two
    detours on the AI worker thread. */
@@ -441,6 +452,28 @@ char detour_planEnemy(void* ai, void* other)
     }
 }
 
+#ifdef SW_DEV_BUILD
+/* T-1537: THE TARGET SEARCHES. A creature whose goal is to attack others takes neutral characters too and asks neither question
+   the other hooks answer; its search drops a character for which iShouldntAggravateThisTarget says yes. Answered at two return
+   addresses only (the scorer every goal's search ends in, the neutral search itself), so rememberCharacter, isEnemyOf and
+   findMeleeOpponent get the engine's own answer. In the TEST build only: the lever is a test's. ANY THREAD. */
+char detour_noTarget(void* self, void* who)
+{
+    const void* const ret = _ReturnAddress();
+    const char engine = orig_noTarget(self, who);
+    if (engine != 0 || g_peaceOn == 0 || PeaceHooksBypassedHere() != 0) return engine;
+    const uintptr_t rva = (uintptr_t)ret > g_moduleBase ? (uintptr_t)ret - g_moduleBase : 0;
+    const int asked = (rva != 0 && ((kScoreRet != 0 && rva == (uintptr_t)kScoreRet) || (kNeutralRet != 0 && rva == (uintptr_t)kNeutralRet))) ? 1 : 0;
+    if (asked == 0) return engine;
+    ::InterlockedIncrement64(&g_noTargetAsked);
+    const int gate = PeaceGate(self, who);
+    if (gate < 0) ::InterlockedIncrement64(&g_noTargetDoubt);
+    const int answer = swpeacegate::NoTargetAnswer(1, 0, 1, 0, gate);
+    if (answer != 0) ::InterlockedIncrement64(&g_noTargetDropped);
+    return (char)answer;
+}
+#endif
+
 /* ---- the ON-edge evidence walk. MAIN THREAD ONLY (it is reached from the command channel tick). --------- */
 
 int ReadFactionArrayPod(void*** arr, unsigned* n)
@@ -606,6 +639,23 @@ void InstallHooks()
             g_planHook = (ReadBytesPod((const void*)aPlan, post, 16) != 0 && std::memcmp(pre, post, 8) != 0) ? 1 : 0;
         }
     }
+#ifdef SW_DEV_BUILD
+    /* T-1537: the fourth hook, the target searches' question, under the same prologue rule:
+         48 89 74 24 10  mov [rsp+10h],rsi / 57 push rdi / 48 83 EC 40 sub rsp,40 - ten bytes of plain frame setup, 1.0.65 and 1.0.68 alike */
+    {
+        const unsigned char sigNo[10] = { 0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x40 };
+        const uintptr_t aNo = base + kNoTargetRva;
+        g_noTargetHook = 0;
+        if (kNoTargetRva != 0 && kScoreRet != 0 && kNeutralRet != 0 && ReadBytesPod((const void*)aNo, pre, 16) != 0 && std::memcmp(pre, sigNo, 10) == 0)
+        {
+            coop::AddHook((void*)aNo, (void*)&detour_noTarget, (void**)&orig_noTarget);
+            g_noTargetHook = (ReadBytesPod((const void*)aNo, post, 16) != 0 && std::memcmp(pre, post, 8) != 0) ? 1 : 0;
+        }
+        if (g_noTargetHook != 1)
+            ErrorLog("[PEACE] the target searches' hook=NOT-INSTALLED (row Character_dontAggravate, AI_scoreTargetAggrRet or AI_findNeutralAggrRet"
+                     " missing, or other bytes there): a creature whose goal is to attack others can still pick a player under peace.");
+    }
+#endif
     /* P8a (F639): verify the two call sites before anything claims the allowlist is armed. */
     {
         unsigned int i = 0; int okSites = 0;
@@ -641,8 +691,9 @@ void InstallHooks()
     DebugLog("[PEACE] hooks: isEnemyOf 0x79BDB0=" + S((long long)g_enemyHook)
              + " isAllyOf 0x791830=" + S((long long)g_allyHook)
              + " treatsAsEnemy(planner) 0x5993A0=" + S((long long)g_planHook)
+             + " noTarget(searches, TEST build only) 0x855AD0=" + S((long long)g_noTargetHook)
              + " (1 = the prologue matched the bytes this patch was read against AND the bytes changed after"
-               " AddHook; 0 = NOT installed). The lever is OFF by default and all three detours pass every call"
+               " AddHook; 0 = NOT installed). The lever is OFF by default and the detours pass every call"
                " straight to the engine until the peace verb turns it on.");
 }
 }   // namespace
@@ -834,6 +885,8 @@ void ReportPeace()
              + " hooks(treatsAsEnemy,isAlly)=" + S((long long)g_enemyHook) + "," + S((long long)g_allyHook)
              + " plan[hook,asked,suppressed,doubt]=" + S((long long)g_planHook) + "," + S((long long)g_planAsked)
              + "," + S((long long)g_planSuppressed) + "," + S((long long)g_planDoubt)
+             + " noTarget[hook,asked,dropped,doubt]=" + S((long long)g_noTargetHook) + "," + S((long long)g_noTargetAsked)
+             + "," + S((long long)g_noTargetDropped) + "," + S((long long)g_noTargetDoubt)
              + " talk[asked,dropped,doubt,unread,offMain]=" + S((long long)g_talkAsked) + "," + S((long long)g_talkDropped)
              + "," + S((long long)g_talkDoubt) + "," + S((long long)g_talkUnread) + "," + S((long long)g_talkOffMain)
              + " onEdges=" + S(g_onEdges) + " offEdges=" + S(g_offEdges) + " walks=" + S(g_walks)

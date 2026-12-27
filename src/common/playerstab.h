@@ -1,10 +1,11 @@
 /* src/common/playerstab.h - THE PLAYERS TAB: one row per other player of this world, and this player's stance towards each.
  *
  * The tab sits in Kenshi's own management window, after AI (MAP FACTION RESEARCH CRAFTING SQUADS DIALOGUE AI PLAYERS). Its
- * table has the columns PLAYER / FACTION / YOU / THEM / STATUS; the PLAYER text is drawn in that player's name-tag
- * colour (nametag.h: the worse of the two directions). Under the table, with a row selected: "YOUR STANCE TOWARDS <FACTION>"
+ * table has the columns PLAYER / FACTION / YOUR STANCE / THEIR STANCE / STATUS; the PLAYER text is drawn in that player's name-tag
+ * colour (the stance in effect between the two players, stancerule.h). Under the table, with a row selected: "YOUR STANCE TOWARDS <FACTION>"
  * and three tick buttons ALLY / NEUTRAL / HOSTILE, exactly one ticked (this player's own side); with none selected the line
- * is empty and the buttons are hidden. HOSTILE asks first (SET HOSTILE, CANCEL left, HOSTILE right).
+ * is empty and the buttons are hidden. The first row is selected by itself when none is (FirstRowToSelect).
+ * HOSTILE asks first (SET HOSTILE, CANCEL left, HOSTILE right).
  * Each player sets only their own side; the other game shows the engine's own sentences (FactionRelations 0x6B25A0's four,
  * in its order) when that side changes level by the one rule the table and the name tag use (nametag::LevelOf), once per
  * change of level however many roads bring it (NoticeBook).
@@ -45,16 +46,18 @@ inline int EngineTabNumberUsed(int k)
     return (k >= 0 && k < kEngineTabNumbersUsed) ? n[k] : -1;
 }
 
-/* the column heads, left to right, and each column's share of the table's inner width (percent; the last takes the rest) */
+/* the column heads, left to right, and each column's share of the table's inner width (percent; the last takes the rest). The two
+   stance columns hold their heads whole at 1280x720 (inner width 525: THEIR STANCE takes about 76 px and the head's frame 4) and at
+   1920x1080 (805: about 104 and 6) */
 const int kColumns = 5;
 inline const char* ColumnHead(int c)
 {
-    static const char* const h[kColumns] = { "PLAYER", "FACTION", "YOU", "THEM", "STATUS" };
+    static const char* const h[kColumns] = { "PLAYER", "FACTION", "YOUR STANCE", "THEIR STANCE", "STATUS" };
     return (c >= 0 && c < kColumns) ? h[c] : "";
 }
 inline int ColumnPercent(int c)
 {
-    static const int p[kColumns] = { 24, 32, 14, 14, 16 };
+    static const int p[kColumns] = { 20, 32, 16, 16, 16 };
     return (c >= 0 && c < kColumns) ? p[c] : 0;
 }
 /* the column widths for an inner width w (none under 0: a width of 0 or less gives five 0 columns): the shares, the last column
@@ -120,13 +123,14 @@ struct RowIn
 {
     int slot;
     std::string rosterName, rememberedName, placeholder, faction;
-    int you, them;     /* nametag levels of each direction; kUnknown when unread */
+    int you, them;     /* nametag levels of each player's side; kUnknown when unread */
+    int inEffect;      /* the stance in effect as this game's engine reads it (the row's colour); kUnknown: the worse of the two sides */
     bool online;
     bool teammate;     /* T-546 step 4: that player shares this player's faction (a team) - this side is held at ally */
     bool founderSets;  /* T-546 step 5 (476): this player is a member and that player is outside its team - the founder sets the stance */
-    bool mateFounder;  /* a teammate who founded the faction (the YOU / THEM cells read Founder, else Member) */
+    bool mateFounder;  /* a teammate who founded the faction (the two stance cells read Founder, else Member) */
     bool inTeam;       /* that player is in a faction of players that is not this player's */
-    RowIn() : slot(-1), you(nametag::kUnknown), them(nametag::kUnknown), online(false), teammate(false), founderSets(false), mateFounder(false), inTeam(false) {}
+    RowIn() : slot(-1), you(nametag::kUnknown), them(nametag::kUnknown), inEffect(nametag::kUnknown), online(false), teammate(false), founderSets(false), mateFounder(false), inTeam(false) {}
 };
 struct RowView
 {
@@ -134,7 +138,7 @@ struct RowView
     std::string cell[kColumns];   /* PLAYER is coloured (ColouredName), the others plain */
     std::string faction;          /* the faction name as shown, for the stance line, the box and the message lines */
     int you, tag;                 /* this player's own level towards them (the ticked button), and the tag's level */
-    int them;                     /* T-1406: their level towards this player (the THEM cell's; unread = neutral, as shown) */
+    int them;                     /* T-1406: their level towards this player (the THEIR STANCE cell's; unread = neutral, as shown) */
     bool teammate;                /* T-546 step 4: a teammate - ALLY ticked, NEUTRAL and HOSTILE disabled */
     bool founderSets;             /* T-546 step 5 (476): the founder's stance - the founder's value ticked, every button disabled */
     bool online, inTeam;          /* the faction screens' bottom line (teamscreens.h): INVITE TO FACTION only to an online player in no faction of players */
@@ -148,7 +152,7 @@ inline RowView RowFor(const RowIn& in)
     r.teammate = in.teammate;
     r.founderSets = in.founderSets && !in.teammate;
     r.faction = nametag::Trimmed(in.faction);
-    r.tag = nametag::WorseLevel(in.you, in.them);
+    r.tag = (in.inEffect >= nametag::kFriendly && in.inEffect <= nametag::kHostile) ? in.inEffect : nametag::WorseLevel(in.you, in.them);
     r.you = (in.you >= nametag::kFriendly && in.you <= nametag::kHostile) ? in.you : nametag::kNeutral;
     const int them = (in.them >= nametag::kFriendly && in.them <= nametag::kHostile) ? in.them : nametag::kNeutral;
     r.them = them;
@@ -180,6 +184,15 @@ inline int RowOfSlot(const std::vector<RowView>& rows, int slot)
 {
     for (std::size_t i = 0; i < rows.size(); ++i) if (rows[i].slot == slot) return (int)i;
     return -1;
+}
+/* The row the tab selects by itself, -1 = none: the first one (every row is another player; this player has none) when nothing is
+   selected or the selected player is no longer listed. Never while the selected player is listed, nor after the player took the
+   selection off by a click beside the rows (`unpicked`) for as long as the tab stays open. */
+inline int FirstRowToSelect(const std::vector<RowView>& rows, int selectedSlot, bool unpicked)
+{
+    if (rows.empty()) return -1;
+    if (selectedSlot >= 0) return RowOfSlot(rows, selectedSlot) >= 0 ? -1 : 0;
+    return unpicked ? -1 : 0;
 }
 
 /* the line under the table and whether the buttons show */
@@ -270,7 +283,7 @@ inline bool ClearsAllyFlag(int button, bool flagSet) { return flagSet && (button
 
 /* THE OTHER GAME'S LINES: the engine's own four sentences (FactionRelations 0x6B25A0, Read), in its order, for a move of THEIR
    side towards this player from `before` to `after` (relation and ally flag). Both ends are judged by the one rule the table's
-   THEM column and the name tag use (nametag::LevelOf: hostile at -30 or less, else ally at 50 or more or by the flag), so a
+   THEIR STANCE column and the name tag use (nametag::LevelOf: hostile at -30 or less, else ally at 50 or more or by the flag), so a
    sentence is shown exactly when that column changes level. {1} is their faction's name, escaped as every shown name is. */
 inline std::string Fill(const char* text, const std::string& faction)
 {
@@ -280,14 +293,16 @@ inline std::string Fill(const char* text, const std::string& faction)
     if (p != std::string::npos) s.replace(p, key.size(), EscapeHash(nametag::Trimmed(faction)));
     return s;
 }
-inline std::vector<std::string> TheirNotices(float before, bool beforeFlag, float after, bool afterFlag, const std::string& faction)
+/* allyLines false: the two ally sentences are left out - another player's ALLY choice makes the two allies only when this player
+   chose it too, so they are shown only when the stance in effect becomes, or stops being, ally */
+inline std::vector<std::string> TheirNotices(float before, bool beforeFlag, float after, bool afterFlag, const std::string& faction, bool allyLines = true)
 {
     std::vector<std::string> out;
     const int b = nametag::LevelOf(before, beforeFlag), a = nametag::LevelOf(after, afterFlag);
     if (b != nametag::kHostile && a == nametag::kHostile)   out.push_back(Fill("{1} are now hostile towards you", faction));
     if (b == nametag::kHostile && a != nametag::kHostile)   out.push_back(Fill("{1} are no longer hostile towards you", faction));
-    if (b == nametag::kFriendly && a != nametag::kFriendly) out.push_back(Fill("{1} are no longer your ally", faction));
-    if (b != nametag::kFriendly && a == nametag::kFriendly) out.push_back(Fill("{1} are now your allies", faction));
+    if (allyLines && b == nametag::kFriendly && a != nametag::kFriendly) out.push_back(Fill("{1} are no longer your ally", faction));
+    if (allyLines && b != nametag::kFriendly && a == nametag::kFriendly) out.push_back(Fill("{1} are now your allies", faction));
     return out;
 }
 /* The engine's own notice tests (0x6B25A0 on the relation value alone): whether it printed any sentence for a move from `from`
@@ -308,13 +323,13 @@ inline bool EngineNoticeCrossed(float from, float to)
 class NoticeBook
 {
 public:
-    std::vector<std::string> Live(const std::string& key, float held, bool heldFlag, float after, bool afterFlag, const std::string& faction)
+    std::vector<std::string> Live(const std::string& key, float held, bool heldFlag, float after, bool afterFlag, const std::string& faction, bool allyLines = true)
     {
         float from = held; bool fromFlag = heldFlag;
         std::map<std::string, std::pair<float, bool> >::const_iterator it = told_.find(key);
         if (it != told_.end()) { from = it->second.first; fromFlag = it->second.second; }
         Quiet(key, after, afterFlag);
-        return TheirNotices(from, fromFlag, after, afterFlag, faction);
+        return TheirNotices(from, fromFlag, after, afterFlag, faction, allyLines);
     }
     void Quiet(const std::string& key, float after, bool afterFlag) { told_[key] = std::make_pair(after, afterFlag); }
     /* this game's engine moved the pair from `from` to `to` through a changer that calls its notice: true when the engine

@@ -292,8 +292,9 @@ struct ButtonView { int state; std::string caption; std::string line; ButtonView
 
 /* reasons / names: one per selected own character (CharBlock); own: this game's own characters that are not dead (the selected ones
    among them); receiverInWorld: the picked player is in the world; busy: an offer of this player's is still waiting. Hidden with
-   nothing selected; greyed with no line over kGiveMax, while an offer waits or with the other player out of the world; greyed with
-   the at-least-one line when every own character is selected; greyed with the first blocking character's line. */
+   nothing selected; greyed with no line over kGiveMax, while an offer waits, with the other player out of the world or while this
+   player has only one character left; greyed with the at-least-one line when every one of several own characters is selected; greyed
+   with the first blocking character's line. */
 inline ButtonView ButtonFor(const std::vector<int>& reasons, const std::vector<std::string>& names, int own, bool receiverInWorld, bool busy)
 {
     ButtonView v;
@@ -302,7 +303,7 @@ inline ButtonView ButtonFor(const std::vector<int>& reasons, const std::vector<s
     v.caption = ButtonCaption(names);
     v.state = kButtonGrey;
     if (n > (size_t)kGiveMax) return v;
-    if ((int)n >= own) { v.line = KeepOneLine(); return v; }
+    if ((int)n >= own) { if (own > 1) v.line = KeepOneLine(); return v; }
     for (size_t i = 0; i < n; ++i) if (reasons[i] != kBlockNone) { v.line = BlockLine(names[i], reasons[i]); return v; }
     if (!receiverInWorld || busy) return v;
     v.state = kButtonLit;

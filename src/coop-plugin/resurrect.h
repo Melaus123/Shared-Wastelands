@@ -45,15 +45,21 @@ struct FallenTabRead
 {
     int on, growth, moneyRead;
     int atLimit;                    /* swtab::AtCharacterLimit: 1 at the game's character limit, 0 below, -1 not judged */
+    int camRoad;                    /* swtab::CameraRoadOffered: the camera road, and why; 0 the squadmate road */
+    int waived;                     /* 1: the rule's price is not asked on that road (swtab::PriceWaived) - price is then 0 */
     long long amount, price, money;
     std::vector<std::string> alive;
     std::vector<swtab::Row> rows;
-    FallenTabRead() : on(0), growth(0), moneyRead(0), atLimit(-1), amount(0), price(0), money(0) {}
+    FallenTabRead() : on(0), growth(0), moneyRead(0), atLimit(-1), camRoad(0), waived(0), amount(0), price(0), money(0) {}
 };
 void ResurrectTabRead(FallenTabRead* out);
 // T-1135 review fold 1 (hire.cpp GiveTakeAll), MAIN THREAD: this game's own living characters of its player faction (*alive) and the
 // game's character limit (*limit) the engine's recruit compares them with. 1 the limit read, 0 not.
 int OwnLivingAndLimit(int* alive, int* limit);
+// MAIN THREAD: the character uid is no longer this player's (given or hired away, dismissed). If it was brought back in this world and no
+// finished save has it, its bring-back is made final now (SAVED): no record or save of this player's will list it again, and an UNDO after
+// a crash would let the player bring back a second one, and make a named one dead in the game that has him. Anything else: nothing.
+void ResurrectLeftForGood(unsigned int uid, const char* how);
 // The characters a fallen one may come back beside: this game's own living characters of this player's faction that the
 // placement rules call free (fallenwire.h BesideVerdict: not knocked out, carried, caged, chained or enslaved), grouped by squad
 // in the order each squad's first one is driven here. squad: the squad's name ("" unread).
@@ -73,17 +79,19 @@ struct BringBackOut
 BringBackOut ResurrectBringBackFor(unsigned int deadUid, unsigned int besideUid, long long expectPrice);
 // T-1205 /revive, MAIN THREAD: an admin's job only (admin.cpp, an ADMIN_DO kOpRevive the world server sends for a logged-in admin's
 // command). The newest row called `name` on this game's copy of the list comes back on the bring-back road beside this player's
-// free living characters, tried in swtab::AdminMateOrder while the refusal is about the squadmate (swtab::NextMateAfter) - free, and
-// not refused by the host's resurrection option (owner 1394, 1398). 0 = no row of that name; 1 = *out is the road's result (ok, or
-// refusal kRefNoMate when no squadmate is free).
+// free living characters, tried in swtab::AdminMateOrder while the refusal is about the squadmate (swtab::NextMateAfter); with none
+// alive or none free it takes the camera road, where this player's camera is looking (mate stays empty) - free, and not refused by
+// the host's resurrection option (owner 1394, 1398). 0 = no row of that name; 1 = *out is the road's result (ok, or a refusal;
+// kRefNoMate when none is known free and a state does not read).
 int ResurrectAdminRevive(const std::string& name, BringBackOut* out);
-// THE CAMERA ROAD (src/common/fallentab.h CameraRoadOffered): 1 while this player has no living character (the people and
-// animals of the player's faction this game drives) - the tab then brings a character back where the camera is looking; 0 with
-// one alive (the squadmate road). MAIN THREAD.
+// THE CAMERA ROAD (src/common/fallentab.h CameraRoadOffered), read now: swtab::kCamNobodyAlive / kCamNobodyFree while none of this
+// player's characters (the people and animals of the player's faction this game drives) is alive / is free - a character then comes
+// back where the camera is looking; 0 (kCamNo) the squadmate road. MAIN THREAD.
 int ResurrectCameraRoadOffered();
 // The bring-back on the camera road: the row of deadUid comes back at the first safe spot of the ground point the camera is
-// looking at and the rings round it, in a new squad of the player's faction; the camera is never moved. The same checks and
-// result as ResurrectBringBackFor (mate stays empty). MAIN THREAD.
+// looking at and the rings round it, in a new squad of the player's faction; the camera is never moved. Refused (kRefFailed, nothing
+// made or paid) when that road is not offered at this moment. The same checks and result as ResurrectBringBackFor (mate stays
+// empty). MAIN THREAD.
 BringBackOut ResurrectBringBackHere(unsigned int deadUid, long long expectPrice);
 // T-1492 (decision 1920): the FALLEN tab's REMOVE. The row of deadUid leaves this game's copy at once and a REMOVE (fallenwire.h
 // kUpRemove) goes to the world server, which deletes it from this player's list; the row stays hidden until a TABLE drops it, and

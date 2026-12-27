@@ -45,9 +45,24 @@ void ApplyRemoteCopyWrite(unsigned int uid, const coopcrime::CrimeState& s, unsi
 // thief's crime queued first, the watcher's event raised on our own watcher at the K2 safe point (CrimeApplyDrain); refused with a
 // line (no retry) when this game does not run the watcher now.
 void ApplyRemoteCaught(unsigned int thiefUid, const coopcrime::CrimeState& s, const coopcrime::CrimeCaught& c, unsigned int fromPeer);
-// ANY THREAD (Dialogue::sendEvent's detour, speech.cpp): counts the crime witness events 0x29, 0x2A, 8 and 0x11 this game's
+// ANY THREAD (Dialogue::sendEvent's detour, speech.cpp): counts the crime witness events 0x29, 0x2A, 8, 0x11 and 0x3A this game's
 // engine raises, and those about a replicated character. Address compares and interlocked counts only.
 void CrimeNoteWitnessEvent(int what, const void* who);
+#ifdef SW_DEV_BUILD
+// TEST build only, ANY THREAD (the same detour): an event 0x11 (intruder found) or 0x3A (carrying somebody off) of `watcher` about
+// `who`, for CrimeTick's `[TEST] witness` line. A short lock, no log.
+void CrimeWitnessSeenNote(int what, const void* watcher, const void* who);
+#endif
+// MAIN THREAD (spawn.cpp CarryApplyPass): another game's carrier has just picked up a character THIS game runs. When the carrier's owner
+// says it is carrying that very character off (crime 15), the body gets the engine's 'kidnapped' mark (crimewire.h KidnapMarkDecide).
+void CrimeCarriedOffPickup(unsigned int carrierUid, unsigned int bodyUid);
+// MAIN THREAD (spawn.cpp CarryApplyPass): a player's character of another game has just lifted a character - this game's own or a copy -
+// out of the cage of a faction that is not that player's side. The body gets the engine's 'escaped prisoner' mark, as the engine's lift
+// order sets it (0x34FB80). 1 set, 0 had it already, -1 not written.
+int CrimeLiftedFromCage(unsigned int bodyUid);
+// ANY THREAD (handoff.cpp's getPickedUp hook, before the engine's own): this game's lift out of a TEAMMATE's cage leaves no such mark.
+void CageLiftPickedUp(void* body);
+int EscapedMarkOf(const void* body);   // that mark as it is now: 1 / 0, -1 unread
 
 // crime5 (docs/design-crime.md 3 C): MAIN THREAD (the session drain). A decoded MSG_BOUNTY: kind 0 = the owner's whole list for
 // a copy here (accepted only from the uid's owner), kind 1 = what a guard on the other game added to its copy of a character

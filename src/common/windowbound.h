@@ -4,7 +4,8 @@
  * window ended only on the owner's combat-mode OFF edge. In run T1425 the owners stood in attack mode (no OFF edge was sent) while
  * the copies ran to their target and stayed 5,000-6,700 units from their owners until the game quit. The drive now closes the
  * window, through the OFF edge's own steps, once the copy is farther from its owner's reported spot than the far snap's distance
- * (replicate.cpp kLostDist). Only a fresh ON from the owner opens a window again.
+ * (replicate.cpp LostDistNow). The copy keeps its fight mode; the once-a-second check (fightwish.h) opens its window again once it is
+ * well back inside that distance and its target stands near its owner's spot (TooFarToOpen).
  *
  * PURE C++03 (VS2010 v100), header-only. Swept by the offline suite (t986_window_drift_bound). */
 #ifndef WINDOWBOUND_H_INCLUDED
@@ -20,6 +21,20 @@ inline bool DriftClosesWindow(bool inWindow, float dist, float bound)
     if (!(bound > 0.0f)) return false;
     if (!(dist - dist == 0.0f)) return false;   /* NaN or infinite */
     return dist > bound;
+}
+
+/* May a copy at `dist` from its owner's reported spot be released for a fight? Not past the bound that closes a window; a copy whose
+   window that bound closed (`shut`) not before it is back within half of it AND the target here stands within kReopenTargetDist of the
+   owner's spot (`targetDist`). Copies run off while their owner's character stands away from the one it wants to fight: it waits, the
+   released copy runs. Measured on two games: with less than 100 between the two, 6 of 1,178 samples of a released copy were followed by a
+   distance close within 10 s; with more, 11 of 155; five of six fighting pairs stand within 75. An unread distance (below 0, NaN) stops
+   only a shut one. */
+const float kReopenTargetDist = 75.0f;
+inline bool TooFarToOpen(float dist, float bound, bool shut, float targetDist)
+{
+    if (!(dist >= 0.0f)) return shut;
+    if (!shut) return dist > bound;
+    return dist > bound * 0.5f || !(targetDist >= 0.0f && targetDist <= kReopenTargetDist);
 }
 
 /* T-986 fold 1: the two roads that close a window and what each undoes. Both gate the AI, wait out its pass and clear the

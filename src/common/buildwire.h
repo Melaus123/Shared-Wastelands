@@ -34,6 +34,7 @@
 #include <vector>
 #include <algorithm>  /* help1 fold 2: BuildHelpResync sorts */
 #include <cstdio>     /* T-903: BuildDeadSetSig */
+#include "groundkey.h"   /* GroundNameIdOf: a refund item is known by its id */
 
 namespace coopbuild {
 
@@ -86,6 +87,10 @@ const unsigned char kBuildHelpTailWide = 0x40;  /* set on a STATE tail's row cou
 const float         kBuildHelpMax = 1.0e6f;    /* help1: a HELP_WORK progress or material delta above this (or below 0) is refused */
 const unsigned char kBuildReasonDismantled = 1;   /* build1-d REMOVE reasons */
 const unsigned char kBuildReasonDestroyed = 2;
+const unsigned char kBuildReasonReplaced = 3;    /* the building stands on under another key (a wall upgraded or downgraded in place): what is mounted on it stays */
+/* 1 = a removal that takes what is mounted on the building with it. A replaced building stands on, and a reason that is not known says nothing
+   about the pieces on it */
+inline int BuildRemoveTakesMounted(int reason) { return (reason == (int)kBuildReasonDismantled || reason == (int)kBuildReasonDestroyed) ? 1 : 0; }
 const unsigned char kBuildStateDestroyedBit = 2;   /* P15 (protocol 98): a STATE's complete byte, bit 1 = destroyed */
 const unsigned char kBuildStateBrokenBit = 4;      /* a STATE's complete byte, bit 2 = broken (+0x3B6) */
 const unsigned char kBuildStateStampBit = 8;       /* a STATE's complete byte, bit 3 = a u32 wall group step stamp (not 0) follows the materials */
@@ -95,6 +100,8 @@ const unsigned short kBuildGroupIdxMax = 1024;    /* T-1408 fold 13: the highest
 const unsigned char kBuildHostPlain = 0;        /* build1-e: furnitureOf = *(host+0x1F0)+0x30 (the host's interior layout) */
 const unsigned char kBuildHostSub = 1;          /* build1-e: that layout's vt+0x40 (the commit's other branch, 4d6810:176) */
 const unsigned char kBuildHostIndoorsOnly = 2;  /* build1-e: no furnitureOf, isIndoorsOf = host only */
+const unsigned char kBuildHostMounted = 3;      /* on the wire and in stored rows only: the host key names the WALL the piece is mounted on (BuildMsg.mountKey in
+                                                  memory - hostKey stays empty and hostForm 0, so nothing takes the piece for furniture) */
 const int           kBuildMaxFloor = 1024;      /* build1-e: |floor| limit */
 const unsigned int  kBuildMaxMats = 16;  /* build1-c: delivered-material slots a STATE carries */
 const unsigned int  kBuildMaxKey = 63;   /* build.cpp kKeyCap (64) less its NUL */
@@ -125,6 +132,7 @@ struct BuildHelpAck
 const unsigned char kBuildRmResend = 1;      /* wire: a tombstone's REMOVE sent again (a roster round) - the receiver counts a miss apart */
 const unsigned char kBuildRmTombTail = 2;    /* pp.build tombstone row: written with the fold-1 tail (its nonce and furniture-ness known) */
 const unsigned char kBuildRmFurniture = 4;   /* pp.build tombstone row: layout furniture - its host's key follows */
+const unsigned char kBuildRmOwed = 8;        /* pp.build tombstone row: the world server has not confirmed the removal of its placement */
 struct BuildMsg
 {
     unsigned char kind;
@@ -132,11 +140,12 @@ struct BuildMsg
     float pos[3];
     float rot[4];
     unsigned char complete;
+    std::string mountKey;           /* PLACE: the key of the wall a turret or light is mounted on (empty = none); pos[1] is then the height above that wall */
     unsigned char destroyed;        /* P15 (protocol 98) STATE: 1 = the owner's piece is a ruin (+0x1A1) - the complete byte's bit 1 */
     unsigned char broken;           /* STATE: 1 = the owner's piece is broken (+0x3B6) - the complete byte's bit 2 */
     float progress, needed;
     unsigned char nMats;            /* build1-c STATE: how many of mats[] are carried */
-    unsigned char reason;           /* build1-d REMOVE: kBuildReasonDismantled / kBuildReasonDestroyed */
+    unsigned char reason;           /* build1-d REMOVE: kBuildReasonDismantled / kBuildReasonDestroyed / kBuildReasonReplaced */
     unsigned char hostForm;         /* build1-e PLACE: kBuildHost* (0 when hostKey is empty) */
     int floor;                      /* build1-e PLACE: createBuilding's floor */
     unsigned char outside;          /* build1-e PLACE: createBuilding's outsideFurniture (0/1) */
@@ -232,7 +241,7 @@ inline bool BuildEncodable(const BuildMsg& m)
     if (m.kind == kBuildDismantleAsk) return !m.key.empty() && m.key.size() <= kBuildMaxKey && m.reason <= 7;   /* T-805: key + verdict (kBuildDmBlocked the last) */
     if (m.kind == kBuildRemove)   /* build1-d; P87 fold 1: a furniture tail's host key fits */
         return !m.key.empty() && m.key.size() <= kBuildMaxKey
-            && (m.reason == kBuildReasonDismantled || m.reason == kBuildReasonDestroyed)
+            && m.reason >= kBuildReasonDismantled && m.reason <= kBuildReasonReplaced
             && ((m.rmFlags & kBuildRmFurniture) == 0 || m.hostKey.size() <= kBuildMaxKey);
     if (m.kind == kBuildState)
     {
@@ -248,6 +257,7 @@ inline bool BuildEncodable(const BuildMsg& m)
     if (m.hostForm > kBuildHostIndoorsOnly || (m.hostKey.empty() && m.hostForm != 0) || m.outside > 1
         || m.floor < -kBuildMaxFloor || m.floor > kBuildMaxFloor)   /* build1-e */
         return false;
+    if (m.mountKey.size() > kBuildMaxKey || (!m.mountKey.empty() && !m.hostKey.empty())) return false;   /* on a wall or in a house, never both */
     if (m.ownerSlot != kBuildOwnerSender && m.ownerSlot > kBuildOwnerSlotMax) return false;
     if (m.groundMark > 1) return false;   /* T-1372 */
     if (m.townHand > 1 || (m.townHand == 1 && (m.ownerSlot == kBuildOwnerSender || !m.hostKey.empty()
@@ -401,7 +411,7 @@ inline bool EncodeBuild(std::vector<char>* b, const BuildMsg& m)
         }
         return true;
     }
-    b->resize(at + 1 + 1 + m.key.size() + 1 + m.sid.size() + 12 + 16 + 1 + 4 + 4 + 1 + m.hostKey.size() + 1 + 4 + 1 + 2 + (m.nonce != 0 ? 4 : 0) + (m.townHand != 0 ? kBuildTownTail : 0) + (m.groundMark != 0 ? 1 : 0));   /* + the two owner-number bytes; + the nonce; + T-923's town tail; + T-1372's ground mark */
+    b->resize(at + 1 + 1 + m.key.size() + 1 + m.sid.size() + 12 + 16 + 1 + 4 + 4 + 1 + (m.mountKey.empty() ? m.hostKey : m.mountKey).size() + 1 + 4 + 1 + 2 + (m.nonce != 0 ? 4 : 0) + (m.townHand != 0 ? kBuildTownTail : 0) + (m.groundMark != 0 ? 1 : 0));   /* + the two owner-number bytes; + the nonce; + T-923's town tail; + T-1372's ground mark */
     char* p = &(*b)[at];
     *p++ = (char)m.kind;
     BuildPutS(&p, m.key);
@@ -411,8 +421,8 @@ inline bool EncodeBuild(std::vector<char>* b, const BuildMsg& m)
     *p++ = (char)m.complete;
     BuildPutF(&p, m.progress);
     BuildPutF(&p, m.needed);
-    BuildPutS(&p, m.hostKey);
-    *p++ = (char)m.hostForm;   /* build1-e */
+    BuildPutS(&p, m.mountKey.empty() ? m.hostKey : m.mountKey);
+    *p++ = (char)(m.mountKey.empty() ? m.hostForm : kBuildHostMounted);   /* build1-e */
     std::memcpy(p, &m.floor, 4); p += 4;
     *p++ = (char)m.outside;
     *p++ = (char)(m.ownerSlot & 0xFF); *p++ = (char)((m.ownerSlot >> 8) & 0xFF);   /* the owner number, little-endian */
@@ -560,7 +570,7 @@ inline int DecodeBuildLayout(const char* p, size_t size, BuildMsg* out, int owne
         if (m.key.empty()) return kBuildDecodeBadKey;
         if (size - off < 1) return kBuildDecodeTooShort;
         m.reason = (unsigned char)p[off]; off += 1;
-        if (m.reason != kBuildReasonDismantled && m.reason != kBuildReasonDestroyed) return kBuildDecodeBadValue;
+        if (m.reason < kBuildReasonDismantled || m.reason > kBuildReasonReplaced) return kBuildDecodeBadValue;
         BuildRemoveTail(p, size, off, &m);   /* P87 fold 1: the optional tail - anything else after the reason is ignored, as before */
         if (out) *out = m;
         return kBuildDecodeOk;
@@ -640,6 +650,7 @@ inline int DecodeBuildLayout(const char* p, size_t size, BuildMsg* out, int owne
     if (r != kBuildDecodeOk) return r;
     if (size - off < (size_t)(1 + 4 + 1 + 1)) return kBuildDecodeTooShort;   /* host form, floor, outside, the owner number */
     m.hostForm = (unsigned char)p[off]; off += 1;
+    if (m.hostForm == kBuildHostMounted && !m.hostKey.empty()) { m.mountKey.swap(m.hostKey); m.hostForm = kBuildHostPlain; }
     std::memcpy(&m.floor, p + off, 4); off += 4;
     m.outside = (unsigned char)p[off]; off += 1;
     if (ownerBytes == 2)
@@ -1926,6 +1937,7 @@ struct CommitPiece
     int floor, outside;   /* build1-e: createBuilding's floor / outsideFurniture */
     void* town;           /* T-923: the teammate's outpost town an outdoor piece was handed by (0 = not handed by its town) */
     int handed, handWhy;  /* build1h: the slot the piece was handed to at the commit (-1 kept), and why */
+    void* wall;           /* the building (a wall) the engine mounted the piece on, when it stands in no house (0 = none) */
 };
 /* a piece as first seen: everything 0, kept (handed -1) */
 inline CommitPiece CommitPieceOf(void* b)
@@ -3069,6 +3081,7 @@ const int kBuildCopyEmptyLoads = 3;
 struct BuildCopyRec
 {
     std::string key, sid, hostKey;
+    std::string mountKey;    /* the wall it is mounted on (BuildMsg.mountKey) */
     int slot;                /* the owner's slot, 0..kBuildOwnerSlotMax */
     unsigned int nonce;      /* the placement's nonce, 0 = none */
     float pos[3];
@@ -3122,13 +3135,27 @@ inline bool BuildKeyNearPrefix(const std::string& key, std::string* prefix)
 }
 inline bool BuildCopyRecSame(const BuildCopyRec& a, const BuildCopyRec& b)
 {
-    if (a.key != b.key || a.sid != b.sid || a.hostKey != b.hostKey || a.slot != b.slot || a.nonce != b.nonce) return false;
+    if (a.key != b.key || a.sid != b.sid || a.hostKey != b.hostKey || a.mountKey != b.mountKey || a.slot != b.slot || a.nonce != b.nonce) return false;
     if (a.hostForm != b.hostForm || a.floor != b.floor || a.outside != b.outside) return false;
     if (a.removed != b.removed || a.emptyLoads != b.emptyLoads || a.alias != b.alias || a.handed != b.handed) return false;   /* P87 rf1; T-23 fold 5 */
     if (a.groundMark != b.groundMark) return false;   /* T-1372 */
     for (int i = 0; i < 3; ++i) if (a.pos[i] != b.pos[i]) return false;
     for (int i = 0; i < 4; ++i) if (a.rot[i] != b.rot[i]) return false;
     return true;
+}
+/* a turret or light `of` is looked for, and a body stands at its x and z at another height, under the list's live-key row `alias`. An older
+   version put copies too low and listed them so. That row is the same copy only when record, owner and placement number agree. A second
+   turret there is told by any one of: a row of its own (alias 0), another placement number, or `named` = a record, a live row, a waiting
+   placement or an own piece under the body's own key. fits: it is tied to the wall, or stands at the wanted height */
+const int kOldCopyOther = 0;   /* another piece, or not known to be this one: left alone */
+const int kOldCopyStays = 1;   /* the piece itself: taken on */
+const int kOldCopyGoes = 2;    /* the piece's old body, tied to nothing, and the wall it belongs on is here: taken away, made again on the wall */
+inline int BuildOldCopyWord(const BuildCopyRec& of, const BuildCopyRec& alias, int nearKey, int named, int tied, int fits, int wall)
+{
+    if (alias.alias == 0 || alias.handed != 0 || nearKey == 0 || named != 0) return kOldCopyOther;
+    if (of.nonce == 0u || alias.nonce != of.nonce || alias.slot != of.slot || of.slot < 0 || alias.sid != of.sid) return kOldCopyOther;
+    if (fits != 0) return kOldCopyStays;
+    return (tied == 0 && wall != 0) ? kOldCopyGoes : kOldCopyOther;
 }
 /* false (nothing usable) when the entry cannot be a v1 row: no key / sid, a slot outside 0..kBuildOwnerSlotMax, or a PLACE / STATE not encodable */
 inline bool BuildCopyRowMake(const BuildCopyRec& c, std::string* rowKey, std::vector<char>* place, std::vector<char>* state)
@@ -3141,6 +3168,7 @@ inline bool BuildCopyRowMake(const BuildCopyRec& c, std::string* rowKey, std::ve
     m.complete = 0; m.ownerSlot = (unsigned short)c.slot; m.nonce = c.nonce;
     m.groundMark = (unsigned char)(c.groundMark != 0 ? 1 : 0);   /* T-1372 */
     if (!c.hostKey.empty()) { m.hostKey = c.hostKey; m.hostForm = c.hostForm; m.floor = c.floor; m.outside = c.outside; }
+    m.mountKey = c.mountKey;
     BuildMsg st;
     st.kind = kBuildState; st.key = c.key;
     st.destroyed = (unsigned char)(c.removed != 0 ? 1 : 0); st.complete = (unsigned char)(c.alias != 0 ? 1 : 0);   /* P87 rf1 */
@@ -3166,12 +3194,23 @@ inline bool BuildCopyRowRead(const std::string& rowKey, const std::string& place
     for (int i = 0; i < 3; ++i) c.pos[i] = m.pos[i];
     for (int i = 0; i < 4; ++i) c.rot[i] = m.rot[i];
     if (!m.hostKey.empty()) { c.hostKey = m.hostKey; c.hostForm = m.hostForm; c.floor = m.floor; c.outside = m.outside; }
+    c.mountKey = m.mountKey;
     c.removed = st.destroyed != 0 ? 1 : 0;   /* P87 rf1: a pre-rf1 row carries 0 / 0 / 0 */
     c.alias = st.complete != 0 ? 1 : 0;
     c.handed = st.broken != 0 ? 1 : 0;   /* T-23 review fold 5: a row written before the bit reads 0 (not handed) */
     c.emptyLoads = (st.progress >= 0.0f && st.progress <= 255.0f) ? (int)st.progress : 0;
     *out = c;
     return true;
+}
+/* A placement or a list row that holds a wall's turret or light as a piece inside that wall (placeinput::OnWallNotInside says why there are
+   such): its place and its height above the wall are those of a mounted piece already. 1 = *m names the wall as its mount now; mountable = its record is
+   of a kind the engine mounts, wall = its house's record is a wall's */
+template <class T> inline int BuildHouseIsWall(T* m, int mountable, int wall)
+{
+    if (m->hostKey.empty() || m->hostForm != kBuildHostIndoorsOnly || mountable == 0 || wall == 0) return 0;
+    m->mountKey = m->hostKey; m->hostKey.clear();
+    m->hostForm = kBuildHostPlain; m->floor = 0; m->outside = 0;
+    return 1;
 }
 /* P87 rf1: an entry whose key answered a complete empty search at kBuildCopyEmptyLoads loads in a row is evicted */
 inline int BuildCopyEvict(int emptyLoads) { return emptyLoads >= kBuildCopyEmptyLoads ? 1 : 0; }
@@ -3227,11 +3266,13 @@ inline int BuildRemoveHeldByOther(const std::string& key, const std::string& pie
      for good   "Level Editor" - the Level Editor's delete 0x776D60 (decomp_776d60.txt:24), after it tore the interior down through
                 0x54EA40 (:19); "Building::confirmDismantle" - the panel's dismantle confirm 0x54F410 (decomp_54f410.txt:35): after the
                 piece's own dismantle step (vt+0x248, the marked road) it destroys each building 0x54AF40 gathers from the piece's
-                record references (mask 0x9000 - its mounted pieces, Inferred), which no dismantle step marks.
+                record references (mask 0x9000 - its mounted pieces, Inferred), which no dismantle step marks; "Building::setDestroyed" and
+                "Building::moveMountedBuildings" - a mounted piece whose mount is gone: its wall became a ruin, or was upgraded or
+                downgraded into one with no free mount.
      interior   "_destroyAllInternalBuildings" - the interior teardown 0x54EA40, called by the editor's delete, a purchase and the mod's
                 own buyer teardown (build.cpp BdTdDestroyPod): a removal only inside the editor's delete.
      not one    "dynamicDestroyBuildingsList" (a dismantled piece queued on GameWorld+0x628 - already marked), "ZoneMapContent::deactivate"
-                (an unload, flag 1), "deleteDuplicatedBuildings", "Building::moveMountedBuildings", "Building::setDestroyed",
+                (an unload, flag 1), "deleteDuplicatedBuildings",
                 "door in setDestroyed", "destroyDoors", "_clearAndDestroyAllFurniture".
      other      any other reason, or none - a plugin's own delete would arrive here: logged, never marked.
    BuildEngineDestroyDecide: justUnloaded (the engine's flag 1 = put away, never a removal), the reason's class, inEditorDelete (1 = the
@@ -3266,10 +3307,11 @@ inline int BuildEngReasonIs(const char* r, const char* lit)
 inline int BuildEngineDestroyReason(const char* r)
 {
     if (r == 0) return kBuildEngReasonOther;
-    if (BuildEngReasonIs(r, "Level Editor") || BuildEngReasonIs(r, "Building::confirmDismantle")) return kBuildEngReasonForGood;
+    if (BuildEngReasonIs(r, "Level Editor") || BuildEngReasonIs(r, "Building::confirmDismantle")
+        || BuildEngReasonIs(r, "Building::moveMountedBuildings") || BuildEngReasonIs(r, "Building::setDestroyed")) return kBuildEngReasonForGood;
     if (BuildEngReasonIs(r, "_destroyAllInternalBuildings")) return kBuildEngReasonInterior;
     if (BuildEngReasonIs(r, "dynamicDestroyBuildingsList") || BuildEngReasonIs(r, "ZoneMapContent::deactivate") || BuildEngReasonIs(r, "deleteDuplicatedBuildings")
-        || BuildEngReasonIs(r, "Building::moveMountedBuildings") || BuildEngReasonIs(r, "Building::setDestroyed") || BuildEngReasonIs(r, "door in setDestroyed")
+        || BuildEngReasonIs(r, "door in setDestroyed")
         || BuildEngReasonIs(r, "destroyDoors") || BuildEngReasonIs(r, "_clearAndDestroyAllFurniture")) return kBuildEngReasonNotRemoval;
     return kBuildEngReasonOther;
 }
@@ -3724,6 +3766,9 @@ inline int BuildTombFurnBlocks(int furn, int hostExact, int hostNear, int queued
     if (settled != 0) return 0;
     return (readBack != 0 && verified == 0) ? 1 : 0;
 }
+/* 1 = the save's piece is removed the building window's way, which destroys what is mounted on it: a piece with an interior, but for a wall that
+   goes on under another key (upgraded or downgraded in place, and this save is older): its bare dismantle leaves the turrets for the new wall */
+inline int BuildTombPanelAsks(int interior, int isWall, int goesOn) { return (interior != 0 && (isWall == 0 || goesOn == 0)) ? 1 : 0; }
 inline int BuildTombKillStep(int zoneLoaded, int look, int own, int listedCopy, int dismantling, int tries, int misses, int maxTries,
                              int keyExact, int rowNamed, int interior, int panelAddr = 0, int innerReady = 0, int innerForeign = 0,
                              int furnPending = 0)
@@ -3792,9 +3837,16 @@ inline bool BuildLedgerSidIs(const std::string& led, const std::string& sid)
     for (int i = 0; i < 8; ++i) if (led[1 + i] != hex[(h >> ((7 - i) * 4)) & 0xFu]) return false;
     return true;
 }
+/* 1 = two ground names of one item: the same text, or the same id - an item that goes over an area's border keeps its id under a new key */
+inline bool BuildLedgerKeyIs(const std::string& a, const std::string& b)
+{
+    if (a == b) return true;
+    const unsigned long long id = coopground::GroundNameIdOf(a.c_str());
+    return id != 0 && id == coopground::GroundNameIdOf(b.c_str());
+}
 inline int BuildLedgerFind(const BuildLedger& L, const std::string& gkey)
 {
-    for (size_t i = 0; i < L.refund.size(); ++i) if (L.refund[i].gkey == gkey) return (int)i;
+    for (size_t i = 0; i < L.refund.size(); ++i) if (BuildLedgerKeyIs(L.refund[i].gkey, gkey)) return (int)i;
     return -1;
 }
 inline void BuildLedPut8(std::string* o, unsigned int v) { o->push_back((char)(v & 0xFFu)); }
@@ -3874,7 +3926,7 @@ inline int BuildLedgerAddRefund(BuildLedger* L, const std::string& sid, const st
     if (qty < 1) qty = 1;
     const unsigned char g = (unsigned char)(gen != 0 ? 1 : 0);
     for (size_t i = 0; i < L->refund.size(); ++i)
-        if (L->refund[i].gkey == gkey && L->refund[i].gen == g) { L->refund[i].qty += qty; return 1; }
+        if (BuildLedgerKeyIs(L->refund[i].gkey, gkey) && L->refund[i].gen == g) { L->refund[i].qty += qty; return 1; }
     if (L->refund.size() < kBuildLedgerMaxRef && gkey.size() <= 200 && sid.size() <= 200)
     {
         BuildLedgerRef r; r.sid = sid; r.gkey = gkey; r.qty = qty; r.gen = g;
@@ -4082,10 +4134,12 @@ inline float BuildLedgerKeepOf(const BuildLedger& L, const std::vector<int>& ok,
    the ledger's amount and a piece left standing keeps the amounts the removal set (P14 fold 3, D7: the ledger-reduced ones - its full
    delivered mats back would refund the first drop's picked-up items again at a later hand dismantle, a duplicate). */
 const int kBuildTombMatsRead = 0, kBuildTombMatsLedger = 1, kBuildTombMatsZero = 2;
-inline int BuildTombKillMats(int wall, long long refundsSeen)
+/* goesOn: the piece was replaced, not taken down (an upgrade): no refund ever dropped and its materials stand in the piece under the new key,
+   so the older save's body goes with none */
+inline int BuildTombKillMats(int wall, long long refundsSeen, int goesOn = 0)
 {
     if (wall != 0) return kBuildTombMatsRead;
-    return (refundsSeen > 0) ? kBuildTombMatsZero : kBuildTombMatsLedger;
+    return (refundsSeen > 0 || goesOn != 0) ? kBuildTombMatsZero : kBuildTombMatsLedger;
 }
 inline int BuildTombKillRestore(int wall, long long refundsSeen)
 {
@@ -4308,129 +4362,116 @@ inline int BuildRekeyQueuePush(Rec* q, int* n, int cap, const Rec& r)
     ++*n;
     return 1;
 }
-/* T-903 (F1026): a furniture copy's search inside its host that came back truncated only because some handles on the host's interior
-   list resolve to nothing. Such a handle may be this very piece not loaded yet, so by default the copy is held (never an empty twin).
-   BuildDeadHandlesIgnore says when those handles count as NO PIECE and the search as complete-and-empty. The caller fills one
-   BuildDeadHandleIn from a fresh read of the list; every BUILDING handle on it is exactly one of: good (resolved, its own ids equal the
-   hand's, a key built, not at or near the wanted key), hit (resolved and keyed at or near the wanted key), dead (hand::asBuilding and
-   hand::asObjectBase both answered null, neither faulted), other (anything else: a faulted lookup, unreadable or different ids, no key,
-   or asObjectBase answering an object). */
-struct BuildDeadHandleIn
+/* THE SEARCH OF A HOUSE'S INSIDE LIST: when does a search that found nothing at the key mean that the piece is not there?
+   Every BUILDING entry of the list is one of: a piece (the engine's building look-up answers a building whose own ids are the entry's), dead
+   (hand::asBuilding and hand::asObjectBase both answer nothing, neither faulted) or other (a fault, different or unreadable ids, an object that
+   is no building). Dead entries are in the lists of the game's own map files and stay for as long as the area is loaded.
+   The engine makes all of an area's saved pieces before it sets the area's loaded mark (ZoneMap+0xB1). Once that mark reads 1 a saved
+   piece has its object, so an entry without one is no piece still on its way: it counts as no piece, and no wait is added. Two areas are
+   asked: the house's, and the wanted piece's own (a house on an area's edge can hold a piece of the next area). */
+const int kBheOther = 0, kBhePiece = 1, kBheDead = 2;
+inline int BuildHouseEntryKind(int ranBuilding, int gotBuilding, int idsSame, int ranObject, int gotObject)
 {
-    int listed, n, cut, torn;        /* the list's own size (-1 unreadable), entries read, the walk stopped early, a zone came down */
-    int typed, good, hits, dead, other;
-    int areaLoaded;                  /* the host's area reads fully loaded here */
-    long long setAge;                /* safe points since this host's dead set (BuildDeadSetSig) was first seen unchanged; -1 = new or changed now */
-    int regRow, copyListRow, removedMark;   /* this key: a registry row here, a copy-list ('~c') row, marked removed */
-    int copyRowPlain;                /* T-1343: the copy-list row is a plain copy row - not marked removed here, not a hand-over this game made */
-    int goodMayBeCopy;               /* T-1343 review: 'good' pieces on the host's list that may be this row's copy under another key (BuildGoodMayBeCopy) */
+    if (ranBuilding == 0) return kBheOther;
+    if (gotBuilding != 0) return idsSame != 0 ? kBhePiece : kBheOther;
+    return (ranObject != 0 && gotObject == 0) ? kBheDead : kBheOther;
+}
+struct BuildHouseSearchIn
+{
+    int listed, n, cut, torn;   /* the list's own size (-1 unreadable), entries read, the walk stopped early, a zone came down during it */
+    int typed, keyed, dead;     /* BUILDING entries; of those: pieces a key was built for, dead entries */
+    int loaded;                 /* the house's area and the wanted piece's own area both read loaded here (asked only with dead entries) */
 };
-const long long kBuildDeadHandleWait = 30;   /* safe points the same dead set must persist across two searches */
-/* 1 = count the dead handles as no piece (the copy may be made), only when ALL hold:
-   (a) the list was read whole (listed >= 0, n == listed, cut 0, torn 0), every BUILDING handle is good or dead (no other) and none hit;
-   (b) at least one dead handle (none dead = an ordinary search, not this rule's case);
-   (c) the host's area reads fully loaded;
-   (d) the same dead set was seen at least kBuildDeadHandleWait safe points before (setAge; a new or changed set is -1);
-   (e) a fresh copy: no registry row, the key not marked removed, and no copy-list row other than a plain one (T-1343, below).
-   0 = keep the hold.
-   T-1343 (F1065) - a plain copy-list row no longer holds the copy. Three designs were compared, each by whether it decides from the
-   real fact or a stand-in for it:
-   (A) count a search cut short only by a stable dead set as complete for the row's empty-loads clearing (BuildCopyEvict) - a stand-in
-       (a load count), and slow: the furniture stays missing for kBuildCopyEmptyLoads restarts;
-   (B) void the row when the area was served from another game's area record (LOAD-OVERRIDE) - the load source is a real fact, but it
-       answers a proxy question and goes stale: once this game saves that area (its copy still missing) the next restart loads its own
-       file, the row reads trusted again and the hold is back; a quit without saving after the copy was made is not covered at all;
-   (C) decide from the pieces actually there - PICKED. A copy-list row says "this game once made this copy"; it is this game's cache,
-       not the world. What the world holds here is answered by (a)-(d): the area's saved pieces are all in (the engine's own loaded
-       byte, (c)), every other piece on the host's list resolved and keyed with none at or near the key, and every handle that did not
-       resolve answers null from BOTH engine lookups - no object exists for it - unchanged for kBuildDeadHandleWait safe points. A copy
-       this game saved would be a live piece on that list (found, or a hit); a real copy present is still refused. As established
-       games treat a stale client cache entry against the server's record: the world's record wins, the cache is refreshed from it
-       (the made copy refreshes the row, BdCopyListNote). A row marked removed here (the reconcile removes a returning copy) or a
-       hand-over this game made (PcrHandLoadPass owns it) is not plain and keeps the hold. */
-inline int BuildDeadHandlesIgnore(const BuildDeadHandleIn& x)
+const int kBhsWhole = 0, kBhsListUnread = 1, kBhsListCut = 2, kBhsListTorn = 3, kBhsEntryUnread = 4, kBhsAreaNotLoaded = 5;
+/* kBhsWhole = every entry is accounted for: a search without a hit means no piece. Else the first thing that is short */
+inline int BuildHouseSearchAnswer(const BuildHouseSearchIn& x)
 {
-    if (x.listed < 0 || x.n != x.listed || x.cut != 0 || x.torn != 0) return 0;                        /* (a) the list read whole */
-    if (x.typed < 0 || x.good < 0 || x.hits != 0 || x.other != 0 || x.good + x.dead != x.typed) return 0;   /* (a) every handle good or dead */
-    if (x.dead <= 0) return 0;                                                                         /* (b) */
-    if (x.areaLoaded == 0) return 0;                                                                   /* (c) */
-    if (x.setAge < kBuildDeadHandleWait) return 0;                                                     /* (d) (-1 fails too) */
-    if (x.regRow != 0 || x.removedMark != 0) return 0;                                                 /* (e) */
-    if (x.copyListRow != 0 && x.copyRowPlain == 0) return 0;                                           /* (e) T-1343: only a plain row is void */
-    if (x.copyListRow != 0 && x.goodMayBeCopy != 0) return 0;   /* (e) T-1343 review: a saved copy can stand under another key (a key mismatch
-                                                                   at its making, the town-version swap) and reads 'good', not a hit - a
-                                                                   piece of the row's record anywhere in the house keeps the hold (-1 too) */
-    return 1;
+    if (x.listed < 0) return kBhsListUnread;
+    if (x.n != x.listed || x.cut != 0) return kBhsListCut;
+    if (x.torn != 0) return kBhsListTorn;
+    if (x.keyed < 0 || x.dead < 0 || x.keyed + x.dead != x.typed) return kBhsEntryUnread;
+    if (x.dead > 0 && x.loaded == 0) return kBhsAreaNotLoaded;
+    return kBhsWhole;
 }
-/* T-1429 (owner 1972, LOG ONLY): the first condition of BuildDeadHandlesIgnore that failed, in its own order, as the restore hold line
-   names it; "none" = every condition held (BuildDeadHandlesIgnore 1). Decides nothing. */
-inline const char* BuildDeadHandlesFailWord(const BuildDeadHandleIn& x)
+inline const char* BuildHouseSearchWord(int answer)
 {
-    if (x.listed < 0) return "listUnread";                                             /* (a) */
-    if (x.n != x.listed || x.cut != 0) return "listCut";                               /* (a) */
-    if (x.torn != 0) return "listTorn";                                                /* (a) */
-    if (x.typed < 0 || x.good < 0) return "countsUnread";                              /* (a) */
-    if (x.hits != 0) return "pieceAtKey";                                              /* (a) */
-    if (x.other != 0) return "handleNotDead";                                          /* (a) */
-    if (x.good + x.dead != x.typed) return "countsMismatch";                           /* (a) */
-    if (x.dead <= 0) return "noDeadHandle";                                            /* (b) */
-    if (x.areaLoaded == 0) return "areaNotLoaded";                                     /* (c) */
-    if (x.setAge < kBuildDeadHandleWait) return "deadSetTooNew";                       /* (d) */
-    if (x.regRow != 0) return "registryRow";                                           /* (e) */
-    if (x.removedMark != 0) return "removedMark";                                      /* (e) */
-    if (x.copyListRow != 0 && x.copyRowPlain == 0) return "copyRowNotPlain";           /* (e) */
-    if (x.copyListRow != 0 && x.goodMayBeCopy != 0) return "goodMayBeCopy";            /* (e) */
-    return "none";
+    switch (answer)
+    {
+    case kBhsWhole: return "whole";
+    case kBhsListUnread: return "listUnread";
+    case kBhsListCut: return "listCut";
+    case kBhsListTorn: return "listTorn";
+    case kBhsEntryUnread: return "entryUnread";
+    case kBhsAreaNotLoaded: return "areaNotLoaded";
+    default: return "other";
+    }
 }
-/* T-1429 (owner 1972, LOG ONLY): the first condition of BuildDeadHandlesEntryOk that failed, in its own order; "none" = it answers 1 */
-inline const char* BuildDeadHandlesEntryFailWord(int restore, int recMake, int ownRowsState, int ownRowKnown, int madeHere)
+/* AFTER A SEARCH THAT PASSED OVER DEAD ENTRIES AND FOUND NOTHING: may a piece be made at the key? The world's word decides, never this
+   game's memory of having made or saved the piece: a piece taken down never comes back, and another player's copy at the key is not doubled. */
+struct BuildDeadPassIn
 {
-    if (restore == 0) return "none";
-    if (recMake == 0) return "notFromRecord";
-    if (ownRowsState <= 0) return "ownRowsNotRead";
-    if (ownRowKnown != 0) return "ownRowOfKey";
-    if (madeHere != 0) return "madeHere";
-    return "none";
+    int byRecord;        /* 1 = the piece is made again (this game's own row, a kept row, a copy its area loaded without); 0 = a new placement */
+    int recordsKnown;    /* the records of the piece's own area are applied on this load (BuildAreaRecordsKnown) */
+    int recordRemoved;   /* BuildRecordRemovedHolds */
+    int removedMark;     /* BuildRemovedMarkHolds */
+    int copyRow, copyRowPlain;   /* a copy-list row stands at the key; it is plain (BuildCopyRowPlain) */
+    int mayBeCopy;       /* pieces in the house that may be that row's copy under another key (BuildGoodMayBeCopy) */
+};
+const int kBdpGo = 0, kBdpRecordsWait = 1, kBdpRecordRemoved = 2, kBdpRemovedMark = 3, kBdpCopyRow = 4, kBdpMayBeCopy = 5;
+inline int BuildDeadPassAnswer(const BuildDeadPassIn& x)
+{
+    if (x.byRecord != 0 && x.recordsKnown == 0) return kBdpRecordsWait;   /* the area's records may still say it was taken down */
+    if (x.recordRemoved != 0) return kBdpRecordRemoved;
+    if (x.removedMark != 0) return kBdpRemovedMark;
+    if (x.copyRow != 0 && x.copyRowPlain == 0) return kBdpCopyRow;
+    if (x.copyRow != 0 && x.mayBeCopy != 0) return kBdpMayBeCopy;
+    return kBdpGo;
 }
-/* T-1343 review: one 'good' piece on the host's list, for BuildDeadHandleIn::goodMayBeCopy - 1 = it may be the row's own copy standing
-   under another key: its record id equals the row's (sameSid 1) or did not read (-1), and its own key has no registry row and no
-   copy-list row here (a piece this game already accounts for - another copy of the same type - is not it). The record id is per TYPE,
-   so a house's own set-piece of the same type also counts (Inferred rare; the hold stays then, as before T-1343). */
+inline const char* BuildDeadPassWord(int answer)
+{
+    switch (answer)
+    {
+    case kBdpGo: return "none";
+    case kBdpRecordsWait: return "recordsNotApplied";
+    case kBdpRecordRemoved: return "removedInRecords";
+    case kBdpRemovedMark: return "removedMark";
+    case kBdpCopyRow: return "copyRowNotPlain";
+    case kBdpMayBeCopy: return "goodMayBeCopy";
+    default: return "other";
+    }
+}
+/* the piece's record says "taken down" about this very placement. A placement not known on either side (0) counts for a piece made again,
+   not for a new placement */
+inline int BuildRecordRemovedHolds(int flagged, unsigned int recordPlacement, unsigned int nonce, int byRecord)
+{
+    if (flagged == 0) return 0;
+    if (recordPlacement != 0u && nonce != 0u) return recordPlacement == nonce ? 1 : 0;
+    return byRecord != 0 ? 1 : 0;
+}
+/* this game's own notes of a removal at the key: one of the last minute always holds. A piece made again whose placement is known
+   (byNonce 1) is held by the note of that placement, and by a note of no known placement unless the area's record says that this
+   placement stands (recordStands 1); any other piece is held by any note at the key */
+inline int BuildRemovedMarkHolds(int byNonce, int exact, int unknown, int any, int recent, int recordStands)
+{
+    if (recent != 0) return 1;
+    if (byNonce == 0) return any != 0 ? 1 : 0;
+    if (exact != 0) return 1;
+    return (unknown != 0 && recordStands == 0) ? 1 : 0;
+}
+const long long kBuildDeadHandleWait = 30;   /* safe points a shop home's set of dead entries must stay the same (setupstock.h HomeWalkUnresolved) */
+/* one piece of the house, for BuildDeadPassIn::mayBeCopy - 1 = it may be the copy-list row's own copy standing under another key: its
+   record name is the row's (sameSid 1) or did not read (-1), and its own key has no registry row and no copy-list row here (a piece this
+   game already accounts for is not it). The name is per TYPE, so a house's own piece of the same type also counts. */
 inline int BuildGoodMayBeCopy(int sameSid, int ownRegRow, int ownCopyRow)
 {
     if (sameSid == 0) return 0;
     if (ownRegRow != 0 || ownCopyRow != 0) return 0;
     return 1;
 }
-/* T-1343: the copy-list row's kind as BuildDeadHandleIn::copyRowPlain reads it - 1 = listed, not marked removed, not a hand-over */
+/* the copy-list row's kind, for BuildDeadPassIn::copyRowPlain - 1 = listed, not marked removed, not a hand-over this game made */
 inline int BuildCopyRowPlain(int listed, int removed, int handed)
 {
     return (listed != 0 && removed == 0 && handed == 0) ? 1 : 0;
-}
-/* T-1240: which pending entry may use BuildDeadHandlesIgnore. A copy (restore 0): always (T-903). A restore keeps the hold - a dead
-   handle can be this very saved piece, not loaded yet (never an empty twin) - except a piece another game wrote into this game's
-   ownership and never made here, when ALL hold: made from its piece record (recMake 1); this load's own pp.build rows read
-   (ownRowsState > 0; -1 = not yet, 0 = not read); no own pp.build row of the key read at this world load (ownRowKnown 0); not placed
-   by this game (madeHere 0). 1 = the entry may use the rule; 0 = the hold stays. */
-inline int BuildDeadHandlesEntryOk(int restore, int recMake, int ownRowsState, int ownRowKnown, int madeHere)
-{
-    if (restore == 0) return 1;
-    if (recMake == 0) return 0;
-    if (ownRowsState <= 0) return 0;
-    if (ownRowKnown != 0) return 0;
-    if (madeHere != 0) return 0;
-    return 1;
-}
-/* T-1240 (T2039 LEG F): the own-rows answer BuildDeadHandlesEntryOk takes for a restore. pending 1 = this load's restore edge has
-   not run (-1); rowsRead 1 = its own pp.build rows were read and handed (1); noRecord 1 = the whole restore was armed as "no-record" -
-   the records store had no record yet, at a load's overlay or at a reset world's import: nothing of this game's own could be
-   restored, so a handed restore is not one of its own rows (1); else 0 (own records off, unreadable, refused for identity, single,
-   or claim-busy - a claim of the previous load still held when the load's wait ran out, refused final). Only the dead-handle gate reads it: the make road's rows-read (piecerec::PieceOwnMakeMats) keeps PcaOwnRowsState. */
-inline int BuildHandedRowsState(int pending, int rowsRead, int noRecord)
-{
-    if (pending != 0) return -1;
-    if (rowsRead != 0) return 1;
-    return noRecord != 0 ? 1 : 0;
 }
 /* the dead set's signature: each dead handle's (container, index, serial) as "c/i/s", sorted and joined by ';' - the order the list
    was read in does not change it; any handle added, gone or changed does */
@@ -5346,8 +5387,8 @@ inline int FloorStoreInsideStep(int hasModels, unsigned long long store, unsigne
 /* the moving group (the host and the inside pieces that move with it) is moved only when all of it was read, the reads were not cut
    short, the new store holds no record of any of them, every part in their records belongs to one of them (or to the host's
    interior, or to an inside piece already in the new store) - so no owner is left pointing at the old store while its parts sit in
-   the new one - and none of them has a sign highlight in the old store's second list (0x92CFF0 retires those and the re-adding road
-   0x9331D0 is not read) */
+   the new one - and none of them has a sign highlight in the old store's second list (0x92CFF0 retires those; 0x9331D0 makes one
+   from a model of its own only while the piece's models are made) */
 const int kFsGroupGo = 0, kFsGroupFault = 1, kFsGroupCapped = 2, kFsGroupNewHolds = 3, kFsGroupUnknownPart = 4, kFsGroupSigns = 5;
 inline int FloorStoreGroupStep(int readOk, int capped, int newHolds, int unknownParts, int signs)
 {
@@ -5367,9 +5408,42 @@ inline const char* FloorStoreGroupWord(int step)
     case kFsGroupCapped: return "too many parts to read";
     case kFsGroupNewHolds: return "the new store already holds a record of it";
     case kFsGroupUnknownPart: return "a part in its records belongs to none of the moving group";
-    case kFsGroupSigns: return "it has sign highlights (re-adding them is not read)";
+    case kFsGroupSigns: return "it has sign highlights (made only with its models)";
     }
     return "?";
+}
+/* A TURRET'S GUN. A record's parts are added at two places: 0x5580B0, a piece's own models and its interior's (0x92E760, 0x9331D0), and
+   0x546A00 (-> 0x9331D0), called only by the loaded step of a turret's gun (GunClassTurret vt+0xD8). So the turret is the one class
+   with parts outside its models: the shots its gun shows and its string, drawn and slack - each kept in the gun's own fields, which
+   the engine rewrites with the part it stored */
+inline int FloorStoreHasGun(const char* cls) { return (cls != 0 && std::strcmp(cls, ".?AVTurretBuilding@@") == 0) ? 1 : 0; }
+/* those parts into out (at most cap; an empty field is none): how many, -1 = more than cap */
+inline int FloorStoreGunParts(unsigned shots, void* const* shot, void* drawn, void* slack, void** out, int cap)
+{
+    int n = 0;
+    for (unsigned i = 0; shot != 0 && i < shots; ++i)
+    {
+        if (shot[i] == 0) continue;
+        if (n >= cap) return -1;
+        out[n++] = shot[i];
+    }
+    void* const line[2] = { drawn, slack };
+    for (int i = 0; i < 2; ++i)
+    {
+        if (line[i] == 0) continue;
+        if (n >= cap) return -1;
+        out[n++] = line[i];
+    }
+    return n;
+}
+/* whose a record's part is: one of the group's models, one of its turrets' gun parts, or nobody's known here */
+const int kFsPartUnknown = 0, kFsPartModel = 1, kFsPartGun = 2;
+inline int FloorStorePartOf(const void* part, void* const* models, int nModels, void* const* guns, int nGuns)
+{
+    if (part == 0) return kFsPartUnknown;
+    for (int i = 0; i < nModels; ++i) if (models[i] == part) return kFsPartModel;
+    for (int i = 0; i < nGuns; ++i) if (guns[i] == part) return kFsPartGun;
+    return kFsPartUnknown;
 }
 
 /* ---- T-1427 part 2 (owner request 2026-11-18, F1265 / F1270): THE TOWN A COPY IS CREATED IN ----
@@ -5403,6 +5477,13 @@ inline float CopyTownD2(float ax, float az, float bx, float bz) { const float dx
 inline int CopyTownRecordWaits(unsigned int recordId, int recordTownHere, int ownerBad, int restore, int rule)
 {
     return (recordId != 0u && recordTownHere == 0 && ownerBad == 0 && restore == 0 && rule == kCtNear) ? 1 : 0;
+}
+/* 1 = the piece's record names a world town (recordWorld) that has no town here (recordTownHere 0) and the near rule guessed the owner's
+   outpost: the copy is made in 'Nowhere' - the record link puts it in its town should that town come. An outpost the PLACE names still
+   stands (CopyTownRecordWaits' rule) */
+inline int CopyTownWorldGone(int recordWorld, int recordTownHere, int rule)
+{
+    return (recordWorld != 0 && recordTownHere == 0 && rule == kCtNear) ? 1 : 0;
 }
 /* the rule that picked (kCt*); *pick = the candidate, -1 = Nowhere. namedXZ / spotXZ 0 = not given */
 inline int CopyTownChoose(const CopyTownCand* c, int n, const float* namedXZ, const float* spotXZ, float sameRadius, float keepRange, int* pick)
@@ -5489,18 +5570,6 @@ inline const char* CopyTownJudgeWord(int step)
                                      "DIFFER - NOT switched yet: it stands inside a building (its host's town rules it; tried again at its next look)",
                                      "DIFFER - not switched: this game owns the piece, its engine's link rules here" };
     return (step >= 0 && step <= kCjMax) ? n[step] : "?";
-}
-/* T-1427 fold 2 (re-review SHOULD 1): a world-town fact's town here - the ONE live world town whose stringID is `want`, out of EVERY
-   world town this game has (sids: their ids, read once; no cap - a list cut short would miss a town and never compare the copy).
-   Returns its index, or -1 (none, or two: never a guess); *hits = how many carry the id */
-inline int WorldTownPick(const std::vector<std::string>& sids, const std::string& want, int* hits)
-{
-    int at = -1, n = 0;
-    if (!want.empty())
-        for (size_t i = 0; i < sids.size(); ++i)
-            if (sids[i] == want) { if (n == 0) at = (int)i; ++n; }
-    if (hits != 0) *hits = n;
-    return n == 1 ? at : -1;
 }
 
 } // namespace coopbuild

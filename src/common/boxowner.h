@@ -73,6 +73,12 @@ inline int HouseOwnerOfNewPiece(int hostFound, int hostCls, int hostSlot, int my
     return -1;
 }
 
+/* WHOSE IS A NEW PIECE MOUNTED ON A BUILDING (a turret or a lamp on a wall) and standing in no house? The building it is mounted on
+   decides, by HouseOwnerOfNewPiece's own answer for that building, and the outpost it stands in does not: 1 = decided (handed to the
+   building's owner, the placer's own, or a player's whose hand-over could not be made). 0 = it is mounted on nothing, or on nobody's
+   building: the outpost decides. */
+inline int MountDecidesOwner(int mounted, int why) { return (mounted != 0 && why != kHoNoHost && why != kHoTown) ? 1 : 0; }
+
 /* build1h H1 (design 2(c)): the box's owner with the SHARED BUILD RECORD first - the registry row both games hold for a synced
    piece, filled from the one PLACE (recFound; recSlot = the owner's slot it names; mySlot = this game's slot). The record (via 2)
    beats the host (via 1), which beats the piece's own faction (via 0); a record without a usable slot falls through. */
@@ -213,8 +219,21 @@ inline int HandbackAnswer(int state, int contents, int* counted)
     return (contents != 0) ? 2 : 1;
 }
 
-/* inv4b 5: the hand-back table is full - only a done entry may go; a pending one is never dropped */
-inline int HandbackEvictable(int state) { return (state == 1) ? 1 : 0; }
+/* WHAT THIS GAME LAST READ OF A BOX'S OWNER (items.cpp g_ownKeyRec, one per key): cls = the owner class and slot = its slot; areaMine =
+   this game's latest answer by the area rule was that it writes the box; areaSince = the area's "loaded since" stamp at that write (0 none).
+   OwnKeyNext: the record after one more answer - byAreaMine / byAreaHeld = the area rule answered "this game" / "another game", neither =
+   the owner's rule answered and the area part stays. 1 = it differs from `had` (0 = none yet) and is to be kept. */
+struct OwnKeyRec { int cls; int areaMine; double areaSince; int slot; };
+inline int OwnKeyNext(const OwnKeyRec* had, int cls, int slot, int byAreaMine, int byAreaHeld, OwnKeyRec* next)
+{
+    next->cls = cls; next->slot = slot;
+    next->areaMine = (had != 0) ? had->areaMine : 0;
+    next->areaSince = (had != 0) ? had->areaSince : 0.0;
+    if (byAreaMine != 0) next->areaMine = 1;
+    else if (byAreaHeld != 0) next->areaMine = 0;
+    if (next->areaMine == 0) next->areaSince = 0.0;
+    return (had == 0 || had->cls != next->cls || had->areaMine != next->areaMine || had->slot != next->slot) ? 1 : 0;
+}
 
 /* an arrival that would ask (kHbAsk) on a box with no hand-back on record, which this game placed itself (the commit or the placing
    lever) while the area's "loaded since" stamp was the one it has now (placedSince == nowSince): from that placement on this game

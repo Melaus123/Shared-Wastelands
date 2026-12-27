@@ -5,7 +5,23 @@
  * than one file uses is in suite.h. New tests go in test_main.cpp.
  */
 #include "suite.h"
+#include "../common/pendinputs.h"   /* when the towns' pending notes are listed again */
+#include "../common/copytown.h"   /* the town a copy stands in */
 #include "ownrecwire.h"   /* T-1592: the reset strips each player's standings record */
+#include <io.h>   /* _findfirst: the game's source files listed */
+#include "names.h"   /* from here: the names of files in a world folder */
+#include "adminauth.h"
+#include "../common/chatlink.h"
+#include "../common/chatrecall.h"
+#include "keeprun.h"
+#include "lookalikelist.h"
+#include "netthrottle.h"
+#include "stalllever.h"
+#include "startprogress.h"
+#include "worldhist.h"
+#include "worldpw.h"
+#include "worldrace.h"
+#include "worldsave.h"
 
 namespace suite {
 
@@ -1796,10 +1812,11 @@ void t_t601_held_ko_timer()
     if (HeldKoTimerLeft(2.0f, 5000) != 0.0f) Fail("T-601: held longer than the clock -> 0, never below");
     if (HeldKoTimerLeft(0.0f, 1000) != 0.0f) Fail("T-601: no clock running (0) stays 0");
     if (HeldKoTimerLeft(-1.0f, 1000) != -1.0f) Fail("T-601: a negative clock comes back unchanged (ApplyLatch does not write it)");
-    if (HeldKoTimerLeft(3600.0f, 1000) != 3600.0f || HeldKoTimerLeft(9999.0f, 1000) != 9999.0f)
-        Fail("T-601: a clock at or past 3600 comes back unchanged (ApplyLatch does not write it)");
-    const float b = HeldKoTimerLeft(3599.0f, 1000);
-    if (b < 3597.99f || b > 3598.01f) Fail("T-601: the top of the written range is reduced too");
+    if (HeldKoTimerLeft(kohold::kClockMax, 1000) != kohold::kClockMax || HeldKoTimerLeft(1.0e9f, 1000) != 1.0e9f)
+        Fail("T-601: a clock at or past the bound comes back unchanged (ApplyLatch does not write it)");
+    if (HeldKoTimerLeft(3663.0f, 1000) != 3662.0f) Fail("T-601: a clock above an hour is reduced too");
+    const float b = HeldKoTimerLeft(86399.0f, 1000);
+    if (b < 86397.9f || b > 86398.1f) Fail("T-601: the top of the written range is reduced too");
     float prev = 37.0f;
     for (unsigned long ms = 0; ms <= 40000; ms += 250)
     {
@@ -3697,16 +3714,16 @@ void t_t36_reset_world()
     using namespace worldreset;
     {   /* the entries of a world folder */
         const char* keep[] = { "world.txt", "World.TXT", "world.txt.1", "world.txt.tmp", "format.txt", "slots.txt", "slots.txt.1", "profiles.txt",
-                               "profiles.txt.1", "aliases.txt", "aliases.txt.1", "owner.txt", "options.txt", "mods.txt", "uid_seats.txt", "fallen.txt",
-                               "teams.txt", "own_high.txt", "own_high.txt.tmp", "world.gen", "world.gen.tmp", "server.lock", "server-refused.txt",
+                               "profiles.txt.1", "aliases.txt", "aliases.txt.1", "owner.txt", "options.txt", "mods.txt", "uid_seats.txt", "fallen.txt", "person_holders.txt",
+                               "teams.txt", "own_high.txt", "own_high.txt.tmp", "played.txt", "played.txt.tmp", "world.gen", "world.gen.tmp", "server.lock", "server-refused.txt",
                                "shared-wastelands-server.log", "shared-wastelands-server.log.1", "auth.txt", "auth.txt.tmp", "admin-auth.txt", "access.txt", "access.txt.1", "lookalike_list.txt", "lookalike_list.txt.tmp" };
         for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); ++i)
             if (ResetClassify(keep[i], 0) != kResetKeep) Fail(std::string("reset: '") + keep[i] + "' is not kept (" + ResetKindName(ResetClassify(keep[i], 0)) + ")");
         if (ResetWorldGets("lookalike_list.txt", kResetKeep, 0) != kResetGetCopy || ResetWorldGets("lookalike_list.txt", kResetKeep, 1) != kResetGetCopy)
             Fail("reset: the reset world gets a copy of the world's look-alike list (a kept profile's characters are built from it)");
         const char* move[] = { "uniques.txt", "world_relations.txt", "town_losses.txt", "town_bars.txt", "owed_people.txt", "research_boxes.txt",
-                               "research_takes.txt", "clock.txt", "clock.txt.tmp", "areas.txt", "pendingpos.txt", "repair.txt", "queue.txt",
-                               "deleted.Holy_Nation.bits", "deleted.204-gamedata.base.bits", "12345-gamedata.base_7.platoon", "12345-gamedata.base_7.meta",
+                               "research_takes.txt", "clock.txt", "clock.txt.tmp", "areas.txt", "pendingpos.txt", "repair.txt", "queue.txt", "owed-write-12.txt",
+                               "holder_deletes.txt", "deleted.Holy_Nation.bits", "deleted.204-gamedata.base.bits", "12345-gamedata.base_7.platoon", "12345-gamedata.base_7.meta",
                                "12345-gamedata.base_7.platoon.prev", "12345-gamedata.base_7.meta.prev", "12345-gamedata.base_7.platoon.refused",
                                "12345-gamedata.base_7.platoon.tmp", "x.meta.tmp", "zone.platoon",
                                "piece.3.41.#0a1b2c3d.1003.-205.100.platoon", "piece.3.41.#0a1b2c3d.1003.-205.100.meta", "piece.3.41.#0a1b2c3d.1003.-205.100.platoon.prev",
@@ -3874,7 +3891,7 @@ void t_t36_reset_split()
     {   /* what the reset world gets of each entry */
         if (std::string(authproof::kAuthFile) != "auth.txt" || std::string(accessrule::kAccessFile) != "access.txt")
             Fail("split: the password file or the player list is not the name the reset keeps");
-        const char* copy[] = { "slots.txt", "slots.txt.1", "profiles.txt", "aliases.txt", "owner.txt", "options.txt", "mods.txt", "uid_seats.txt", "fallen.txt",
+        const char* copy[] = { "slots.txt", "slots.txt.1", "profiles.txt", "aliases.txt", "owner.txt", "options.txt", "mods.txt", "uid_seats.txt", "fallen.txt", "person_holders.txt",
                                "teams.txt", "own_high.txt", "world.gen", "format.txt", "server-refused.txt", "shared-wastelands-server.log", "auth.txt",
                                "Auth.TXT", "admin-auth.txt", "access.txt", "access.txt.1" };   /* T-1255 F: admin-auth.txt kept as auth.txt is */
         for (size_t i = 0; i < sizeof(copy) / sizeof(copy[0]); ++i)
@@ -4654,9 +4671,9 @@ void t_t625_chat_words()
     if (LeaveLine("Carl") != "Carl left the world.") Fail("chat: the leave line");
     if (GoneLine("Bob") != "Bob isn't in the world any more.") Fail("chat: the player-gone line");
     if (NotConnectedLine() != std::string("Not connected - your message wasn't sent.")) Fail("chat: the not-connected line");
-    if (std::string(WindowTitle()) != "CHAT" || std::string(ToLabel()) != "TO" || std::string(EveryoneWord()) != "EVERYONE"
-        || std::string(FactionWord()) != "MY FACTION" || std::string(SendWord()) != "SEND" || std::string(OpacityWord()) != "OPACITY"
-        || std::string(TypeHint()) != "type a message..." || std::string(SearchHint()) != "search players..." || std::string(MessageWord()) != "MESSAGE")
+    if (std::string(WindowTitle()) != "CHAT" || std::string(EveryoneWord()) != "EVERYONE"
+        || std::string(FactionWord()) != "MY FACTION" || std::string(OpacityWord()) != "OPACITY"
+        || std::string(TypeHint()) != "type a message or /help..." || std::string(SearchHint()) != "search players..." || std::string(MessageWord()) != "MESSAGE")
         Fail("chat: a window word differs from the approved mock-up");
     {
         std::string a, n, p;
@@ -4717,54 +4734,219 @@ void t_t625_chat_cfg()
     Cfg tiny; tiny.x = 10; tiny.y = 10; tiny.w = 5; tiny.h = 5;
     const Cfg t = FitRect(tiny, 1280, 720);
     if (t.w != kMinW || t.h != kMinH) Fail("chat.cfg: FitRect let the window be smaller than its least size");
+    /* whether the player chose the place: said by the file, else every place but the exact old first one */
+    if (!CfgParse(CfgFormat(c), &r) || r.chosen != -1 || CfgFormat(c).find("chosen") != std::string::npos) Fail("chat.cfg: a place not said to be chosen is written as if it were");
     for (int k = 0; k < 2; ++k)
     {
-        const int vw = k == 0 ? 1280 : 1920, vh = k == 0 ? 720 : 1080;
-        const Cfg d = DefaultRect(vw, vh);
-        if (d.x < 0 || d.y < 0 || d.x + d.w > vw || d.y + d.h > vh || d.w < kMinW || d.h < kMinH || d.opacity != kDefaultOpacity) Fail("chat.cfg: the first place is off screen");
+        c.chosen = k;
+        if (!CfgParse(CfgFormat(c), &r) || r.chosen != k || r.opacity != 40 || PlaceChosen(r, 1920, 1080) != (k == 1)) Fail("chat.cfg: `chosen` is not kept");
     }
+    if (!CfgParse("x=10\r\ny=478\r\nw=571\r\nh=297\r\nopacity=25\r\n", &r) || PlaceChosen(r, 1904, 993) || r.opacity != 25) Fail("chat.cfg: the old first place (as a game at 1904x993 wrote it) counts as chosen, or its opacity is lost");
+    r.y = 479;
+    if (!PlaceChosen(r, 1904, 993)) Fail("chat.cfg: a place one pixel off the old first one is not the player's");
+    if (!CfgParse("x=10\ny=478\nw=571\nh=297\nchosen=7\n", &r) || r.chosen != -1) Fail("chat.cfg: a damaged `chosen` was taken");
     if (CfgParse("x=1\r\ny=2\r\nw=3\r\n", &r)) Fail("chat.cfg: a file without h was read");
     if (!CfgParse("x=1\ny=2\nw=400\nh=300\nopacity=150\n", &r) || r.opacity != kDefaultOpacity) Fail("chat.cfg: an opacity past 100 was taken");
     if (CfgParse("x=a\ny=2\nw=3\nh=4\n", &r)) Fail("chat.cfg: a non-number was read");
 }
-/* the chat window's layout at its least size and at sizes it takes on common screens, with short, long and tiny words: no two
-   controls overlap, all inside the window, the typing box at least 55% of the width, the slider at least 80, the lines' view tall.
-   T-815: the header's OPTIONS button between the slider and the X, and the least width (kMinW) that holds it. */
+/* the chat's layout at its least size and at the sizes it takes on common screens, with short, long and tiny words: no two controls
+   overlap (but the resize grip, which lies on the typing line's corner past its text), all inside the chat's rectangle */
 void t_t625_chat_layout()
 {
-    static const int kSizes[5][2] = { { chatwire::kMinW, chatwire::kMinH }, { chatwire::kMinW, 297 }, { 480, 230 }, { 576, 324 }, { 640, 420 } };
-    static const int kWords[3][5] = { { 40, 70, 75, 80, 40 }, { 60, 95, 95, 300, 60 }, { 30, 60, 50, 20, 20 } };   /* CHAT, OPACITY, OPTIONS, TO caption, SEND */
-    for (int s = 0; s < 5; ++s)
-        for (int v = 0; v < 3; ++v)
+    using namespace chatwire;
+    static const int kSizes[6][2] = { { kMinW, kMinH }, { kMinW, 297 }, { 480, 230 }, { 571, 238 }, { 576, 259 }, { 640, 345 } };
+    static const int kWords[4][3] = { { 40, 57, 80 }, { 60, 95, 640 }, { 30, 50, 20 }, { 60, 95, 95 } };   /* CHAT, OPTIONS, the who-to caption: EVERYONE, a 64-letter name, a tiny one, MY FACTION */
+    for (int s = 0; s < 6; ++s)
+        for (int v = 0; v < 4; ++v)
         {
             const int W = kSizes[s][0], H = kSizes[s][1];
-            chatwire::WinLayout L;
-            chatwire::WindowLayout(W, H, kWords[v][0], kWords[v][1], kWords[v][2], kWords[v][3], kWords[v][4], &L);
+            WinLayout L;
+            WindowLayout(W, H, kWords[v][0], kWords[v][1], kWords[v][2], &L);
             const std::string at = " at " + I(W) + "x" + I(H) + " words " + I(v);
-            const chatwire::WinBox c[11] = { L.title, L.opWord, L.opBar, L.opt, L.close, L.view, L.toWord, L.toBtn, L.edit, L.send, L.grip };
-            static const char* const kName[11] = { "title", "OPACITY", "slider", "OPTIONS", "close X", "lines", "TO", "TO button", "typing box", "SEND", "grip" };
-            for (int i = 0; i < 11; ++i)
+            const WinBox c[7] = { L.title, L.opt, L.close, L.view, L.toBtn, L.edit, L.grip };
+            static const char* const kName[7] = { "title", "OPTIONS", "close X", "messages", "who-to button", "typing line", "grip" };
+            for (int i = 0; i < 7; ++i)
             {
                 if (c[i].w <= 0 || c[i].h <= 0 || c[i].x < 0 || c[i].y < 0 || c[i].x + c[i].w > W || c[i].y + c[i].h > H)
-                    Fail(std::string("chat layout: the ") + kName[i] + " is not inside the window" + at);
-                for (int j = i + 1; j < 11; ++j)
-                    if (chatwire::WinBoxesOverlap(c[i], c[j])) Fail(std::string("chat layout: the ") + kName[i] + " and the " + kName[j] + " overlap" + at);
+                    Fail(std::string("chat layout: the ") + kName[i] + " is not inside the chat" + at);
+                for (int j = i + 1; j < 7; ++j)
+                    if (!(i == 5 && j == 6) && WinBoxesOverlap(c[i], c[j])) Fail(std::string("chat layout: the ") + kName[i] + " and the " + kName[j] + " overlap" + at);
             }
-            for (int i = 0; i < 5; ++i)
-                if (c[i].y + c[i].h > chatwire::kWinHeadH) Fail(std::string("chat layout: the ") + kName[i] + " is not in the header" + at);
-            if (!(L.opBar.x + L.opBar.w <= L.opt.x && L.opt.x + L.opt.w <= L.close.x)) Fail("chat layout: the header is not slider, OPTIONS, X" + at);
-            if (L.opt.w < kWords[v][2] + 24) Fail("chat layout: OPTIONS is narrower than its word" + at);
-            if (L.hint.x < L.edit.x || L.hint.x + L.hint.w > L.edit.x + L.edit.w) Fail("chat layout: the typing hint is not over the typing box" + at);
-            if (L.edit.w * 100 < W * 55) Fail("chat layout: the typing box is under 55% of the width" + at);
-            if (L.opBar.w < chatwire::kSliderLeast) Fail("chat layout: the slider is under its least width" + at);
-            if (L.opBar.w > chatwire::kSliderMost) Fail("chat layout: the slider stretches past its most width" + at);
-            if (chatwire::kMinW != 400 || chatwire::kSliderLeast != 40 || chatwire::kSliderMost != 120) Fail("chat layout: owner 879's numbers (least width 400, slider 40..120) changed");
-            if (L.view.h <= 0) Fail("chat layout: the lines have no height" + at);
-            if (L.toBtn.w < 90 || L.toBtn.w > W / 2 - chatwire::kWinPad) Fail("chat layout: the TO button's width is out of its bounds" + at);
-            if (L.send.w < 64 || L.send.w < kWords[v][4] + 32) Fail("chat layout: SEND is narrower than its word" + at);
-            if (L.edit.y != L.send.y || L.toBtn.y + L.toBtn.h > L.edit.y || L.view.y + L.view.h > L.toBtn.y) Fail("chat layout: the rows are not lines, TO, then typing" + at);
+            for (int i = 0; i < 3; ++i)
+                if (c[i].y + c[i].h > kBarH) Fail(std::string("chat layout: the ") + kName[i] + " is not in the bar" + at);
+            if (L.bar.x != 0 || L.bar.y != 0 || L.bar.w != W || L.bar.h != kBarH) Fail("chat layout: the bar is not the top of the chat, edge to edge" + at);
+            if (L.opt.x + L.opt.w > L.close.x || L.opt.w < kWords[v][1] + 16) Fail("chat layout: the bar is not OPTIONS, X, or OPTIONS is narrower than its word" + at);
+            if (L.ground.y != kBarH || L.ground.x != 0 || L.ground.w != W || L.view.y < L.ground.y || L.view.y + L.view.h > L.ground.y + L.ground.h) Fail("chat layout: the ground is not right under the bar and behind every message" + at);
+            if (L.ground.y + L.ground.h >= L.edit.y) Fail("chat layout: the ground reaches the typing row" + at);
+            if (L.toBtn.y != L.edit.y || L.toBtn.h != L.edit.h || L.toBtn.x != 0 || L.edit.y + L.edit.h != H || L.edit.x + L.edit.w != W) Fail("chat layout: the who-to button and the typing line are not one row to the right edge at the bottom" + at);
+            if (L.edit.w * 100 < W * 55) Fail("chat layout: the typing line is under 55% of the width" + at);
+            if (L.toBtn.w < 80 || (v != 1 && L.toBtn.w < kWords[v][2] + 24)) Fail("chat layout: the who-to button is narrower than its word" + at);
+            if (L.hint.x < L.edit.x || L.hint.x + L.hint.w > L.grip.x) Fail("chat layout: the empty line's words are not between the typing line's start and the grip" + at);
+            if (L.view.h < 5 * 19) Fail("chat layout: fewer than five messages fit" + at);
         }
-    if (chatwire::kLineBandAlpha <= 0.0f || chatwire::kLineBandAlpha >= 1.0f) Fail("chat: the line band is not translucent");
+}
+/* The first place on three screens, with the character panel folded (its name plate at 0.700 of the height, as a picture of the game
+   shows it), unfolded and with a bounty (0.5556 and 0.5306: Kenshi_MainPanel.layout), and not readable: the chat ends above the
+   panel, close to it, all of it on screen, with every control for the longest who-to word. */
+void t_t1723_first_place()
+{
+    using namespace chatwire;
+    static const int kScreen[5][2] = { { 1280, 720 }, { 1920, 1080 }, { 3440, 1440 }, { 1904, 993 }, { 3840, 2160 } };
+    static const int kTop[3] = { 7000, 5556, 5306 };
+    for (int s = 0; s < 5; ++s)
+        for (int k = 0; k < 4; ++k)
+        {
+            const int vw = kScreen[s][0], vh = kScreen[s][1];
+            const int top = k < 3 ? (int)((long long)vh * kTop[k] / 10000) : PanelTopGuess(vh);
+            const Cfg c = FirstRect(vw, vh, top);
+            const std::string at = " at " + I(vw) + "x" + I(vh) + ", the panel's top at " + I(top);
+            if (c.y + c.h > top || c.y + c.h < top - 10) Fail("t1723: the chat does not end just above the character panel" + at);
+            if (c.x < 0 || c.y < 0 || c.x + c.w > vw || c.y + c.h > vh || c.w < kMinW || c.h < kMinH) Fail("t1723: the first place is not on screen" + at);
+            if (c.chosen != 0 || c.opacity != kDefaultOpacity) Fail("t1723: the first place counts as chosen, or has another opacity" + at);
+            WinLayout L;
+            WindowLayout(c.w, c.h, 45, 60, 64 * 14, &L);
+            if (c.x + L.edit.x + L.edit.w > vw || c.y + L.edit.y + L.edit.h > top || L.edit.w < c.w / 2) Fail("t1723: the typing row is over the panel, off screen or squeezed by the longest name" + at);
+        }
+    if (PanelTopGuess(10000) > 5306) Fail("t1723: the safe measure is lower than the panel's top can be");
+    const Cfg low = FirstRect(1280, 720, 100);
+    if (low.y != 0) Fail("t1723: with no room above the panel the chat leaves the screen");
+}
+/* when the bar shows: under the mouse, during a drag, with the list or the options open - and never for a button the game holds */
+void t_t1723_bar_shows()
+{
+    using namespace chatwire;
+    BarFacts f;
+    f.inside = true;
+    if (BarShows(f)) Fail("t1723: the closed chat has a bar");
+    f.lever = f.drag = f.list = f.options = true;
+    if (BarShows(f)) Fail("t1723: the closed chat has a bar under a lever, a drag or a list");
+    f = BarFacts(); f.open = true;
+    if (BarShows(f)) Fail("t1723: the bar shows with the mouse elsewhere");
+    f.was = true;
+    if (BarShows(f)) Fail("t1723: the bar stays when the mouse left");
+    f.was = false; f.inside = true;
+    if (!BarShows(f)) Fail("t1723: no bar under the mouse");
+    f.button = true;
+    if (BarShows(f)) Fail("t1723: a button the game holds brings the bar up");
+    f.was = true;
+    if (!BarShows(f)) Fail("t1723: a click on the chat hides the bar");
+    f.modal = true;
+    if (BarShows(f)) Fail("t1723: the bar shows under a window that takes every click");
+    for (int k = 0; k < 4; ++k)
+    {
+        BarFacts g; g.open = true; g.button = true;
+        (k == 0 ? g.lever : k == 1 ? g.drag : k == 2 ? g.list : g.options) = true;
+        if (!BarShows(g)) Fail("t1723: no bar during a drag, with the list, the options or the lever (" + I(k) + ")");
+    }
+    Cfg c; c.x = 10; c.y = 20; c.w = 400; c.h = 200;
+    if (!RectHas(c, 10, 20) || !RectHas(c, 409, 219) || RectHas(c, 9, 20) || RectHas(c, 410, 20) || RectHas(c, 10, 19) || RectHas(c, 10, 220)) Fail("t1723: the chat's rectangle");
+}
+/* names gold in every talk line, the words in their kind's colour; grey lines grey; the typed text as the message will be */
+void t_t1723_colours()
+{
+    using namespace chatwire;
+    if (ColourHex(kGold) != 0xE9C45Cu || ColourHex(kWhite) != 0xFFFFFFu) Fail("t1723: gold is not 233,196,92");
+    static const int kOf[3] = { kWhite, kGreen, kPink };
+    for (int k = kEveryone; k <= kPrivate; ++k)
+        if (NameColour(kLineTalk, k) != kGold || LineColour(kLineTalk, k) != kOf[k]) Fail("t1723: a talk line is not a gold name in the kind's colour (" + I(k) + ")");
+    static const int kGreyLines[5] = { kLineJoin, kLineLeave, kLineGone, kLineNotConnected, kLineMoney };
+    for (int i = 0; i < 5; ++i) if (NameColour(kGreyLines[i], kEveryone) != kGrey) Fail("t1723: a name in a grey line is not grey");
+    if (NameColour(kLinePing, kEveryone) != kWhite) Fail("t1723: a ping's line changed");
+    if (ToColour(kToEveryone) != kWhite || ToColour(kToFaction) != kGreen || ToColour(0) != kPink || ToColour(7) != kPink) Fail("t1723: the typed text is not in the colour the message will have");
+    if (KindOfTo(kToEveryone) != kEveryone || KindOfTo(kToFaction) != kFaction || KindOfTo(3) != kPrivate) Fail("t1723: the who-to choice's message kind");
+    /* a typing line with a link in it, changed from everyone to faction: only the code after the link changes */
+    const unsigned w = ColourHex(kWhite), g = ColourHex(kGreen);
+    chatlink::Link k;
+    if (!chatlink::Make("Bread", "", "924-gamedata.base", chatlink::kTypeItem, 5, false, &k)) { Fail("t1723: Make refused Bread"); return; }
+    if (Recolour("a ##ffffff " + chatlink::Tagged(k, w) + " b", w, g) != "a ##ffffff " + chatlink::Tagged(k, g) + " b") Fail("t1723: the text after a link keeps the old colour, or a typed '#' was read as a code");
+    if (Recolour(chatlink::Tagged(k, w) + chatlink::Tagged(k, w), w, g) != chatlink::Tagged(k, g) + chatlink::Tagged(k, g)) Fail("t1723: two links side by side");
+    if (Recolour("x]#fffff", w, g) != "x]#fffff" || Recolour("", w, g) != "") Fail("t1723: a short code");
+}
+/* OPACITY: always darker upwards, never no strip, the picture's darkness at the first opacity */
+void t_t1723_opacity()
+{
+    using namespace chatwire;
+    if (StripAlpha(0) < 0.25f || GroundAlpha(0) <= 0.0f) Fail("t1723: at 0 the strips cannot be read on, or the ground is gone");
+    for (int o = 1; o <= 100; ++o)
+        if (StripAlpha(o) <= StripAlpha(o - 1) || GroundAlpha(o) <= GroundAlpha(o - 1)) Fail("t1723: a higher opacity is not darker (" + I(o) + ")");
+    if (StripAlpha(100) >= 1.0f || GroundAlpha(100) >= StripAlpha(100) || StripAlpha(-5) != StripAlpha(0) || StripAlpha(500) != StripAlpha(100)) Fail("t1723: the darkness at the ends");
+    const float s = StripAlpha(kDefaultOpacity), g = GroundAlpha(kDefaultOpacity);
+    if (s < 0.49f || s > 0.51f || g < 0.34f || g > 0.36f) Fail("t1723: the first opacity is not the approved picture's");
+}
+void t_t1723_recall()
+{
+    int to = 7;
+    using namespace chatrecall;
+    Recall r;
+    std::string s = "untouched";
+    if (r.Step(true, "typing", &s, &to) || r.Step(false, "typing", &s, &to) || s != "untouched") Fail("t1723: an empty list moved the line");
+    r.Keep("one"); r.Keep("two"); r.Keep("two"); r.Keep("three");
+    if (r.kept.size() != 3) Fail("t1723: the same line twice running is two entries");
+    static const char* const kUp[3] = { "three", "two", "one" };
+    for (int i = 0; i < 3; ++i) if (!r.Step(true, i == 0 ? "half a li" : s, &s, &to) || s != kUp[i]) Fail(std::string("t1723: the up arrow did not bring ") + kUp[i]);
+    if (r.Step(true, s, &s, &to) || s != "one") Fail("t1723: the up arrow went past the oldest line");
+    if (!r.Step(false, s, &s, &to) || s != "two" || !r.Step(false, s, &s, &to) || s != "three") Fail("t1723: the down arrow's order");
+    if (!r.Step(false, s, &s, &to) || s != "half a li") Fail("t1723: the down arrow does not end at what was being typed");
+    if (r.Step(false, s, &s, &to) || s != "half a li") Fail("t1723: the down arrow went past what was being typed");
+    r.Step(true, "x", &s, &to); r.End();
+    if (!r.typing.empty() || !r.Step(true, "", &s, &to) || s != "three") Fail("t1723: a closed box does not start at the newest line again");
+    r.Clear();
+    for (int i = 0; i < 50; ++i) r.Keep("line " + I(i));
+    if (r.kept.size() != 20 || r.kept[0] != "line 30" || r.kept[19] != "line 49") Fail("t1723: not the last 20 lines");
+    r.Clear();
+    if (!r.kept.empty() || r.Step(true, "", &s, &to)) Fail("t1723: a line outlived the session");
+    /* a line that may hold a password is never kept, typed in any way, sent or not */
+    static const char* const kNever[] = { "/login hunter2", "  /LOGIN hunter2", "/login", "/loginhunter2", "/lgoin hunter2", "/ login hunter2", "/logn hunter2", "login hunter2", "/hunter2",
+        "the password is hunter2", "Admin PASSWORD: hunter2", "/kick Bob /login hunter2", "" };
+    for (size_t i = 0; i < sizeof(kNever) / sizeof(kNever[0]); ++i) { r.Keep(kNever[i]); if (!r.kept.empty()) { Fail(std::string("t1723: kept: ") + kNever[i]); r.Clear(); } }
+    r.Keep("/medic Bob");
+    if (r.kept.size() != 1) Fail("t1723: a command is not kept");
+    if (r.Step(true, "/login hunter2", &s, &to) || !r.typing.empty() || r.back != 0) Fail("t1723: a half-typed /login was kept as what was being typed");
+    if (r.Step(true, "/lgoin hunter2", &s, &to) || !r.typing.empty()) Fail("t1723: a half-typed mistyped /login was kept as what was being typed");
+    if (!r.Step(true, "/me", &s, &to) || s != "/medic Bob" || !r.Step(false, s, &s, &to) || s != "/me") Fail("t1723: a half-typed command stops the arrows");
+    /* over a recalled line a typed /login goes with the next arrow and is kept nowhere */
+    r.Step(true, "", &s, &to);
+    r.Step(false, "/login hunter2", &s, &to);
+    if (!s.empty() || !r.typing.empty() || r.kept.size() != 1) Fail("t1723: a /login typed over a recalled line was kept");
+    /* the commands the game takes are all known, /login never */
+    const std::string a = T313ReadFile("../coop-plugin/admin.cpp");
+    if (a.empty()) { Fail("could not read admin.cpp"); return; }
+    size_t at = 0; int seen = 0;
+    while ((at = a.find("if (word == \"/", at)) != std::string::npos)
+    {
+        const size_t q = at + 12, e = a.find('"', q + 1);
+        const std::string w = a.substr(q + 1, e - q - 1);
+        ++seen; at = e;
+        if (!KnownCommand(w)) Fail("t1723: the arrows do not know the command " + w);
+    }
+    if (seen < 10) Fail("t1723: admin.cpp's commands were not read");
+    if (!Keeps("/logout ") || Keeps("/logout secret") || !Secret(" /Logout secret")) Fail("t1723: /logout with more after it is kept, or the bare one is not");
+    if (KnownCommand("/login") || KnownCommand("/login x") || !KnownCommand("/Kick Bob")) Fail("t1723: the known commands");
+    /* each line comes back with whom it was sent to; a command leaves TO alone; what was being typed gets its own TO back */
+    Recall q; int t = 5;
+    q.Keep("for Bob", 3); q.Keep("/medic Bob"); q.Keep("hello", -1); q.Keep("hello", 3);
+    if (q.kept.size() != 4) Fail("t1723: the same words to somebody else are not a line of their own");
+    static const int kTo[] = { 3, -1, -1, 3 };
+    for (int i = 0; i < 4; ++i) if (!q.Step(true, "half", &s, &t) || t != kTo[i]) Fail("t1723: the up arrow brought line " + I(i) + " to " + I(t));
+    for (int i = 0; i < 4; ++i) q.Step(false, s, &s, &t);
+    if (s != "half" || t != 5) Fail("t1723: what was being typed lost whom it was for");
+}
+/* chat.cpp draws by these rules */
+void t_t1723_wiring()
+{
+    const std::string c = T313ReadFile("../coop-plugin/chat.cpp"), u = T313ReadFile("../coop-plugin/ui.cpp");
+    if (c.empty() || u.empty()) { Fail("t1723: a source file did not read"); return; }
+    static const char* const kHas[] = {
+        "sv->setNeedMouseFocus(on);", "root->setInheritsPick(open && !on);", "f.inside = chatwire::RectHas(g_cfg, p.left, p.top);",
+        "MyGUI::Widget* ground = Mk(bg, \"Widget\", \"WhiteSkin\"", "p.colour = chatwire::NameColour(e.lineKind, e.kind);", "g_recall.Keep(text);", "g_recall.Keep(went, g_to);", "g_recall.Clear();",
+        "if (chatrecall::Secret(line))", "line->eventEditSelectAccept(line);", "c.chosen = 1;", "LayoutChild(ext, \"NamePanel\")", "LayoutChild(r, \"MedicalPanel\")" };
+    for (size_t i = 0; i < sizeof(kHas) / sizeof(kHas[0]); ++i) if (c.find(kHas[i]) == std::string::npos) Fail(std::string("t1723: chat.cpp has no ") + kHas[i]);
+    static const char* const kNot[] = { "SWChatSend", "SWChatToLabel", "MkRoot(gui, \"Kenshi_GenericWindowSkin\", c, kBg)", "Kenshi_GenericWindowHeaderSkin" };
+    for (size_t i = 0; i < sizeof(kNot) / sizeof(kNot[0]); ++i) if (c.find(kNot[i]) != std::string::npos) Fail(std::string("t1723: chat.cpp still has ") + kNot[i]);
+    /* the lever that shows the bar without the mouse is in the test build only */
+    const size_t lever = c.find("if (verb == \"over\")"), dev = c.rfind("#ifdef SW_DEV_BUILD", lever), end = c.find("#endif", dev);
+    if (lever == std::string::npos || dev == std::string::npos || end < lever) Fail("t1723: `chat over` is not in the test build alone");
+    if (u.find("if (coopui::UiDriveSendsLine(name) != 0)") == std::string::npos) Fail("t1723: chatsend does not raise the typing line's Enter");
 }
 /* T-815 (owner 865 / 870 / 871): which sound a received message plays, its switches, and chat.cfg's sound keys */
 void t_t815_chat_sounds()
@@ -5174,6 +5356,301 @@ void t_t2051_cage_own_word_on_hand_over()
     if (!cageask::CageOwnWordOnHandOver(2)) Fail("a character handed over in a cage is taken as this game's new arrest");
     if (cageask::CageOwnWordOnHandOver(0) || cageask::CageOwnWordOnHandOver(1) || cageask::CageOwnWordOnHandOver(-1))
         Fail("a character handed over outside a cage is marked caged");
+}
+/* ---- A CAGED COPY FOLLOWS ITS OWN GAME'S CAGE CHANGE (cagemove.h) ---------------------------------------------------------- */
+void t_t1613_cage_move_decide()
+{
+    using namespace cagemove;
+    if (CageNamedSettled(0) || CageNamedSettled(kCageSettleMs - 1) || !CageNamedSettled(kCageSettleMs)) Fail("the settle time is not kCageSettleMs");
+    /* every combination: caged, named cage found, same building, settled, hands off, room -1 / 0 / 1, users 0..2, leaving 0..2 */
+    for (int bits = 0; bits < 32; ++bits) for (int room = -1; room <= 1; ++room) for (int users = 0; users <= 2; ++users) for (int leaving = 0; leaving <= 2; ++leaving)
+    {
+        const bool caged = (bits & 1) != 0, found = (bits & 2) != 0, same = (bits & 4) != 0, settled = (bits & 8) != 0, off = (bits & 16) != 0;
+        int want = kCageWaitRoom;
+        if (room == 1) want = kCageGo;
+        if (room == 0 && ((users == 1 && leaving >= 1) || (users == 2 && leaving == 2))) want = kCageGo;
+        if (off || !settled) want = kCageWait;
+        if (same || !found || !caged) want = kCageStay;
+        if (CageMoveDecide(caged, found, same, settled, off, room, users, leaving) != want) { Fail("a caged copy's move is decided wrongly"); return; }
+    }
+}
+static cagemove::CageMover T1613Mover(const void* from, const void* to, int room, int users)
+{
+    cagemove::CageMover m;
+    m.from = from; m.to = to; m.caged = true; m.settled = true; m.handsOff = false; m.room = room; m.users = users;
+    return m;
+}
+void t_t1613_cage_move_plan()
+{
+    using namespace cagemove;
+    char cage[4];   /* four buildings, known by address */
+    const void* const c0 = &cage[0]; const void* const c1 = &cage[1]; const void* const c2 = &cage[2]; const void* const c3 = &cage[3];
+    CageMover m[3];
+    if (CageMovePlan(m, 0) != 0) Fail("an empty step moves someone");
+    /* two prisoners who swapped full cages both go */
+    m[0] = T1613Mover(c0, c1, 0, 1); m[1] = T1613Mover(c1, c0, 0, 1);
+    if (CageMovePlan(m, 2) != 2 || m[0].out != kCageGo || m[1].out != kCageGo) Fail("two prisoners who swapped full cages do not both move");
+    /* one of the two not settled, or something acting on him: neither moves, and he is not said to wait for room */
+    m[1].handsOff = true;
+    if (CageMovePlan(m, 2) != 0 || m[0].out != kCageWaitRoom || m[1].out != kCageWait) Fail("a swap goes ahead with one side held");
+    m[1].handsOff = false; m[1].settled = false;
+    if (CageMovePlan(m, 2) != 0 || m[0].out != kCageWaitRoom || m[1].out != kCageWait) Fail("a swap goes ahead with one side not settled");
+    /* a ring of three goes; a chain goes when its end is free and nobody of it goes when its end stays full */
+    m[0] = T1613Mover(c0, c1, 0, 1); m[1] = T1613Mover(c1, c2, 0, 1); m[2] = T1613Mover(c2, c0, 0, 1);
+    if (CageMovePlan(m, 3) != 3) Fail("a ring of three does not move");
+    m[2] = T1613Mover(c2, c3, 1, 0);
+    if (CageMovePlan(m, 3) != 3) Fail("a chain into a free cage does not move");
+    m[2] = T1613Mover(c2, c3, 0, 1);
+    if (CageMovePlan(m, 3) != 0 || m[0].out != kCageWaitRoom) Fail("someone is taken out for a place that stays taken");
+    /* two for one free cage: one now, the other waits; a cage of two places with one user staying has no room from one leaver */
+    m[0] = T1613Mover(c0, c3, 1, 0); m[1] = T1613Mover(c1, c3, 1, 0);
+    if (CageMovePlan(m, 2) != 1 || m[0].out != kCageGo || m[1].out != kCageWaitRoom) Fail("two are seated in one free place");
+    m[0] = T1613Mover(c0, c1, 0, 2); m[1] = T1613Mover(c1, c3, 1, 0);
+    if (CageMovePlan(m, 2) != 1 || m[0].out != kCageWaitRoom) Fail("a cage with a user who stays counts as emptied");
+    /* caged with no cage in hand: seated like any other; already in the named cage, or it is not found here: stays */
+    m[0] = T1613Mover(0, c3, 1, 0);
+    if (CageMovePlan(m, 1) != 1) Fail("a copy caged with no cage in hand is not seated");
+    m[0] = T1613Mover(c0, c0, 1, 1);
+    if (CageMovePlan(m, 1) != 0 || m[0].out != kCageStay) Fail("a copy in the named cage is moved");
+    m[0] = T1613Mover(c0, 0, 1, 0);
+    if (CageMovePlan(m, 1) != 0 || m[0].out != kCageStay) Fail("a copy is moved with no named cage found");
+    m[0] = T1613Mover(0, 0, 1, 0);
+    if (CageMovePlan(m, 1) != 0 || m[0].out != kCageStay) Fail("a copy with no cage in hand and none named is moved");
+    /* every step of three prisoners in one-place cages 0..2 with cage 3 free or taken by someone who stays: each who goes finds his cage
+       empty and his alone once all who go are out, and two free to swap always do */
+    for (int t = 0; t < 64; ++t) for (int held = 0; held < 8; ++held) for (int taken = 0; taken < 2; ++taken)
+    {
+        int to[3];
+        to[0] = t & 3; to[1] = (t >> 2) & 3; to[2] = (t >> 4) & 3;
+        for (int i = 0; i < 3; ++i)
+        {
+            const int full = (to[i] < 3 || taken != 0) ? 1 : 0;
+            m[i] = T1613Mover(&cage[i], &cage[to[i]], full != 0 ? 0 : 1, full);
+            m[i].handsOff = ((held >> i) & 1) != 0;
+        }
+        CageMovePlan(m, 3);
+        for (int i = 0; i < 3; ++i)
+        {
+            if (m[i].out == kCageGo)
+            {
+                bool bad = to[i] == i || m[i].handsOff || (to[i] == 3 && taken != 0) || (to[i] < 3 && m[to[i]].out != kCageGo);
+                for (int j = 0; j < 3; ++j) if (j != i && m[j].out == kCageGo && to[j] == to[i]) bad = true;
+                if (bad) { Fail("a prisoner is taken out with no place of his own to go to"); return; }
+            }
+            for (int j = 0; j < i; ++j)
+            {
+                const int k = 3 - i - j;
+                if (to[i] == j && to[j] == i && to[k] != i && to[k] != j && !m[i].handsOff && !m[j].handsOff && (m[i].out != kCageGo || m[j].out != kCageGo))
+                { Fail("a free swap does not go"); return; }
+            }
+        }
+    }
+}
+/* every combination of what may act on a copy: any one act keeps him, a cage opened here only while his own game names the same cage */
+void t_t1613_cage_hands_off()
+{
+    using namespace cagemove;
+    bool CageActs::* const f[] = { &CageActs::carried, &CageActs::dead, &CageActs::guardArrest, &CageActs::guardAsk, &CageActs::bailWaits, &CageActs::releaseHeld,
+        &CageActs::putInHeld, &CageActs::stepQueued, &CageActs::leftOpenCage, &CageActs::shackleAsk, &CageActs::lockJob, &CageActs::openedHere, &CageActs::sameNamed };
+    const int n = (int)(sizeof(f) / sizeof(f[0]));
+    if (CageHandsOff(CageActs())) Fail("a copy nothing acts on is not moved");
+    const unsigned int quiet[] = { 0, kCageQuietMs - 1, kCageQuietMs, 0xFFFFFFFFu };
+    for (int bits = 0; bits < (1 << n); ++bits) for (int q = 0; q < 4; ++q)
+    {
+        CageActs a;
+        a.quietMs = quiet[q];
+        for (int i = 0; i < n; ++i) a.*f[i] = ((bits >> i) & 1) != 0;
+        const bool want = (bits & ((1 << (n - 2)) - 1)) != 0 || ((bits >> (n - 2)) == 3 && q < 2);
+        if (CageHandsOff(a) != want) { Fail("what acts on a waiting copy is judged wrongly"); return; }
+    }
+    /* the jobs that count, and the lock bytes that mean undone */
+    for (int t = -1; t <= 400; ++t)
+        if (CageLockJob(t) != (t == 76 || t == 78 || t == 80 || t == 110 || t == 140 || t == 185 || t == 186 || t == 201 || t == 285 || t == 286)) Fail("the jobs on a cage's lock are not pick, unlock, release, cut, force");
+    if (!CageLockJob(cooprison::kLockTaskPick) || !CageLockJob(cooprison::kLockTaskRelease)) Fail("the pick or release order is not a job on a cage's lock");
+    if (CageLockUndone(true, false) || !CageLockUndone(false, false) || !CageLockUndone(true, true) || !CageLockUndone(false, true)) Fail("an undone lock is told wrongly");
+    /* an opening: shut at the read before, undone now, by this game's change - never a changed level on a cage already unlocked */
+    for (int was = -1; was <= 1; ++was) for (int b = 0; b < 4; ++b)
+        if (CageOpenedNow(was, (b & 1) != 0, (b & 2) != 0) != (was == 0 && b == 3)) Fail("a cage counts as opened here with no opening, or an opening is missed");
+    if (CageQuietFor(5000, 2000) != 3000 || CageQuietFor(5000, 5000) != 0 || CageQuietFor(5000, 5016) != 0 || CageQuietFor(10, 0xFFFFFFF6u) != 20) Fail("the quiet time is counted wrongly");
+}
+void t_t1613_cage_step_settled()
+{
+    using namespace cagemove;
+    const unsigned int ms[] = { 0, 1, kCageSettleMs - 1, kCageSettleMs, kCageSettleMs + 1, 0xFFFFFFFFu };
+    for (int b = 0; b < 4; ++b) for (int i = 0; i < 6; ++i)
+        if (CageStepSettled((b & 1) != 0, (b & 2) != 0, ms[i]) != (b == 3 && i >= 3)) Fail("the step takes a copy whose cage or named cage has not stood long enough");
+}
+void t_t1613_cage_return_plan()
+{
+    using namespace cagemove;
+    char cage[4];
+    const void* const c0 = &cage[0]; const void* const c1 = &cage[1]; const void* const c2 = &cage[2]; const void* const c3 = &cage[3];
+    CageMover m[3];
+    /* a chain: the second is refused, his old cage holds the first - both go back; the other way round the seated one stays */
+    m[0] = T1613Mover(c0, c1, 0, 1); m[1] = T1613Mover(c1, c2, 1, 0);
+    m[0].seat = kSeatIn; m[1].seat = kSeatOut;
+    if (CageReturnPlan(m, 2) != 2 || !m[0].back || !m[1].back) Fail("a refused prisoner's old cage is not given back to him");
+    m[0].seat = kSeatOut; m[1].seat = kSeatIn;
+    if (CageReturnPlan(m, 2) != 1 || !m[0].back || m[1].back) Fail("a prisoner in nobody's way is taken out again");
+    m[0].seat = kSeatIn;
+    if (CageReturnPlan(m, 2) != 0 || CageReturnPlan(m, 0) != 0) Fail("someone goes back though nobody was refused");
+    /* a chain of three refused at its end goes back whole; one with no cage in hand makes way too */
+    m[0] = T1613Mover(c0, c1, 0, 1); m[1] = T1613Mover(c1, c2, 0, 1); m[2] = T1613Mover(c2, c3, 1, 0);
+    m[0].seat = kSeatIn; m[1].seat = kSeatIn; m[2].seat = kSeatOut;
+    if (CageReturnPlan(m, 3) != 3) Fail("a chain of three refused at its end does not go back whole");
+    m[0] = T1613Mover(0, c1, 0, 1); m[0].seat = kSeatIn; m[1].seat = kSeatOut;
+    if (CageReturnPlan(m, 2) != 2 || !m[0].back) Fail("one who had no cage in hand keeps the place of the one he replaced");
+    /* every step of three in one-place cages (cage 3 free or taken), every one held or not, and every way each seating or take-out can
+       fail: nobody ends loose, no cage holds two, and one who found his place gives it back only for the one whose cage it was */
+    for (int t = 0; t < 64; ++t) for (int held = 0; held < 8; ++held) for (int taken = 0; taken < 2; ++taken) for (int fail = 0; fail < 64; ++fail)
+    {
+        int to[3], in[3];   /* in: the cage each sits in, -1 none */
+        for (int i = 0; i < 3; ++i)
+        {
+            to[i] = (t >> (2 * i)) & 3; in[i] = i;
+            const int full = (to[i] < 3 || taken != 0) ? 1 : 0;
+            m[i] = T1613Mover(&cage[i], &cage[to[i]], full != 0 ? 0 : 1, full);
+            m[i].handsOff = ((held >> i) & 1) != 0;
+        }
+        CageMovePlan(m, 3);
+        for (int i = 0; i < 3; ++i) if (m[i].out == kCageGo && ((fail >> i) & 1) == 0) { m[i].seat = kSeatOut; in[i] = -1; }
+        for (int i = 0; i < 3; ++i)
+        {
+            if (m[i].seat != kSeatOut || ((fail >> (3 + i)) & 1) != 0 || (to[i] == 3 && taken != 0)) continue;
+            bool room = true;
+            for (int j = 0; j < 3; ++j) if (in[j] == to[i]) room = false;
+            if (room) { m[i].seat = kSeatIn; in[i] = to[i]; }
+        }
+        CageReturnPlan(m, 3);
+        for (int i = 0; i < 3; ++i) if (m[i].back) in[i] = -1;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (!m[i].back) continue;
+            for (int j = 0; j < 3; ++j) if (in[j] == i) { Fail("a prisoner goes back to a cage that still holds another"); return; }
+            in[i] = i;
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            if (in[i] != i && in[i] != to[i]) { Fail("a refused seating leaves a prisoner loose"); return; }
+            for (int j = 0; j < i; ++j) if (in[i] == in[j]) { Fail("two end in one cage"); return; }
+            const int end = CageMoveEnd(m[i].seat, in[i] == i ? kAtOld : kAtNamed);
+            if (end != (m[i].seat == kSeatKept ? kEndKept : (m[i].seat == kSeatOut ? kEndPutBack : (m[i].back ? kEndReturned : kEndMoved)))) { Fail("how a prisoner's step ended is told wrongly"); return; }
+            if (m[i].seat != kSeatIn || !m[i].back) continue;
+            if (to[i] > 2 || !m[to[i]].back) { Fail("a seated prisoner goes back for nobody"); return; }
+        }
+    }
+    for (int seat = kSeatKept; seat <= kSeatOut; ++seat) for (int at = kAtOut; at <= kAtOld; ++at)
+    {
+        const int end = CageMoveEnd(seat, at);
+        int want = kEndLoose;
+        if (at == kAtNamed) want = kEndMoved;
+        if (at == kAtOld) want = seat == kSeatIn ? kEndReturned : kEndPutBack;
+        if (seat == kSeatKept) want = kEndKept;
+        if (end != want || CageEndCounts(end) != (want == kEndPutBack || want == kEndLoose || want == kEndKept)) Fail("a step's end is told or counted wrongly");
+    }
+}
+void t_t1613_cage_move_wiring()
+{
+    std::string sp = T313ReadFile("../coop-plugin/spawn.cpp"), it = T313ReadFile("../coop-plugin/items.cpp");
+    sp.erase(std::remove(sp.begin(), sp.end(), '\r'), sp.end());
+    it.erase(std::remove(it.begin(), it.end(), '\r'), it.end());
+    if (sp.empty() || it.empty()) { Fail("cage move wiring: a source file did not read"); return; }
+    const char* const need[] = {
+        "        CageMoveLook(uid, c, w, now);\n        w.held = true;\n",
+        "if (op.move) { CageMoveStep(); continue; }",
+        "|| net::IsUidMine(uid) || !net::RemoteMayWriteStill(uid, wi->second.peer)",
+        "p.settled = cagemove::CageStepSettled(wi->second.cageHandSet, std::memcmp(wi->second.cageHand, hd, sizeof(hd)) == 0, now - wi->second.cageSince);",
+        "    CageRescueRead(uid, now, &a);\n    return cagemove::CageHandsOff(a);\n",
+        "PoseInSomethingPod(c) == 2 && PrisonCageOf(c) == cage) CageOpenedNote(uid, id);",
+        "if (cagemove::CageOpenedNow(wasUndone, CageUndoneBits(f), w.st.pend != 0 || d == cagerec::kCaTaken)) CageOpenedNote(uid, id);",
+        "(!first && s.cageReadId == id) ? s.cageReadUndone : -1;",
+        "if (o != g_cageOpened.end()) o->second.actAt = now;",
+        "a->quietMs = a->openedHere ? cagemove::CageQuietFor(now, o->second.actAt) : 0;",
+        "    if (!CageUndoneBits(f)) g_cageOpened.erase(uid);",
+        "    if (!id.empty()) CageLastCageRead(uid, id);\n",
+        "cageMove[wanted,done,waitRoom,putBack,faulted]=" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (sp.find(need[i]) == std::string::npos) Fail(std::string("cage move wiring: spawn.cpp lacks ") + need[i]);
+    /* the step: the lock is read again before he is judged; the exit is marked as this mod's own before it is made, everyone is out before
+       anyone is seated, whoever makes way is out before anyone goes back, the mark goes after */
+    const size_t a = sp.find("void CageMoveStep()\n{"), b = sp.find("void PrisonSafePointDrain()\n{");
+    if (a == std::string::npos || b == std::string::npos || b < a) { Fail("cage move wiring: CageMoveStep is not where it is looked for"); return; }
+    const std::string step = sp.substr(a, b - a);
+    const size_t mark = step.find("g_cageOutQueued[mv[i].uid] = true;"), out = step.find("PosePrisonPod(mv[i].c, false, 0);"),
+                 seat = step.find("CageMoveSeat(mv[i].c, mv[i].to)"), clear = step.find("g_cageOutQueued.erase(uid);"),
+                 look = step.find("RestraintCheckNow(uid);"), judge = step.find("CageMoveHandsOff(uid, c, g.from, jobs, now);"), plan = step.find("cagemove::CageReturnPlan(&pl[0]"),
+                 way = step.find("pl[i].seat == cagemove::kSeatIn) PosePrisonPod(mv[i].c, false, 0);"), home = step.find("CageMoveSeat(mv[i].c, mv[i].from)");
+    if (look == std::string::npos || judge == std::string::npos || !(look < judge && judge < mark)) Fail("cage move wiring: a waiting copy is judged before its lock is read again");
+    if (plan == std::string::npos || way == std::string::npos || home == std::string::npos || !(seat < plan && plan < way && way < home && home < clear))
+        Fail("cage move wiring: the way back is not plan, make way, seat, clear the mark");
+    if (mark == std::string::npos || out == std::string::npos || seat == std::string::npos || clear == std::string::npos || !(mark < out && out < seat && seat < clear))
+        Fail("cage move wiring: the step's order is not mark, take out, seat, clear the mark");
+    if (step.find("SendPrison") != std::string::npos || step.find("PrisonNote") != std::string::npos) Fail("cage move wiring: a move tells another game something");
+    if (it.find("\" cageKey='\"") == std::string::npos) Fail("cage move wiring: captlist does not name the cage's position key");
+}
+/* ---- A COPY IN A BED FOLLOWS ITS OWN GAME'S BED CHANGE (cagemove.h) ----------------------------------------------------------- */
+void t_t1613_bed_move_rule()
+{
+    using namespace cagemove;
+    /* carried, dead, limp, ask open, the word counts, the spot is ready: he goes only with the first four false and the last two true */
+    for (int b = 0; b < 64; ++b)
+        if (BedHandsOff((b & 1) != 0, (b & 2) != 0, (b & 4) != 0, (b & 8) != 0, (b & 16) != 0, (b & 32) != 0) != (b != 48))
+        { Fail("what keeps a copy in its bed is judged wrongly"); return; }
+    /* the word changed and the copy still lies where the last word laid him: it counts at once, whenever it came */
+    if (!BedWordCounts(true, 0) || !BedWordCounts(true, -100000) || !BedWordCounts(true, kBedWordAfterMs)) Fail("a changed word waits though nobody here moved the copy");
+    /* somebody here laid him in another bed: the word from before, and one on its way at that moment, do not take him back; a later one does */
+    if (BedWordCounts(false, -100000) || BedWordCounts(false, 0) || BedWordCounts(false, kBedWordAfterMs - 1)) Fail("an old word undoes a put-down made here");
+    if (!BedWordCounts(false, kBedWordAfterMs) || !BedWordCounts(false, 10000)) Fail("a newer word never takes the copy out of a bed he was laid in here");
+    /* the spot: every mix of fresh, in a bed or in none, and -1 (not read) / 2 / 18 from the named bed and from the old one */
+    const float ds[] = { -1.0f, 2.0f, 18.0f };
+    for (int f = 0; f < 4; ++f) for (int n = 0; n < 3; ++n) for (int o = 0; o < 3; ++o)
+    {
+        const bool fresh = (f & 1) != 0, hasOld = (f & 2) != 0;
+        const bool want = fresh && n != 0 && (!hasOld || (n == 1 && o == 2));
+        if (BedSpotReady(fresh, hasOld, ds[n], ds[o]) != want) { Fail("a spot to set the sleeper on is judged wrongly"); return; }
+    }
+    char bed[3];   /* three one-place beds, known by address */
+    CageMover m[2];
+    m[0] = T1613Mover(&bed[0], &bed[1], 1, 0);
+    if (CageMovePlan(m, 1) != 1) Fail("a sleeper whose game names a free bed does not move");
+    m[0].handsOff = BedHandsOff(false, false, false, true, true, true);
+    if (CageMovePlan(m, 1) != 0 || m[0].out != kCageWait) Fail("a sleeper a rescuer here just laid down is moved before his own game answered");
+    m[0] = T1613Mover(&bed[0], &bed[1], 0, 1);
+    if (CageMovePlan(m, 1) != 0 || m[0].out != kCageWaitRoom) Fail("a sleeper is laid in a bed that stays taken");
+    m[1] = T1613Mover(&bed[1], &bed[0], 0, 1);
+    if (CageMovePlan(m, 2) != 2) Fail("two sleepers who swapped beds do not both move");
+    m[1].handsOff = BedHandsOff(false, false, false, false, true, false);
+    if (CageMovePlan(m, 2) != 0 || m[1].out != kCageWait) Fail("a swap goes ahead while one sleeper has no spot to be set on");
+}
+void t_t1613_bed_move_wiring()
+{
+    std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    sp.erase(std::remove(sp.begin(), sp.end(), '\r'), sp.end());
+    if (sp.empty()) { Fail("bed move wiring: spawn.cpp did not read"); return; }
+    const char* const need[] = {
+        "                w.held = true;\n                if (BedMoveLook(uid, c, w, now)) bedMoves = true;\n",
+        "    if (bedMoves) BedMoveStep(setBed, now);\n}\n",
+        "p.handsOff = cagemove::BedHandsOff(BeingCarried(c), c->hasDied(), RagdollActive(c), BedAskHolds(uid), wordCounts, spotReady);",
+        "cagemove::BedWordCounts(laid.otherAt == 0, laid.otherAt == 0 ? 0 : (int)(wi->second.confirmedAt - laid.otherAt));",
+        "if (cagemove::BedSpotReady(fresh, g.from != 0, toNamed, toOld)) { m.spotSince = 0; return true; }",
+        "w.applied = 2; w.held = true; w.dropAt = 0;\n                        BedLaidNote(c, w);\n",
+        "g_cageMoves.clear(); g_bedMoves.clear(); g_cageOpened.clear();",
+        "PrisonFreeSlotPod(bed, c) != 1) return false;\n    if (PoseBedPod(setBed, c, true, bed)",
+        "g_cageMoves.erase(uid); g_bedMoves.erase(uid);",
+        "bedMove[wanted,done,waitRoom,failed,waitWord,waitSpot]=" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (sp.find(need[i]) == std::string::npos) Fail(std::string("bed move wiring: spawn.cpp lacks ") + need[i]);
+    /* the step: everyone is out before anyone is laid down, whoever makes way is out before anyone goes back; no other game is told */
+    const size_t a = sp.find("void BedMoveStep(SetBedModeFn setBed, DWORD now)\n{"), b = sp.find("}   // namespace (the bed move)");
+    if (a == std::string::npos || b == std::string::npos || b < a) { Fail("bed move wiring: BedMoveStep is not where it is looked for"); return; }
+    const std::string step = sp.substr(a, b - a);
+    const size_t own = step.find("net::IsUidMine(uid)"), out = step.find("PoseBedPod(setBed, mv[i].c, false, 0) < 0"), lay = step.find("BedMoveLay(setBed, mv[i].c, mv[i].to)"),
+                 plan = step.find("cagemove::CageReturnPlan(&pl[0]"), way = step.find("pl[i].seat == cagemove::kSeatIn) PoseBedPod(setBed, mv[i].c, false, 0);"),
+                 home = step.find("BedMoveLay(setBed, mv[i].c, mv[i].from)"), spot = step.find("TeleportCharacter(c, mv[i].spot[0]");
+    if (own == std::string::npos || out == std::string::npos || lay == std::string::npos || plan == std::string::npos || way == std::string::npos
+        || home == std::string::npos || spot == std::string::npos || !(own < out && out < lay && lay < plan && plan < way && way < home && home < spot))
+        Fail("bed move wiring: the step's order is not take out, lay down, make way, put back, set on the spot");
+    if (step.find("StatePush") != std::string::npos || step.find("SendPrison") != std::string::npos) Fail("bed move wiring: a move tells another game something");
 }
 void t_t607_prison_in_keeps_first_at()
 {
@@ -5625,7 +6102,7 @@ void t_t676_dup_report()
     if (!RecordLine("Test_Squad", r, &line) || line.find("[DUP] Test_Squad: members=8 groups=4 would remove=4 shape=clean 2x referred=0") != 0)
         Fail("dup: the record line is " + line);
     SummaryLine(t, &line);
-    if (line.find("[DUP] report: 1 squad records read, 1 have duplicate members (1 clean (2x: 1), 0 partial), 4 members a trim would remove,"
+    if (line.find("[DUP] report: 1 record files read, 1 have duplicate members (1 clean (2x: 1), 0 partial), 4 members a trim would remove,"
                   " 0 of them referred to inside their own record, 0 unreadable") != 0)
         Fail("dup: the summary line is " + line);
     /* Any damage reads as unreadable and reports nothing. */
@@ -5941,7 +6418,7 @@ void t_t599_pace_subjects_encoders()
     /* the session-only layouts */
     { std::vector<char> b(48, 0); T599PutU32(&b, 0, A); T599PutU32(&b, 4, B); T599Expect("HIT", kMsgHit, b, A, B); }
     { std::vector<char> b; T599PutU32(&b, 0, A); T599PutU32(&b, 4, B); T599Expect("SWING", kMsgSwing, b, A, B); T599Expect("CARRY_BREAK", kMsgCarryBreak, b, A, B); }
-    { std::vector<char> b; T599PutU32(&b, 0, A); T599PutU32(&b, 4, 1); T599PutU32(&b, 8, B); T599Expect("COMBATMODE", kMsgCombatMode, b, A, B); }
+    { std::vector<char> b; T599PutU32(&b, 0, A); T599PutU32(&b, 4, 1); T599PutU32(&b, 8, B); T599PutU32(&b, 12, 1790000001u); T599Expect("COMBATMODE", kMsgCombatMode, b, A, B); }
     { std::vector<char> b(28, 0); T599PutU32(&b, 0, A); T599PutU32(&b, 4, 7); T599PutU32(&b, 8, B); T599Expect("INTENT", kMsgIntent, b, A, B); }
     { std::vector<char> b(20, 0); T599PutU32(&b, 0, A); T599Expect("MOVESTOP", kMsgMoveStop, b, A, 0); }
     { std::vector<char> b(36, 0); T599PutU32(&b, 0, A); T599Expect("MOVE", kMsgMove, b, A, 0); T599Expect("TASK", kMsgTask, b, A, 0);
@@ -6746,6 +7223,10 @@ void t_t36_joiner_carry()
         if (ResetBoxKept(ids, kept, "A") || !ResetBoxKept(ids, kept, "B")) Fail("box: two resets mixed - only the resets from the carried id on count");
         kept[0] = 1;
         if (!ResetBoxKept(ids, kept, "A") || ResetBoxKept(ids, kept, "C")) Fail("box: both kept is not kept, or an unknown id is");
+        if (ResetBoxNotKept(ids, kept, "A") || ResetBoxNotKept(ids, kept, "C") || ResetBoxNotKept(ids, kept, "")) Fail("carry: kept, or an unknown id, reads as known not kept");
+        kept[0] = 0;
+        if (!ResetBoxNotKept(ids, kept, "A") || ResetBoxNotKept(ids, kept, "B")) Fail("carry: only the resets from the carried id on count");
+        kept[0] = 1;
         if (ResetBoxText(true) != "The host reset this world. Your characters, money, research, equipment, map and faction standings came with you. Your buildings and stored items came too. Everything else has started over.")
             Fail("box: the kept words are not the approved ones");
         if (ResetBoxText(false) != "The host reset this world. Your characters, money, research, equipment, map and faction standings came with you. Your buildings and stored items were not kept. Everything else has started over.")
@@ -6774,6 +7255,12 @@ void t_t36_joiner_carry()
         if (out != head + s2 + "junk line\n" || dropped.size() != 2 || dropped[0] != "pp.build" || dropped[1] != "pp.help")
             Fail("carry: own.index keeps a line of a record left behind, or loses another line");
         if (CarryIndexText(head + s2, 0) != head + s2) Fail("carry: an index with nothing to leave behind changes");
+        std::string s5;   /* the found outposts: left behind only when a reset did not keep the buildings */
+        l.key = "pp.outposts"; l.seq = 5; EncodeIndexLine(l, &s5);
+        if (CarryKeyDropped("pp.outposts") || !CarryKeyDropped("pp.outposts", true) || CarryKeyDropped("pp.money", true) || CarryFileDropped("pp.outposts.rec")
+            || !CarryFileDropped("pp.outposts.rec", true) || !CarryFileDropped("pp.outposts.rec.prev", true) || !CarryFileDropped("pp.help.rec", true)
+            || CarryIndexText(head + s2 + s5, 0) != head + s2 + s5 || CarryIndexText(head + s2 + s5, 0, true) != head + s2)
+            Fail("carry: the found outposts are not left behind when (and only when) the buildings were not kept");
     }
     if (std::string(coopui::kResetMovingText) != "Moving your characters into the reset world...") Fail("the status line is not the approved words");
 }
@@ -7732,7 +8219,7 @@ void t_t36o_outposts()
     if (DecodeTownsFile("kept-towns\t1\nK\tk1\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a K line before any T line reads");
     if (DecodeTownsFile("kept-towns\t1\nT\t1\t0\t0\t0\t0\t0\t00000000\t00000000\t00000000\tx\nK\tk1\nK\tk1\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a key twice in one outpost reads");
     if (!DecodeTownsFile("kept-towns\t1\nT\t1\t0\t0\t0\t0\t0\t00000000\t00000000\t00000000\tx\nK\tk1\n", kKeptTownsHeader, true, &fr, &why) || fr.size() != 1 || fr[0].keys.size() != 1) Fail("outposts: a written-by-hand kept-towns.txt does not read: " + why);
-    if (DecodeTownsFile("kept-towns\t8\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a list of an unknown format reads");   /* T-940: format 5 is the anchor format; T-1580: 6 the open-to-public format; T-1440: 7 the radius format */
+    if (DecodeTownsFile("kept-towns\t9\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a list of an unknown format reads");   /* T-940: format 5 is the anchor format; T-1580: 6 the open-to-public format; T-1440: 7 the radius format; T-1724: 8 the stands-in-for format */
     if (DecodeTownsFile("kept-towns\t1\nT\t1\t0\t0\t0\t0\t0\tzz\t0\t0\tx\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a bad float reads");
     if (DecodeTownsFile("", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: an empty file reads");
     if (DecodeTownsFile("kept-towns\t1\nX\t1\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: an unknown line reads");
@@ -7960,17 +8447,17 @@ void t_bagnest_wire()
         for (size_t i = 1; i < deep.size(); ++i) coopbag::BagPutU16(&c3, 0);
         if (coopbag::DecodeBagRows(&c3[0], c3.size(), 0, &back, &end) != coopbag::kBagBadNest) Fail("bag nest: a parent that is a later row is taken");
     }
-    {   /* the 256-row cap counts every level */
+    {   /* the row cap counts every level */
         std::vector<coopbag::BagRow> big;
         big.push_back(BagNestTRow("pack", 0, 0));
         for (unsigned int i = 1; i < coopbag::kBagMaxRows; ++i) big.push_back(BagNestTRow("in", 1, i % 64u));
         std::vector<char> b;
         std::vector<coopbag::BagRow> back; size_t end = 0;
         if (!coopbag::EncodeBagRows(&b, big) || coopbag::DecodeBagRows(&b[0], b.size(), 0, &back, &end) != coopbag::kBagOk || back.size() != coopbag::kBagMaxRows)
-            Fail("bag nest: 256 rows over two levels do not travel");
+            Fail("bag nest: rows at the cap over two levels do not travel");
         big.push_back(BagNestTRow("over", 1, 70));
         std::vector<char> b2;
-        if (coopbag::EncodeBagRows(&b2, big) || !b2.empty()) Fail("bag nest: 257 rows over two levels were encoded");
+        if (coopbag::EncodeBagRows(&b2, big) || !b2.empty()) Fail("bag nest: rows over the cap over two levels were encoded");
     }
     {   /* marks on inner rows travel on the same row indexes as the parents */
         std::vector<coopbag::BagRow> m = BagNestTChain(3);
@@ -8092,7 +8579,7 @@ void t_t36o_outposts_keys()
     const std::vector<TownRow> frs(1, fr1);
     const std::string pt = EncodeTownsFile(kPlayerTownsHeader, frs, true);
     std::vector<TownRow> fb; std::string why;
-    if (pt.compare(0, 15, "player-towns\t7\n") != 0 || !DecodeTownsFile(pt, kPlayerTownsHeader, true, &fb, &why) || fb.size() != 1 || fb[0].keys != fr1.keys || fb[0].cut != 1
+    if (pt.compare(0, 15, "player-towns\t8\n") != 0 || !DecodeTownsFile(pt, kPlayerTownsHeader, true, &fb, &why) || fb.size() != 1 || fb[0].keys != fr1.keys || fb[0].cut != 1
         || fb[0].level != 2 || fb[0].id != 7u || fb[0].name != fr1.name)
         Fail("outposts keys: player-towns.txt with keys does not round-trip: " + why);
     if (!DecodeTownsFile("player-towns\t1\nT\t3\t0\t0\t0\t0\t0\t00000000\t00000000\t00000000\tOld\n", kPlayerTownsHeader, true, &fb, &why) || fb.size() != 1
@@ -8129,12 +8616,12 @@ void t_t36o_outposts_keys()
     SayAssembly fresh;
     if (SayTake(&fresh, kSayWhole, back, &done, &whole) != kSayOrphan) Fail("outposts keys: a SAY's later message with none started is taken");
     std::vector<TownRow> many;
-    for (int r = 0; r < 40; ++r) { TownRow t; t.owner = -1; t.name = "M"; t.pos[0] = 100.0f * (float)r; many.push_back(t); }
-    if (!EncodeTownsSay(&msgs, many, 1) || msgs.size() != 2) Fail("outposts keys: a SAY past the rows of one message is not split");
+    for (int r = 0; r < 70; ++r) { TownRow t; t.owner = -1; t.name = "M"; t.pos[0] = 100.0f * (float)r; many.push_back(t); }
+    if (!EncodeTownsSay(&msgs, many, 1) || msgs.size() != 3) Fail("outposts keys: a SAY past the rows of one message is not split");
     SayAssembly as2;
     for (size_t i = 0; i < msgs.size(); ++i)
         if (DecodeTowns(&msgs[i][0], msgs[i].size(), &op, &fl, &back) == 1) took = SayTake(&as2, (unsigned)fl, back, &done, &whole);
-    if (took != kSayDone || done.size() != kMaxTownsPerSlot || whole != 0) Fail("outposts keys: a SAY past the outposts a player keeps is taken as read whole");
+    if (took != kSayDone || done.size() != kMaxTownsHeld || whole != 0) Fail("outposts keys: a SAY past the outposts a player keeps is taken as read whole");
     if (!EncodeTownsSay(&msgs, std::vector<TownRow>(), 1) || msgs.size() != 1 || DecodeTowns(&msgs[0][0], msgs[0].size(), &op, &fl, &back) != 1
         || (unsigned)fl != (kSayFirst | kSayWhole) || !back.empty())
         Fail("outposts keys: an empty SAY read whole is not one message");
@@ -8812,6 +9299,221 @@ void t_t1592_reset_strip_files()
     bk.teams[0].members[0].snap = unk;
     if (swteam::ResetStripTeams(swteam::BookFile(bk), &tout, &nt, &ns, &twhy)) Fail("t1592 fold: a pre-join standing of an unknown version is carried");
 }
+/* T-1701 (owner 2256): one profile's own\<profile>\ folder on the world server as files by name, own.index among them */
+typedef std::map<std::string, std::vector<char> > T1701Folder;
+static std::vector<char> T1701Bytes(const std::string& s) { return std::vector<char>(s.begin(), s.end()); }
+static std::string T1701Text(const T1701Folder& f, const std::string& name)
+{
+    const T1701Folder::const_iterator it = f.find(name);
+    return it == f.end() ? std::string() : std::string(it->second.begin(), it->second.end());
+}
+static void T1701Put(T1701Folder* f, std::map<std::string, ownrecw::Held>* idx, const std::string& key, const std::vector<char>& b, unsigned long long w, unsigned long long r, unsigned int people)
+{
+    ownrecw::Held h; h.have = true; h.w = w; h.r = r; h.len = (unsigned int)b.size(); h.crc = coopstore::Crc32(&b[0], b.size()); h.people = people; h.at = 1700000000ULL + w;
+    (*idx)[key] = h;
+    (*f)[coopown::RecFile(key)] = b;
+    (*f)[coopown::PrevFile(key)] = b;
+}
+/* every kind of own file, with one bought house, one placed piece, help on another player's piece and two found outposts; the highest receipt is 111 */
+static T1701Folder T1701World()
+{
+    T1701Folder f; std::map<std::string, ownrecw::Held> idx;
+    std::vector<coopown::BuildRow> rows(2);
+    rows[0].key = "house"; rows[0].place = "bought"; rows[0].state = "s"; rows[1].key = "wall"; rows[1].place = "placed"; rows[1].state = "s";
+    std::vector<coopown::HelpRecRow> help(1); help[0].key = "matewall"; help[0].slot = 2; help[0].nextSeq = 5;
+    std::vector<char> b;
+    coopown::EncodeBuildRec(rows, &b); T1701Put(&f, &idx, "pp.build", b, 40, 100, 2);
+    coopown::EncodeHelpRec(help, &b); T1701Put(&f, &idx, "pp.help", b, 41, 101, 1);
+    std::set<unsigned int> found; found.insert(1); found.insert(7);
+    coopown::EncodeOutpostsRec(found, &b); T1701Put(&f, &idx, "pp.outposts", b, 42, 102, 2);
+    coopown::FactionRec fac; fac.name = "Nameless"; fac.platoonIds = 7;
+    coopown::FacRow fr; fr.sid = "hub"; fr.rel = 40; fr.relBack = 40; fac.rows.push_back(fr);
+    coopown::EncodeFaction(fac, &b); T1701Put(&f, &idx, "pp.faction", b, 43, 103, 1);
+    static const char* const kOther[] = { "pp.money", "pp.research", "pp.map", "pp.settings", "pp.squad.Nameless_0", "pp.sqhead.Nameless_0",
+                                          "pp.left.notes", "pp.ledger", "pp.handover" };
+    for (size_t i = 0; i < sizeof(kOther) / sizeof(kOther[0]); ++i)
+    {
+        if (!ownrecw::IsTravelKey(kOther[i])) Fail(std::string("t1701: not a key that travels: ") + kOther[i]);
+        T1701Put(&f, &idx, kOther[i], T1701Bytes(std::string("the bytes of ") + kOther[i]), 20 + i, 90 + i, 3);
+    }
+    idx["pp.settings"].r = 111;
+    f["own.index"] = T1701Bytes(ownrecw::ServerIndexText(idx)); f["own.index.prev"] = f["own.index"];
+    return f;
+}
+/* the reset over that folder by its rules: what the reset world gets of own\, then - the box not ticked - the plan's files */
+static T1701Folder T1701Reset(const T1701Folder& world, bool keepBuildings, bool active)
+{
+    T1701Folder out;
+    if (worldreset::ResetWorldGets("own", worldreset::ResetClassify("own", 1), keepBuildings ? 1 : 0) == worldreset::kResetGetCopy) out = world;
+    if (keepBuildings) return out;
+    std::map<std::string, ownrecw::Held> idx;
+    const int pick = ownrecw::ResetIndexPick(coopstore::kFileReadable, T1701Text(out, "own.index"), coopstore::kFileReadable, T1701Text(out, "own.index.prev"), &idx);
+    std::vector<std::pair<std::string, std::vector<char> > > recs; std::string index, why; long long had = 0, rows = 0;
+    const int road = ownrecw::ResetBuildingsPlan(pick, idx, active, ownrecw::ResetStripReceipt(ownrecw::MaxReceipt(idx), 50), &recs, &index, &had, &rows, &why);
+    if (road != ownrecw::kPlanEmpty || recs.size() != 3 || had != 3 || rows != 5) { Fail("t1701: a folder with buildings, help and found-outposts records is not emptied of all three"); return out; }
+    for (size_t i = 0; i < recs.size(); ++i) { out[coopown::RecFile(recs[i].first)] = recs[i].second; out[coopown::PrevFile(recs[i].first)] = recs[i].second; }
+    out["own.index"] = T1701Bytes(index); out["own.index.prev"] = out["own.index"];
+    return out;
+}
+/* the buildings a game lays at its next start, from the folder's copy when its take fetches it (-1 = the folder's index or record is bad) */
+static int T1701PiecesAtStart(const T1701Folder& f)
+{
+    std::map<std::string, ownrecw::Held> idx;
+    if (!ownrecw::ParseServerIndex(T1701Text(f, "own.index"), &idx)) return -1;
+    const std::string t = T1701Text(f, "pp.build.rec");
+    if (!ownrecw::LiveIsIndexed(idx["pp.build"], t.data(), t.size())) return -1;
+    /* the game's own store in the reset world: its carry left the buildings record behind, so nothing local stands against the copy */
+    if (!coopown::CarryKeyDropped("pp.build") || ownrecw::TakeDecide(ownrecw::LocalVer(), idx["pp.build"], false, 0) != ownrecw::kTakeGet) return -1;
+    std::vector<coopown::BuildRow> rows;
+    return coopown::DecodeBuildRec(T1701Bytes(t), &rows) ? (int)rows.size() : -1;
+}
+/* A RESET OVER A FOLDER WITH EVERY KIND OF OWN FILE: ticked, every file as it was; not ticked, no building, help or found outpost left in either
+   copy of the three records, every other file and index line as it was, and the world the reset read from untouched. */
+void t_t1701_reset_buildings_box_over_own_folder()
+{
+    using namespace ownrecw;
+    const T1701Folder world = T1701World();
+    if (T1701PiecesAtStart(world) != 2) Fail("t1701: the folder copied whole does not bring its two buildings to the next start (the fault this guards)");
+    const T1701Folder on = T1701Reset(world, true, true), off = T1701Reset(world, false, true);
+    if (on != world || T1701PiecesAtStart(on) != 2) Fail("t1701: with the box ticked an own file changed");
+    if (T1701PiecesAtStart(off) != 0) Fail("t1701: with the box not ticked a building comes back at the next start");
+    static const char* const kEmptied[] = { "pp.build", "pp.help", "pp.outposts" };
+    std::map<std::string, Held> was, now;
+    if (!ParseServerIndex(T1701Text(world, "own.index"), &was) || !ParseServerIndex(T1701Text(off, "own.index"), &now) || was.size() != now.size()) Fail("t1701: the index after the reset");
+    for (int k = 0; k < 3; ++k)
+    {
+        const std::string key = kEmptied[k], live = T1701Text(off, coopown::RecFile(key));
+        if (T1701Text(off, coopown::PrevFile(key)) != live || !LiveIsIndexed(now[key], live.data(), live.size())) Fail("t1701: the emptied " + key + ", its .prev and its index line do not agree");
+        if (!ContentReadable(key, live.data(), live.size())) Fail("t1701: the world server's own check refuses the emptied " + key);
+        if (now[key].r <= 111 || now[key].w != was[key].w || now[key].people != 0) Fail("t1701: the emptied " + key + " has no receipt above every one issued");
+    }
+    std::vector<coopown::HelpRecRow> help;
+    if (!coopown::DecodeHelpRec(T1701Bytes(T1701Text(off, "pp.help.rec")), &help) || !help.empty()) Fail("t1701: help on another player's piece is kept");
+    std::set<unsigned int> found;
+    if (!coopown::DecodeOutpostsRec(T1701Bytes(T1701Text(off, "pp.outposts.rec")), &found) || !found.empty()) Fail("t1701: the old world's outpost numbers are kept as found");
+    if (now["pp.build"].r == now["pp.help"].r || now["pp.help"].r == now["pp.outposts"].r || now["pp.build"].r == now["pp.outposts"].r) Fail("t1701: one receipt is given twice");
+    if (off.size() != world.size()) Fail("t1701: a file was added or lost");
+    for (T1701Folder::const_iterator it = world.begin(); it != world.end(); ++it)
+    {
+        if (coopown::CarryFileDropped(it->first, true) || it->first.compare(0, 9, "own.index") == 0) continue;
+        const T1701Folder::const_iterator o = off.find(it->first);
+        if (o == off.end() || o->second != it->second) Fail("t1701: the reset changed " + it->first);
+    }
+    for (std::map<std::string, Held>::const_iterator it = was.begin(); it != was.end(); ++it)
+    {
+        if (coopown::CarryKeyDropped(it->first, true)) continue;
+        std::string a, b;
+        EncodeServerLine(it->first, it->second, &a); EncodeServerLine(it->first, now[it->first], &b);
+        if (a != b) Fail("t1701: the reset changed the index line of " + it->first);
+    }
+    /* what else holds buildings, outposts or their contents goes only with the box ticked, or never as a copy */
+    static const char* const kState[] = { "piece.16.33.platoon", "box.16.33.platoon", "ground.16.33.platoon", "player-towns.txt", "kept-towns.txt", "kept-pieces.txt", "kept-state.txt" };
+    for (size_t i = 0; i < sizeof(kState) / sizeof(kState[0]); ++i)
+        if (worldreset::ResetWorldGets(kState[i], worldreset::ResetClassify(kState[i], 0), 0) != worldreset::kResetGetNone) Fail(std::string("t1701: the reset world gets ") + kState[i]);
+    if (worldreset::ResetWorldGets("zone.16.33.platoon", worldreset::ResetClassify("zone.16.33.platoon", 0), 0) != worldreset::kResetGetNone) Fail("t1701: the reset world gets an area record");
+    /* the reset itself: only with the box not ticked, on the reset world being made, after its files are copied and before the renames */
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+    const size_t kr = sm.find("int KeepResetWorld("), cp = sm.find("ok = ResetCopyTree(from, to, &w);", kr), box = sm.find("    if (!keepBuildings)", kr);
+    const size_t call = sm.find("if (!ResetDropOwnBuildings(stage, &players, &had, &rows, &why))"), ren = sm.find("ResetRenameRetried(wd, oldDir, &t1)", kr);
+    if (kr == std::string::npos || cp == std::string::npos || box == std::string::npos || call == std::string::npos || ren == std::string::npos
+        || !(cp < box && box < call && call < ren) || call - box > 400 || sm.find("ResetDropOwnBuildings(stage", call + 30) != std::string::npos)
+        Fail("t1701: KeepResetWorld does not empty the players' buildings records when (and only when) the buildings box is not ticked");
+}
+/* A PLAYER WHO WAS AWAY DURING THE RESET, their game still holding the old world's buildings record - confirmed, or newer and never sent. */
+void t_t1701_reset_buildings_player_away()
+{
+    using namespace ownrecw;
+    const T1701Folder off = T1701Reset(T1701World(), false, true);
+    std::map<std::string, Held> was, now;
+    if (!ParseServerIndex(T1701Text(T1701World(), "own.index"), &was) || !ParseServerIndex(T1701Text(off, "own.index"), &now)) { Fail("t1701 away: the index"); return; }
+    static const char* const kKeys[] = { "pp.build", "pp.help", "pp.outposts" };
+    for (int k = 0; k < 3; ++k)
+    {
+        const std::string key = kKeys[k];
+        const Held& old = was[key]; const Held& nw = now[key];
+        SentRow sr; sr.w = old.w; sr.r = old.r; sr.crc = old.crc;
+        LocalVer same; same.have = true; same.w = old.w; same.crc = old.crc;
+        LocalVer newer; newer.have = true; newer.w = old.w + 10; newer.crc = 77u;
+        if (TakeDecide(same, nw, false, &sr) != kTakeGet) Fail("t1701 away: the old confirmed " + key + " is not replaced by the empty one");
+        if (TakeDecide(newer, nw, false, &sr) != kTakeGet || TakeDecide(newer, nw, false, 0) != kTakeGet) Fail("t1701 away: a newer " + key + " that never went up wins over the reset");
+        if (TakeRecRoad(false, newer, nw, false) != kRecSetAside) Fail("t1701 away: the newer " + key + " is not set aside");
+        /* the rules alone do not cover a newer copy over an empty previous one: it is kept - the carry leaves the record behind for that */
+        if (TakeRecRoad(false, newer, nw, true) != kRecKeepLocal || !coopown::CarryKeyDropped(key, true)) Fail("t1701 away: the carry does not leave " + key + " behind");
+        /* sent up without a take: refused, whatever its number; with no record held it would be stored - why the record is emptied, not dropped */
+        int why = 0;
+        if (JudgeBase(nw, false, newer.w, 400, newer.crc, 1000, sr.r, &why) != kSuperseded || why != kWhyStaleBase) Fail("t1701 away: the old " + key + " sent up is taken");
+        if (JudgeBase(nw, false, newer.w, 400, newer.crc, 1000, 0, &why) != kSuperseded) Fail("t1701 away: the old " + key + " sent up with no receipt is taken");
+        if (JudgeBase(Held(), false, newer.w, 400, newer.crc, 1000, sr.r, &why) != kStored || TakeDecide(newer, Held(), false, &sr) != kTakeLocalOnly) Fail("t1701 away: (why emptied, not dropped)");
+        /* the first building placed in the reset world, made from the empty record, is taken */
+        if (JudgeBase(nw, false, nw.w + 1, 90, 5u, 1000, nw.r, &why) != kStored) Fail("t1701 away: " + key + " of the reset world is refused");
+    }
+    std::vector<coopown::BuildRow> base, live(1), merged; int gone = 0;
+    live[0].key = "newhut"; live[0].place = "p"; live[0].state = "s";
+    if (!coopown::DecodeBuildRec(T1701Bytes(T1701Text(off, "pp.build.rec")), &base)) Fail("t1701 away: the emptied buildings record does not read");
+    coopown::MergeBuildRows(base, live, std::set<std::string>(), &merged, &gone);
+    if (merged.size() != 1 || merged[0].key != "newhut") Fail("t1701 away: the first building of the reset world brings old ones with it");
+    /* a player with no own folder, or none of the three records, on the world server: all given, so their own old copy loses too */
+    std::vector<std::pair<std::string, std::vector<char> > > recs; std::string index, why; long long had = 0, rows = 0;
+    std::map<std::string, Held> none, got;
+    if (ResetBuildingsPlan(kIdxPickNone, none, true, 200, &recs, &index, &had, &rows, &why) != kPlanEmpty || recs.size() != 3 || had != 0 || !ParseServerIndex(index, &got) || got.size() != 3
+        || got["pp.build"].w != 1 || got["pp.build"].r != 200 || got["pp.help"].r != 201 || got["pp.outposts"].r != 202)
+        Fail("t1701 away: a player with no records on the world server is not given the empty ones");
+    LocalVer lone; lone.have = true; lone.w = 50; lone.crc = 5u;
+    if (TakeDecide(lone, got["pp.build"], false, 0) != kTakeGet) Fail("t1701 away: a buildings record the world server never had wins over the reset");
+    /* a deleted profile's folder: nothing given; what it holds is emptied; an index that cannot be read refuses */
+    if (ResetBuildingsPlan(kIdxPickNone, none, false, 200, &recs, &index, &had, &rows, &why) != kPlanSkip || !recs.empty()) Fail("t1701 away: a deleted profile is given records");
+    if (ResetBuildingsPlan(kIdxPickLive, was, false, 200, &recs, &index, &had, &rows, &why) != kPlanEmpty || had != 3) Fail("t1701 away: a deleted profile's buildings are kept");
+    why.clear();
+    if (ResetBuildingsPlan(kIdxPickRefuse, none, true, 200, &recs, &index, &had, &rows, &why) != kPlanRefuse || why.empty()) Fail("t1701 away: an index that cannot be read is not refused");
+}
+/* TWO PLAYERS, BOTH BOXES NOT TICKED: the buildings step, then the standings step over what it wrote, one player with every own file and
+   one with none on the world server - every record written has a receipt of its own, above every one issued. And BOX TICKED: the outpost
+   ids go on from the world as it was, so no id of an outpost that was not carried is given again. */
+void t_t1701_reset_two_players_and_outpost_ids()
+{
+    using namespace ownrecw;
+    const T1701Folder world = T1701World();
+    std::map<std::string, Held> idx[2];
+    if (!ParseServerIndex(T1701Text(world, "own.index"), &idx[0])) { Fail("t1701 two: the index"); return; }
+    const int pick[2] = { kIdxPickLive, kIdxPickNone };
+    std::set<unsigned long long> given; size_t written = 0;
+    unsigned long long r = ResetStripReceipt(MaxReceipt(idx[0]) > MaxReceipt(idx[1]) ? MaxReceipt(idx[0]) : MaxReceipt(idx[1]), 50);
+    if (r != 112) Fail("t1701 two: the first receipt");
+    for (int p = 0; p < 2; ++p)
+    {
+        std::vector<std::pair<std::string, std::vector<char> > > recs; std::string index, why; long long had = 0, rows = 0;
+        if (ResetBuildingsPlan(pick[p], idx[p], true, r, &recs, &index, &had, &rows, &why) != kPlanEmpty || !ParseServerIndex(index, &idx[p])) { Fail("t1701 two: the buildings step"); return; }
+        r += (unsigned long long)recs.size();
+        for (size_t i = 0; i < recs.size(); ++i, ++written) given.insert(idx[p][recs[i].first].r);
+    }
+    r = ResetStripReceipt(MaxReceipt(idx[0]) > MaxReceipt(idx[1]) ? MaxReceipt(idx[0]) : MaxReceipt(idx[1]), 50);
+    for (int p = 0; p < 2; ++p)
+    {
+        const std::string fac = T1701Text(world, "pp.faction.rec");
+        std::vector<char> rec, none; std::string index, why;
+        const int road = ResetStripPlan(kIdxPickLive, idx[p], true, p == 0, p == 0 ? T1701Bytes(fac) : none, false, none, r, &rec, &index, &why);
+        if (road != (p == 0 ? kPlanStrip : kPlanEmpty) || !ParseServerIndex(index, &idx[p])) { Fail("t1701 two: the standings step (" + why + ")"); return; }
+        given.insert(idx[p]["pp.faction"].r); ++r; ++written;
+        if (idx[p]["pp.build"].r <= 111 || idx[p]["pp.build"].people != 0) Fail("t1701 two: the standings step undoes the buildings step");
+    }
+    if (written != 8 || given.size() != 8 || *given.begin() <= 111) Fail("t1701 two: a receipt is given twice, or is not above every one issued");
+
+    std::vector<townkeep::TownRow> said(2), carried(1), none, back;
+    said[0].id = 2; said[1].id = 9; carried[0].id = 2;   /* 9 has no kept piece: not carried */
+    if (townkeep::NextIdAtLoad(1, none, carried) != 3) Fail("t1701 ids: (the fault) with next id 1 in the file, 9 is given again");
+    unsigned next = 0; std::string why;
+    const std::string text = townkeep::EncodeTownsFile(townkeep::kKeptTownsHeader, none, true, townkeep::NextIdAtLoad(0, said, none));
+    if (!townkeep::DecodeTownsFile(text, townkeep::kKeptTownsHeader, true, &back, &why, &next) || townkeep::NextIdAtLoad(next, none, carried) != 10) Fail("t1701 ids: the id of an outpost not carried is given again");
+    if (townkeep::NextIdAtLoad(12, said, none) != 12) Fail("t1701 ids: the id of an outpost gone before the reset is given again");
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+    if (sm.find("const unsigned nextTownId = townkeep::NextIdAtLoad(nextSaid > nextOld ? nextSaid : nextOld, said, oldKeptTowns);") == std::string::npos
+        || sm.find("townkeep::EncodeTownsFile(townkeep::kKeptTownsHeader, keptTowns, true, nextTownId)") == std::string::npos)
+        Fail("t1701 ids: the reset does not carry the next outpost id of the world as it was");
+    /* an index that cannot be read: a live profile's refuses either step, another's only the standings step */
+    if (sm.find("if (k == ownrecw::kIdxPickRefuse && skipDead && active.count(*it) == 0)") == std::string::npos
+        || sm.find("ResetOwnFoldersRead(stage, \"buildings\", true, &o, why)") == std::string::npos || sm.find("ResetOwnFoldersRead(stage, \"standings\", false, &o, why)") == std::string::npos)
+        Fail("t1701: a deleted profile's unreadable index refuses the buildings step");
+}
 /* T-1592 fold A / B: a game that stays open through the reset drops the team record it holds from the old world once it is welcomed into
    the reset world (an ordinary reconnect to the same world, or no welcomed link, keeps it); every reset try starts from an empty stage. */
 void t_t1592_fold_record_world_and_stage()
@@ -8830,5 +9532,1497 @@ void t_t1592_fold_record_world_and_stage()
         Fail("t1592 fold A: RecordTick does not drop another world's record before it reads it, or the record's world is not noted when it arrives");
     if (sm.find("worldreset::ResetStageRoad(KeepExists(stage), KeepIsDir(stage))") == std::string::npos || sm.find("the reset world is made in it again") != std::string::npos)
         Fail("t1592 fold B: the reset still makes the reset world in a leftover stage");
+}
+/* ---- THE TOWNS' PENDING NOTES, LISTED AGAIN ONLY AFTER A CHANGE (pendinputs.h) ---- */
+namespace {
+struct PgRec { int area; int usable; PgRec() : area(-1), usable(0) {} };   /* area -1: no position */
+struct PgList
+{
+    std::map<std::string, std::string> rows; int noGame, absent;
+    PgList() : noGame(0), absent(0) {}
+    bool Same(const PgList& o) const { return rows == o.rows && noGame == o.noGame && absent == o.absent; }
+};
+const int kPgAreas = 5, kPgIds = 9, kPgBudget = 2;
+/* the omissions the proof makes: 1 + i = input i is not looked at; the rest leave out one Bump (or the owed mark) at its writer */
+const int kPgNoOwe = 100, kPgNoRecMove = 101, kPgNoBits = 102, kPgNoRoster = 103, kPgNoEngine = 104, kPgNoSwap = 105;
+/* store.cpp's inputs and its list in small: the same rules (townpending.h), the same counting containers, the same gate */
+struct PgWorld
+{
+    pendinputs::Map<std::string> notes; pendinputs::Map<int, pendinputs::NeverSame<int> > testNotes; pendinputs::Map<void*> here; pendinputs::Set failed;
+    pendinputs::Count marks; pendinputs::Gate gate;
+    std::map<std::string, PgRec> recs, leftRecs; long long recSeq;
+    std::set<std::string> bits, leftBits; std::map<std::string, int> engineHas, engine;
+    int holder[kPgAreas], heldOther[kPgAreas]; long long mapSeq; int mapAge;
+    int inWorld[4]; int rosterGen, linkGen, linkUp, mySlot, blocked;
+    PgList list; long long built, kept; int omit;
+    PgWorld() : recSeq(0), mapSeq(0), mapAge(99), rosterGen(1), linkGen(1), linkUp(1), mySlot(0), blocked(0), built(0), kept(0), omit(0)
+    {
+        for (int i = 0; i < kPgAreas; ++i) { holder[i] = -1; heldOther[i] = 0; }
+        for (int i = 0; i < 4; ++i) inWorld[i] = 0;
+    }
+    void Mark(int left) { if (omit != left) marks.Bump(); }
+    pendinputs::Snapshot Now() const
+    {
+        pendinputs::Snapshot s;
+        s.v[pendinputs::kNotes] = notes.Changes(); s.v[pendinputs::kTestNotes] = testNotes.Changes(); s.v[pendinputs::kHere] = here.Changes();
+        s.v[pendinputs::kPlaceFailed] = failed.Changes(); s.v[pendinputs::kMarks] = marks.Now(); s.v[pendinputs::kRecords] = recSeq;
+        s.v[pendinputs::kMapSeq] = mapSeq; s.v[pendinputs::kMapFresh] = mapAge <= 5 ? 1 : 0; s.v[pendinputs::kLinkUp] = linkUp;
+        s.v[pendinputs::kLinkGen] = linkGen; s.v[pendinputs::kMySlot] = mySlot;
+        if (omit >= 1 && omit <= pendinputs::kInputs) s.v[omit - 1] = 0;
+        return s;
+    }
+    int Engine(const std::string& id, int* budget)
+    {
+        const std::map<std::string, int>::const_iterator c = engineHas.find(id);
+        if (c != engineHas.end()) return c->second;
+        if (*budget <= 0 || blocked != 0) { if (omit != kPgNoOwe) gate.Owe(); return -1; }
+        --*budget;
+        const int has = engine.count(id) != 0 ? engine[id] : 0;
+        engineHas[id] = has;
+        return has;
+    }
+    int Place(const std::string& id, int area, int* budget)
+    {
+        int in = -1, held = -1;
+        if (area >= 0 && mapAge <= 5)
+        {
+            held = heldOther[area];
+            if (held == 1 && holder[area] >= 0 && holder[area] != mySlot) in = (rosterGen != linkGen || linkUp == 0) ? -1 : inWorld[holder[area]];
+        }
+        const std::map<std::string, PgRec>::const_iterator r = recs.find(id);
+        const int usable = (r != recs.end() && r->second.area >= 0 && r->second.usable != 0) ? 1 : 0;
+        const int has = townpending::NeedsLookup(held, in) != 0 ? Engine(id, budget) : -1;
+        return townpending::Placeable(has, held, in, usable, failed.count(id) != 0 ? 1 : 0);
+    }
+    void Row(PgList* out, const std::string& id, const std::string& town, int area, int place)
+    {
+        const int role = townpending::NoteRole(1, 0, 0, area >= 0 ? 1 : 0, place);
+        if (role == townpending::kNoteUnplaceable) { if (place == townpending::kPlaceNoGame) ++out->noGame; else ++out->absent; return; }
+        char a[16]; sprintf(a, "@%d;", area);
+        out->rows[id] += town + a;
+    }
+    void Build()
+    {
+        gate.Begin(Now());
+        int budget = kPgBudget; PgList l;
+        for (std::map<std::string, std::string>::const_iterator it = notes.begin(); it != notes.end(); ++it)
+        {
+            if (it->second.empty() || bits.count(it->first) != 0 || here.count(it->first) != 0) continue;
+            const std::map<std::string, PgRec>::const_iterator r = recs.find(it->first);
+            const int area = r != recs.end() ? r->second.area : -1;
+            Row(&l, it->first, it->second, area, Place(it->first, area, &budget));
+        }
+        for (std::map<std::string, int>::const_iterator tn = testNotes.begin(); tn != testNotes.end(); ++tn) Row(&l, tn->first, "test", tn->second, Place(tn->first, tn->second, &budget));
+        list = l; ++built;
+    }
+    void Frame(int always) { if (always != 0 || gate.Due(Now()) != 0) Build(); else ++kept; }
+    void Step(int op, int id, int a, int b)
+    {
+        char n[16]; sprintf(n, "Fac_%d", id);
+        const std::string k(n), town(b % 2 != 0 ? "TownA" : "TownB");
+        void* const p = (void*)&holder[a % kPgAreas];
+        if (op == 0) notes[k] = town;
+        else if (op == 1) notes.erase(k);
+        else if (op == 2) { PgRec r; r.area = a - 1; r.usable = b % 2; recs[k] = r; ++recSeq; }   /* a whole record */
+        else if (op == 3) { if (recs.erase(k) != 0) ++recSeq; }
+        else if (op == 4) { if (recs.count(k) != 0) { recs[k].area = a - 1; Mark(kPgNoRecMove); } }   /* a position alone */
+        else if (op == 5) here[k] = p;   /* seen here, or another squad object under the same id */
+        else if (op == 6) { const std::map<std::string, void*>::const_iterator h = here.find(k); if (h != here.end()) here.erase(h); }
+        else if (op == 7) { bits.insert(k); Mark(kPgNoBits); }
+        else if (op == 8) { bits.erase(k); Mark(kPgNoBits); }
+        else if (op == 9) { if (b % 3 != 0) failed.insert(k); else failed.erase(k); }
+        else if (op == 10) { for (int i = 0; i < kPgAreas; ++i) { const int h = (a + i * b) % 5 - 1; holder[i] = h; heldOther[i] = (h >= 0 && h != mySlot) ? 1 : 0; } ++mapSeq; mapAge = 0; }
+        else if (op == 11) mapAge = b % 3 == 0 ? 6 : mapAge + 1;   /* time passes: no event */
+        else if (op == 12) { inWorld[a % 4] = b % 2; rosterGen = linkGen; Mark(kPgNoRoster); }
+        else if (op == 13) { if (b % 4 == 0) ++linkGen; else linkGen = rosterGen; }
+        else if (op == 14) linkUp = b % 3 != 0 ? 1 : 0;
+        else if (op == 15) mySlot = a % 4;
+        else if (op == 16) blocked = b % 3 == 0 ? 1 : 0;
+        else if (op == 17) engine[k] = b % 2;   /* the game's own squads: read once per id */
+        else if (op == 18) { if (engineHas.count(k) != 0) { engineHas[k] = 1; Mark(kPgNoEngine); } }   /* asked afresh at a creation */
+        else if (op == 19) { if (b % 2 != 0) testNotes[k + "t"] = a - 1; else testNotes.erase(k + "t"); }
+        else if (op == 20 && b % 4 == 0) { recs.swap(leftRecs); bits.swap(leftBits); Mark(kPgNoSwap); }
+        else if (op == 21 && b % 8 == 0) { notes.clear(); testNotes.clear(); here.clear(); engineHas.clear(); failed.clear(); Build(); }   /* the world's teardown publishes itself */
+    }
+};
+/* one run of random changes; returns the steps after which the kept list was not what a list built on every step is */
+int PgRun(int omit, int steps, unsigned int seed, long long* kept)
+{
+    PgWorld always, gated; gated.omit = omit;
+    int wrong = 0;
+    for (int s = 0; s < steps; ++s)
+    {
+        int d[4];
+        for (int i = 0; i < 4; ++i) { seed = seed * 1103515245u + 12345u; d[i] = (int)((seed >> 16) & 0x7FFF); }
+        const int op = d[0] % 26, id = d[1] % kPgIds, a = d[2] % (kPgAreas + 1), b = d[3];   /* 22..25: a frame with no change */
+        always.Step(op, id, a, b); gated.Step(op, id, a, b);
+        always.Frame(1); gated.Frame(0);
+        if (!always.list.Same(gated.list)) ++wrong;
+    }
+    if (kept != 0) *kept = gated.kept;
+    return wrong;
+}
+}   /* namespace */
+void t_t1700_pend_counts()
+{
+    using namespace pendinputs;
+    int x = 0, y = 0;
+    Map<void*> m; long c = m.Changes();
+    m["a"] = &x; if (m.Changes() == c || m.count("a") != 1) Fail("t1700: a new key does not count"); c = m.Changes();
+    m["a"] = &x; if (m.Changes() != c) Fail("t1700: the same value again counts as a change");
+    m["a"] = &y; if (m.Changes() == c || m.find("a")->second != &y) Fail("t1700: a replaced value does not count"); c = m.Changes();
+    if (m.erase(std::string("b")) != 0 || m.Changes() != c) Fail("t1700: erasing nothing counts");
+    if (m.erase(std::string("a")) != 1 || m.Changes() == c) Fail("t1700: an erased key does not count"); c = m.Changes();
+    m.clear(); if (m.Changes() != c) Fail("t1700: clearing an empty map counts");
+    m["a"] = &x; c = m.Changes(); m.erase(m.find("a")); if (m.Changes() == c || !m.empty()) Fail("t1700: an entry erased by its place does not count");
+    m["a"] = &x; c = m.Changes(); m.clear(); if (m.Changes() == c || m.size() != 0) Fail("t1700: a cleared map does not count");
+    Map<int, NeverSame<int> > t; t["a"] = 1; c = t.Changes(); t["a"] = 1; if (t.Changes() == c) Fail("t1700: a value with no test for sameness must count at every write");
+    Set s; c = s.Changes();
+    if (!s.insert("a").second || s.Changes() == c) Fail("t1700: a new id does not count"); c = s.Changes();
+    if (s.insert("a").second || s.Changes() != c) Fail("t1700: the same id again counts");
+    if (s.erase("a") != 1 || s.Changes() == c) Fail("t1700: an erased id does not count");
+    s.insert("a"); c = s.Changes(); s.clear(); if (s.Changes() == c || s.size() != 0) Fail("t1700: a cleared set does not count");
+    Gate g; Snapshot n;
+    if (g.Due(n) != 1) Fail("t1700: the first list is not built");
+    g.Begin(n); if (g.Due(n) != 0) Fail("t1700: nothing changed and the list is built again");
+    for (int i = 0; i < kInputs; ++i) { Snapshot q; q.v[i] = 1; if (g.Due(q) != 1) Fail("t1700: an input's change does not build the list"); }
+    g.Owe(); if (g.Due(n) != 1) Fail("t1700: an owed answer does not build the list");
+    g.Begin(n); if (g.Due(n) != 0) Fail("t1700: a new build does not end the owed mark");
+}
+void t_t1700_pend_model()
+{
+    long long kept = 0;
+    for (unsigned int seed = 1; seed <= 5; ++seed)
+        if (PgRun(0, 6000, seed, &kept) != 0) Fail("t1700: a kept list is not what a list built on every frame is");
+        else if (kept < 600) Fail("t1700: the list is hardly ever kept");
+    /* the same run with one input not looked at, or one writer that does not count, must be seen wrong */
+    std::vector<int> left;
+    for (int i = 1; i <= pendinputs::kInputs; ++i) left.push_back(i);
+    for (int i = kPgNoOwe; i <= kPgNoSwap; ++i) left.push_back(i);
+    for (size_t i = 0; i < left.size(); ++i)
+    {
+        int wrong = 0;
+        for (unsigned int seed = 1; seed <= 5 && wrong == 0; ++seed) wrong = PgRun(left[i], 6000, seed, 0);
+        if (wrong == 0) { char m[96]; sprintf(m, "t1700: the model does not see omission %d", left[i]); Fail(m); }
+    }
+}
+void t_t1700_pend_wiring()
+{
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    if (st.empty()) { Fail("t1700 wiring: store.cpp not read"); return; }
+    /* a function, and what stands in it */
+    static const char* const pin[] = {
+        "void PumpLink()", "if (g_pendGate.Due(PendInputsNow()) != 0) PublishPendingTowns();\n    else\n    {\n        ++g_pendKept; coop::TownGenUnparkAfterPublish();\n",
+        "void PublishPendingTowns()", "g_pendGate.Begin(PendInputsNow());",
+        "int NoteEngineHas(", "if (*budget <= 0 || EngineWritesBlocked()) { g_pendGate.Owe(); return -1; }",
+        "Record& RecordSlotNoted(", "g_recLog.Note(worldId); return g_records[worldId];",
+        "void MirrorKeepConfirmed(", "it->second = bs->second; g_pendMarks.Bump();",
+        "void WriteBitsFileEx(", "g_pendMarks.Bump();",
+        "bool DeletedBitSetNow(", "g_pendMarks.Bump();",
+        "void DeletedBitClearNow(", "g_pendMarks.Bump();",
+        "void LoadBitsFiles()", "g_pendMarks.Bump();",
+        "void ApplyDeletedBits(", "g_pendMarks.Bump();",
+        "void PlaceUnplacedNotes()", "g_noteEngineHas[r.worldId] = 1; g_pendMarks.Bump();",
+        "void StoreWorldLeftOff(", "g_leftBits.swap(g_deletedBits); g_pendMarks.Bump();",
+        "void StoreWorldLeftOn()", "g_deletedBits.swap(g_leftBits); g_pendMarks.Bump();"
+    };
+    for (size_t i = 0; i + 1 < sizeof(pin) / sizeof(pin[0]); i += 2)
+        if (T1080BodyHas(st, pin[i], pin[i + 1]) == 0) Fail((std::string("t1700 wiring: ") + pin[i] + " does not hold: " + pin[i + 1]).c_str());
+    /* every input is noted */
+    static const char* const in[] = { "kNotes] = g_pendingTown.Changes()", "kTestNotes] = g_testPendNotes.Changes()", "kHere] = g_byWorldId.Changes()", "kPlaceFailed] = g_notePlaceFailed.Changes()",
+        "kMarks] = g_pendMarks.Now()", "kRecords] = (long long)g_recLog.seq", "kMapSeq] = (long long)coop::AreaMapApplySeqFreshTS(&fresh)", "kMapFresh] = fresh", "kLinkUp] = LinkUp()", "kLinkGen] = StoreLinkGen()", "kMySlot] = g_mySlot" };
+    if (sizeof(in) / sizeof(in[0]) != (size_t)pendinputs::kInputs) Fail("t1700 wiring: an input has no pin");
+    for (size_t i = 0; i < sizeof(in) / sizeof(in[0]); ++i)
+        if (T1080BodyHas(st, "pendinputs::Snapshot PendInputsNow()", in[i]) == 0) Fail((std::string("t1700 wiring: not noted: ") + in[i]).c_str());
+    /* every line that writes one of these counts on the same line - a new writer too */
+    static const char* const write[] = { "->second.x = ", "->second.z = ", "->second.factionName = ", "->second.file = ", "->second.squadSid = ", "->second.gone = ", "g_roster = ", "g_leftBits.swap(", "g_deletedBits.swap(" };
+    static const int least[] = { 4, 4, 2, 1, 0, 0, 1, 1, 1 };
+    for (size_t i = 0; i < sizeof(write) / sizeof(write[0]); ++i)
+    {
+        int n = 0;
+        for (size_t p = st.find(write[i]); p != std::string::npos; p = st.find(write[i], p + 1))
+        {
+            const size_t b = st.rfind('\n', p) + 1, e = st.find('\n', p);
+            ++n;
+            if (st.substr(b, e - b).find("g_pendMarks.Bump();") == std::string::npos) Fail(("t1700 wiring: a write that does not count: " + st.substr(b, e - b > 160 ? 160 : e - b)).c_str());
+        }
+        if (n < least[i]) Fail((std::string("t1700 wiring: the writers of a field were not found: ") + write[i]).c_str());
+    }
+    for (size_t p = st.find("g_records.erase("); p != std::string::npos; p = st.find("g_records.erase(", p + 1))
+    {
+        const size_t b = st.rfind('\n', p) + 1;
+        if (st.substr(b, p - b).find("g_recLog.Note(") == std::string::npos) Fail("t1700 wiring: a record is erased with no note of it");
+    }
+    if (st.find("pendinputs::Map<void*> g_byWorldId;") == std::string::npos || st.find("pendinputs::Map<std::string> g_pendingTown;") == std::string::npos
+        || st.find("> g_testPendNotes;") == std::string::npos || st.find("pendinputs::Set g_notePlaceFailed;") == std::string::npos) Fail("t1700 wiring: a counting container is a plain one");
+    const std::string zo = T313ReadFile("../coop-plugin/zones.cpp");
+    if (T1080BodyHas(zo, "unsigned AreaMapApplySeqFreshTS(int* fresh)", "NowSec() - g_hostHeldAt <= 5.0") == 0) Fail("t1700 wiring: the area map's age is not read");
+}
+/* T-1301: towns on a line - a place, a radius, whose it is */
+struct CtTown { float x, r; int side, camp, listed; float gate; };   /* gate: the place of its gate, -1 = none */
+struct CtLine
+{
+    std::vector<CtTown> t; float x; int side; int building;
+    CtLine() : x(0.0f), side(1), building(-1) {}
+    int Add(float at, float r, int whose = 0, int camp = 0) { CtTown n; n.x = at; n.r = r; n.side = whose; n.camp = camp; n.listed = 1; n.gate = -1.0f; t.push_back(n); return (int)t.size() - 1; }
+    void* P(int i) { return i < 0 ? 0 : (void*)&t[i]; }
+    static float Off(float a, float b) { return a > b ? a - b : b - a; }
+    void* Near(int camp, int whose)
+    {
+        int best = -1;
+        for (size_t i = 0; i < t.size(); ++i)
+            if (t[i].listed != 0 && (camp == 0 || t[i].camp != 0) && (whose == 0 || t[i].side == whose) && (best < 0 || Off(t[i].x, x) < Off(t[best].x, x))) best = (int)i;
+        return P(best);
+    }
+    bool Listed(void* p) { return ((CtTown*)p)->listed != 0; }
+    bool Covers(void* p, float scale) { return Off(((CtTown*)p)->x, x) < ((CtTown*)p)->r * scale; }
+    bool NearPoint(void* p) { return ((CtTown*)p)->gate >= 0.0f && Off(((CtTown*)p)->gate, x) < 300.0f; }
+    void* NearestOwn() { return Near(0, side); }
+    void* Nearest() { return Near(0, 0); }
+    void* NearestCamp() { return Near(1, 0); }
+    void* BuildingTown() { return P(building); }
+};
+static void CtIs(const char* what, CtLine& w, float x, int now, int want)
+{
+    w.x = x;
+    if (copytown::Step(w, w.P(now)) != w.P(want)) Fail((std::string("t1301: ") + what).c_str());
+}
+void t_t1301_copy_town()
+{
+    {
+        CtLine w; const int a = w.Add(10000.0f, 1000.0f);
+        CtIs("far from every town: none", w, 0.0f, -1, -1);
+        CtIs("just outside: not entered", w, 8900.0f, -1, -1);
+        CtIs("inside: entered", w, 9100.0f, -1, a);
+        CtIs("outside the radius, had it: kept", w, 8600.0f, a, a);
+        CtIs("past 1.5 x the radius: left", w, 8450.0f, a, -1);
+        int changes = 0; void* now = 0;
+        for (float x = 7000.0f; x <= 13000.0f; x += 25.0f) { w.x = x; void* const n = copytown::Step(w, now); if (n != now) ++changes; now = n; }
+        if (changes != 2 || now != 0) Fail("t1301: a walk through one town is not one town entered and left");
+        w.t[a].gate = 8300.0f;
+        CtIs("beside its gate, outside: entered", w, 8400.0f, -1, a);
+        CtIs("beside its gate, outside: kept", w, 8400.0f, a, a);
+    }
+    {
+        CtLine w; const int a = w.Add(10000.0f, 1000.0f), b = w.Add(11800.0f, 700.0f);
+        CtIs("another town is nearer and covers the spot, the first still reaches it: the first is kept", w, 11450.0f, a, a);
+        CtIs("the first no longer reaches it: left at this look", w, 11550.0f, a, -1);
+        CtIs("and the other entered at the next", w, 11550.0f, -1, b);
+        w.t[a].listed = 0;
+        CtIs("the town is gone: not kept where it stood", w, 10000.0f, a, -1);
+        CtIs("the town is gone: the town that covers the spot, at once", w, 11450.0f, a, b);
+        w.t[b].listed = 0;
+        CtIs("no town left", w, 11450.0f, b, -1);
+    }
+    {
+        CtLine w; const int a = w.Add(10000.0f, 1000.0f), own = w.Add(11000.0f, 400.0f, 1);
+        CtIs("its player's own town, within 1.25 x: over the town it has", w, 10520.0f, a, own);
+        CtIs("its player's own town, past 1.25 x: not taken", w, 10480.0f, a, a);
+        w.side = 2;
+        CtIs("somebody else's outpost: no such right", w, 10520.0f, a, a);
+    }
+    {
+        CtLine w; const int a = w.Add(20000.0f, 1000.0f), c = w.Add(10000.0f, 500.0f, 0, 1), d = w.Add(11600.0f, 1000.0f);
+        CtIs("a town left, a camp within 1.5 x", w, 10700.0f, a, c);
+        w.t[d].x = 10900.0f; w.t[d].r = 100.0f;
+        CtIs("no town, a camp past 1.0 x", w, 10700.0f, -1, -1);
+        CtIs("no town, a camp within 1.0 x, a town nearer that does not cover the spot", w, 10480.0f, -1, c);
+    }
+    {
+        CtLine w; const int a = w.Add(10000.0f, 1000.0f), b = w.Add(20000.0f, 1000.0f);
+        w.building = a;
+        CtIs("in a house of a town that does not reach it: that town", w, 8000.0f, -1, a);
+        CtIs("in such a house, another town covers the spot: the other", w, 20100.0f, -1, b);
+        w.t[a].listed = 0;
+        CtIs("in a house of a town that is gone: none", w, 8000.0f, -1, -1);
+    }
+    using copytown::Writer; using copytown::kEngine; using copytown::kThisMod;
+    if (Writer(1, 0, 0, 0) != kThisMod) Fail("t1301: a standing copy is not written");
+    if (Writer(0, 0, 0, 0) != kEngine || Writer(1, 1, 0, 0) != kEngine || Writer(1, 0, 1, 0) != kEngine || Writer(1, 0, 0, 1) != kEngine) Fail("t1301: a copy the engine writes is written twice");
+    if (copytown::Line("12", "Beep", "", "Sho-Battai") != "[COPYTOWN] uid=12 'Beep' none -> 'Sho-Battai'") Fail("t1301: the line of a town entered");
+    if (copytown::Line("12", "Beep", "Sho-Battai", "") != "[COPYTOWN] uid=12 'Beep' 'Sho-Battai' -> none") Fail("t1301: the line of a town left");
+}
+void t_t1301_copy_town_wiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp"), sp = T313ReadFile("../coop-plugin/spawn.cpp"), co = T313ReadFile("../coop-plugin/combat.cpp"), ca = T313ReadFile("../coop-plugin/camp.cpp");
+    if (it.empty() || sp.empty() || co.empty() || ca.empty()) { Fail("t1301 wiring: a source file was not read"); return; }
+    /* only another player's character; not while a world loads, nor at a hand-over, nor over the engine's own step */
+    static const char* const pin[] = { "if (EngineWritesBlocked() || ", "ItCcIsCopy(ch, &cu) == 0 || cu != uid) continue;", "if (!HasPuppet(uid) || HandoffPendingHas(uid))",
+        "s.town == it->second.town) CtWritePod(s.rec, s.town, 0);",
+        "copytown::Writer(IsSuppressed(ch) ? 1 : 0, s.carried, s.unconscious, s.dead) == copytown::kEngine" };
+    for (size_t i = 0; i < sizeof(pin) / sizeof(pin[0]); ++i) if (T1080BodyHas(it, "void CopyTownSafePoint()", pin[i]) == 0) Fail((std::string("t1301 wiring: not in the look: ") + pin[i]).c_str());
+    if (T1080BodyHas(sp, "void PlayerCharTableTick()", "if (!net::IsUidMine(*it)) copies.push_back(*it);\n    CopyTownPlayers(copies);") == 0) Fail("t1301 wiring: the sweep does not hand the copies over");
+    if (T1080BodyHas(sp, "void SpawnWorldTeardown()", "CopyTownWorldTeardown();") == 0) Fail("t1301 wiring: the rows outlive their world");
+    /* written with the AI worker paused, and nowhere else */
+    if (T1080BodyHas(co, "void detour_tsRagdollUpdates(", "coop::CopyTownSafePoint();") == 0) Fail("t1301 wiring: no look at the safe point");
+    if (T1080BodyHas(ca, "void detour_cpDestroy(", "orig_cpDestroy(list, town);\n    coop::CopyTownListChanged();") == 0) Fail("t1301 wiring: a destroyed town asks for no look");
+}
+void t_t1301_carried_off()
+{
+    using namespace coopcrime;
+    if (KidnapMarkDecide(15, 170, 170, true, 0) != kKidnapSet) Fail("t1301: a townsman of this game, carried off, gets no mark");
+    if (KidnapMarkDecide(15, 170, 170, false, 0) != kKidnapNone) Fail("t1301: a townsman another game runs is marked here");
+    if (KidnapMarkDecide(15, 170, 171, true, 0) != kKidnapNone) Fail("t1301: the crime names somebody else, the carried body is marked");
+    if (KidnapMarkDecide(15, 0, 0, true, 0) != kKidnapNone) Fail("t1301: a crime with no victim marks somebody");
+    for (int crime = 0; crime <= 20; ++crime) if (crime != 15 && KidnapMarkDecide(crime, 170, 170, true, 0) != kKidnapNone) Fail("t1301: another crime marks its victim as carried off");
+    for (int slave = 1; slave <= 3; ++slave) if (KidnapMarkDecide(15, 170, 170, true, slave) != kKidnapSlave) Fail("t1301: a slave led away is marked as carried off");
+    if (KidnapMarkDecide(15, 170, 170, true, -1) != kKidnapUnread) Fail("t1301: a body that does not read is marked");
+    /* set when the crime arrives and when the body is picked up here, whichever is later; both on the owner's last word */
+    const std::string cr = T313ReadFile("../coop-plugin/crime.cpp"), sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    if (cr.empty() || sp.empty()) { Fail("t1301 carried off: a source file was not read"); return; }
+    if (T1080BodyHas(cr, "static void CrimeApplyDrainBody()", "if (v != 0) KidnapMark(s.crime, s.victimUid, uid, s.victimUid, ") == 0) Fail("t1301 carried off: the arriving crime sets no mark");
+    if (T1080BodyHas(cr, "static void CrimeApplyDrainBody()", "at.victimUid = s.victimUid; g_ownerKnownAt[uid] = at;") == 0) Fail("t1301 carried off: the owner's victim is not kept");
+    if (T1080BodyHas(cr, "void CrimeCarriedOffPickup(", "KidnapMark(k->second, at->second.victimUid, carrierUid, bodyUid, ") == 0) Fail("t1301 carried off: the pick-up does not ask the owner's last word");
+    if (T1080BodyHas(sp, "void CarryApplyPass(", "if (bodyMine) CrimeCarriedOffPickup(carrierUid, w.body);") == 0) Fail("t1301 carried off: a pick-up here sets no mark");
+}
+/* ---- WHAT A RESET DOES WITH EVERY FILE OF A WORLD FOLDER (worldreset.h) ---- */
+static std::string T1722Gets(const std::string& name, int isDir)
+{
+    using namespace worldreset;
+    const int k = ResetClassify(name, isDir), g = ResetWorldGets(name, k, 0);
+    if (ResetWorldGets(name, k, 1) != g) return "depends on the buildings box";
+    return k == kResetUnknown ? "unknown" : g == kResetGetCopy ? "comes along" : "stays";
+}
+void t_t1722_reset_names()
+{
+    using namespace worldreset;
+    static const char* const along[] = { "bans.txt", "BANS.TXT", "bans.txt.tmp", "bans.txt.1", "admins.txt", "admins.txt.tmp", "rules.made", "kenshi_api.cfg", "rules.txt",
+                                         "admin-security-20261226.log" };
+    for (size_t i = 0; i < sizeof(along) / sizeof(along[0]); ++i)
+        if (T1722Gets(along[i], 0) != "comes along") Fail(std::string("t1722: '") + along[i] + "' " + T1722Gets(along[i], 0) + " at a reset");
+    static const char* const stays[] = { "weather.txt", "weather.txt.tmp", "homes.txt", "dlgsaid.txt", "dlglocks.txt", "gone_notes.txt", "ground_gone_wait.txt", "wholeaway.txt",
+                                         "orphans.txt", "cagemark.txt", "placed-held.txt", "placed-held.txt.4242.tmp", "startup.progress", "startup.progress.tmp", "host.key",
+                                         "stop.request", "stop.request.taken", "netthrottle.request", "netthrottle.request.taken", "loopstall.request", "loopstall.request.taken",
+                                         "shown-town-copies-5286261971912e51d592b3bccb661dcf.txt", "dlgsaid_left_ab_1.txt", "build_help_owed_ab.txt", "build_handoffs_owed_ab.txt", "research_takes_pending_ab.txt",
+                                         "box.1.2._ab.3.-4.gens", "box.1.2._ab.3.-4.gens.tmp", "box.1.2._ab.3.-4.stale", "zone.1.2.platoon.refused-1700000000",
+                                         "x_7.platoon.4242.tmp", "zone.1.2.platoon.4242.tmp", "queue.txt.4242.tmp", "deleted.Drifters.bits.tmp4242",
+                                         "world.txt.4242.tmp", "slots.txt.4242.tmp" };
+    for (size_t i = 0; i < sizeof(stays) / sizeof(stays[0]); ++i)
+        if (T1722Gets(stays[i], 0) != "stays") Fail(std::string("t1722: '") + stays[i] + "' " + T1722Gets(stays[i], 0) + " at a reset");
+    if (T1722Gets("recover", 1) != "stays" || T1722Gets("own", 1) != "comes along") Fail("t1722: the recover or the own folder");
+    /* a folder of a list's name, and names nobody writes, stay unknown */
+    static const char* const none[] = { "bans", "bans.txt.old", "bans.txt.2", "notes.txt", "notes.txt.4242.tmp", "4242.tmp", ".gens", ".stale", "x.refused-12", "x.platoon.refused-",
+                                        "x.platoon.refused-1a", ".platoon.refused-12", "shown-town-copies-.txt", "shown-town-copies-ab", "recover", "x.tmp4242" };
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); ++i)
+        if (T1722Gets(none[i], 0) != "unknown") Fail(std::string("t1722: '") + none[i] + "' " + T1722Gets(none[i], 0) + " at a reset");
+    if (T1722Gets("bans.txt", 1) != "unknown" || T1722Gets("admins.txt", 1) != "unknown") Fail("t1722: a folder named as a list is copied");
+    /* counted in the log line of the records, not named one by one */
+    if (!ResetCountsAsRecord("Box.1.2._ab.3.-4.gens") || !ResetCountsAsRecord("x_7.platoon.4242.tmp") || !ResetCountsAsRecord("x_7.meta.prev") || !ResetCountsAsRecord("zone.1.2.platoon.refused-17")
+        || ResetCountsAsRecord("weather.txt") || ResetCountsAsRecord("queue.txt.4242.tmp")) Fail("t1722: what counts as a record in the reset's log");
+}
+/* A SMALL WORLD WITH A BAN AND AN ADMIN IN IT, RESET BY THE RULES (KeepResetWorld itself is in the world server's program: its use of
+   the rules is read below). A folder is its files' names and bytes. */
+typedef std::map<std::string, std::string> T1722Folder;
+static T1722Folder T1722Reset(const T1722Folder& world)
+{
+    T1722Folder out;
+    for (T1722Folder::const_iterator it = world.begin(); it != world.end(); ++it)
+        if (worldreset::ResetWorldGets(it->first, worldreset::ResetClassify(it->first, 0), 0) == worldreset::kResetGetCopy) out[it->first] = it->second;
+    return out;
+}
+void t_t1722_reset_bans_and_admins()
+{
+    const std::string villain(32, 'a'), helper(32, 'b');
+    admincmd::Ban ban; ban.id = villain; ban.name = "Villain"; ban.reason = "stole the bread";
+    bool changed = false;
+    T1722Folder w;
+    w["slots.txt"] = "slots"; w["weather.txt"] = "rain"; w["homes.txt"] = "home"; w["clock.txt"] = "day 9";
+    w["bans.txt"] = admincmd::BansAdd("# mine\r\nnot a ban\r\n", ban, &changed); w["bans.txt.tmp"] = "half";
+    w["admins.txt"] = admincmd::AdminsEdit("", helper, true, &changed);
+    const T1722Folder r = T1722Reset(w);
+    int bad = 0;
+    if (r.count("bans.txt") == 0 || r.find("bans.txt")->second != w["bans.txt"] || r.count("admins.txt") == 0 || r.find("admins.txt")->second != w["admins.txt"])
+    { Fail("t1722: the lists do not come along byte for byte"); return; }
+    const std::vector<admincmd::Ban> bans = admincmd::BansParse(r.find("bans.txt")->second, &bad);
+    if (admincmd::BanIndexOf(bans, villain) != 0 || bans.size() != 1 || bad != 1) Fail("t1722: the banned player is not banned in the reset world");
+    const std::vector<std::string> admins = admincmd::AdminsParse(r.find("admins.txt")->second, 0);
+    if (admins.size() != 1 || admins[0] != helper) Fail("t1722: the admin is not an admin in the reset world");
+    if (r.count("weather.txt") != 0 || r.count("homes.txt") != 0 || r.count("clock.txt") != 0 || r.count("slots.txt") == 0) Fail("t1722: the old world's state comes along, or the players do not");
+    /* a world without the lists, and one whose list is damaged: nothing made, nothing mended */
+    T1722Folder e; e["slots.txt"] = "slots";
+    if (T1722Reset(e).size() != 1) Fail("t1722: a reset makes a list the world did not have");
+    e["bans.txt"] = std::string("\0\1broken", 8);
+    if (T1722Reset(e)["bans.txt"] != e["bans.txt"]) Fail("t1722: a damaged list is not copied as it is");
+    /* the log lines */
+    using worldreset::ResetCarriedLine;
+    if (ResetCarriedLine("bans", "bans.txt", true, true, 3, 0) != "reset: bans carried: 3" || ResetCarriedLine("admins", "admins.txt", true, true, 1, 0) != "reset: admins carried: 1"
+        || ResetCarriedLine("bans", "bans.txt", true, false, 0, 0) != "reset: bans carried: 0 (no bans.txt)"
+        || ResetCarriedLine("bans", "bans.txt", true, true, 1, 2) != "reset: bans carried: 1 (and 2 line(s) that name nobody, copied as written)"
+        || ResetCarriedLine("bans", "bans.txt", false, true, 0, 0).find("reset: bans carried: not counted (bans.txt ") != 0) Fail("t1722: the reset's lines for the lists");
+    /* the world server: the lists counted from the copies, after the copying and before the renames; a file that cannot be copied stops the reset */
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+    const size_t kr = sm.find("int KeepResetWorld("), cp = sm.find("ok = U8CopyFile(from.c_str(), to.c_str(), FALSE) != 0;", kr);
+    const size_t fl = sm.find("if (!ok) { ::CloseHandle(lock); Log(\"reset: FAILED - \" + w + failTail); return 1; }", cp), say = sm.find("ResetSayCarriedLists(stage);", kr);
+    const size_t ren = sm.find("ResetRenameRetried(wd, oldDir, &t1)", kr);
+    if (kr == std::string::npos || cp == std::string::npos || fl == std::string::npos || say == std::string::npos || ren == std::string::npos || !(cp < fl && fl < say && say < ren))
+        Fail("t1722: KeepResetWorld does not count the lists it copied");
+}
+/* ---- THE NAMES READ FROM THE SOURCES: every path the world server and the game build in a world's folder is an expression
+   <folder> + "\\<name>" ...; each name must be one the reset knows. Not seen: a folder handed to a function under another name
+   (server-refused.txt, mirror-<pid>), a path built with << or in several statements, and an ending added to a path later (.tmp, .prev,
+   .1, .refused - the names above cover them). ---- */
+static std::map<std::string, std::string> T1722Constants()
+{
+    std::map<std::string, std::string> k;
+    k["accessrule::kAccessFile"] = accessrule::kAccessFile; k["adminauth::kAuthFile"] = adminauth::kAuthFile; k["authproof::kAuthFile"] = authproof::kAuthFile;
+    k["baseshow::kCopyListFilePrefix"] = baseshow::kCopyListFilePrefix; k["campl::kCampFile"] = campl::kCampFile; k["coopprof::kWorldLockFile"] = coopprof::kWorldLockFile;
+    k["keeprun::kKeyFile"] = keeprun::kKeyFile; k["keeprun::kStopFile"] = keeprun::kStopFile; k["keeprun::kStopFileAside"] = keeprun::kStopFileAside;
+    k["lalist::kListFile"] = lalist::kListFile; k["netthrottle::kRequestFile"] = netthrottle::kRequestFile; k["netthrottle::kRequestFileAside"] = netthrottle::kRequestFileAside;
+    k["ownrecw::kOwnDir"] = ownrecw::kOwnDir; k["rulesfile::kFile"] = rulesfile::kFile; k["rulesfile::kMadeFile"] = rulesfile::kMadeFile; k["rulesfile::kOldFile"] = rulesfile::kOldFile;
+    k["stalllever::kLoopStallFile"] = stalllever::kLoopStallFile; k["stalllever::kLoopStallFileAside"] = stalllever::kLoopStallFileAside; k["startprog::kFile"] = startprog::kFile;
+    k["swnames::kCageMarkFile"] = swnames::kCageMarkFile; k["swnames::kFormatFile"] = swnames::kFormatFile; k["swnames::kServerLog"] = swnames::kServerLog;
+    k["townkeep::kKeptTownsFile"] = townkeep::kKeptTownsFile; k["townkeep::kPlayerTownsFile"] = townkeep::kPlayerTownsFile; k["worldhist::kCreatorFile"] = worldhist::kCreatorFile;
+    k["worldkeep::kAliasFile"] = worldkeep::kAliasFile; k["worldpw::kOwnerProvenFile"] = worldpw::kOwnerProvenFile; k["worldrace::kFile"] = worldrace::kFile;
+    k["worldreset::kResetStagingSuffix"] = worldreset::kResetStagingSuffix;
+    k["worldsave::kPlayedFile"] = worldsave::kPlayedFile;
+    k["zonekeep::kKeptFile"] = zonekeep::kKeptFile; k["zonekeep::kKeptStateFile"] = zonekeep::kKeptStateFile;
+    return k;
+}
+static bool T1722Word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+static size_t T1722Skip(const std::string& s, size_t i)   /* past spaces and comments */
+{
+    for (;;)
+    {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t')) ++i;
+        if (s.compare(i, 2, "/*") != 0) return i;
+        const size_t e = s.find("*/", i + 2);
+        if (e == std::string::npos) return s.size();
+        i = e + 2;
+    }
+}
+/* the name the expression at `at` (just behind the folder) adds; "" = it is no path. A part that is neither text nor one of the
+   constants reads as "1", the '*' of a search too; *open = the part when the whole name is one, *lead = the part the name begins with. */
+static std::string T1722NameAt(const std::string& s, size_t at, const std::map<std::string, std::string>& known, std::string* open, std::string* lead)
+{
+    std::string t, last;
+    bool first = true, text = false;
+    open->clear(); lead->clear();
+    for (size_t i = T1722Skip(s, at); i < s.size() && s[i] == '+'; i = T1722Skip(s, i))
+    {
+        i = T1722Skip(s, i + 1);
+        std::string part;
+        if (i < s.size() && s[i] == '"')
+        {
+            for (++i; i < s.size() && s[i] != '"'; ++i) { if (s[i] == '\\') ++i; if (i < s.size()) part += s[i]; }
+            ++i;
+            if (first && (part.empty() || part[0] != '\\')) return std::string();
+            for (size_t k = 0; k < part.size(); ++k) { if (part[k] == '*') part[k] = '1'; else if (part[k] != '\\') text = true; }
+        }
+        else
+        {
+            int depth = 0; std::string term;
+            for (; i < s.size(); ++i)
+            {
+                const char c = s[i];
+                if (depth == 0 && (c == '+' || c == ',' || c == ';' || c == ')' || c == '?' || c == '\n')) break;
+                if (c == '(' || c == '[') ++depth; else if (c == ')' || c == ']') --depth;
+                term += c;
+            }
+            while (!term.empty() && term[term.size() - 1] == ' ') term.erase(term.size() - 1);
+            const std::map<std::string, std::string>::const_iterator k = known.find(term);
+            if (k != known.end()) { part = k->second; text = true; if (first && part[0] == '.') return std::string(); }   /* an ending: a folder beside this one */
+            else { part = "1"; if (last.empty()) last = term; if (t.empty() || t == "\\") *lead = term; }
+        }
+        first = false;
+        t += part;
+        const std::string body = !t.empty() && t[0] == '\\' ? t.substr(1) : t;
+        if (body.find_first_of("\\ (),;:'") != std::string::npos) { t = "\\" + body.substr(0, body.find_first_of("\\ (),;:'")); break; }   /* a folder's name, or the words of a log line */
+    }
+    if (!t.empty() && t[0] == '\\') t.erase(0, 1);
+    if (!text) { *open = last; return std::string(); }
+    return t;
+}
+struct T1722Found { std::set<std::string> names, open, unknown; };
+static void T1722Take(const std::string& s, size_t at, const std::map<std::string, std::string>& known, T1722Found* f)
+{
+    std::string open, lead;
+    const std::string n = T1722NameAt(s, at, known, &open, &lead);
+    if (!open.empty()) f->open.insert(open);
+    if (n.empty()) return;
+    f->names.insert(n);
+    if (worldreset::ResetClassify(n, 0) == worldreset::kResetUnknown && worldreset::ResetClassify(n, 1) == worldreset::kResetUnknown)
+    { if (lead.empty()) f->unknown.insert(n); else f->open.insert(lead); }   /* a name that begins with a part this reader cannot read */
+    else if (worldsave::RuleOf(n, 0).take == worldsave::kTakeUnknown && worldsave::RuleOf(n, 1).take == worldsave::kTakeUnknown)
+        Fail("saves: '" + n + "' is a name of a world's folder and worldsave.h does not say whether a save takes it - name it in FileRules");
+}
+/* every use of the variable `var` in s from `from` to `to` */
+static void T1722Var(const std::string& s, const std::string& var, size_t from, size_t to, const std::map<std::string, std::string>& known, T1722Found* f)
+{
+    for (size_t i = s.find(var, from); i != std::string::npos && i < to; i = s.find(var, i + var.size()))
+        if ((i == 0 || !T1722Word(s[i - 1])) && (i + var.size() >= s.size() || !T1722Word(s[i + var.size()]))) T1722Take(s, i + var.size(), known, f);
+}
+static void T1722Game(const std::string& s, const std::map<std::string, std::string>& known, T1722Found* f)
+{
+    static const char* const vars[] = { "g_dirCanonical", "worldDir", "keyDir", "serverDir", "wdir", "jdir", "StoreTopDir() + \"\\\\\" + folder", "StoreTopDir() + \"\\\\\" + r->folder" };
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) T1722Var(s, vars[i], 0, s.size(), known, f);
+    static const char* const calls[] = { "StoreDataDir()", "StoreNotebookDir()" };
+    for (size_t c = 0; c < 2; ++c)
+    {
+        const std::string call = calls[c];
+        for (size_t i = s.find(call); i != std::string::npos; i = s.find(call, i + 1))
+        {
+            T1722Take(s, i + call.size(), known, f);
+            size_t e = i;   /* "<var> = [coop::]StoreDataDir()": the variable to the end of its function */
+            if (e >= 6 && s.compare(e - 6, 6, "coop::") == 0) e -= 6;
+            if (e < 4 || s.compare(e - 3, 3, " = ") != 0) continue;
+            e -= 3;
+            size_t b = e; while (b > 0 && T1722Word(s[b - 1])) --b;
+            const size_t end = s.find("\n}", i);
+            if (b < e) T1722Var(s, s.substr(b, e - b), i, end == std::string::npos ? s.size() : end, known, f);
+        }
+    }
+}
+static void T1722Judge(const std::string& who, const T1722Found& f, const char* const* open, size_t nOpen)
+{
+    for (std::set<std::string>::const_iterator it = f.unknown.begin(); it != f.unknown.end(); ++it)
+        Fail("t1722: " + who + " writes or reads '" + *it + "' in a world's folder and worldreset.h does not say what a reset does with it - name it in ResetClassify (keep or move)");
+    for (std::set<std::string>::const_iterator it = f.open.begin(); it != f.open.end(); ++it)
+    {
+        bool ok = false;
+        for (size_t i = 0; i < nOpen && !ok; ++i) ok = *it == open[i];
+        if (!ok) Fail("t1722: " + who + " builds a name in a world's folder from '" + *it + "', which this test cannot read - a constant goes into T1722Constants");
+    }
+}
+void t_t1722_reset_source_names()
+{
+    const std::map<std::string, std::string> known = T1722Constants();
+    {   /* the reader itself: a new file, a new constant and a new player note are seen */
+        T1722Found f;
+        T1722Var("A() { return g_dir + \"\\\\bans.txt\"; } B() { return g_dir + \"\\\\newlist.txt\"; } C() { return g_dir + /* c */ \"\\\\\" + newthing::kFile; }"
+                 " Log(\"in \" + g_dir + \": no\"); D(g_dir + \"\\\\\" + Sanitize(id, 2) + \".gens\", 1); E(g_dir + \"\\\\\" + ownrecw::kOwnDir + \"\\\\\" + p); g_dirX + \"\\\\no.txt\";"
+                 " Log(g_dir + \"\\\\slots.txt names \" + n); F(g_dir + \"\\\\*.zzz\"); G(g_dir + \"\\\\\" + tab[i] + me + \".txt\"); H(g_dir + worldreset::kResetStagingSuffix);", "g_dir", 0, 100000, known, &f);
+        if (f.unknown.size() != 2 || f.unknown.count("newlist.txt") != 1 || f.unknown.count("1.zzz") != 1 || f.open.size() != 2 || f.open.count("newthing::kFile") != 1 || f.open.count("tab[i]") != 1
+            || f.names.size() != 7 || f.names.count("1.gens") != 1 || f.names.count("own") != 1 || f.names.count("slots.txt") != 1) Fail("t1722: the reader of the names misses one");
+        T1722Found g;
+        T1722Game("std::string P()\n{\n    const std::string d = StoreDataDir();\n    return d + \"\\\\my_notes_\" + me + \".txt\";\n}\nQ() { return d + \"\\\\other.txt\"; }\n", known, &g);
+        if (g.unknown.size() != 1 || g.unknown.count("my_notes_1.txt") != 1 || g.names.size() != 1) Fail("t1722: a new note of the game is not seen");
+    }
+    T1722Found server;
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+    T1722Var(sm, "g_dir", 0, sm.size(), known, &server);
+    static const char* const serverOpen[] = { "name", "n", "files[i]", "fd.cFileName", "pats[k]", "KeepOsPath(paths[i])" };   /* files a listing or a table of names above gave */
+    T1722Judge("the world server", server, serverOpen, sizeof(serverOpen) / sizeof(serverOpen[0]));
+    static const char* const inServer[] = { "bans.txt", "admins.txt", "homes.txt", "weather.txt", "dlgsaid.txt", "gone_notes.txt", "rules.made", "kenshi_api.cfg", "own", "recycle", "1.stale", "slots.txt" };
+    for (size_t i = 0; i < sizeof(inServer) / sizeof(inServer[0]); ++i) if (server.names.count(inServer[i]) == 0) Fail(std::string("t1722: the reader no longer finds the world server's ") + inServer[i]);
+    if (server.names.size() < 70) Fail("t1722: the reader finds too few of the world server's names");
+    T1722Found game;
+    _finddata_t fd; const intptr_t h = ::_findfirst("../coop-plugin/*.cpp", &fd);
+    if (h == -1) { Fail("t1722: the game's sources could not be listed"); return; }
+    do { T1722Game(T313ReadFile((std::string("../coop-plugin/") + fd.name).c_str()), known, &game); } while (::_findnext(h, &fd) == 0);
+    ::_findclose(h);
+    static const char* const gameOpen[] = { "names[i]" /* store.cpp, a WELCOME under another id: three player notes looked for, all named above */, "name", "file", "fd.cFileName", "coopqueue::QueueOwedFileName(n)", "mirrorkeep::StableDirName(g_mkIdHash)", "mirrorkeep::ProcessDirName((unsigned long)::GetCurrentProcessId())" };
+    T1722Judge("the game", game, gameOpen, sizeof(gameOpen) / sizeof(gameOpen[0]));
+    static const char* const inGame[] = { "queue.txt", "placed-held.txt", "recover", "host.key", "stop.request", "shown-town-copies-1.txt", "dlgsaid_left_1.txt", "build_help_owed_1.txt",
+                                          "research_takes_pending_1.txt", "netthrottle.request", "loopstall.request", "cagemark.txt" };
+    for (size_t i = 0; i < sizeof(inGame) / sizeof(inGame[0]); ++i) if (game.names.count(inGame[i]) == 0) Fail(std::string("t1722: the reader no longer finds the game's ") + inGame[i]);
+    /* the names those calls give */
+    if (T1722Gets(coopqueue::QueueOwedFileName(3), 0) != "stays" || T1722Gets(mirrorkeep::StableDirName("0123456789abcdef"), 1) != "stays" || T1722Gets(mirrorkeep::ProcessDirName(4242ul), 1) != "stays")
+        Fail("t1722: a game's queue file or mirror folder");
+}
+
+}   /* namespace suite */
+#include "worldsavefs.h"   /* last: it brings the Windows headers, whose small, near and far are names of variables above */
+#undef small
+namespace suite {
+/* ================= A WORLD'S SAVES (worldsave.h, worldsavemerge.h, worldsavefs.h), on folders of their own in the temp folder ================= */
+static const char* const WS_PP = "0123456789abcdef0123456789abcdef";
+static const char* const WS_PQ = "fedcba9876543210fedcba9876543210";
+static const char* const WS_ID = "1700000000-0000abcd";
+static std::string WsN(long long v) { char b[32]; std::sprintf(b, "%lld", v); return b; }
+static std::string WsTop(const char* what)
+{
+    wchar_t t[MAX_PATH]; t[0] = 0;
+    ::GetTempPathW(MAX_PATH, t);
+    char b[96]; std::sprintf(b, "sw-suite-saves-%s-%lu", what, (unsigned long)::GetCurrentProcessId());
+    const std::string top = U8FromW(t) + b;   /* GetTempPath ends in a backslash */
+    upcopy::RemoveTree(top, 0);
+    U8CreateDirectory(top.c_str(), 0);
+    U8CreateDirectory((top + "\\worlds").c_str(), 0);
+    return top;
+}
+static void WsPut(const std::string& path, const std::string& text) { if (!upcopy::WriteReplace(path, text)) Fail("saves: the test could not write " + path); }
+static std::string WsGet(const std::string& path) { std::string t; return worldsave::FsReadText(path, &t) == 1 ? t : std::string("(none)"); }
+static std::string WsMeta(const std::string& worldId, unsigned long long seq)
+{
+    coopstore::MetaLine m; std::string s;
+    m.worldId = worldId; m.squadSid = "7"; m.factionName = "Holy Nation"; m.town = "-"; m.writtenAt = 1700000000LL; m.len = 5; m.crc = 1u; m.seq = seq;
+    if (!coopstore::MetaEncodeV7(m, &s)) Fail("saves: the test's index line");
+    return s;
+}
+static std::string WsRow(const char* person, unsigned num, int slot, const char* name, int played)
+{
+    coopprof::Row r; r.person = person; r.num = num; r.slot = slot; r.created = 1700000000LL; r.lastPlayed = 1700000100LL; r.active = 1; r.played = played; r.name = name; r.faction = "Red Dogs";
+    return coopprof::RowFormat(r) + "\n";
+}
+/* one world of n records, every record's text ending in `mark`: what a world server's folder holds, in small */
+static std::string WsWorld(const std::string& top, const std::string& name, const std::string& id, int n, const std::string& mark)
+{
+    const std::string w = top + "\\worlds\\" + coopworld::WorldFolderName(name);
+    U8CreateDirectory(w.c_str(), 0); U8CreateDirectory((w + "\\own").c_str(), 0); U8CreateDirectory((w + "\\own\\p1").c_str(), 0); U8CreateDirectory((w + "\\recycle").c_str(), 0);
+    if (!worldsave::FsThere(w + "\\world.txt")) WsPut(w + "\\world.txt", coopworld::WorldTxtFormatWithId(name, 1700000000LL, id, false));
+    for (int i = 0; i < n; ++i)
+    {
+        char b[64]; std::sprintf(b, "\\%d-gamedata.base_7", 1000 + i);
+        WsPut(w + b + ".platoon", "record " + mark); WsPut(w + b + ".meta", WsMeta(std::string(b + 1), 100ULL + (unsigned long long)i));
+    }
+    WsPut(w + "\\own\\p1\\pp.money.rec", "money " + mark);
+    WsPut(w + "\\own\\p1\\own.index", "or1\tpp.money\t5\t150\t9\t00000001\t0\n");
+    WsPut(w + "\\recycle\\old.platoon", "old");
+    WsPut(w + "\\format.txt", swformat::FormatText(swformat::kKindWorld, swformat::kWorldFolderFormat));
+    WsPut(w + "\\fallen.txt", "fallen " + mark); WsPut(w + "\\options.txt", "options " + mark); WsPut(w + "\\rules.txt", "password " + mark);
+    WsPut(w + "\\server.lock", "x"); WsPut(w + "\\shared-wastelands-server.log", "log");
+    WsPut(w + "\\slots.txt", coopstore::SlotsLineFormat(WS_PP, 1, 1700000000LL) + "\n");
+    WsPut(w + "\\profiles.txt", WsRow(WS_PP, 1, 1, "Anna", 1));
+    WsPut(w + "\\played.txt", worldsave::PlayedFormat(1ULL));
+    return w;
+}
+static worldsave::SaveJob WsJob(const std::string& world, int kind, long long at, unsigned long long played)
+{
+    worldsave::SaveJob j; std::string t;
+    j.worldDir = world;
+    worldsave::FsReadText(world + "\\world.txt", &t);
+    if (!worldsave::NotesFromWorld(world, t, &j.notes)) Fail("saves: the test world has no id");
+    j.notes.atUnix = at; j.notes.kind = kind; j.notes.utcText = "u"; j.notes.localText = "l"; j.notes.mod = "0.9"; j.notes.protocol = 230; j.notes.format = swformat::kWorldFolderFormat; j.notes.played = played;
+    return j;
+}
+static std::string WsSave(const std::string& world, int kind, long long at, unsigned long long played)   /* the save's name */
+{
+    worldsave::Fs fs; worldsave::SaveJob j = WsJob(world, kind, at, played);
+    const int r = worldsave::SaveWhole(&fs, &j);
+    if (r != worldsave::kFsOk) Fail("saves: a save was not made: " + fs.why);
+    return j.name;
+}
+static std::vector<worldsave::SaveRow> WsOwn(const std::string& world) { return worldsave::ListOf(worldsave::SavesFound(worldsave::SavesDirFor(world)), worldsave::WorldIdsOf(WsGet(world + "\\world.txt"))); }
+/* every file below dir but the lock and the log, with its bytes */
+static void WsTree(const std::string& dir, const std::string& rel, std::map<std::string, std::string>* out)
+{
+    std::vector<worldsave::FsEntry> l; worldsave::FsList(dir + rel, &l);
+    for (size_t i = 0; i < l.size(); ++i)
+        if (l[i].dir) WsTree(dir, rel + "\\" + l[i].name, out); else (*out)[rel + "\\" + l[i].name] = WsGet(dir + rel + "\\" + l[i].name);
+}
+static std::map<std::string, std::string> WsTreeOf(const std::string& dir) { std::map<std::string, std::string> m; WsTree(dir, "", &m); return m; }
+struct WsKill { const char* at; };
+static bool WsKillStep(void* arg, const char* name) { return std::strcmp(((WsKill*)arg)->at, name) != 0; }
+static BOOL WsNoLink(const std::string&, const std::string&) { ::SetLastError(ERROR_TOO_MANY_LINKS); return FALSE; }
+static BOOL WsNoSpare(unsigned long long) { return FALSE; }
+
+void t_worldsave_names_notes()
+{
+    using namespace worldsave;
+    int kind = 9;
+    if (FolderName(2026, 1, 2, 3, 4, 5, kManual) != "20260102-030405-manual" || SaveNameAt(0, kAuto) != "19700101-000000-auto") Fail("saves: the folder's name");
+    if (!FolderNameParse("20260102-030405-MANUAL", &kind) || kind != kManual || !FolderNameParse("20260102-030405-auto", &kind) || kind != kAuto) Fail("saves: a folder's name read");
+    const char* const bad[] = { "", "20260102-030405", "20260102-030405-", "20260102-030405-autos", "2026010a-030405-auto", "20260102-030405-auto.part", "x20260102-030405-auto" };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) if (FolderNameParse(bad[i], 0)) Fail(std::string("saves: '") + bad[i] + "' is taken for a save");
+    if (!PartNameIs("20260102-030405-auto.part") || PartNameIs("20260102-030405-auto") || PartNameIs("notes.part") || PartNameIs(".part")) Fail("saves: an unfinished save's folder");
+    if (SavesDirFor("C:\\data\\worlds\\my world\\") != "C:\\data\\saves\\my world" || SavesDirFor("C:\\worlds\\w") != "C:\\saves\\w" || SavesDirFor("C:\\w") != "C:\\~saves\\w"
+        || SavesDirFor("C:\\a\\saves\\w") != "C:\\a\\world-saves\\w" || !SavesDirFor("w").empty() || SavesDirFor("\\\\pc\\share\\w") != "\\\\pc\\share\\~saves\\w" || coopworld::WorldNameOk("~saves", 0)) Fail("saves: where a world's saves are");
+    Notes n; n.atUnix = 1700000000LL; n.utcText = "2023-11-14 22:13:20"; n.localText = "2023-11-14 23:13:20"; n.kind = kManual; n.world = "My World"; n.ids.push_back(WS_ID); n.ids.push_back("1800000000-12345678");
+    n.mod = "0.9"; n.protocol = 230; n.format = 5; n.played = 12ULL; n.files = 24000ULL; n.bytes = 5000000000ULL;
+    const std::string t = NotesFormat(n); Notes b;
+    if (!NotesParse(t, &b) || NotesFormat(b) != t || b.ids.size() != 2 || b.bytes != 5000000000ULL || b.kind != kManual) Fail("saves: the notes file there and back");
+    for (size_t cut = 0; cut < t.size(); ++cut) if (NotesParse(t.substr(0, cut), 0)) { Fail("saves: a notes file cut short is read"); break; }
+    if (NotesParse("swsave\t2" + t.substr(8), 0)) Fail("saves: another version's notes file is read");
+    std::string later = t; later.insert(later.size() - 4, "new line\tx\n");
+    if (!NotesParse(later, 0)) Fail("saves: a later build's extra line is not passed over");
+    std::string gone = t; gone.erase(gone.find("ids\t"), gone.find("mod\t") - gone.find("ids\t"));
+    if (NotesParse(gone, 0)) Fail("saves: a notes file without the ids is read");
+    /* the request and its answer */
+    unsigned int ask = 0; Answer a, c; a.ask = 7; a.code = kSaveDone; a.folder = "20260102-030405-manual";
+    const std::vector<char> up = EncodeAsk(7u), down = EncodeAnswer(a);
+    if (!DecodeAsk(&up[0], up.size(), &ask) || ask != 7u || DecodeAsk(&up[0], 3, &ask)) Fail("saves: the request");
+    const std::vector<char> zero = EncodeAsk(0u);
+    if (DecodeAsk(&zero[0], zero.size(), &ask)) Fail("saves: a request without a number is taken");
+    if (!DecodeAnswer(&down[0], down.size(), &c) || c.ask != 7u || c.code != (unsigned)kSaveDone || c.folder != a.folder || DecodeAnswer(&down[0], down.size() - 1, &c)) Fail("saves: the answer");
+    a.code = (unsigned)kSaveCodeCount;
+    const std::vector<char> odd = EncodeAnswer(a);
+    if (DecodeAnswer(&odd[0], odd.size(), &c)) Fail("saves: an unknown code is taken");
+    for (int k = 0; k < kSaveCodeCount; ++k) if (std::string(SaveCodeName(k)) == "?") Fail("saves: a code has no words");
+}
+static worldsave::SaveRow WsMade(const char* folder, long long at, int kind, const char* id, unsigned long long played)
+{
+    worldsave::SaveRow r; r.folder = folder; r.notes.atUnix = at; r.notes.kind = kind; r.notes.ids.push_back(id); r.notes.played = played;
+    return r;
+}
+void t_worldsave_list_prune()
+{
+    using namespace worldsave;
+    std::vector<SaveRow> all; std::vector<std::string> mine(1, WS_ID);
+    all.push_back(WsMade("a1", 10, kAuto, WS_ID, 1)); all.push_back(WsMade("a3", 30, kAuto, WS_ID, 3)); all.push_back(WsMade("m2", 20, kManual, WS_ID, 2)); all.push_back(WsMade("x9", 90, kAuto, "1800000000-12345678", 9));
+    all.push_back(WsMade("a4", 40, kAuto, WS_ID, 4)); all.push_back(WsMade("a5", 50, kAuto, WS_ID, 5)); all.push_back(WsMade("m0", 5, kManual, WS_ID, 0));
+    const std::vector<SaveRow> own = ListOf(all, mine);
+    if (own.size() != 6 || own[0].folder != "a5" || own[5].folder != "m0") Fail("saves: a world's list is its own saves, the newest first");
+    const std::vector<std::string> old = PruneAutos(own, kKeepAutos, "a5");
+    if (old.size() != 1 || old[0] != "a1") Fail("saves: the newest three autosaves stay and no manual save goes");
+    if (PruneAutos(own, kKeepAutos, "").size() != 1 || PruneAutos(own, 1, "a1").size() != 3) Fail("saves: the autosave just made is always kept");
+    const std::vector<SaveRow> none;
+    if (AutosaveDue(false, true, true, 9, own) != kAutoNothing || AutosaveDue(true, false, true, 9, own) != kAutoNoId || AutosaveDue(true, true, true, 5, own) != kAutoNobody
+        || AutosaveDue(true, true, true, 6, own) != kAutoDue || AutosaveDue(true, true, false, 0, own) != kAutoDue || AutosaveDue(true, true, true, 0, none) != kAutoDue) Fail("saves: when an autosave is made");
+    unsigned long long n = 0ULL;
+    if (!PlayedParse(PlayedFormat(77ULL), &n) || n != 77ULL || PlayedParse("", &n) || PlayedParse("v1\t", &n) || PlayedParse("v1\t7x\n", &n)) Fail("saves: played.txt");
+    /* the world as it was: its name after a load */
+    std::vector<std::string> taken; taken.push_back("My World - Before Loading 1");
+    const std::string o = OldWorldPick("My World", taken);
+    if (o != "My World - before loading 2" || OldWorldNameOfFolder(coopworld::WorldFolderName(o), "My World") != o || !OldWorldNameOfFolder("my world", "My World").empty()
+        || !OldWorldNameOfFolder("other - before loading 2", "My World").empty()) Fail("saves: the name of the world as it was");
+    const std::string longest(coopcfg::kCfgWorldFieldMax, 'w');
+    if (OldWorldName(longest, 12).size() > coopcfg::kCfgWorldFieldMax || OldWorldNameOfFolder(coopworld::WorldFolderName(OldWorldName(longest, 12)), longest).empty()) Fail("saves: the longest world name");
+}
+void t_worldsave_file_rules()
+{
+    using namespace worldsave;
+    size_t n = 0; const FileRule* const r = FileRules(&n);
+    for (size_t i = 0; i < n; ++i) if (worldreset::ResetClassify(r[i].name, 0) == worldreset::kResetUnknown) Fail(std::string("saves: the reset does not know '") + r[i].name + "'");
+    struct Want { const char* name; int dir, take, from; };
+    const Want w[] = {
+        { "world.txt", 0, kTakeCopy, kFromBoth }, { "Slots.TXT", 0, kTakeCopy, kFromBoth }, { "fallen.txt", 0, kTakeCopy, kFromSave }, { "access.txt", 0, kTakeCopy, kFromWorld },
+        { "rules.txt", 0, kTakeNot, kFromWorld }, { "auth.txt", 0, kTakeNot, kFromWorld }, { "admin-auth.txt", 0, kTakeNot, kFromWorld }, { "server.lock", 0, kTakeNot, kFromNone },
+        { "12-gamedata.base_7.platoon", 0, kTakeLink, kFromSave }, { "12-gamedata.base_7.meta", 0, kTakeLink, kFromSave }, { "12-gamedata.base_7.meta.prev", 0, kTakeLink, kFromSave },
+        { "zone.3.4.platoon", 0, kTakeLink, kFromSave }, { "box.1.2.#abcd.10.20.gens", 0, kTakeSide, kFromSave }, { "box.1.2.#abcd.10.20.stale", 0, kTakeSide, kFromSave }, { "12-gamedata.base_7.platoon.tmp", 0, kTakeNot, kFromNone }, { "12-gamedata.base_7.platoon.refused", 0, kTakeNot, kFromNone },
+        { "own", 1, kTakeLink, kFromSave }, { "recycle", 1, kTakeNot, kFromNone }, { "repair", 1, kTakeNot, kFromNone }, { "slots.txt.1", 0, kTakeNot, kFromNone }, { "slots.txt.tmp", 0, kTakeNot, kFromNone },
+        { "deleted.Holy_Nation.bits", 0, kTakeCopy, kFromSave }, { "readme.md", 0, kTakeUnknown, kFromNone }, { "holiday photos", 1, kTakeUnknown, kFromNone } };
+    for (size_t i = 0; i < sizeof(w) / sizeof(w[0]); ++i)
+    {
+        const FileRule g = RuleOf(w[i].name, w[i].dir);
+        if (g.take != w[i].take || g.from != w[i].from) Fail(std::string("saves: the rule of '") + w[i].name + "' is " + WsN(g.take) + "/" + WsN(g.from));
+    }
+    if (OwnFileTaken("pp.money.rec.tmp") || !OwnFileTaken("pp.money.rec") || !OwnFileTaken("own.index.prev")) Fail("saves: which of a player's own files are taken");
+}
+
+/* ---- a save made while other threads replace files ---- */
+struct WsBusy { std::string world; volatile LONG stop; volatile LONG rounds; const char* only; };
+static DWORD WINAPI WsBusyMain(LPVOID p)
+{
+    WsBusy* const b = (WsBusy*)p;
+    for (int k = 0; ::InterlockedCompareExchange(&b->stop, 0, 0) == 0; ++k)
+    {
+        char mark[24]; std::sprintf(mark, "%08d", k);
+        std::string body;
+        for (int i = 0; i < 200; ++i) body += mark;
+        upcopy::WriteReplace(b->world + "\\" + b->only, body);   /* a refusal while the copy has it open: the next round tries again */
+        ::InterlockedIncrement(&b->rounds);
+    }
+    return 0;
+}
+static bool WsWholeBody(const std::string& t)
+{
+    if (t.size() != 1600) return false;
+    for (size_t i = 8; i < t.size(); ++i) if (t[i] != t[i - 8]) return false;
+    return true;
+}
+void t_worldsave_while_running()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("busy"), w = WsWorld(top, "Busy", WS_ID, 60, "one");
+    WsBusy small, rec;
+    small.world = rec.world = w; small.stop = rec.stop = 0; small.rounds = rec.rounds = 0; small.only = "teams.txt"; rec.only = "1005-gamedata.base_7.platoon";
+    WsPut(w + "\\teams.txt", std::string(1600, '0')); WsPut(w + "\\1005-gamedata.base_7.platoon", std::string(1600, '0'));
+    HANDLE t[2] = { ::CreateThread(0, 0, WsBusyMain, &small, 0, 0), ::CreateThread(0, 0, WsBusyMain, &rec, 0, 0) };
+    std::vector<std::string> made;
+    for (int k = 0; k < 5; ++k) made.push_back(WsSave(w, kManual, 1700000000LL + k * 10, 1ULL));
+    ::InterlockedExchange(&small.stop, 1); ::InterlockedExchange(&rec.stop, 1);
+    ::WaitForMultipleObjects(2, t, TRUE, 20000); ::CloseHandle(t[0]); ::CloseHandle(t[1]);
+    if (small.rounds == 0 || rec.rounds == 0) Fail("saves: the test's writers did not run");
+    const std::string sd = SavesDirFor(w);
+    for (size_t k = 0; k < made.size(); ++k)
+        if (!WsWholeBody(WsGet(sd + "\\" + made[k] + "\\teams.txt")) || !WsWholeBody(WsGet(sd + "\\" + made[k] + "\\1005-gamedata.base_7.platoon"))) Fail("saves: a file replaced while the save was made is not whole in it");
+    /* the world goes on: everything is written again, the save stays as it was */
+    const std::string s = sd + "\\" + WsSave(w, kManual, 1700001000LL, 1ULL);
+    const std::map<std::string, std::string> before = WsTreeOf(s);
+    WsWorld(top, "Busy", WS_ID, 60, "two");
+    U8DeleteFile((w + "\\1007-gamedata.base_7.platoon").c_str());
+    if (WsTreeOf(s) != before) Fail("saves: what the world wrote after the save changed the save");
+    if (WsGet(s + "\\1010-gamedata.base_7.platoon") != "record one" || WsGet(w + "\\1010-gamedata.base_7.platoon") != "record two" || WsGet(s + "\\own\\p1\\pp.money.rec") != "money one"
+        || WsGet(s + "\\fallen.txt") != "fallen one") Fail("saves: the save does not hold the world as it was");
+    if (before.count("\\rules.txt") != 0 || before.count("\\server.lock") != 0 || before.count("\\shared-wastelands-server.log") != 0 || before.count("\\recycle\\old.platoon") != 0 || before.count("\\save.txt") != 1)
+        Fail("saves: a password, the lock, the log or an old file is in the save, or the notes are not");
+    {   /* the version before a record's file is taken along, whether the file itself is there or not */
+        WsPut(w + "\\1007-gamedata.base_7.platoon.prev", "before"); WsPut(w + "\\1008-gamedata.base_7.platoon.prev", "before");
+        const std::string p = sd + "\\" + WsSave(w, kManual, 1700002000LL, 1ULL);
+        if (WsGet(p + "\\1007-gamedata.base_7.platoon.prev") != "before" || WsGet(p + "\\1008-gamedata.base_7.platoon.prev") != "before") Fail("saves: the version before a record's file");
+        Notes n;
+        if (!NotesParse(WsGet(p + "\\save.txt"), &n) || n.files + 1 != WsTreeOf(p).size() || n.world != "Busy") Fail("saves: the notes' count of files");
+    }
+    if (!TreeRemoved(top)) Fail("saves: the test's folder is left behind");
+}
+/* a file of the world written, or deleted, the way the world server does it: a save that has listed it links it first */
+static void WsServerPut(worldsave::Slicer* s, const std::string& w, const std::string& rel, const std::string& text) { worldsave::SliceTouch(s, rel); WsPut(w + "\\" + rel, text); }
+static void WsServerDelete(worldsave::Slicer* s, const std::string& w, const std::string& rel) { worldsave::SliceTouch(s, rel); U8DeleteFile((w + "\\" + rel).c_str()); }
+/* the world of a sliced save: n records, one box record with its two side files */
+static std::string WsBoxWorld(const std::string& top, int n)
+{
+    const std::string w = WsWorld(top, "Sliced", WS_ID, n, "one");
+    WsPut(w + "\\box.1.2.#abcd.10.20.platoon", "box one"); WsPut(w + "\\box.1.2.#abcd.10.20.meta", WsMeta("box.1.2.#abcd.10.20", 50ULL));
+    WsPut(w + "\\box.1.2.#abcd.10.20.gens", "gens one"); WsPut(w + "\\box.1.2.#abcd.10.20.stale", "stale one");
+    return w;
+}
+static std::map<std::string, std::string> WsSaveTree(const std::string& dir) { std::map<std::string, std::string> m = WsTreeOf(dir); m.erase("\\save.txt"); return m; }
+/* everything listed is replaced, one record and the box go, the player's own records are moved away whole, two files are new */
+static void WsServerGoesOn(worldsave::Slicer* s, const std::string& w, int n, bool between)
+{
+    for (int i = n; i-- > 0;)   /* from the end of the list, against the slices */
+    {
+        char b[64]; std::sprintf(b, "%d-gamedata.base_7", 1000 + i);
+        const std::string id = b;
+        if (i == 7) { WsServerDelete(s, w, id + ".platoon"); WsServerDelete(s, w, id + ".meta"); continue; }
+        WsServerPut(s, w, id + ".platoon.prev", "previous"); WsServerPut(s, w, id + ".platoon", "record two"); WsServerPut(s, w, id + ".meta", WsMeta(id, 900ULL));
+        if (between && i % 5 == 0) worldsave::SliceRun(s, 1);
+    }
+    WsServerPut(s, w, "box.1.2.#abcd.10.20.gens", "gens two"); WsServerDelete(s, w, "box.1.2.#abcd.10.20.stale"); WsServerDelete(s, w, "box.1.2.#abcd.10.20.platoon");
+    worldsave::SliceTouch(s, "own\\p1");
+    if (!U8MoveFileEx((w + "\\own\\p1").c_str(), (w + "\\recycle\\p1").c_str(), 0)) Fail("sliced: the test could not move a player's own records");
+    WsServerPut(s, w, "5000-gamedata.base_7.platoon", "new"); WsServerPut(s, w, "box.9.9.#abcd.10.20.gens", "new");
+}
+static DWORD WINAPI WsSliceMain(LPVOID p) { while (worldsave::SliceRun((worldsave::Slicer*)p, 500)) {} return 0; }
+void t_worldsave_sliced()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("slice");
+    for (int threads = 0; threads < 2; ++threads)
+    {   /* the save is the world at the moment its lists were made, whatever the world does before the links are made */
+        const std::string who = threads ? "sliced, on a thread of its own" : "sliced", w = WsBoxWorld(top, 60), sd = SavesDirFor(w);
+        const std::map<std::string, std::string> want = WsSaveTree(sd + "\\" + WsSave(w, kManual, 1700000000LL + threads * 1000, 1ULL));
+        Fs fs; SaveJob j = WsJob(w, kManual, 1700000500LL + threads * 1000, 1ULL); Slicer s(&fs, &j);
+        if (SliceBegin(&s) != kFsOk || s.left.size() != 2 || SliceRun(&s, 0) != true || SliceRun(&s, 0) != true || SliceRun(&s, 0)) Fail(who + ": the side files are not listed first, or the save ends before the records are listed");
+        if (SliceRecords(&s) != kFsOk || s.listed != 2 + 124) Fail(who + ": " + WsN((long long)s.listed) + " files listed");
+        HANDLE t = threads ? ::CreateThread(0, 0, WsSliceMain, &s, 0, 0) : 0;
+        WsServerGoesOn(&s, w, 60, threads == 0);
+        if (threads == 0 && (s.touched < 100 || s.State() == kSliceDone)) Fail(who + ": " + WsN((long long)s.touched) + " files linked just before they changed");
+        if (threads == 0) { if (WsOwn(w).size() != 1) Fail(who + ": a save that is not whole is listed"); while (SliceRun(&s, 2000)) {} }
+        else { ::WaitForSingleObject(t, 60000); ::CloseHandle(t); }
+        if (s.State() != kSliceDone || s.result != kFsOk) Fail(who + ": not made: " + fs.why);
+        if (WsSaveTree(j.Dir()) != want) Fail(who + ": the save is not the world at its moment");
+        if (WsGet(w + "\\1003-gamedata.base_7.platoon") != "record two" || WsGet(w + "\\5000-gamedata.base_7.platoon") != "new") Fail(who + ": the world's own files");
+        if (j.linkRefused != 0) Fail(who + ": a link was refused");
+        TreeRemoved(w); TreeRemoved(sd);
+    }
+    const std::string w = WsBoxWorld(top, 20), sd = SavesDirFor(w);
+    {   /* written between the two lists, ahead of the marker: the record's new version with the side file as it was, never the other way round */
+        Fs fs; SaveJob j = WsJob(w, kManual, 1700003000LL, 1ULL); Slicer s(&fs, &j);
+        SliceBegin(&s);
+        WsServerPut(&s, w, "box.1.2.#abcd.10.20.platoon", "box two"); WsServerPut(&s, w, "box.1.2.#abcd.10.20.gens", "gens two");
+        SliceRecords(&s);
+        while (SliceRun(&s, 1000)) {}
+        if (WsGet(j.Dir() + "\\box.1.2.#abcd.10.20.platoon") != "box two" || WsGet(j.Dir() + "\\box.1.2.#abcd.10.20.gens") != "gens one") Fail("sliced: a side file is newer than its record");
+    }
+    {   /* what the check is for: a file replaced without it is in the save as it is now; one deleted without it ends the save */
+        Fs fs; SaveJob j = WsJob(w, kManual, 1700004000LL, 1ULL); Slicer s(&fs, &j);
+        SliceBegin(&s); SliceRecords(&s);
+        WsPut(w + "\\1019-gamedata.base_7.platoon", "unasked");
+        while (SliceRun(&s, 1000)) {}
+        if (WsGet(j.Dir() + "\\1019-gamedata.base_7.platoon") != "unasked") Fail("sliced: this test does not tell a road that passes the check by");
+        Fs f2; SaveJob k = WsJob(w, kManual, 1700005000LL, 1ULL); Slicer z(&f2, &k);
+        SliceBegin(&z); SliceRecords(&z);
+        U8DeleteFile((w + "\\1019-gamedata.base_7.platoon").c_str());
+        while (SliceRun(&z, 1000)) {}
+        if (z.State() != kSliceDone || z.result != kFsFailed || f2.why.find("1019") == std::string::npos) Fail("sliced: a listed file that is gone is not told: " + WsN(z.result) + " " + f2.why);
+        WsServerPut(&z, w, "1019-gamedata.base_7.platoon", "record one");   /* the world goes on after a save that failed */
+        SaveDrop(&k);
+    }
+    {   /* a stop half-way, and a name another program keeps back for a moment */
+        volatile LONG stop = 0; Fs fs; fs.stop = &stop; SaveJob j = WsJob(w, kManual, 1700006000LL, 1ULL); Slicer s(&fs, &j);
+        SliceBegin(&s); SliceRecords(&s);
+        for (int i = 0; i < 5; ++i) SliceStep(&s);
+        const size_t before = WsOwn(w).size();
+        ::InterlockedExchange(&stop, 1);
+        if (SliceRun(&s, 1000) || s.result != kFsStopped || s.State() != kSliceDone || WsOwn(w).size() != before || SavesLeftovers(sd).size() != 1) Fail("sliced: a stop half-way");
+        for (size_t i = 0; i < SavesLeftovers(sd).size(); ++i) TreeRemoved(SavesLeftovers(sd)[i]);
+        Fs f2; SaveJob k = WsJob(w, kManual, 1700007000LL, 1ULL); Slicer z(&f2, &k);
+        SliceBegin(&z); SliceRecords(&z);
+        while (!z.left.empty()) SliceStep(&z);
+        HANDLE h = U8CreateFile((k.part + "\\fallen.txt").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+        for (int i = 0; i < 200 && !k.noted; ++i) SliceStep(&z);
+        SliceStep(&z);
+        if (z.State() == kSliceDone || !k.noted) Fail("sliced: a refused name is not tried again");
+        ::CloseHandle(h);
+        while (SliceRun(&z, 1000)) {}
+        if (z.result != kFsOk || WsOwn(w).size() != before + 1) Fail("sliced: the name after a refusal: " + f2.why);
+    }
+    if (!TreeRemoved(top)) Fail("sliced: the test's folder is left behind");
+}
+void t_worldsave_killed()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("kill"), w = WsWorld(top, "Kill", WS_ID, 10, "one"), sd = SavesDirFor(w);
+    const std::map<std::string, std::string> before = WsTreeOf(w);
+    const char* const steps[] = { "begun", "small", "link", "records", "flushed", "notes", "named" };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
+    {
+        WsKill k; k.at = steps[i];
+        Fs fs; fs.step = WsKillStep; fs.stepArg = &k;
+        SaveJob j = WsJob(w, kAuto, 1700000000LL + (long long)i * 100, 1ULL);
+        if (SaveWhole(&fs, &j) != kFsKilled) Fail(std::string("saves: not killed at '") + steps[i] + "'");
+        const bool whole = std::strcmp(steps[i], "named") == 0;
+        if (WsOwn(w).size() != (whole ? 1u : 0u) || SavesLeftovers(sd).size() != (whole ? 0u : 1u)) Fail(std::string("saves: killed at '") + steps[i] + "', the list or what is left to remove is wrong");
+        const std::vector<std::string> left = SavesLeftovers(sd);
+        for (size_t d = 0; d < left.size(); ++d) if (!TreeRemoved(left[d])) Fail("saves: an unfinished save could not be removed");
+    }
+    if (WsTreeOf(w) != before) Fail("saves: making a save changed the world");
+    TreeRemoved(top);
+}
+void t_worldsave_faults()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("faults"), w = WsWorld(top, "Faults", WS_ID, 10, "one"), sd = SavesDirFor(w);
+    {   /* no links on this disk: copies */
+        Fs fs; fs.link = WsNoLink; SaveJob j = WsJob(w, kManual, 1700000000LL, 1ULL);
+        if (SaveWhole(&fs, &j) != kFsOk || j.linked != 0 || j.linkRefused != 22 || j.copied < 22) Fail("saves: a disk without links: " + fs.why + " linked=" + WsN((long long)j.linked) + " refused=" + WsN((long long)j.linkRefused));
+        if (WsGet(j.Dir() + "\\1003-gamedata.base_7.platoon") != "record one") Fail("saves: a copied record");
+    }
+    {   /* a file another program holds */
+        HANDLE h = U8CreateFile((w + "\\fallen.txt").c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        Fs fs; fs.retryMs = 120; SaveJob j = WsJob(w, kManual, 1700000100LL, 1ULL);
+        const int r = SaveWhole(&fs, &j);
+        ::CloseHandle(h);
+        if (r != kFsLocked || fs.why.find("fallen.txt") == std::string::npos) Fail("saves: a held file: " + WsN(r) + " " + fs.why);
+        if (!SavesLeftovers(sd).empty() || WsOwn(w).size() != 1) Fail("saves: a failed save left something");
+    }
+    {   /* the world stops */
+        volatile LONG stop = 1; Fs fs; fs.stop = &stop; SaveJob j = WsJob(w, kManual, 1700000200LL, 1ULL);
+        if (SaveWhole(&fs, &j) != kFsStopped || !SavesLeftovers(sd).empty()) Fail("saves: a stop is not taken");
+    }
+    {   /* what Windows says of a full disk, in both places a save meets it */
+        Fs fs; fs.err = ERROR_DISK_FULL;
+        if (fs.FailErr("x") != kFsDiskFull) Fail("saves: a full disk");
+        fs.err = ERROR_HANDLE_DISK_FULL;
+        if (fs.FailErr("x") != kFsDiskFull) Fail("saves: a full disk, the other number");
+    }
+    {   /* two saves in one second */
+        const std::string a = WsSave(w, kManual, 1700000300LL, 1ULL), b = WsSave(w, kManual, 1700000300LL, 1ULL);
+        if (a == b || WsOwn(w).size() != 3) Fail("saves: two saves in one second");
+        std::string part; Fs fs;
+        if (SaveUnlist(&fs, sd, a, &part) != kFsOk || WsOwn(w).size() != 2 || SavesLeftovers(sd).size() != 1 || !TreeRemoved(part)) Fail("saves: a deleted save leaves the list at once");
+        if (WsGet(w + "\\1003-gamedata.base_7.platoon") != "record one") Fail("saves: deleting a save took the world's record");
+    }
+    TreeRemoved(top);
+}
+
+/* ---- loading ---- */
+static worldsave::LoadJob WsLoadJob(const std::string& world, const std::string& folder, const char* newId)
+{
+    worldsave::LoadJob j; j.worldDir = world; j.folder = folder; j.newId = newId; j.buildFormat = swformat::kWorldFolderFormat;
+    return j;
+}
+static int WsLoad(worldsave::Fs* fs, worldsave::LoadJob* j) { const int r = worldsave::LoadPrepare(fs, j); return r != worldsave::kFsOk ? r : worldsave::LoadSwap(fs, j); }
+/* the world after its save (records "one") was played on (records "two"), one more record and one more player: *folder is the save */
+static std::string WsPlayedOn(const std::string& top, std::string* folder)
+{
+    const std::string w = WsWorld(top, "Load Me", WS_ID, 10, "one");
+    *folder = WsSave(w, worldsave::kManual, 1700000000LL, 1ULL);
+    WsWorld(top, "Load Me", WS_ID, 11, "two");
+    WsPut(w + "\\1010-gamedata.base_7.meta", WsMeta("1010-gamedata.base_7", 900ULL));
+    WsPut(w + "\\slots.txt", coopstore::SlotsLineFormat(WS_PP, 1, 1700005000LL) + "\n" + coopstore::SlotsLineFormat(WS_PQ, 2, 1700005000LL) + "\n");
+    WsPut(w + "\\profiles.txt", WsRow(WS_PP, 1, 1, "Anna", 1) + WsRow(WS_PQ, 1, 2, "Bert", 1));
+    WsPut(w + "\\played.txt", worldsave::PlayedFormat(4ULL));
+    WsPut(w + "\\bans.txt", "a ban made since");
+    return w;
+}
+static void WsLoadedOk(const std::string& who, const std::string& w, const std::string& oldDir, const std::map<std::string, std::string>& worldBefore, const char* newId)
+{
+    using namespace worldsave;
+    if (WsGet(w + "\\1003-gamedata.base_7.platoon") != "record one" || FsThere(w + "\\1010-gamedata.base_7.platoon") || WsGet(w + "\\own\\p1\\pp.money.rec") != "money one" || WsGet(w + "\\fallen.txt") != "fallen one")
+        Fail(who + ": the loaded world's state is not the save's");
+    if (WsGet(w + "\\rules.txt") != "password two" || WsGet(w + "\\options.txt") != "options two" || WsGet(w + "\\bans.txt") != "a ban made since") Fail(who + ": the passwords, options and bans are not today's");
+    if (FsThere(w + "\\save.txt") || FsThere(w + "\\" + kStageMark) || FsThere(w + "\\recycle")) Fail(who + ": the loaded world holds the notes file or old files");
+    std::string id; std::vector<coopworld::WorldResetEntry> h;
+    const std::string t = WsGet(w + "\\world.txt");
+    if (!coopworld::WorldTxtParseId(t, &id, 0) || id != newId || !coopworld::WorldTxtParseHistory(t, &h) || h.empty() || !h[h.size() - 1].wentBack || coopworld::WorldIdWentBack(h, WS_ID) != 1
+        || coopworld::WorldIdWentBack(h, newId) != 0) Fail(who + ": world.txt does not say the world went back");
+    if (coopworld::WorldWentBackAt(h, WS_ID) != 1700000000LL || h[h.size() - 1].at != 1700000000LL) Fail(who + ": world.txt does not hold the time the save was made");
+    restoreguard::WorldBook b;
+    if (!restoreguard::BookParse(WsGet(w + "\\world.gen"), &b) || b.seqHigh < 900ULL) Fail(who + ": a record number could be given out again");
+    if (WsGet(w + "\\slots.txt").find(WS_PQ) == std::string::npos) Fail(who + ": a player who joined since the save lost their number");
+    /* the world as it was: every byte, under its new name */
+    std::map<std::string, std::string> old = WsTreeOf(oldDir), was = worldBefore;
+    std::string name;
+    if (!coopworld::WorldTxtParse(old["\\world.txt"], &name, 0) || OldWorldNameOfFolder(LeafOf(oldDir), "Load Me") != name || !coopworld::WorldTxtParseId(old["\\world.txt"], &id, 0) || id == newId)
+        Fail(who + ": the world as it was has no name of its own, or lost its id");
+    old.erase("\\world.txt"); was.erase("\\world.txt");
+    if (old != was) Fail(who + ": the world as it was is not whole");
+}
+void t_worldsave_load()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("load"); std::string s;
+    const std::string w = WsPlayedOn(top, &s), sd = SavesDirFor(w), wd = top + "\\worlds\\";
+    std::map<std::string, std::string> save = WsTreeOf(sd + "\\" + s), was = WsTreeOf(w);
+    {   /* refusals: nothing is changed */
+        Fs a; LoadJob j = WsLoadJob(w, "20200101-000000-manual", "1700009000-00000001");
+        if (WsLoad(&a, &j) != kFsNoSave) Fail("load: a save that is not there");
+        Fs b; b.spare = WsNoSpare; LoadJob k = WsLoadJob(w, s, "1700009000-00000001");
+        if (WsLoad(&b, &k) != kFsDiskFull) Fail("load: a full disk");
+        Fs c; LoadJob old = WsLoadJob(w, s, "1700009000-00000001"); old.buildFormat = swformat::kWorldFolderFormat - 1;
+        if (WsLoad(&c, &old) != kFsUnreadable) Fail("load: a save of a newer version");
+        HANDLE h = U8CreateFile((w + "\\options.txt").c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        Fs d; d.retryMs = 120; LoadJob l = WsLoadJob(w, s, "1700009000-00000001");
+        const int r = WsLoad(&d, &l);
+        ::CloseHandle(h);
+        if (r != kFsLocked) Fail("load: a file of the world that another program holds: " + WsN(r) + " " + d.why);
+        h = U8CreateFile((w + "\\1003-gamedata.base_7.platoon").c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);   /* readable, but its folder cannot be renamed */
+        Fs e; e.retryMs = 120; LoadJob m = WsLoadJob(w, s, "1700009000-00000001");
+        const int r2 = WsLoad(&e, &m);
+        ::CloseHandle(h);
+        if (r2 != kFsLocked) Fail("load: a folder that cannot be renamed: " + WsN(r2) + " " + e.why);
+        if (WsTreeOf(w) != was || FsThere(w + kLoadingSuffix) || FsThere(wd + "load me - before loading 1")) Fail("load: a refused load changed the world or left something");
+    }
+    Fs fs; LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+    if (WsLoad(&fs, &j) != kFsOk) Fail("load: " + fs.why);
+    if (j.oldName != "Load Me - before loading 1" || j.newcomers != 1) Fail("load: the old world's name or the players since the save");
+    WsLoadedOk("load", w, j.oldDir, was, "1700009000-00000001");
+    if (WsTreeOf(sd + "\\" + s) != save) Fail("load: the save changed");
+    if (j.linked != 22 || j.linkRefused != 0) Fail("load: " + WsN((long long)j.linked) + " files linked, not the records and the player's own");
+    unsigned long long pl = 0ULL;
+    if (!PlayedParse(WsGet(w + "\\played.txt"), &pl) || AutosaveDue(true, true, true, pl, WsOwn(w)) != kAutoNobody || AutosaveDue(true, true, true, pl + 1, WsOwn(w)) != kAutoDue)
+        Fail("load: the next hosting saves a world nobody was in, or not one somebody was in: " + WsGet(w + "\\played.txt") + " " + WsN((long long)worldsave::PlayedHigh(WsOwn(w))));
+    /* the loaded world is played on and the same save is loaded again: the world still lists it */
+    const std::map<std::string, std::string> oldWorld = WsTreeOf(j.oldDir);
+    WsWorld(top, "Load Me", WS_ID, 10, "four");   /* every file is written again */
+    U8DeleteFile((w + "\\1004-gamedata.base_7.platoon").c_str());
+    if (WsTreeOf(sd + "\\" + s) != save || WsTreeOf(j.oldDir) != oldWorld) Fail("load: what the loaded world wrote is in the save, or in the world as it was");
+    WsPut(w + "\\1003-gamedata.base_7.platoon", "record three");
+    if (WsOwn(w).size() != 1) Fail("load: the loaded world does not list its saves");
+    was = WsTreeOf(w);
+    Fs f2; LoadJob j2 = WsLoadJob(w, s, "1700009100-00000002");
+    if (WsLoad(&f2, &j2) != kFsOk || j2.oldName != "Load Me - before loading 2") Fail("load: the same save a second time: " + f2.why);
+    if (WsGet(w + "\\1003-gamedata.base_7.platoon") != "record one" || WsGet(j2.oldDir + "\\1003-gamedata.base_7.platoon") != "record three" || WsTreeOf(sd + "\\" + s) != save) Fail("load: the second load");
+    std::string did; std::vector<std::string> trash;
+    if (LoadRepair(&f2, w, &did, &trash) != kFsOk || !did.empty() || !trash.empty()) Fail("load: a finished load is repaired: " + did);
+    if (!WsOwn(j.oldDir).empty()) Fail("load: the world as it was lists the saves of the world");
+    {   /* a disk without links: copies */
+        Fs f3; f3.link = WsNoLink; LoadJob j3 = WsLoadJob(w, s, "1700009200-00000003");
+        if (WsLoad(&f3, &j3) != kFsOk || j3.linked != 0 || j3.linkRefused != 22 || WsGet(w + "\\1003-gamedata.base_7.platoon") != "record one" || WsTreeOf(sd + "\\" + s) != save) Fail("load: a disk without links: " + f3.why);
+    }
+    TreeRemoved(top);
+}
+void t_worldsave_load_killed()
+{
+    using namespace worldsave;
+    const char* const steps[] = { "checked", "stage made", "stage", "copying", "copied", "merged", "world.txt", "moved away", "in place", "named" };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
+    {
+        const std::string who = std::string("load killed at '") + steps[i] + "'", top = WsTop("lkill"); std::string s;
+        const std::string w = WsPlayedOn(top, &s);
+        const std::map<std::string, std::string> was = WsTreeOf(w);
+        WsKill k; k.at = steps[i];
+        Fs fs; fs.step = WsKillStep; fs.stepArg = &k;
+        LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+        if (WsLoad(&fs, &j) != kFsKilled) Fail(who + ": not killed");
+        const bool before = i < 7;
+        if (i == 7 && (FsThere(w) || !FsThere(w + kLoadingSuffix))) Fail(who + ": the world folder");
+        if (i == 7)
+        {   /* the next start is killed too, right after its rename */
+            WsKill r; r.at = "repaired"; Fs again; again.step = WsKillStep; again.stepArg = &r;
+            std::string d; std::vector<std::string> t;
+            if (LoadRepair(&again, w, &d, &t) != kFsKilled || !FsThere(w)) Fail(who + ": the repair killed");
+        }
+        Fs next; std::string did; std::vector<std::string> trash;
+        if (LoadRepair(&next, w, &did, &trash) != kFsOk) Fail(who + ": the next start: " + next.why);
+        for (size_t t = 0; t < trash.size(); ++t) if (trash[t] != w + kLoadingSuffix || !TreeRemoved(trash[t])) Fail(who + ": removes " + trash[t]);
+        if (FsThere(w + kLoadingSuffix)) Fail(who + ": the copies stay");
+        if (before) { if (WsTreeOf(w) != was || !did.empty()) Fail(who + ": the world changed"); }
+        else WsLoadedOk(who, w, j.oldDir, was, "1700009000-00000001");
+        if (WsOwn(w).size() != 1) Fail(who + ": the save is lost");
+        std::string did2; std::vector<std::string> trash2;
+        if (LoadRepair(&next, w, &did2, &trash2) != kFsOk || !did2.empty() || !trash2.empty()) Fail(who + ": the start after that still repairs");
+        TreeRemoved(top);
+    }
+}
+/* the loaded world's folder is held by another program between the two renames; `both`: the world's too */
+struct WsHoldBetween { std::string stageFile, oldFile; bool both; HANDLE a, b; };
+static bool WsHoldStep(void* arg, const char* name)
+{
+    WsHoldBetween* const h = (WsHoldBetween*)arg;
+    if (std::strcmp(name, "moved away") != 0) return true;
+    h->a = U8CreateFile(h->stageFile.c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    if (h->both) h->b = U8CreateFile(h->oldFile.c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    return true;
+}
+void t_worldsave_load_halfway()
+{
+    using namespace worldsave;
+    for (int both = 0; both < 2; ++both)
+    {
+        const std::string top = WsTop("half"); std::string s;
+        const std::string w = WsPlayedOn(top, &s);
+        const std::map<std::string, std::string> was = WsTreeOf(w);
+        WsHoldBetween h; h.both = both != 0; h.a = h.b = INVALID_HANDLE_VALUE;
+        h.stageFile = w + kLoadingSuffix + "\\fallen.txt"; h.oldFile = w + " - before loading 1\\fallen.txt";
+        Fs fs; fs.retryMs = 120; fs.step = WsHoldStep; fs.stepArg = &h;
+        LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+        const int r = WsLoad(&fs, &j);
+        if (both == 0)
+        {
+            ::CloseHandle(h.a);
+            if (r != kFsLocked || WsTreeOf(w) != was) Fail("load: the second rename refused: the world is not put back (" + WsN(r) + ")");
+        }
+        else
+        {
+            if (r != kFsHalfway || FsThere(w)) Fail("load: neither rename possible: " + WsN(r));
+            Fs held; held.retryMs = 120; std::string did; std::vector<std::string> trash;
+            if (LoadRepair(&held, w, &did, &trash) != kFsHalfway || !trash.empty() || FsThere(w)) Fail("load: a start while the file is still held makes a world or removes the copies");
+            ::CloseHandle(h.a); ::CloseHandle(h.b);
+            if (LoadRepair(&held, w, &did, &trash) != kFsOk || !trash.empty()) Fail("load: the start after it");
+            WsLoadedOk("load finished later", w, j.oldDir, was, "1700009000-00000001");
+        }
+        TreeRemoved(top);
+    }
+    {   /* a load's folder whose world was never moved away: no world is made of it */
+        const std::string top = WsTop("stray"), w = top + "\\worlds\\gone";
+        U8CreateDirectory((w + kLoadingSuffix).c_str(), 0);
+        WsPut(w + kLoadingSuffix + "\\" + kStageMark, StageMarkText(w));
+        Fs fs; std::string did; std::vector<std::string> trash;
+        if (LoadRepair(&fs, w, &did, &trash) != kFsOk || trash.size() != 1 || FsThere(w)) Fail("load: copies without a world.txt become a world");
+        WsPut(w + kLoadingSuffix + "\\world.txt", coopworld::WorldTxtFormatWithId("Gone", 1LL, WS_ID, false));
+        trash.clear();
+        if (LoadRepair(&fs, w, &did, &trash) != kFsOk || trash.size() != 1 || FsThere(w)) Fail("load: copies whose world was not moved away become a world");
+        TreeRemoved(top);
+    }
+}
+/* A FOLDER IS TAKEN FOR A LOAD'S BY THE MARK IN IT, NEVER BY ITS NAME: a world may be called "Load Me.loading" */
+void t_worldsave_stage_mark()
+{
+    using namespace worldsave;
+    const char* const steps[] = { "", "copying", "world.txt", "moved away", "in place" };   /* "" = not killed */
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
+    {
+        const std::string who = std::string("a world called like a load's folder, load killed at '") + steps[i] + "'", top = WsTop("mark"); std::string s;
+        const std::string w = WsPlayedOn(top, &s), other = WsWorld(top, "Load Me.loading", "1800000000-0000beef", 3, "other");
+        if (other != w + kLoadingSuffix) Fail(who + ": the test's world");
+        const std::map<std::string, std::string> was = WsTreeOf(w), mine = WsTreeOf(other);
+        WsKill k; k.at = steps[i];
+        Fs fs; fs.step = WsKillStep; fs.stepArg = &k;
+        std::string did; std::vector<std::string> trash;
+        if (LoadRepair(&fs, w, &did, &trash) != kFsOk || !trash.empty() || !did.empty()) Fail(who + ": hosting the world removes the other one");
+        LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+        if (WsLoad(&fs, &j) != (i == 0 ? kFsOk : kFsKilled)) Fail(who + ": the load: " + fs.why);
+        Fs next;
+        if (LoadRepair(&next, w, &did, &trash) != kFsOk) Fail(who + ": the next start: " + next.why);
+        for (size_t t = 0; t < trash.size(); ++t) if (trash[t] != StageName(w, 2) || !TreeRemoved(trash[t])) Fail(who + ": removes " + trash[t]);
+        if (WsTreeOf(other) != mine || FsThere(StageName(w, 2))) Fail(who + ": the other world changed, or copies stay");
+        if (i == 1 || i == 2) { if (WsTreeOf(w) != was) Fail(who + ": the world changed"); }
+        else WsLoadedOk(who, w, j.oldDir, was, "1700009000-00000001");
+        /* the other world alone in the folder: hosting a new "Load Me" takes nothing */
+        if (LoadRepair(&next, top + "\\worlds\\load me", &did, &trash) != kFsOk) Fail(who + ": hosted again");
+        TreeRemoved(top);
+    }
+    const std::string top = WsTop("mark2"), w = top + "\\worlds\\foo", d = w + kLoadingSuffix; std::string t;
+    if (StageIs(d, w, &t) != 0) Fail("stage: nothing there is a load's");
+    U8CreateDirectory(d.c_str(), 0);
+    WsPut(d + "\\" + kStageMark + ".tmp", "v");
+    if (StageIs(d, w, &t) != 2 || !StageEmptyGone(d)) Fail("stage: an empty folder of that name is not removed");
+    U8CreateDirectory(d.c_str(), 0); WsPut(d + "\\a.txt", "x");
+    if (StageEmptyGone(d) || !FsThere(d + "\\a.txt") || StageIs(d, w, &t) != 0) Fail("stage: a folder that has become something is removed as an empty one");
+    U8DeleteFile((d + "\\a.txt").c_str());
+    WsPut(d + "\\" + kStageMark, StageMarkText(w));
+    if (StageIs(d, w, &t) != 1 || !t.empty() || StageIs(d, top + "\\worlds\\bar", &t) != 0) Fail("stage: the mark names one world");
+    WsPut(d + "\\world.txt", coopworld::WorldTxtFormatWithId("Foo", 1LL, WS_ID, false));
+    if (StageIs(d, w, &t) != 1 || t.empty()) Fail("stage: a whole one");
+    {   /* a file of it is open: what is left stays known for a load's leftover */
+        WsPut(d + "\\b.txt", "x");
+        FILE* held = 0; fopen_s(&held, (d + "\\world.txt").c_str(), "rb");
+        if (held == 0 || TreeRemoved(d) || !FsThere(d + "\\" + kStageMark) || FsThere(d + "\\b.txt") || StageIs(d, w, &t) != 1) Fail("stage: a removal stopped by an open file takes the mark too");
+        if (held != 0) fclose(held);
+    }
+    WsPut(d + "\\world.txt", coopworld::WorldTxtFormatWithId("Foo.loading", 1LL, WS_ID, false));
+    if (StageIs(d, w, &t) != 0) Fail("stage: a world that still holds the mark is taken for a load's folder");
+    U8DeleteFile((d + "\\" + kStageMark).c_str());
+    for (unsigned int k = 2; k <= kStageTries; ++k) { U8CreateDirectory(StageName(w, k).c_str(), 0); WsPut(StageName(w, k) + "\\note.txt", "x"); }
+    Fs fs; std::string s;
+    if (StagePick(&fs, w, &s) != kFsNoName || !FsThere(StageName(w, 9) + "\\note.txt")) Fail("stage: no name free is not refused, or something was removed");
+    TreeRemoved(StageName(w, 4));
+    if (StagePick(&fs, w, &s) != kFsOk || s != StageName(w, 4)) Fail("stage: the first free name");
+    {   /* a removal that stops part-way leaves the mark */
+        U8CreateDirectory(s.c_str(), 0); WsPut(s + "\\" + kStageMark, StageMarkText(w)); WsPut(s + "\\aaa.txt", "x"); WsPut(s + "\\zzz.txt", "x");
+        HANDLE h = U8CreateFile((s + "\\zzz.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        const bool gone = TreeRemoved(s);
+        ::CloseHandle(h);
+        if (gone || FsThere(s + "\\aaa.txt")) Fail("stage: the test's held file");
+    }
+    /* saves are never put into a world that is called "saves" */
+    const std::string here = WsWorld(top, "In", WS_ID, 2, "one");
+    U8CreateDirectory((top + "\\saves").c_str(), 0); WsPut(top + "\\saves\\world.txt", coopworld::WorldTxtFormatWithId("saves", 1LL, WS_ID, false));
+    Fs f2; SaveJob j = WsJob(here, kManual, 1700000000LL, 1ULL);
+    if (SaveWhole(&f2, &j) != kFsFailed || FsThere(top + "\\saves\\in")) Fail("saves: a save is made inside another world");
+    TreeRemoved(top);
+}
+/* A WRITE THAT STOPPED BETWEEN A RECORD AND ITS INDEX LINE: the save holds all four files, so a loaded save is put right as the world is */
+void t_worldsave_prev_pair()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("pair"), w = WsWorld(top, "Load Me", WS_ID, 4, "one"), id = "\\1002-gamedata.base_7", id2 = "\\1003-gamedata.base_7";
+    U8MoveFileEx((w + id + ".meta").c_str(), (w + id + ".meta.prev").c_str(), 0);
+    U8MoveFileEx((w + id + ".platoon").c_str(), (w + id + ".platoon.prev").c_str(), 0);
+    WsPut(w + id + ".platoon", "record never finished");
+    WsPut(w + id2 + ".meta.prev", "line before"); WsPut(w + id2 + ".platoon.prev", "record before");   /* and an ordinary one, whose record a power cut may have torn */
+    const char* const ext[] = { ".platoon", ".meta", ".platoon.prev", ".meta.prev" };
+    std::string want[8];
+    for (int i = 0; i < 8; ++i) want[i] = WsGet(w + (i < 4 ? id : id2) + ext[i % 4]);
+    const std::string s = WsSave(w, kAuto, 1700000000LL, 1ULL);
+    Fs fs; LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+    if (WsLoad(&fs, &j) != kFsOk) Fail("prev pair: the load: " + fs.why);
+    for (int i = 0; i < 8; ++i) if (WsGet(w + (i < 4 ? id : id2) + ext[i % 4]) != want[i]) Fail(std::string("prev pair: the loaded world has not the world's own ") + (i < 4 ? id : id2) + ext[i % 4]);
+    TreeRemoved(top);
+}
+/* every file a load copies is on the disk before the first rename */
+static std::vector<std::string> g_wsFlushed;
+static BOOL WsSeeFlush(const std::string& path) { g_wsFlushed.push_back(path); return TRUE; }
+static BOOL WsNoFlush(const std::string&) { ::SetLastError(ERROR_DISK_FULL); return FALSE; }
+void t_worldsave_load_flushed()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("flush"); std::string s;
+    const std::string w = WsPlayedOn(top, &s);
+    const std::map<std::string, std::string> was = WsTreeOf(w);
+    g_wsFlushed.clear();
+    Fs fs; fs.flush = WsSeeFlush; LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+    if (LoadPrepare(&fs, &j) != kFsOk) Fail("load flushed: " + fs.why);
+    const char* const copied[] = { "fallen.txt", "format.txt", "options.txt", "rules.txt", "bans.txt" };
+    for (size_t i = 0; i < sizeof(copied) / sizeof(copied[0]); ++i)
+        if (!FsThere(j.stage + "\\" + copied[i]) || std::find(g_wsFlushed.begin(), g_wsFlushed.end(), j.stage + "\\" + copied[i]) == g_wsFlushed.end()) Fail(std::string("load: ") + copied[i] + " is not flushed before the renames");
+    if (g_wsFlushed.size() != (size_t)(j.fromSave + j.fromWorld - j.linked)) Fail("load: " + WsN((long long)g_wsFlushed.size()) + " files flushed");
+    TreeRemoved(j.stage);
+    Fs f2; f2.flush = WsNoFlush; LoadJob k = WsLoadJob(w, s, "1700009000-00000001");
+    if (WsLoad(&f2, &k) != kFsDiskFull || WsTreeOf(w) != was || FsThere(w + kLoadingSuffix)) Fail("load: a flush refused is not the load's end: " + f2.why);
+    TreeRemoved(top);
+}
+/* A LOAD THAT STOPPED HALF-WAY, AND A world.txt THAT CANNOT BE READ JUST THEN: the start ends, nothing is removed and no world is made */
+void t_worldsave_repair_unread()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("unread"); std::string s;
+    const std::string w = WsPlayedOn(top, &s);
+    const std::map<std::string, std::string> was = WsTreeOf(w);
+    WsKill k; k.at = "moved away";
+    Fs fs; fs.step = WsKillStep; fs.stepArg = &k;
+    LoadJob j = WsLoadJob(w, s, "1700009000-00000001");
+    if (WsLoad(&fs, &j) != kFsKilled) Fail("load unread: not killed");
+    const std::string held[] = { j.stage + "\\world.txt", j.stage + "\\" + kStageMark, j.oldDir + "\\world.txt" };
+    for (int i = 0; i < 3; ++i)
+    {
+        HANDLE h = U8CreateFile(held[i].c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        Fs next; next.retryMs = 120; std::string did; std::vector<std::string> trash;
+        const int r = LoadRepair(&next, w, &did, &trash);
+        ::CloseHandle(h);
+        if (r != kFsHalfway || !trash.empty() || FsThere(w) || next.why.empty()) Fail("load unread: " + held[i] + ": " + WsN(r) + ", " + WsN((long long)trash.size()) + " folders to remove");
+    }
+    Fs next; std::string did; std::vector<std::string> trash;
+    if (LoadRepair(&next, w, &did, &trash) != kFsOk || !trash.empty()) Fail("load unread: the start after it: " + next.why);
+    WsLoadedOk("load unread", w, j.oldDir, was, "1700009000-00000001");
+    TreeRemoved(top);
+}
+/* where Windows gives no links a save asks once whether all of it fits, and again when the records are listed */
+static std::vector<unsigned long long> g_wsNeeds;
+static BOOL WsSeeSpare(unsigned long long need) { g_wsNeeds.push_back(need); return TRUE; }
+void t_worldsave_no_links_room()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("room"), w = WsBoxWorld(top, 20), sd = SavesDirFor(w);
+    {
+        Fs fs; fs.link = WsNoLink; fs.spare = WsNoSpare; SaveJob j = WsJob(w, kManual, 1700000000LL, 1ULL);
+        if (SaveWhole(&fs, &j) != kFsDiskFull || !SavesLeftovers(sd).empty() || !WsOwn(w).empty()) Fail("saves: a disk without links and without room: " + fs.why);
+        if (j.copied > 20) Fail("saves: " + WsN((long long)j.copied) + " files copied before the room was asked for");
+    }
+    {
+        Fs fs; fs.spare = WsNoSpare; SaveJob j = WsJob(w, kManual, 1700000100LL, 1ULL);
+        if (SaveWhole(&fs, &j) != kFsOk) Fail("saves: links need no room: " + fs.why);
+    }
+    g_wsNeeds.clear();
+    Fs fs; fs.link = WsNoLink; fs.spare = WsSeeSpare; SaveJob j = WsJob(w, kManual, 1700000200LL, 1ULL); Slicer s(&fs, &j);
+    SliceBegin(&s);
+    while (!s.left.empty()) SliceStep(&s);   /* the side files, before the records are listed */
+    if (g_wsNeeds.size() != 1) Fail("saves: the room for the side files is asked " + WsN((long long)g_wsNeeds.size()) + " times");
+    SliceRecords(&s);
+    const unsigned long long all = j.toLink;
+    while (SliceRun(&s, 1000)) {}
+    if (s.result != kFsOk || all == 0ULL || j.toLink != 0ULL || g_wsNeeds.size() != 2 || g_wsNeeds[1] != SpareWanted(all)) Fail("saves: the room for the records: " + WsN((long long)g_wsNeeds.size()) + " " + fs.why);
+    TreeRemoved(top);
+}
+/* payments and trades that reach the world server while a save waits for its moment are kept back, in the order they came */
+void t_worldsave_money_hold()
+{
+    using namespace worldsave;
+    MoneyHold h; int p = 0, q = 0; std::vector<char> one(1, 'a'), two(1, 'b');
+    if (h.Take(false, &p, 1u, (int)moneyw::kMsgSend, one) || !h.held.empty()) Fail("money and saves: a payment waits while no save does");
+    if (h.Take(true, &p, 1u, 28, one) || h.Take(true, &p, 1u, (int)kMsgWorldSave, one)) Fail("money and saves: another message waits");
+    if (!h.Take(true, &p, 1u, (int)moneyw::kMsgSend, one) || !h.Take(true, &q, 2u, (int)tradew::kMsgTrade, two) || !h.Take(true, &p, 1u, (int)moneyw::kMsgApplied, two)) Fail("money and saves: a payment, a trade or an applied number does not wait");
+    if (h.held.size() != 3 || h.held[0].type != 73 || h.held[1].from != &q || h.held[1].connect != 2u || h.held[1].payload != two || h.held[2].type != 76) Fail("money and saves: the order they came in");
+}
+void t_worldsave_rename()
+{
+    using namespace worldsave;
+    const std::string top = WsTop("ren"), a = WsWorld(top, "Alpha", WS_ID, 3, "a"), other = "1800000000-12345678";
+    const std::string s1 = WsSave(a, kManual, 1700000000LL, 1ULL), s2 = WsSave(a, kAuto, 1700000100LL, 1ULL);
+    /* saves of a deleted world that was called Beta, one of them with the same folder name */
+    const std::string b = WsWorld(top, "Beta", other, 3, "b");
+    const std::string f1 = WsSave(b, kManual, 1700000000LL, 1ULL);
+    if (f1 != s1) Fail("rename: the test wants one name twice");
+    TreeRemoved(b);
+    const std::string sa = SavesDirFor(a), sb = SavesDirFor(b);
+    const std::map<std::string, std::string> foreign = WsTreeOf(sb + "\\" + f1);
+    Fs fs; Moves m;
+    if (SavesMove(&fs, sa, sb, &m) != kFsOk || m.size() != 2 || FsThere(sa)) Fail("rename: the saves did not go along: " + fs.why);
+    WsPut(a + "\\world.txt", coopworld::WorldTxtRenamed(WsGet(a + "\\world.txt"), "Beta"));
+    if (!FsMove(&fs, a, b)) Fail("rename: the test's folder");
+    const std::vector<SaveRow> own = WsOwn(b);
+    if (own.size() != 2 || SavesFound(sb).size() != 3 || WsTreeOf(sb + "\\" + f1) != foreign) Fail("rename: the renamed world lists another world's saves, or one of its own was overwritten");
+    for (size_t i = 0; i < own.size(); ++i) if (WsGet(sb + "\\" + own[i].folder + "\\1001-gamedata.base_7.platoon") != "record a") Fail("rename: a listed save is not this world's");
+    /* undone: each save back under the name it had */
+    if (!SavesUnmove(&fs, m) || !FsThere(sa + "\\" + s1) || !FsThere(sa + "\\" + s2) || SavesFound(sb).size() != 1) Fail("rename: not undone");
+    /* to a name nobody had: the folder itself is renamed; run again, there is nothing left to do */
+    const std::string sc = SavesDirFor(top + "\\worlds\\gamma");
+    if (SavesMove(&fs, sa, sc, &m) != kFsOk || m.size() != 1 || SavesFound(sc).size() != 2 || SavesMove(&fs, sa, sc, &m) != kFsOk || !m.empty()) Fail("rename: to a free name, and once more");
+    /* a save another program holds: nothing is moved */
+    HANDLE h = U8CreateFile((sc + "\\" + s1 + "\\fallen.txt").c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    fs.retryMs = 120;
+    if (SavesMove(&fs, sc, sb, &m) != kFsLocked || SavesFound(sc).size() != 2 || SavesFound(sb).size() != 1) Fail("rename: a held save: some moved, some not");
+    ::CloseHandle(h);
+    TreeRemoved(top);
+}
+void t_worldsave_merges()
+{
+    using namespace worldsave;
+    const std::string now = coopstore::SlotsLineFormat(WS_PP, 1, 50) + "\n", saved = coopstore::SlotsLineFormat(WS_PP, 3, 10) + "\n" + coopstore::SlotsLineFormat(WS_PQ, 1, 10) + "\n" + coopstore::SlotsLineFormat(std::string(WS_PQ) + ".2", 4, 10) + "\n";
+    const std::string sl = MergeSlots(now, saved);
+    if (sl != now + coopstore::SlotsLineFormat(std::string(WS_PQ) + ".2", 4, 10) + "\n") Fail("merge: a number given since the save is taken from its player: " + sl);
+    int added = 0;
+    const std::vector<coopprof::Row> r = coopprof::RowsParseFile(MergeProfiles(WsRow(WS_PP, 1, 1, "Anna", 1) + WsRow(WS_PQ, 1, 2, "anna", 1), WsRow(WS_PP, 1, -1, "Anna", 1), &added), 0);
+    if (added != 1 || r.size() != 2 || r[0].slot != 1 || r[0].played != 1 || r[1].played != 0 || r[1].slot != 2 || r[1].name != "anna 2" || r[1].faction != "Nameless 1") Fail("merge: the players: " + coopprof::RowsFormatFile(r));
+    std::string out; restoreguard::WorldBook a, b, c;
+    restoreguard::MergeBook(&a, "p", 7u, 100ULL); restoreguard::MergeBook(&b, "p", 3u, 200ULL); restoreguard::MergeBook(&b, "q", 2u, 0ULL);
+    if (!MergeWorldGen(restoreguard::BookFormat(a), restoreguard::BookFormat(b), 555ULL, &out) || !restoreguard::BookParse(out, &c) || restoreguard::GenOf(c, "p") != 7u || restoreguard::GenOf(c, "q") != 2u || c.seqHigh != 555ULL)
+        Fail("merge: world.gen goes back");
+    if (MergeWorldGen("junk", restoreguard::BookFormat(b), 0ULL, &out)) Fail("merge: a world.gen that does not read is guessed");
+    coopuidblk::UidBlockBook u, v, x; u.high[1] = 9; v.high[1] = 4; v.high[2] = 6; int bad = 0;
+    coopuidblk::UidBlockBookParse(MergeUidSeats(coopuidblk::UidBlockBookFormat(u), coopuidblk::UidBlockBookFormat(v), &bad), &x, &bad);
+    if (bad != 0 || coopuidblk::UidBlockHighOf(x, 1) != 9 || coopuidblk::UidBlockHighOf(x, 2) != 6) Fail("merge: the characters' numbers go back");
+    coopgid::GidBook g, h, k; g.high[1] = 5; h.high[1] = 8; h.high[3] = 2;
+    coopgid::GidBookParse(MergeGroundSeats(coopgid::GidBookFormat(g), coopgid::GidBookFormat(h), &bad), &k, &bad);
+    if (bad != 0 || coopgid::GidBookHigh(k, 1) != 8 || coopgid::GidBookHigh(k, 3) != 2) Fail("merge: the ground items' numbers go back");
+    if (MetaSeqOf(WsMeta("1-gamedata.base_7", 42ULL)) != 42ULL || MetaSeqOf("junk") != 0ULL) Fail("merge: a record's number");
+}
+void t_worldsave_wentback()
+{
+    using namespace coopworld;
+    const std::string a = WS_ID, b = "1800000000-12345678", c = "1900000000-deadbeef", d = "1950000000-00000004";
+    std::string t1, t2, t3, was; std::vector<WorldResetEntry> h;
+    const std::string t0 = WorldTxtFormatWithId("My World", 1600000000, a, false);
+    if (WorldTxtAfterReset(t0, b, 1800000000, true, &t1, &was) != kResetTxtOk || WorldTxtAfterWentBack(t1, c, 1900000000, &t2, &was) != kResetTxtOk || was != b) Fail("went back: world.txt");
+    if (!WorldTxtParseHistory(t2, &h) || h.size() != 2 || h[0].wentBack || !h[1].wentBack || !h[1].kept) Fail("went back: the history");
+    if (WorldIdWentBack(h, a) != 1 || WorldIdWentBack(h, b) != 1 || WorldIdWentBack(h, c) != 0 || WorldIdWentBack(h, d) != 0 || WorldIdWentBack(h, "") != 0) Fail("went back: for whom");
+    if (WorldTxtAfterReset(t2, d, 1950000000, false, &t3, &was) != kResetTxtOk || !WorldTxtParseHistory(t3, &h) || h.size() != 3 || WorldIdWentBack(h, b) != 1 || WorldIdWentBack(h, c) != 0) Fail("went back: a reset after it");
+    {   /* the time a player is told: the loaded save's own; of two loads the last one's; a reset after a load keeps it, with its own time beside it */
+        const std::string e = "1960000000-00000005"; std::string one, two, rst;
+        std::vector<WorldResetEntry> h1, h2, h3;
+        if (WorldTxtAfterWentBack(t0, b, 1650000000, &one, &was) != kResetTxtOk || !WorldTxtParseHistory(one, &h1) || WorldWentBackAt(h1, a) != 1650000000LL || WorldWentBackAt(h1, b) != 0) Fail("went back: the time after one load");
+        if (WorldTxtAfterWentBack(one, c, 1620000000, &two, &was) != kResetTxtOk || !WorldTxtParseHistory(two, &h2) || WorldWentBackAt(h2, a) != 1620000000LL || WorldWentBackAt(h2, b) != 1620000000LL || WorldWentBackAt(h2, c) != 0)
+            Fail("went back: the time after two loads is the last loaded save's");
+        if (WorldTxtAfterReset(two, e, 1955000000, false, &rst, &was) != kResetTxtOk || !WorldTxtParseHistory(rst, &h3) || h3.size() != 3 || h3[2].at != 1955000000LL || h3[2].wentBack
+            || WorldWentBackAt(h3, a) != 1620000000LL || WorldWentBackAt(h3, c) != 0) Fail("went back: the time after a load and then a reset");
+    }
+    if (WorldTxtAfterWentBack(t1, b, 1, &t3, &was) != kResetTxtSameId || WorldTxtAfterWentBack("junk", c, 1, &t3, &was) != kResetTxtUnreadable) Fail("went back: refusals");
+    /* the same on the wire */
+    coopstore::StoreWelcome w, r; std::vector<char> bytes;
+    w.protocol = 230; w.hasSlot = true; w.hasWorld = true; w.world = "My World"; w.hasWorldId = true; w.worldId = c; w.worldWentBack = true; w.hasHistory = true;
+    WorldTxtParseHistory(t2, &h);
+    for (size_t i = 0; i < h.size(); ++i)
+    {
+        coopstore::StoreWelcomeReset e; e.id = h[i].id; e.at = (unsigned long long)h[i].at;
+        e.flags = (h[i].kept ? coopstore::kStoreWelcomeResetKept : 0u) | (h[i].wentBack ? coopstore::kStoreWelcomeResetWentBack : 0u);
+        w.history.push_back(e);
+    }
+    coopstore::StoreWelcomeEncode(w, &bytes);
+    if (!coopstore::StoreWelcomeDecode(bytes, &r) || !r.worldWentBack || r.worldIdUpgraded || r.history.size() != 2 || coopstore::StoreWelcomeWentBackFor(r.history, b) != 1 || coopstore::StoreWelcomeWentBackFor(r.history, c) != 0)
+        Fail("went back: the WELCOME");
+    if (coopstore::StoreWelcomeWentBackAt(r.history, a) != 1900000000LL || coopstore::StoreWelcomeWentBackAt(r.history, b) != 1900000000LL || coopstore::StoreWelcomeWentBackAt(r.history, c) != 0) Fail("went back: the save's time in the WELCOME");
+    w.worldWentBack = false; w.history.clear();
+    coopstore::StoreWelcomeEncode(w, &bytes);
+    if (!coopstore::StoreWelcomeDecode(bytes, &r) || r.worldWentBack || coopstore::StoreWelcomeWentBackFor(r.history, a) != 0) Fail("went back: a world that never did");
+}
+void t_worldsave_wiring()
+{
+    const std::string s = T313ReadFile("../coop-store/store_main.cpp");
+    const size_t lock = s.find("if (upbackup::HostDue("), save = s.find("    WorldAutosaveAtStart(formatFound, wsTrash);"), first = s.find("    CheckWorldTxt();\n", save);
+    if (lock == std::string::npos || save == std::string::npos || first == std::string::npos || save < lock) Fail("saves: the autosave is not made between the world lock and the first change");
+    const char* const holds[] = { "if (j->kind == kJobWorldSave) { j->ok = worldsave::SliceRecords(&g_wsSlice) == worldsave::kFsOk; return; }",
+                                  "if (!got) { if (WsSliceOnWriter(kWsSliceIdleUs)) continue; break; }", "            WsSliceOnWriter(kWsSliceBusyUs);\n", "    WorldAutosaveGo();\n",
+                                  "if (j->from == kFromWorldSave) { delete j; continue; }", "InterlockedExchange(&g_wsStop, 1);", "        WsTick();",
+                                  /* payments and trades wait from the ask until the marker is queued, or the save failed before it */
+                                  "    else if (WsMoneyWaits(peer, type, payload)) {}", "return g_wsMoney.Take(g_ws.phase == kWsGames || g_ws.phase == kWsQueue, from, from->connectID, type, payload);",
+                                  "    WriterQueue(j);\n    WsMoneyGo();\n", "g_ws.asked.clear();\n    WsMoneyGo();\n",
+                                  /* a world moved away by a load that stopped: --rename-world finishes the load */
+                                  "    if (resume && !KeepExists(newDir) && !worldsave::OldWorldNameOfFolder(wd.substr(cut + 1), newName).empty())\n",
+                                  "        const int rep = WsRepairFirst(newDir, \"rename\", &trash);\n        if (rep != 0) return rep;\n",
+                                  "OnWorldSaveAsk(peer, payload);", "if (WsHeldAnswer(from, d)) return;" };
+    for (size_t i = 0; i < sizeof(holds) / sizeof(holds[0]); ++i) if (s.find(holds[i]) == std::string::npos) Fail(std::string("saves: the world server lost: ") + holds[i]);
+    const std::string p = T313ReadFile("../coop-plugin/store.cpp");
+    if (s.find("WsMoneyWaits(peer, type, payload)") > s.find("    else if (type == MSG_MONEY_SEND ||")) Fail("saves: a payment is handled before the save is asked about");
+    if (T313ReadFile("../coop-plugin/ui.cpp").find("g_renameFinishTried.pop_back()") == std::string::npos) Fail("saves: a finish that failed is tried again when the list is read next");
+    if (T313ReadFile("../coop-plugin/ui.cpp").find("saveui::FinishedCode(exitCode, U8GetFileAttributes((StoreTopDir() + \"\\\\\" + g_resetName)") == std::string::npos) Fail("saves: the panel says a load finished without looking at the world that was moved away");
+    if (p.find("(net::MsgType)worldsave::kMsgWorldSave)") == std::string::npos) Fail("saves: the game does not hand the answer on");
+}
+/* A FILE A SAVE LINKS IS REPLACED, RENAMED AND DELETED BY WorldMove AND WorldDelete ONLY, AND NEVER WRITTEN IN PLACE: every other place in the
+   world server that opens a file to write, moves, copies or deletes one stands here with its reason. A new one fails this test until it is
+   sent through them, or named. */
+void t_worldsave_one_road()
+{
+    struct Why { const char* fn; bool tmpOnly; const char* why; };
+    const Why whys[] = {
+        { "WorldMove", false, "the road itself" }, { "WorldDelete", false, "the road itself" },
+        /* the roads of the linked files: here they only touch their own new file, before it is moved in by WorldMove */
+        { "WriteTempFile", true, "the new file" }, { "SwapIn", true, "the new file" }, { "CommitRecord", true, "the new file" }, { "OwnTempWrite", true, "the new file" },
+        { "OwnRecWriteFiles", true, "the new file" }, { "BoxSlotGensWrite", true, "the new file" }, { "BoxStaleWrite", true, "the new file" },
+        /* files a save copies: each names its own file */
+        { "WriteWholeFile", false, "a copied file, the caller's (looked at below)" }, { "WriteSmallTextAtomic", false, "a copied file or one of a world being made, the caller's (looked at below)" },
+        { "BackupBeforeRewrite", false, "the copy <file>.1" }, { "WriteBits", false, "deleted.*.bits" }, { "WriteResearch", false, "research_boxes.txt" }, { "WriteBars", false, "town_bars.txt" },
+        { "WriteWorldRel", false, "world_relations.txt" }, { "WriteDlgLocks", false, "dlglocks.txt" }, { "WriteTakes", false, "research_takes.txt" }, { "RulesWriteText", false, "rules.txt" },
+        { "RaceFileStart", false, "a new rules file" }, { "WriteClock", false, "clock.txt" }, { "WriteWeather", false, "weather.txt" }, { "WriteDlgSaid", false, "dlgsaid.txt" },
+        { "WriteWorldGen", false, "world.gen" }, { "WriteOwnHigh", false, "own_high.txt" }, { "WriteUidBlocks", false, "uid_seats.txt" }, { "WriteGroundIds", false, "ground_seats.txt" },
+        { "GroundGoneWaitSave", false, "ground_gone_wait.txt" }, { "GoneNoteAppend", false, "gone_notes.txt, appended to" }, { "WriteOwedDone", false, "owed_done.txt" },
+        { "WriteOwedLived", false, "owed_lived.txt" }, { "WriteOwedMeta", false, "owed_meta.txt" }, { "WriteOwed", false, "owed_people.txt" },
+        /* files no save takes */
+        { "StartProgressWrite", false, "startup.progress" }, { "StartProgressEnd", false, "startup.progress" }, { "RepairCopyMake", false, "copies into repair" }, { "SecAppend", false, "a log" },
+        { "AppendRefused", false, "server-refused.txt" }, { "ResetNoteIn", false, "a log" }, { "StopFileSetAside", false, "a request" }, { "NetThrottleSetAside", false, "a request" },
+        { "LoopStallSetAside", false, "a request" }, { "ServerMain", false, "the log and the lock" }, { "KeepTakeLock", false, "the lock" }, { "WsOpenForSaves", false, "the log" },
+        { "KeepLoadSave", false, "the log" }, { "WriteMigNotesBeside", false, "a log" }, { "WriteUnmigrateLog", false, "a log" },
+        /* whole folders, or files made new in a world being made, while no world runs in this process */
+        { "MigrateOldLayout", false, "loose files moved into their folder" }, { "Unmigrate", false, "and back" }, { "KeepWriteFile", false, "new files of an export or an import" },
+        { "KeepExport", false, "the export's list" }, { "KeepImport", false, "the world folder renamed" }, { "ResetCopyTree", false, "a copy" }, { "ResetRenameRetried", false, "a folder renamed" },
+        { "ResetFinishStaging", false, "a log" }, { "KeepResetWorld", false, "the reset world being made, from copies" }, { "KeepRenameWorld", false, "the log" },
+        { "SelfWrite", false, "the self test" }, { "SelfDeleteTree", false, "the self test" }, { "MigrateSelfTest", false, "the self test" } };
+    const size_t nw = sizeof(whys) / sizeof(whys[0]);
+    const char* const acts[] = { "U8MoveFileEx(", "U8DeleteFile(", "U8CopyFile(", "std::ofstream f(U8W(", "U8CreateFile(", "U8fopen(", "U8MoveFile(", "SetEndOfFile(", "_wfopen(", "std::fstream" };
+    const char* const paths[] = { "FileOf(", "MetaOf(", "GensOf(", "StaleOf(", "PrevOf(", "RecFile(", "PrevFile(", "kServerIndex" };
+    const std::string s = T313ReadFile("../coop-store/store_main.cpp");
+    std::vector<int> seen(nw, 0);
+    std::string fn; int roads = 0;
+    for (size_t at = 0; at < s.size();)
+    {
+        size_t e = s.find('\n', at); if (e == std::string::npos) e = s.size();
+        const std::string l = s.substr(at, e - at);
+        at = e + 1;
+        const size_t par = l.find('('), first = l.find_first_not_of(" ");
+        if (first == std::string::npos || l.compare(first, 2, "//") == 0 || l.compare(first, 2, "/*") == 0) continue;
+        if (first == 0 && ((l[0] >= 'A' && l[0] <= 'Z') || (l[0] >= 'a' && l[0] <= 'z')) && par != std::string::npos && l.compare(0, 6, "const ") != 0 && l.compare(0, 7, "typedef") != 0)
+        {
+            const std::string h = l.substr(0, par); const size_t sp = h.find_last_of(" *&");
+            if (sp != std::string::npos && h.find('=') == std::string::npos && h.compare(0, 4, "enum") != 0 && h.compare(0, 6, "struct") != 0) fn = h.substr(sp + 1);
+        }
+        roads += (l.find("WorldMove(") != std::string::npos || l.find("WorldDelete(") != std::string::npos) ? 1 : 0;
+        if (l.find("WriteWholeFile(") != std::string::npos || l.find("WriteSmallTextAtomic(") != std::string::npos || l.find("KeepWriteFile(") != std::string::npos)
+            for (size_t i = 0; i < 5; ++i) if (l.find(paths[i]) != std::string::npos) Fail("saves: a linked file is written outside its road: " + l);
+        for (size_t a = 0; a < sizeof(acts) / sizeof(acts[0]); ++a)
+            for (size_t c = l.find(acts[a]); c != std::string::npos; c = l.find(acts[a], c + 1))
+            {
+                const std::string arg = l.substr(c + std::strlen(acts[a]));
+                if (a == 4 && l.find("GENERIC_WRITE", c) == std::string::npos) continue;                                   /* opened to read */
+                if (a == 5 && arg.find("\"r") != std::string::npos && arg.find("\"r") < arg.find(';')) continue;
+                size_t w = 0; while (w < nw && fn != whys[w].fn) ++w;
+                if (w == nw) { Fail("saves: " + fn + " writes, moves or deletes a file outside WorldMove and WorldDelete, and is not named with its reason: " + l); continue; }
+                ++seen[w];
+                if (whys[w].tmpOnly && arg.compare(0, 3, "tmp") != 0) Fail(std::string("saves: ") + fn + " touches more than its own new file: " + l);
+            }
+    }
+    for (size_t w = 0; w < nw; ++w) if (seen[w] == 0) Fail(std::string("saves: ") + whys[w].fn + " no longer writes, moves or deletes a file: take it off this list");
+    if (roads < 18) Fail("saves: only " + WsN(roads) + " lines use WorldMove or WorldDelete");
 }
 }   /* namespace suite */

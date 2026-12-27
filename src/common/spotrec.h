@@ -33,19 +33,30 @@
  * is raised to T, never lowered - SrFloorDecide). While the world server's records of the area are not in yet, the holder's roll is
  * withheld (SrRollHold): the spot asks again at its next update.
  *
+ * THE ORDER: a row that says a spot was emptied goes to the world server only after the record of the squad that took the item is stored
+ * there (SrRow.wait, SrBagStored). The other way round, a game that ends between the two leaves the item on neither side: the bag comes
+ * back without it and the row has it removed from the shelf. A row that never goes out costs at most a second copy.
+ *
+ * AN ITEM THE AREA'S FILE PUT BACK AFTER IT WAS TAKEN: a spot restored with an item from an area file older than the record (the item
+ * was taken after that file was saved, and the game ended before the next save) is judged once, at the spot's updates after the restore
+ * (SrShelfDecide): the record says the spot is empty until a time that has not come, so the item is a second copy and the area's holder
+ * removes it. Anything not known removes nothing. While another game holds the area the judgement waits: a stale copy here becomes the
+ * area's own item once this game holds it.
+ *
  * Pure: no engine memory, no Windows, no globals. C++03 (VS2010 v100).
  */
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 #include "boxrec.h"   /* the byte helpers and the refusal reasons the record shares */
 
 namespace spotrec {
 
-const unsigned int kProtocol = 227;   /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 and older: see groundrec.h */
+const unsigned int kProtocol = 231;   /* 231: T-1724 (one base, one outpost for a faction) - an outpost row of the SHOW carries the outpost it stands in for (baseshow.h ShowRow into). 230 (unreleased): WORLD_SAVE (118, worldsave.h) and the WELCOME's word that the world went back (storelink.h kWelcomeWentBack). 229 (0.5.2; 228 = a copy of 0.5.2 taken back before its release, refused): the shell of a squad's set may carry the home camp's own list key (ownrec.h kRecHomeCampKey) - a world server or game of 227 refuses such a shell. 227 (0.5.0): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 and older: see groundrec.h */
 const unsigned int kSrMarker = 0x31525053u;   /* 'S','P','R','1' little-endian */
 const unsigned int kSrFormat = 1u;
 const unsigned int kSrMaxRows = 2048u;
@@ -67,7 +78,9 @@ struct SrRow
     unsigned int state;     /* kSrEmpty / kSrHeld */
     double refill;          /* kSrEmpty: the refill time on the world server's clock (game hours); kSrHeld: 0 */
     std::string name;       /* kSrHeld: the held item's shared name; kSrEmpty: empty */
-    SrRow() : x10(0), y10(0), z10(0), state(kSrEmpty), refill(0.0) {}
+    unsigned int wait;      /* this game only, never on the wire and never compared: not 0 = the row is not written yet, it waits for the
+                               record of the squad that took the item (the number names that wait, SrRowRelease ends it) */
+    SrRow() : x10(0), y10(0), z10(0), state(kSrEmpty), refill(0.0), wait(0u) {}
 };
 struct SpotRec
 {
@@ -340,13 +353,36 @@ inline unsigned int SrNextGen(const SrKeep& k)
     const unsigned int base = (k.refused != 0) ? k.floorGen : (k.haveAcc != 0 ? k.acc.generation : 0u);
     return base + 1u;
 }
-/* 1 = write now: rows are owed, nothing is in flight and no refusal waits (for a record, or for an area map naming this game) */
-inline int SrWriteDue(const SrKeep& k) { return (!k.pend.empty() && k.inflight == 0 && k.waiting == 0 && k.mapWait == 0) ? 1 : 0; }
+/* 1 = a changed row may be written: one that waits for no taker's record */
+inline int SrRowsReady(const SrKeep& k)
+{
+    for (size_t i = 0; i < k.pend.size(); ++i) if (k.pend[i].wait == 0u) return 1;
+    return 0;
+}
+/* 1 = a changed row still waits under that number (0: it was written over by a later event at its spot, or dropped) */
+inline int SrRowWaits(const SrKeep& k, unsigned int wait)
+{
+    if (wait == 0u) return 0;
+    for (size_t i = 0; i < k.pend.size(); ++i) if (k.pend[i].wait == wait) return 1;
+    return 0;
+}
+/* that wait is over: its row may be written. The number of rows freed */
+inline int SrRowRelease(SrKeep* k, unsigned int wait)
+{
+    int n = 0;
+    if (wait == 0u) return 0;
+    for (size_t i = 0; i < k->pend.size(); ++i) if (k->pend[i].wait == wait) { k->pend[i].wait = 0u; ++n; }
+    return n;
+}
+/* 1 = write now: rows that wait for no taker's record are owed, nothing is in flight and no refusal waits (for a record, or for an area
+   map naming this game) */
+inline int SrWriteDue(const SrKeep& k) { return (SrRowsReady(k) != 0 && k.inflight == 0 && k.waiting == 0 && k.mapWait == 0) ? 1 : 0; }
 inline SpotRec SrNextRecord(const SrKeep& k, int writerSlot, int sx, int sy)
 {
     SpotRec r;
     r.generation = SrNextGen(k); r.writerSlot = writerSlot; r.sx = sx; r.sy = sy;
-    r.rows = SrWorking(k);
+    if (k.haveAcc != 0) r.rows = k.acc.rows;
+    for (size_t i = 0; i < k.pend.size(); ++i) if (k.pend[i].wait == 0u) SrSetRow(&r.rows, k.pend[i]);   /* a waiting row stays out: the stored row of its spot goes along as it is */
     return r;
 }
 inline void SrOnWrite(SrKeep* k, const SpotRec& sent, long long stamp) { k->inflight = 1; k->stamp = stamp; k->sent = sent; k->waiting = 0; }
@@ -417,6 +453,94 @@ inline int SrOnArrive(SrKeep* k, const SpotRec& r)
     if (named == 0 && k->haveAcc != 0
         && (r.generation < k->acc.generation || (r.generation == k->acc.generation && r.writerSlot == k->acc.writerSlot))) return 0;
     k->haveAcc = 1; k->acc = r; k->refused = 0; k->waiting = 0;
+    return 1;
+}
+
+/* ---- THE TAKER'S RECORD ---- */
+/* The own squad record of the character that took a spot's item. need: a write number handed out after the pick, so every record of the
+   squad made later has a larger one and holds the item. confirmed: the highest write number of that squad's record the world server
+   confirmed (0 = none). skipAt / skipRef: the squad's last write left out because its bytes were those of the record numbered skipRef,
+   and the last write number handed out by then (0 / 0 = none): at or past need, that record holds the item already. */
+struct SrBag { unsigned long long need, confirmed, skipAt, skipRef; SrBag() : need(0), confirmed(0), skipAt(0), skipRef(0) {} };
+/* 1 = the world server holds a record of the squad made after the pick */
+inline int SrBagStored(const SrBag& b)
+{
+    if (b.need == 0 || b.confirmed == 0) return 0;
+    if (b.confirmed > b.need) return 1;
+    return (b.skipRef != 0 && b.skipAt >= b.need && b.confirmed >= b.skipRef) ? 1 : 0;
+}
+/* Another squad this game writes. wrote: the stamp of its first whole write made from the live squad after the pick (0 = none yet). A
+   squad's stamps only rise, but one can lie ahead of the clock (two writes in one second), so the clock at the pick says nothing: a write
+   counts because it was made after the pick, and an answer because it names that write or a later one. */
+inline void SrSquadWrote(long long* wrote, long long stamp) { if (*wrote == 0) *wrote = stamp; }
+inline int SrSquadStored(long long wrote, long long storedStamp) { return (wrote != 0 && storedStamp >= wrote) ? 1 : 0; }
+
+/* ---- AN ITEM A SPOT WAS RESTORED WITH (the area's file, the spot's load-from-save) AGAINST THE RECORD ---- */
+/* The facts of one judgement. linked / recordsIn: this game is linked to a world server and that server's records of the spot's area are
+   in. holder: 1 this game is the area's firm holder, 0 another game holds it, -1 not known. held: 1 the spot still holds the very item it
+   was restored with and that item lies there, 0 it does not (taken, gone, another item), -1 it is the spot's but does not lie there yet.
+   rowState: the record's row of the spot (-1 none). rowRefill: that row's refill time, sharedNow: the hour now, both on the world server's
+   clock. localNow: this game's clock (each < 0 = not known). fileRefill: the refill time the spot was restored with. */
+struct SrShelf
+{
+    int linked, recordsIn, holder, held, rowState;
+    double rowRefill, sharedNow, localNow;
+    float fileRefill;
+    SrShelf() : linked(0), recordsIn(0), holder(-1), held(-1), rowState(-1), rowRefill(0.0), sharedNow(-1.0), localNow(-1.0), fileRefill(0.0f) {}
+};
+const int kSrShelfWait = 0, kSrShelfRemove = 1, kSrShelfNotHeld = 2, kSrShelfNoRow = 3, kSrShelfFilled = 4, kSrShelfDue = 5, kSrShelfNewerFile = 6;
+const double kSrFileSlackHours = 0.5;   /* the file's refill time against the row's: two clocks' drift and a float's rounding; a tie keeps the item */
+/* kSrShelfWait = a fact is not known yet, or another game holds the area: asked again at the spot's next update, nothing removed. kSrShelfRemove = the item was taken after
+   the area's file was saved: the row says the spot is empty until a time more than kSrFloorSlackHours away, and the file is older than that
+   emptying. Anything else keeps the item for good:
+   - kSrShelfDue: the spot may fill by now, so the item may be the refill of a holder whose 'filled' write never arrived;
+   - kSrShelfNewerFile: the engine draws a spot's refill time when the spot empties, keeps it on the spot while the next item lies there and
+     saves it with the item. A restored refill time that is the row's (or later) proves the file was saved AFTER the emptying the row names,
+     so its item came later - whatever the clock says now (a clock set back) and whoever made the item (a roll no row was written for). */
+inline int SrShelfDecide(const SrShelf& s)
+{
+    if (s.held == 0) return kSrShelfNotHeld;
+    if (s.linked == 0 || s.recordsIn == 0 || s.holder != 1 || s.held < 0) return kSrShelfWait;
+    if (s.rowState < 0) return kSrShelfNoRow;
+    if (s.rowState != (int)kSrEmpty) return kSrShelfFilled;
+    double rowLocal = 0.0;
+    if (SrToLocal(s.rowRefill, s.localNow, s.sharedNow, &rowLocal) == 0) return kSrShelfWait;
+    if (!(s.rowRefill - s.sharedNow > kSrFloorSlackHours)) return kSrShelfDue;
+    /* the file's time was written on its writer's clock: compared with the row's on either clock, the earlier of the two decides */
+    const double emptiedUntil = (rowLocal < s.rowRefill) ? rowLocal : s.rowRefill;
+    if (!((double)s.fileRefill < emptiedUntil - kSrFileSlackHours)) return kSrShelfNewerFile;
+    return kSrShelfRemove;
+}
+/* the spots restored with an item and not judged yet: spot -> the item's hand words, the refill time it was restored with and the spot's
+   area (sx * 64 + sy, -1 not known). The spot's address is the key and is compared only; a new restore at that address replaces the row. */
+struct SrRestored { unsigned int hand[5]; float fileRefill; int area; SrRestored() : fileRefill(0.0f), area(-1) { for (int i = 0; i < 5; ++i) hand[i] = 0u; } };
+typedef std::map<const void*, SrRestored> SrRestoredMap;
+const size_t kSrRestoredCap = 8192;
+/* 1 = noted, 0 = the list is full (that spot is never judged: its item stays) */
+inline int SrRestoredNote(SrRestoredMap* m, const void* spot, const SrRestored& q)
+{
+    if (m->size() >= kSrRestoredCap && m->find(spot) == m->end()) return 0;
+    (*m)[spot] = q;
+    return 1;
+}
+inline const SrRestored* SrRestoredFind(const SrRestoredMap& m, const void* spot)
+{
+    const SrRestoredMap::const_iterator f = m.find(spot);
+    return f == m.end() ? 0 : &f->second;
+}
+/* the area was unloaded: its spots are gone, and come back through a new restore. The number of rows dropped */
+inline int SrRestoredAway(SrRestoredMap* m, int area)
+{
+    int n = 0;
+    if (area < 0) return 0;
+    for (SrRestoredMap::iterator i = m->begin(); i != m->end(); ) { if (i->second.area == area) { m->erase(i++); ++n; } else ++i; }
+    return n;
+}
+/* JUDGED ONCE: any answer but kSrShelfWait ends the spot's row. 1 = ended */
+inline int SrRestoredEnd(SrRestoredMap* m, const void* spot, int decision)
+{
+    if (decision == kSrShelfWait) return 0;
+    m->erase(spot);
     return 1;
 }
 

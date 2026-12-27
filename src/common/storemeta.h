@@ -205,6 +205,25 @@ std::string MetaHomeNote(const std::string& kept, const std::string& arriving, i
 const int kGiveHomePlayerHouse = 4;
 const int kOwedGiveKeep = 0, kOwedGiveDone = 1, kOwedGiveDrop = 2;
 int OwedHomeGiveAct(int giveResult);
+/* THE OWED HOME OF A SQUAD MADE FROM ITS RECORD, AT THE EVENT IT WAITS FOR (store.cpp HomeOwedLookOne): the area its building stands in
+   has finished loading here, or a building came or went since.
+   OwedHomeInArea: 1 = the building's key (keyRead 1: its area did read) names exactly the area asked about - a neighbour's load is not it.
+   OwedHomeLook, in the order read: stillBound 0 - the squad is gone or bound under another id (kOwedLookGone); recordState (RecHomeState)
+   kRecHomeNone - its record names no home any more (kOwedLookNoHome); liveRead (TownGenPlatoonHomeKey) 1 - it has a home already, the one
+   it is owed (sameKey: kOwedLookHas) or another (kOwedLookOther: the re-home check compares it with the record). These four leave the list.
+   Then the building: loaded here - kOwedLookGive, whichever game runs the squad; not here, or the live home did not read - kOwedLookWait,
+   it stays owed for the next event. */
+const int kOwedLookWait = 0, kOwedLookGive = 1, kOwedLookGone = 2, kOwedLookNoHome = 3, kOwedLookHas = 4, kOwedLookOther = 5;
+int OwedHomeInArea(int keyRead, int keySx, int keySy, int sx, int sy);
+int OwedHomeLook(int stillBound, int recordState, int liveRead, int sameKey, int buildingLoaded);
+/* RunnerHomeOwed: 1 = a squad this game runs is owed the home its record names (store.cpp ReHomeOne) - a copy whose building was not loaded
+   here when this game took it over. handRead: PlatoonHomeHandPod, the squad's own home handle - 0 none, 1 set (it has a home, its building
+   loaded here or not: the game running it is the source, never touched), -1 unread. blankedHere: the engine took its home here and its
+   record is not written "-" yet (g_homeBlankSet).
+   OwedHomeLiveRead: the live home (TownGenPlatoonHomeKey, which reads a home whose building is not loaded as none) as OwedHomeLook takes it:
+   for a squad listed that way (takenOver) a handle set since is a home - 1; unread - -1. Any other squad: liveRead as it is. */
+int RunnerHomeOwed(int isRunner, int recordState, int handRead, int blankedHere);
+int OwedHomeLiveRead(int takenOver, int liveRead, int handRead);
 
 /* A COPY OF ANOTHER GAME'S GROUP AND ITS HOME BUILDING [t755-copyhome-decide]. A copy is given the building its sender named only when
    that building resolves here, and it resolves only while it is loaded. CopyHomeOwe: kCopyHomeNone - no building was sent, or it
@@ -235,7 +254,7 @@ int LoadOverrideHomeDecide(int homeAfterRead, int saveHadHome, int keyKnown);
 const int kLoHomeClearedNone = 5;
 int LoadOverrideHomeDecideRec(int homeAfterRead, int saveHadHome, int keyKnown, int recordCleared);
 /* T-1334: A LIVE COPY'S HOME AGAINST ITS RECORD (store.cpp ReHomeTick, MAIN THREAD). The game running the group is the source and is never
-   re-homed (kReHomeRunner). liveRead: TownGenPlatoonHomeKey - 1 a home, 0 none, -1 unread (kReHomeNone). sameKey: the live key is the
+   re-homed (kReHomeRunner; one with no home at all may be owed its record's: RunnerHomeOwed). liveRead: TownGenPlatoonHomeKey - 1 a home, 0 none, -1 unread (kReHomeNone). sameKey: the live key is the
    record's (exact or near it, BoxKeyNearKey). recordState: kRecHomeUnknown (no home known for the group: nothing done), kRecHomeNone ("-"),
    kRecHomeKey. buildingLoaded: the record's building is loaded here. linkOther (after a load only, else 0): the building's residents hand
    names another group or none - the area file's raw link, which the record's home is given over. Answers: kReHomeNone nothing to do;

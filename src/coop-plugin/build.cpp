@@ -109,12 +109,14 @@
 #include "../common/poskey.h"   /* WireForm: whether a restore row's key reached the standing piece by its hashed form */
 #include "zones.h"          /* SectorOf - the same cell arithmetic as the engine's 0x9B1EC0 */
 #include "spawn.h"          /* MirrorCapacity, MirrorSlot, SafeReadPosition */
+#include "speech.h"         /* TEST-ONLY `buildtest hit .. by=npc`: LeverNearestOwnNpc */
 #include "ai_spike.h"       /* GetCharacterAI - the helper's standing jobs (T-903) */
 
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
 #include "../common/reportlog.h"   /* T-1623: the [WALL] inside line */
+#include "../common/takeone.h"   /* T-1370: cooptake1::PickOrderRefuse - a stranger's order to pick a chest's or a door's lock */
 static swlogbudget::Gate s_rlBrokenSkipped;   /* [BUILD] setBroken skipped */
 static swlogbudget::Gate s_rlBuildL13075;   /* [BUILD] old placement judged */
 static swlogbudget::Gate s_rlBuildL5267;   /* [PIECECHECK] */
@@ -176,6 +178,8 @@ static swlogbudget::Gate s_rlTdLines;   /* [BUILD] buy teardown */
    game holds), any thread reads it. 0 = no world id yet: the engine's own draw is used. */
 namespace coop { volatile long g_bdPickKey = 0; }   /* long = LONG: the Windows names are not included yet here */
 namespace coop { int AiWorkerBusyNow(); }   /* coop.cpp - the engine's own AI-worker busy test (0x25C690 on GameWorld+0x790): 1 running, 0 idle, -1 cannot be told. MAIN THREAD */
+namespace coop { int TbWaitsRemoval(const void* b); }   /* with the town buildings' removals below: 1 = an admin deleted this building and it only waits here to go. ANY THREAD */
+namespace coop { int BoxLockKind(void* b); }   /* items.cpp (T-1370): what a lock belongs to - cooptake1::kT1Lock*. ANY THREAD */
 namespace coop { long DoorsApplyingSet(long v); }   /* doors.cpp (T-1199 fold 1): the door applier's flag, raised around the purchase replay's open */
 /* per area (64 * 64): 1 = the area's 'area left' clean-up (PieceRecApplyTick's not-loaded branch) is owed the next time that loop sees
    the area not loaded. Set by the loop while it sees the area loaded (so the clean-up runs on the frame the area leaves), and by every
@@ -187,6 +191,11 @@ volatile unsigned char g_pcaLeftOwed[64 * 64];
 int g_pcaLeftOwedInit = 0;   /* 0 = every area owes one clean-up (the first loop run sweeps all once, as before) */
 void PcaAreaLeftOwe(int c) { if (c >= 0 && c < 64 * 64) g_pcaLeftOwed[c] = 1; }
 }
+#include "admin.h"          /* AdminDeleteAnswer - an admin's 'Delete building' ends */
+#include "ping.h"           /* PingMouseRay - the ruin under a click */
+#include "tags.h"           /* TagsScreenSpot - a building's spot on the screen (TEST-ONLY buildingclick) */
+#include "../common/camturn.h"      /* the camera's facing (TEST-ONLY buildingclick) */
+#include "../common/admindelete.h"   /* which building an admin may delete, and the judgement at its removal */
 #include "playerfaction.h"  /* LocalPlayerFaction */
 #include "policy.h"         /* PolicyVtableRvaPod, PolicyClassNamePod - the RTTI class name (the wall test) */
 #include "team.h"           /* T-805: TeamSameAnyThread - the owner's game checks a DISMANTLE_ASK's sender */
@@ -196,13 +205,16 @@ void PcaAreaLeftOwe(int c) { if (c >= 0 && c < 64 * 64) g_pcaLeftOwed[c] = 1; }
 #include "net/session.h"    /* IsUidMine, SendBuild */
 #include "ownstore.h"        /* help1 fold: OwnWriterOn, OwnStoreCommittedSeq - pp.build landed (MED 4) */
 #include "../common/buildwire.h"   /* build1-b: the MSG_BUILD payload */
+#include "../common/bldqueue.h"    /* the building events waiting for the main thread */
 #include "../common/profiles.h"     /* T-1462: the Level Editor window's approved message */
 #include "../common/powerwire.h"   /* P47: POWER_STATE / POWER_ASK and their rules */
+#include "../common/arealook.h"    /* AreaBook: the power rows of one map area */
 #include "../common/farmwire.h"    /* P47: coopfarm::kProdWriter* - the production writer's three answers */
 #include "config.h"                /* P47: RoleIsSingle - a lone game runs its own power */
 #include "../common/keptwire.h"    /* KEPT: the players' kept pieces laid back into a reset world (and zonekeep.h) */
 #include "../common/townkeep.h"    /* TOWNS: the players' outposts carried into a reset world */
 #include "../common/baseshow.h"    /* T-811: SHOW - the teammates' outposts on the map */
+#include "../common/townstandin.h" /* a teammate's outpost in a save stays theirs when it is loaded */
 #include "../common/townmove.h"    /* T-924 fault 2: a teammate's outpost copy moved to the sent centre (the pure decision) */
 #include "../common/boxowner.h"    /* WorldNodeOf - a world resource node is nobody's piece */
 #include "../common/slotwire.h"    /* P18 fold 2: StandInSlotOfId / IsLegacyPeerId - a saved owner id read as a stand-in record */
@@ -215,11 +227,15 @@ void PcaAreaLeftOwe(int c) { if (c >= 0 && c < 64 * 64) g_pcaLeftOwed[c] = 1; }
 #include "../common/tradecharge.h" /* buyhouse cats=<n>: ParseCats / PayToSet, the purse set the buytest levers use */
 #include "../common/townreoffer.h" /* T-805 b: BuyHeldAsk / PurseCovers - the buy callback's held-residents question */
 #include "../common/townwake.h"    /* T-936: a newly founded outpost woken - the queue, the one-look verdict, the area-record check */
+#include "../common/pendlist.h"    /* the pieces waiting to be made */
 #include "../common/statedump.h"   /* T-1429 step 2: the TEST-ONLY statedump lever's line format */
 #include "../common/buildnear.h"   /* T-923: the "too close to another town" decision (the canbuild lever) */
+#include "../common/onebase.h"     /* T-1724: one base, one outpost for a faction - teammates' overlapping outposts joined into one */
+#include "../common/ringgeom.h"    /* TEST-ONLY `buildtest ringpiece` / `ringcheck`: the pieces of a closed ring */
 #include "../common/buildpick.h"   /* T-906: the building-swap pick's list walk and the world-stable draw */
 #include "../common/loadedzones.h"   /* T-959: an area's first-time flag read the engine's way (ZoneMapAddr / AreaFlagOf) */
 #include <cstddef>
+#include <new>   /* std::nothrow */
 #include <vector>
 #include "coop_log.h"
 #include "hooks.h"     /* coop::AddHook (own MinHook) */
@@ -263,6 +279,7 @@ int BdTownReadPod(void* t, float* pos, int* hand, void** faction);   /* below, w
 void BdCursorConfirmTick();   /* T-1122 (effort cursorjoin): below, with the build cursor lever. MAIN THREAD */
 void BdTwmTick(); void BdTwmDue(int site); void BdTwmFinished(const std::string& key); void BdTwmPiece(int site, void* b, const std::string& key); void BdTwmReport();   /* T-1078: below, after BdHandTownKindPod. MAIN THREAD */
 std::string BdTownName(void* t);   /* below, with the outposts */
+std::string BdRecordWall(const std::string& key);   /* below, with the kept rows: the wall a piece's row or record names. MAIN THREAD */
 void* BdOwnTownNear(const float* pos, float maxDist, float* dist);   /* T-923: below, with the confirm's town pick. MAIN THREAD */
 void* BdNearestRowPod(const float* pos, void* faction, int* faulted);   /* T-923 review LOW 4: TownListNearest through its own row - below */
 int BdContainsRowPod(void* t, const float* pos, float scale);           /* T-923 review MED 3: TownContainsPoint through its own row - below */
@@ -270,8 +287,9 @@ void* BdCommitTownCheck(void* town, int* why);                          /* T-923
 const char* BdCommitTownWhy(int why);                                   /* T-923 review MED 1: below */
 float BdTownDistXZ(void* t, const float* pos);   /* T-923: below, with the confirm's town pick */
 void* BdOwnTownAt(const float* xz, float* off, int* route);  /* T-923 review MED 2 / fold 3 (b): below, with the review fold's helpers. MAIN THREAD */
-int BdHandByActualTown(void* b, void* argTown, int* why, int posOk, void** handTown);   /* T-923 fold 3 LOW B: below. MAIN THREAD */
+int BdHandByActualTown(void* b, void* argTown, int* why, int posOk, void** handTown, int wallSays = 0);   /* T-923 fold 3 LOW B: below. MAIN THREAD */
 int BdTownWireCentre(void* t, float* xz);        /* T-923 review MED 2: below */
+namespace { int BdMountOf(void* b, void** wall); }   /* below: the wall a piece is mounted on. MAIN THREAD */
 int BdTownMateSlot(void* tf, const int* hand, int* src);   /* T-923 review LOW 6: below */
 int BdZoneAnchors(buildnear::ZoneAnchor* out, int cap, int* ownRows, int tableKnown = -1);   /* T-940: below, beside the SHOW rows. MAIN THREAD; tableKnown -1 = read TeamTableKnown() here */
 float BdShownAnchorDist(const int* hand, const float* pos);  /* T-940: below, beside the SHOW rows. MAIN THREAD */
@@ -312,15 +330,26 @@ void BdTownWakeQueueMovedIn(void* t, void* b);   /* T-1397 (F1785 design (a)): b
 /* T-1427 part 2 (owner request 2026-11-18): the town a copy is created in - below, after BdOwnTownAt. MAIN THREAD */
 struct BdCopyTown { int rule; void* town; float dist; float off; };   /* rule coopbuild::kCt*; town 0 = not even 'Nowhere' read (the engine picks) */
 BdCopyTown BdCopyTownFor(int slot, int mySlot, const float* namedXZ, const float* pos, void* recordTown);
+extern long long g_ctWorldGone;     /* copies made in 'Nowhere': their record's world town does not stand here */
 extern long long g_ctRecordWaits;   /* T-1391 fix attempt 2: copies made in 'Nowhere' to wait for their record's outpost id */
 void BdCopyTownMade(const std::string& key, void* b, const BdCopyTown& ct, int fresh);
 void BdCopyTownJudge(const std::string& key, void* builderTown, const char* road, int sw, int ownerHere);   /* T-1427 fold 1: sw coopbuild::kSw* */
 std::string BdCopyTownReportText();
 void* TlTownOfId(unsigned id, int recordOwner, int* words, int* ownerBad);   /* below, with the outposts' show code */
+/* T-1724: the joined outposts (onebase.h) as the world server's last SHOW names them, this player's own and every other's: outpost id ->
+   the outpost it stands in for. A record keeps the id it has; a town is looked up by the RESOLVED id. Kept while the world server is
+   away (the records of the pieces moved meanwhile must not be rewritten); the next SHOW replaces it. MAIN THREAD */
+onebase::Marks g_tlMarks;
+unsigned TlResolve(unsigned id) { return onebase::Resolve(g_tlMarks, id); }
+int TownGenRaidOnOutpost(unsigned int id);   /* towngen.h */
+void BdJoinedAtModels(void* b);   /* T-1724: below, with the outposts' links */
 unsigned TlRecordLinkOf(const std::string& key);                             /* below, with the outposts' show code */
 /* T-1427 fold 1 (owner request 2026-11-18: the shared record carries the builder's town, whatever it is): below, with the outposts */
 int BdBuildingTownFactPod(void* b, piecerec::PieceTownFact* f);   /* the town building b's own words name, as a record carries it */
-void* TlFactTownHere(const piecerec::PieceTownFact& f);           /* this game's town for a world-town / 'Nowhere' fact (0 = none here) */
+void* TlFactTownHere(const piecerec::PieceTownFact& f, const std::string& key);   /* this game's town for the world-town / 'Nowhere' fact of the piece `key` (0 = none here) */
+int TlFactPlace(const std::string& key, piecerec::PieceTownFact* f);              /* the place put on a world-town fact that lacks it; 1 = put */
+struct TlFactLook { int on; TlFactLook(); ~TlFactLook(); };      /* while one stands on the main thread the world towns are read once (TlFactLookBegin) */
+namespace { int PwLiveLanded(const std::string& id, const std::string& key); }   /* the power section below: 1 = the piece shows its record's LIVE values */
 void* TlRecordFactTown(const std::string& key);                   /* the same for the town fact a key's kept record names */
 int BdCopyTownOwed(const std::string& key);                       /* 1 = that copy's creation town is still to be compared */
 void BdCopyTownSweep();                                           /* entries whose copy is gone leave */
@@ -474,14 +503,15 @@ const size_t kVtLayoutSub = 0x40;      /* build1-e: the Layout virtual the commi
 const size_t kVtOrient = 0xC0;         /* build1-e: the host orientation the commit inverts for the local frame */
 const int    kBdInteriorCap = 512;     /* build1-e: interior pieces looked at per host search */
 const int    kBdHostMissing = 6;       /* build1-e: a furniture row's host does not resolve here (a verdict beside items.h kObjKey*) */
+const int    kBdLooseHeld = 7;         /* a piece stands at the place and another live row holds it (BdLooseAt; a verdict beside items.h kObjKey*) */
 const int    kLineCap = 40;            /* T-1401 (owner 1735 a): [BUILD] lines other than hits - EACH KIND of line its own cap (swkeycap::LineKind,
                                           the words before its first '=', ':' or '('): its first 40, then one count a minute. Was one
                                           60-line budget shared by every kind, hits included (F1156 CAP) */
 const int    kHitLinesPerPiece = 5;    /* T-1401 (owner 1735 a): a piece's hit lines - its first 5 in full, then one summary a minute per piece
                                           while it is hit; a failed, dropped or lost hit is ALWAYS written (BdLogHit) */
 const int    kProgLineCap = 20;        /* review-build1a B5: progress lines have their own cap, so they never starve the lines above */
-const int    kQueueCap = 512;          /* build1-b (T321 queueDropped 1141): headroom for an area load in play; see detour_progress */
-const int    kPendCap = 4096;          /* build1-c (review-build1b M1): PLACEs waiting for their copy, both lists together; STATEs held */
+const int    kPendCap = 4096;          /* helpers' work and its GONE answers waiting here: the sender sends again what found no room. The PLACEs
+                                          and STATEs of pieces to build have no limit - nothing sends those again */
 const int    kCopyTries = 3;           /* build1-b: createBuilding null returns before a PLACE is given up */
 const unsigned int kRetryGap = 30;     /* build1-c (review-build1b notes 1, 6): safe points between retries / area re-checks */
 const int    kStateLineCap = 40;       /* build1-c: -> STATE / <- STATE lines have their own cap */
@@ -622,7 +652,8 @@ int g_installed = 0;
 
 long long g_commitSeen = 0, g_placedSeen = 0, g_progressSeen = 0, g_dismantleSeen = 0, g_destroySeen = 0;
 long long g_dismantleOffMain = 0, g_destroyOffMain = 0, g_commitOffMain = 0;
-long long g_queued = 0, g_queueDropped = 0;
+long long g_queued = 0, g_queueDropped = 0;   /* events taken into the queue (folded ones too); events lost: no memory, or before the queue stands */
+long long g_queueFolded = 0, g_queueLogCut = 0;   /* of those taken, the ones that only brought a waiting entry up to date; log-only events left out (bldqueue.h) */
 // PROBE-END: P082
 long long g_testArmed = 0, g_testPlaced = 0, g_testPlaceFailed = 0, g_zoneFreshRefused = 0, g_ownerFixed = 0;
 long long g_testProgress = 0, g_testDismantle = 0, g_testNoEntry = 0, g_testNotLoaded = 0, g_testBlocked = 0, g_testFaulted = 0;
@@ -735,6 +766,7 @@ long long g_wallGroupMarked = 0, g_wallGroupResolves = 0, g_wallGroupLooks = 0, 
 /* build1-e */
 long long g_hostPending = 0, g_hostResolved = 0, g_hostFailed = 0, g_hostKeyFailed = 0, g_removeUnclean = 0;
 long long g_testInto = 0, g_testIntoFailed = 0;
+long long g_wallHanded = 0;   /* pieces mounted on another player's wall handed to that player at their placement */
 long long g_townHanded = 0;   /* T-923 (decision 967 a): outdoor pieces handed to the teammate whose outpost town they were placed in */
 long long g_handTownByCentre = 0, g_handTownCentreMissed = 0, g_handTownByArea = 0;   /* fold 3 (b): byArea = matched by the area route */
 long long g_strangerTownSeen = 0, g_strangerTownMoved = 0, g_strangerTownLeft = 0;   /* fold 3 LOW B: own pieces createBuilding put in a non-teammate player's town */   /* T-923 review MED 2: handed pieces made in the town at the PLACE's outpost centre / that town not found */
@@ -777,8 +809,10 @@ const int kDmWallOwnCap = 64;    /* own groups under removal marks (wall fold 2:
 int g_bdOwnMarkRm = 0;   /* T-1615 re-check fold A, MAIN THREAD: 1 while the REMOVE road takes down this game's OWN piece under a removal mark - its spill is removed here (BuildGroundSource) */
 int g_bdCopyDmSlot = -1;   /* T-1615 review fold 1, MAIN THREAD: the owner slot of the copy this game is dismantling as its writer (BdDismantleAskDrain, around the engine's dismantle) - its refund / spill is this game's own drop (BuildGroundSource); -1 none */
 long long g_dmAskRecv = 0, g_dmAskDone = 0, g_dmAskRefused = 0, g_dmAskFaulted = 0, g_dmAskDropped = 0;
+volatile LONG g_pickOrderRefused = 0;   /* T-1370, T-1704: pick-lock and smash orders on another player's chest, door or gate not given under Owner only */
 volatile LONG g_dmOffMainRefused = 0;   /* T-805 fold: a task 96 on another player's piece refused off the main thread (no line) */
-struct BdDmAsk { std::string key; int slot; };
+struct BdDmAsk { std::string key; int slot; unsigned job, owner; DWORD at; BdDmAsk() : slot(-1), job(0u), owner(0u), at(0) {} };   /* job: an admin's 'Delete building' (the world server's job number; 0 = a team member's dismantle), owner: the piece's owner slot + 1 then (0 not said), at: when it came */
+int g_bdAdmRemove = 0;   /* MAIN THREAD: above 0 while an admin's 'Delete building' takes a building down here - what it would drop is removed (BuildGroundSource) */
 std::vector<BdDmAsk> g_dmAskIn;   /* the owner's side: asks waiting for the K2 safe point */
 std::string g_dmAskLastKey;
 DWORD g_dmAskLastAt = 0;
@@ -840,7 +874,7 @@ struct BdEvent
     int door;            /* a hit (5) or a door change here (6, amount = a repair's gained health): the door's index in its piece's door list; -1 the piece itself */
     BdAtk atk;           /* T-1381: a hit (5): who swung it, read where it landed */
     char why[48];        /* T-1372 (12): the engine's reason literal, copied (amount 1 = removed for good, 0 = another reason; dismBefore 1 = inside the editor's delete) */
-    int engSlot;         /* T-1372 review fold 2 (12): 1 + the capture slot holding the piece's door keys until BuildTick takes them; 0 none */
+    DoorsPieceKeys* engKeys;   /* (12): the removed piece's door keys, the entry's own copy (malloc) - BuildTick frees it; 0 none */
     int recApply;        /* T-1408 fold 7: queued on the main thread while the mod applied an own record's STATE (g_gsRecApply) - the engine calls of
                             that apply (the complete-now path, the amount-0 wall step, the threshold crossing) are no new work: no group step */
     int self;            /* T-1525 (T3546): queued on the main thread while the mod's own write ran (g_bdSelf) */
@@ -850,11 +884,9 @@ volatile LONG64 g_bdNoteSeq = 0;   /* T-1525, ANY THREAD (InterlockedIncrement64
 long long g_bdNoteStale = 0;       /* T-1525, MAIN THREAD: own notes from inside the mod's own write left out (older than the row) */
 unsigned long long BdNoteSeqNow() { return (unsigned long long)::InterlockedCompareExchange64(&g_bdNoteSeq, 0, 0); }   /* T-1525: the last note number given */
 int g_gsRecApply = 0;    /* T-1408 fold 7, MAIN THREAD: > 0 while BdApplyOne writes an own record's STATE onto a wall */
-BdEvent g_q[kQueueCap];
-int g_qn = 0;
+bldq::Queue<BdEvent> g_q;   /* under g_qcs */
 CRITICAL_SECTION g_qcs;
 volatile LONG g_qInit = 0;
-BdEvent g_drain[kQueueCap];   /* MAIN THREAD: BuildTick's copy */
 
 unsigned long long g_bdBornNext = 0;   /* T-904 levers, MAIN THREAD: the number the next new registry row takes (BdReg::born) */
 long g_bdGen = 0;   /* mmo8a2 (review-mmo8a H1), MAIN THREAD: the world generation, bumped by BuildForgetWorld; a row carries the one it was registered or last touched live in, and pp.build takes only this one's rows */
@@ -873,6 +905,7 @@ struct BdReg
     int hasPos;                                  /* review-build1d D3: a copy's PLACE position is known (the REMOVE's zone check) */
     float pos[3];                                /* build1-e: for furniture, its HOST's world position */
     std::string hostKey;                         /* build1-e: furniture - the host building's P7n key (empty: free-standing) */
+    std::string mountKey;                        /* the key of the wall this turret or light is mounted on (empty: none); placePos[1] is then the height above that wall */
     std::string liveKey;                         /* build1-e: a copy's own key when it differed from the builder's */
     int hostForm;                                /* build1-e: coopbuild::kBuildHost* */
     int keySame;                                 /* build1-e (F2): 0 = the copy's created key differed from the builder's */
@@ -989,7 +1022,6 @@ volatile long long g_wgEngineOnPlayer = 0;   /* ANY THREAD: every engine join 0x
    not marked is asked about as usual */
 std::map<std::string, double> g_madeHere;
 const size_t kMadeHereCap = 4096;
-std::set<std::string> g_pcaOwnRowKeys;   /* T-1240: every own pp.build row's key read at this world load (BuildRestoreQueue) - a restore of one keeps the dead-handle hold */
 void BdMadeHereMark(void* b, const char* key);
 int g_bdKeptDraining = 0;   /* MAIN THREAD: 1 while the kept rows are laid (BdKeptDrain) - a piece made there is not marked as placed here */
 std::map<std::string, std::string> g_liveAlias;   /* build1h, MAIN THREAD: a copy's own created key -> the builder's key (BuildRecordedOwnerSlot) */
@@ -1127,8 +1159,11 @@ long long g_repairDamagedHelp = 0, g_repairWorkRec = 0, g_helpRepairApplied = 0,
 volatile LONG g_helpRefusedOff = 0;   /* T-903: a help order of a player who is no faction-mate, refused off the main thread (counted, no line) */
 long long g_helpApplyRefused = 0;     /* T-903 fold (review MED 2): the owner's game - help work from a player it allows no help, refunded */
 long long g_helpApplyHeld = 0;        /* T-903 re-check fold (item 2): help work held - this game's slot or the sender's standing not known yet */
-long long g_rsHandedDead = 0;   /* T-1240: restores of a handed piece (never made here) whose dead handles counted as no piece */
-long long g_deadHandlesIgnored = 0;   /* T-903 (F1026): copy searches inside a host whose dead handles counted as no piece (BuildDeadHandlesIgnore) - the copy made */
+long long g_deadHandlesIgnored = 0;   /* searches inside a house that passed over dead entries, found nothing and let the piece be made (BdDeadPassCheck) */
+/* the REPORT's deadEntries[...]: searches that ended whole over dead entries; houses named (once an area load); pieces made after such a
+   search; pieces held after one (BdDeadPassCheck); pieces made after they had waited; pieces not made because another row's piece stands
+   at the place */
+long long g_deadPassed = 0, g_deadHouses = 0, g_deadMade = 0, g_deadHeld = 0, g_waitedMade = 0, g_looseHeld = 0;
 long long g_copyRowVoided = 0;        /* T-1343 (F1065): of those, searches whose key had a plain copy-list row - the row void, the copy made */
 const long long kCopyRowVoidLineCap = 40;   /* keys said (the line is once per key) */
 std::set<std::string> g_copyRowVoidSaid;
@@ -1181,7 +1216,8 @@ const std::vector<coopbuild::BuildHelpAck>* BdHelpAcksLandedRead(const std::stri
 }
 /* build1-b: PLACE messages waiting for their copy. MAIN THREAD (queued by the session dispatch, drained at the safe point).
    build1-c (review-build1b M1): g_pend = ready to try (a null return waits kRetryGap safe points); g_wait = the area is not
-   loaded here, re-checked every kRetryGap safe points. Both together are bounded by kPendCap. */
+   loaded here, re-checked every kRetryGap safe points. Both hold every piece that comes; how many are made at one safe point is
+   the drain's (BuildCopyDrain). */
 struct BdPending
 {
     coopbuild::BuildMsg m;
@@ -1200,15 +1236,17 @@ struct BdPending
     int recMake;           /* 1 = an own piece made from its piece record (PcaApplyOne): its state goes on the STATE road */
     int remakeOut;         /* 1 made, 2 the piece stood and was taken on, 3 refused, 4 faulted (0 when it finishes = refused) */
     int remakeTries;       /* waits short of a complete answer (host unusable, inside not loaded, search cut) - kCopyTries, then given up */
-    BdPending() : fromSlot(-1), keptRow(-1), keptMade(0), remake(0), recMake(0), remakeOut(0), remakeTries(0) {}
+    float bodyY;           /* the height an untied body of this piece stands at when its record's input was taken for a height above the ground (placeinput::kNoHeight = not looked for) */
+    float untiedY;         /* the wall m.mountKey names is gone: the height above the ground to make the piece at. m keeps the record's own height and wall, for a wall made there later */
+    BdPending() : fromSlot(-1), keptRow(-1), keptMade(0), remake(0), recMake(0), remakeOut(0), remakeTries(0), bodyY(placeinput::kNoHeight), untiedY(placeinput::kNoHeight) {}
 };
-std::vector<BdPending> g_pend;
+pendlist::PendList<BdPending> g_pend;
 long long g_helpNoOwnerSlot = 0;   /* fold 1 (F6): a HELP_WORK held for want of its target's slot */
 /* T-23 (owner 1460 a): hand-over seeds written; build steps written as the writer of another player's piece; help sent to a writer
    that is not the owner; own help work retired as this game became the writer; help judged on a copy this game writes; helpers'
    numbers raised from a record; help on a copy this game does not write (not applied, not answered - the helper sends it again) */
 long long g_pcrHandSeed = 0, g_pcrWriterWork = 0, g_helpToWriter = 0, g_helpSelfRetired = 0, g_helpOnCopyWriter = 0, g_helpAcksFromRecord = 0, g_helpNotWriterDrop = 0;
-std::vector<BdPending> g_wait;
+pendlist::PendList<BdPending> g_wait;
 /* mmo8a2 (review-mmo8a M2, M4, LOWs) and mmo8a3, MAIN THREAD */
 std::map<std::string, long> g_ownRetireOwed;   /* M2: own keys retired here and owed to pp.build (key -> g_bdGen) - the 60 s sweep does not clear it */
 std::vector<std::string> g_rsOwePlace;         /* M4: rebuilt pieces whose PLACE + STATE the other game is owed (BdRosterTick) */
@@ -1236,7 +1274,7 @@ long long g_rsPresentRecord = 0, g_scanRecordFirst = 0;   /* T-1587 rule 13: res
 long long g_houseNew = 0, g_houseHealed = 0, g_houseMoved = 0, g_houseWaits = 0, g_houseOther = 0, g_houseFromRecord = 0, g_houseKept = 0,
           g_houseHeld = 0, g_houseNoted = 0, g_houseRewalks = 0, g_houseStands = 0, g_houseBodyWaits = 0, g_houseTwins = 0, g_houseSearches = 0;
 std::map<std::string, int> g_houseOwed;          /* key -> its area: a row read from the live piece, its records not looked at since */
-std::map<std::string, coopbuild::BuildMsg> g_ppHouse;   /* this world load's own pp.build rows that name a house (BuildRestoreQueue) */
+std::map<std::string, coopbuild::BuildMsg> g_ppHouse;   /* this world load's own pp.build rows that name a house or a wall (BuildRestoreQueue) */
 std::map<std::string, int> g_hsHouse;            /* a house that was named but not ready (its key) -> the area of the piece that waits for it */
 unsigned char g_hsWait[coopbuild::kBuildZoneSectorCells], g_hsAgain[coopbuild::kBuildZoneSectorCells];   /* areas with a look put off; areas being walked again for one */
 int g_hsWaitN = 0;
@@ -1270,9 +1308,10 @@ struct BdTombInfo
 {
     unsigned int nonce;
     int readBack, verified, tail, furn, sent;
+    int reason;   /* kBuildReason*: what ended the piece, sent and written again as it was */
     std::string hostKey;
     coopbuild::BuildLedger led;   /* P14 fold 1: the escape ledger (the '~t' row's STATE bytes) */
-    BdTombInfo() : nonce(0), readBack(1), verified(0), tail(0), furn(0), sent(0) {}
+    BdTombInfo() : nonce(0), readBack(1), verified(0), tail(0), furn(0), sent(0), reason((int)coopbuild::kBuildReasonDismantled) {}
 };
 std::map<std::string, BdTombInfo> g_tombInfo;
 int g_tombVerifyOwed = 0;   /* a zone was walked: the read-back tombstones are looked at again (BdRosterTick) */
@@ -1315,7 +1354,8 @@ struct BdTombKill
     int unread;                /* P14 fold 4 (L1): safe points whose mats could not be read (no call made) */
     int panel;                 /* T-1372 attempt 2: the first call was the panel's confirmDismantle 0x54F410 (the piece has an interior) */
     int innerLogged;           /* T-1372 attempt 2: the 'interior list not read whole' line was written for this key */
-    BdTombKill() : nextTry(0), tries(0), misses(0), waitLogged(0), matsBefore(0.0f), refunded(0), wall(0), unread(0), panel(0), innerLogged(0) {}
+    int mountWaits;            /* safe points it waited for the wall its turrets go on to (BdMountHold) */
+    BdTombKill() : nextTry(0), tries(0), misses(0), waitLogged(0), matsBefore(0.0f), refunded(0), wall(0), unread(0), panel(0), innerLogged(0), mountWaits(0) {}
 };
 std::map<std::string, BdTombKill> g_tombKill;
 /* P14 fold 1: keys whose removal was cancelled or given up in this world - an own piece there ends the tombstone as before P14 */
@@ -1409,8 +1449,8 @@ int BdCopyOwnRowAt(const std::string& key)
         std::map<std::string, BdReg>::const_iterator ow = g_reg.find(key);
         if (ow != g_reg.end() && ow->second.gen == g_bdGen && BdOwnLiveRow(key) != 0) return 1;
     }
-    for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].restore != 0 && g_pend[i].m.key == key) return 1;
-    for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].restore != 0 && g_wait[i].m.key == key) return 1;
+    if (g_pend.Has(key)) for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].restore != 0 && g_pend[i].m.key == key) return 1;
+    if (g_wait.Has(key)) for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].restore != 0 && g_wait[i].m.key == key) return 1;
     return 0;
 }
 /* the entry for a live piece's key: the exact key, else the ONE entry within ItBoxResolve's window of it (BoxKeyNearKey: same sector and
@@ -1476,6 +1516,7 @@ void BdCopyListNote(const std::string& key, const BdReg& r, const coopbuild::Bui
     for (int i = 0; i < 3; ++i) c.pos[i] = m.pos[i];
     for (int i = 0; i < 4; ++i) c.rot[i] = m.rot[i];
     if (!m.hostKey.empty()) { c.hostKey = m.hostKey; c.hostForm = m.hostForm; c.floor = m.floor; c.outside = m.outside; }
+    c.mountKey = m.mountKey;
     std::map<std::string, BdCopyEnt>::iterator it = g_copyList.find(key);
     const int isNew = (it == g_copyList.end()) ? 1 : 0;
     if (isNew != 0)
@@ -1520,6 +1561,7 @@ void BdCopyListHandNote(const std::string& key, const BdReg& r)
     for (int i = 0; i < 3; ++i) c.pos[i] = r.placePos[i];
     for (int i = 0; i < 4; ++i) c.rot[i] = r.placeRot[i];
     if (!r.hostKey.empty()) { c.hostKey = r.hostKey; c.hostForm = (unsigned char)r.hostForm; c.floor = r.floor; c.outside = (unsigned char)(r.outside != 0 ? 1 : 0); }
+    c.mountKey = r.mountKey;
     std::map<std::string, BdCopyEnt>::iterator it = g_copyList.find(key);
     if (it == g_copyList.end() && g_copyList.size() >= coopbuild::kBuildCopyListCap) { ++g_clFull; ++g_handNoRow; return; }
     BdCopyEnt& e = g_copyList[key];
@@ -1663,11 +1705,11 @@ void BdTombAddKey(const std::string& key, long long* counter)
     for (size_t i = 0; i < ev.size(); ++i) { g_tombRetire.push_back(coopbuild::BuildTombRowKey(ev[i])); ++g_tombEvicted; g_tombInfo.erase(ev[i]); g_tombKill.erase(ev[i]); /* P14 */ }
 }
 void BdTombDrop(const std::string& key, const char* why, int unOwe);   /* P14 fold 1: BdTombDropNear below */
-void BdTombNote(const std::string& key, const BdReg& r)   /* an own piece dismantled here - P87 fold 1: a tombstone of THIS world (sent as before) */
+void BdTombNote(const std::string& key, const BdReg& r, int reason)   /* an own piece dismantled here - P87 fold 1: a tombstone of THIS world (sent as before) */
 {
     BdTombAddKey(key, &g_tombPersisted);
     BdTombInfo& ti = g_tombInfo[key];
-    ti.readBack = 0; ti.verified = 0; ti.tail = 1; ti.nonce = r.nonce;
+    ti.readBack = 0; ti.verified = 0; ti.tail = 1; ti.nonce = r.nonce; ti.reason = reason;
     ti.furn = (!r.hostKey.empty() || r.hostForm != 0) ? 1 : 0;   /* layout furniture: verified inside its host after a reload */
     ti.hostKey = (ti.furn != 0) ? r.hostKey : std::string();
     ti.led = coopbuild::BuildLedger();   /* P14 fold 1: this dismantle's escape ledger - its refund items landed so far */
@@ -1797,6 +1839,10 @@ struct BdRemovePend
     float matsBefore;
     int missTries;    /* build1-e (F2): lookups in a loaded area that were not a complete empty search */
     int ownRec;       /* 1 = an own piece under the removal mark of its placement (PcaOwnRemoveQueue): dismantled as a copy is */
+    int mountWaits;   /* safe points it waited for the wall its turrets go on to (BdMountHold) */
+    std::vector<std::string> on;   /* this game's own pieces mounted on it, read at each call: they go with it, however it ends */
+    /* every field starts at 0: VS2010 does not zero plain fields of a map entry made by operator[], and no caller sets them all */
+    BdRemovePend() : reason(0), tries(0), waitLogged(0), deferLogged(0), nextTry(0), matsBefore(0.0f), missTries(0), ownRec(0), mountWaits(0), on() {}
 };
 std::map<std::string, BdRemovePend> g_pendRemove;
 std::string g_removeCursor;   /* review-build1d D3: the last REMOVE key handled - the next safe point starts after it */
@@ -1865,8 +1911,8 @@ void BdNoteRemovedRecv(const std::string& key, unsigned int removeNonce)
     const int ownHere = (it != g_reg.end() && it->second.via != 3) ? 1 : 0;   /* fold 2: the own row is not noted, its pending PLACEs are */
     /* P87 fold 1 (H2): only the placements the REMOVE's nonce names (all of them when either nonce is unknown) */
     if (it != g_reg.end() && ownHere == 0 && coopbuild::BuildRemoveNonceSkip(removeNonce, it->second.nonce) == 0) BdNoteRemovedNonce(key, it->second.nonce);
-    for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.key == key && coopbuild::BuildRemoveNonceSkip(removeNonce, g_pend[i].m.nonce) == 0) BdNoteRemovedNonce(key, g_pend[i].m.nonce);
-    for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.key == key && coopbuild::BuildRemoveNonceSkip(removeNonce, g_wait[i].m.nonce) == 0) BdNoteRemovedNonce(key, g_wait[i].m.nonce);
+    if (g_pend.Has(key)) for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.key == key && coopbuild::BuildRemoveNonceSkip(removeNonce, g_pend[i].m.nonce) == 0) BdNoteRemovedNonce(key, g_pend[i].m.nonce);
+    if (g_wait.Has(key)) for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.key == key && coopbuild::BuildRemoveNonceSkip(removeNonce, g_wait[i].m.nonce) == 0) BdNoteRemovedNonce(key, g_wait[i].m.nonce);
     /* P87 fold 1 (L2): no row and no pending PLACE here - nothing is noted (a tombstone re-sent at every round must not list the key) */
 }
 /* house2 fold (MED2): a new placement's nonce - never 0 (0 = none on the wire) */
@@ -1887,34 +1933,74 @@ unsigned int BdNewNonce()
    created key when it differed. *verdict: kObjKeyFound, kObjKeyNone (a complete, untruncated list without it),
    kObjKeyAmbiguous, kObjKeyTruncated. MAIN THREAD. No __try here (a hand is an object): the reads are guarded helpers. */
 unsigned int g_bdIds[kBdInteriorCap * 5];
-/* T-903: the counts of the last host search, read by the copy pending line. g_bdExactNote: BdFindInHost. g_bdPiecesNote: BdHostPieces
-   (keyed = -1), and BdFindInHostNear sets its keyed. listed = the interior list's own size (-1 unreadable), n = entries read, cut =
-   the walk stopped early (or BdHostPieces' cap), torn = a zone came down during the walk, typed = building entries, resolved = those
-   whose hand gave a building with the same five ids, keyed = resolved pieces a key was built for. MAIN THREAD. */
+/* the counts of the last host search, read by the copy pending line and the restore hold line. g_bdExactNote: BdFindInHost. g_bdPiecesNote:
+   BdHostPieces (keyed = -1), and BdFindInHostNear sets its keyed and answer. listed = the interior list's own size (-1 unreadable), n =
+   entries read, cut = the walk stopped early (or BdHostPieces' cap), torn = a zone came down during the walk, typed = building entries,
+   resolved = those whose hand gave a building with the same five ids, keyed = resolved pieces a key was built for, dead = entries no
+   engine look-up answers, answer = coopbuild::kBhs* of a search without a hit. MAIN THREAD. */
 struct BdHostSearchNote
 {
-    int listed, n, cut, torn, typed, resolved, keyed;
+    int listed, n, cut, torn, typed, resolved, keyed, dead, answer;
 };
 BdHostSearchNote g_bdExactNote, g_bdPiecesNote;
-void BdHostNoteSet(BdHostSearchNote* o, int listed, int n, int cut, int torn, int typed, int resolved, int keyed)
+void BdHostNoteSet(BdHostSearchNote* o, int listed, int n, int cut, int torn, int typed, int resolved, int keyed, int dead)
 {
-    o->listed = listed; o->n = n; o->cut = cut; o->torn = torn; o->typed = typed; o->resolved = resolved; o->keyed = keyed;
+    o->listed = listed; o->n = n; o->cut = cut; o->torn = torn; o->typed = typed; o->resolved = resolved; o->keyed = keyed; o->dead = dead;
+    o->answer = coopbuild::kBhsWhole;
+}
+int BdCopyF(const void* src, float* dst, int n);   /* below */
+void BdDeadPassed(void* host, int dead);           /* below */
+/* one BUILDING entry of a host's list (coopbuild::kBhe*); *b = its building for kBhePiece, else 0. No __try here (a hand is an object) */
+int BdHostEntry(const unsigned int* f, void** b)
+{
+    hand h(f[3], f[4], (itemType)f[0], f[1], f[2]);
+    void* p = 0;
+    void* o = 0;
+    *b = 0;
+    const int ranB = BdHandLookupPod(&h, 0, &p);
+    unsigned int own[5];
+    const int same = (p != 0 && ObjectHandIds(p, own) != 0 && std::memcmp(own, f, sizeof(own)) == 0) ? 1 : 0;
+    const int ranO = (ranB != 0 && p == 0) ? BdHandLookupPod(&h, 1, &o) : 0;
+    const int kind = coopbuild::BuildHouseEntryKind(ranB, p != 0 ? 1 : 0, same, ranO, o != 0 ? 1 : 0);
+    if (kind == coopbuild::kBhePiece) *b = p;
+    return kind;
+}
+/* 1 = the host's area and the area `key` names both read loaded here (ZoneMap+0xB1: their saved pieces are all made) */
+int BdHostAndKeyLoaded(void* host, const char* key)
+{
+    float at[3];
+    int sx = 0, sy = 0;
+    if (!BdCopyF((const char*)host + kObjPos, at, 3) || ZoneBuildingsInHereTri(at[0], at[1], at[2]) <= 0) return 0;
+    return (BoxKeySector(key, &sx, &sy) != 0 && ZoneLoadedSectorTri(sx, sy) > 0) ? 1 : 0;
+}
+/* THE ONE END of a search of a host's list without a hit at `key`: kObjKeyNone = the piece is not in the house, kObjKeyTruncated = not known
+   (coopbuild::BuildHouseSearchAnswer; `o` holds the counts and takes the answer). */
+int BdHostSearchEnd(void* host, const char* key, BdHostSearchNote* o)
+{
+    coopbuild::BuildHouseSearchIn x;
+    x.listed = o->listed; x.n = o->n; x.cut = o->cut; x.torn = o->torn;
+    x.typed = o->typed; x.keyed = o->keyed; x.dead = o->dead; x.loaded = 1;
+    if (x.dead > 0 && coopbuild::BuildHouseSearchAnswer(x) == coopbuild::kBhsWhole) x.loaded = BdHostAndKeyLoaded(host, key);
+    o->answer = coopbuild::BuildHouseSearchAnswer(x);
+    if (o->answer != coopbuild::kBhsWhole) return kObjKeyTruncated;
+    if (x.dead > 0) BdDeadPassed(host, x.dead);
+    return kObjKeyNone;
 }
 void* BdFindInHost(void* host, const char* key, const char* alt, int* verdict)
 {
     int listed = -1, trunc = 0, torn = 0;
     const int n = InteriorPieceIds(host, g_bdIds, kBdInteriorCap, &listed, &trunc, &torn);
     void* found = 0;
-    int hits = 0, typed = 0, keyed = 0, resolved = 0;   /* review-build1e D1: 'none' only when every building piece was resolved and keyed */
+    int hits = 0, typed = 0, keyed = 0, resolved = 0, dead = 0;   /* 'none' only when every building entry is a piece with a key or dead */
     for (int i = 0; i < n; ++i)
     {
         const unsigned int* f = g_bdIds + (size_t)i * 5;
         if (f[0] != 0 || (f[3] == 0 && f[4] == 0)) continue;   /* BUILDING (0) only, as 0x54A220 keeps */
         ++typed;
-        hand h(f[3], f[4], (itemType)f[0], f[1], f[2]);
-        void* b = (void*)h.asBuilding();
-        unsigned int own[5];
-        if (b == 0 || ObjectHandIds(b, own) == 0 || std::memcmp(own, f, sizeof(own)) != 0) continue;
+        void* b = 0;
+        const int kind = BdHostEntry(f, &b);
+        if (kind == coopbuild::kBheDead) ++dead;
+        if (b == 0) continue;
         ++resolved;
         char k[kKeyCap];
         k[0] = 0;
@@ -1923,43 +2009,42 @@ void* BdFindInHost(void* host, const char* key, const char* alt, int* verdict)
         if (std::strcmp(k, key) != 0 && (alt == 0 || alt[0] == 0 || std::strcmp(k, alt) != 0)) continue;
         if (b != found) { found = b; ++hits; }
     }
-    BdHostNoteSet(&g_bdExactNote, listed, n, trunc, torn, typed, resolved, keyed);
+    BdHostNoteSet(&g_bdExactNote, listed, n, trunc, torn, typed, resolved, keyed, dead);
     if (hits == 1) { *verdict = kObjKeyFound; return found; }
     if (hits > 1) { *verdict = kObjKeyAmbiguous; return 0; }
-    *verdict = (listed >= 0 && trunc == 0 && torn == 0 && n == listed && keyed == typed) ? kObjKeyNone : kObjKeyTruncated;
+    *verdict = BdHostSearchEnd(host, key, &g_bdExactNote);
     return 0;
 }
 /* KEPT: every building piece inside a host, resolved and identity-checked as BdFindInHost does. *complete = 1 when the host's list
-   was read whole and every piece on it resolved. Returns the pieces written to out (at most cap). MAIN THREAD. */
+   was read whole and every entry on it is a piece or dead. Returns the pieces written to out (at most cap). MAIN THREAD. */
 int BdHostPieces(void* host, void** out, int cap, int* complete)
 {
     int listed = -1, trunc = 0, torn = 0;
     const int n = InteriorPieceIds(host, g_bdIds, kBdInteriorCap, &listed, &trunc, &torn);
-    int got = 0, typed = 0, resolved = 0;
+    int got = 0, typed = 0, resolved = 0, dead = 0;
     for (int i = 0; i < n; ++i)
     {
         const unsigned int* f = g_bdIds + (size_t)i * 5;
         if (f[0] != 0 || (f[3] == 0 && f[4] == 0)) continue;   /* BUILDING (0) only, as 0x54A220 keeps */
         ++typed;
-        hand h(f[3], f[4], (itemType)f[0], f[1], f[2]);
-        void* b = (void*)h.asBuilding();
-        unsigned int own[5];
-        if (b == 0 || ObjectHandIds(b, own) == 0 || std::memcmp(own, f, sizeof(own)) != 0) continue;
+        void* b = 0;
+        const int kind = BdHostEntry(f, &b);
+        if (kind == coopbuild::kBheDead) ++dead;
+        if (b == 0) continue;
         ++resolved;
         if (got < cap) out[got++] = b; else trunc = 1;
     }
-    BdHostNoteSet(&g_bdPiecesNote, listed, n, trunc, torn, typed, resolved, -1);
-    if (complete != 0) *complete = (listed >= 0 && trunc == 0 && torn == 0 && n == listed && resolved == typed) ? 1 : 0;
+    BdHostNoteSet(&g_bdPiecesNote, listed, n, trunc, torn, typed, resolved, -1, dead);
+    if (complete != 0) *complete = (listed >= 0 && trunc == 0 && torn == 0 && n == listed && resolved + dead == typed) ? 1 : 0;
     return got;
 }
 /* KEPT: furniture in its host by the window every other search uses (the exact key, else BoxKeyNearKey: the same sector and record, x
    and z within a tenth - a layout key drifts across a reload). *verdict as BdFindInHost's: found, ambiguous (two pieces in the window),
-   none (the host's whole list read and every piece keyed), truncated. MAIN THREAD. */
+   none, truncated (BdHostSearchEnd). MAIN THREAD. */
 void* BdFindInHostNear(void* host, const char* key, int* verdict)
 {
     static void* pcs[kBdInteriorCap];
-    int complete = 0;
-    const int n = BdHostPieces(host, pcs, kBdInteriorCap, &complete);
+    const int n = BdHostPieces(host, pcs, kBdInteriorCap, 0);
     void* found = 0;
     int hits = 0, keyed = 0;
     for (int i = 0; i < n; ++i)
@@ -1974,7 +2059,7 @@ void* BdFindInHostNear(void* host, const char* key, int* verdict)
     g_bdPiecesNote.keyed = keyed;
     if (hits == 1) { *verdict = kObjKeyFound; return found; }
     if (hits > 1) { *verdict = kObjKeyAmbiguous; return 0; }
-    *verdict = (complete != 0 && keyed == n) ? kObjKeyNone : kObjKeyTruncated;
+    *verdict = BdHostSearchEnd(host, key, &g_bdPiecesNote);
     return 0;
 }
 /* ---- A BODY OUTSIDE ITS HOUSE'S LIST ---- MAIN THREAD. A piece its record puts inside a house can stand loose here: another game made
@@ -2001,10 +2086,10 @@ int BdSpotTaken(int sx, int sy, long x, long z)
     std::map<int, BdSpots>::iterator s = g_bdSpots.find(c);
     if (s == g_bdSpots.end())
     {
-        static void* list[4096];
+        static BuildingList list;
         int cut = 0;
         if (ZoneLoadedSectorTri(sx, sy) != 1) return -1;
-        const int n = LoadedBuildingsInSector(sx, sy, list, 4096, &cut);
+        const int n = LoadedBuildingsInSector(sx, sy, &list, &cut);
         if (n < 0) return -1;
         s = g_bdSpots.insert(std::make_pair(c, BdSpots())).first;
         s->second.cut = cut;
@@ -2066,8 +2151,9 @@ void* BdPickAtKey(void* const* list, int n, const std::string& key, const std::s
     }
     return cand[pick];
 }
-/* the building standing at key `at` for the row of `key`, wherever it stands; *verdict found, none, or truncated (not known: its area
-   is not loaded here). A piece another live row holds is not it. */
+/* the building standing at key `at` for the row of `key`, wherever it stands; *verdict found, none, truncated (not known: its area
+   is not loaded here) or kBdLooseHeld (one stands there that another live row holds: it is not this row's, and nothing is made at
+   that place while it stands). */
 void* BdLooseAt(const std::string& key, const std::string& at, void* host, int* verdict)
 {
     int sx = 0, sy = 0; long x = 0, z = 0;
@@ -2081,19 +2167,65 @@ void* BdLooseAt(const std::string& key, const std::string& at, void* host, int* 
     const int v = ObjectByPositionKeyVerdict();
     if (b == 0 && v == kObjKeyAmbiguous)
     {
-        static void* list[4096];
+        static BuildingList list;
         int cut = 0;
-        const int n = LoadedBuildingsInSector(sx, sy, list, 4096, &cut);
+        const int n = LoadedBuildingsInSector(sx, sy, &list, &cut);
         b = BdPickAtKey(list, n, key, at, host);
     }
     else if (b == 0 && (v == kObjKeyTeardown || (v == kObjKeyTruncated && ObjectByPositionKeyEmptyWalk() != 0))) { *verdict = kObjKeyTruncated; return 0; }
     std::string holder;
-    if (b != 0 && BdPieceHeldByOther(b, key, &holder) != coopbuild::kBuildRmHeldNone) b = 0;
+    if (b != 0 && BdPieceHeldByOther(b, key, &holder) != coopbuild::kBuildRmHeldNone) { *verdict = kBdLooseHeld; return 0; }
     if (b != 0) *verdict = kObjKeyFound;
     return b;
 }
-/* furniture inside its house: the house's own list, then the body standing at the key (BdLooseAt). host 0 = the house does not resolve
-   here. *verdict: found, else the house's own answer. Every look-up of a piece whose row, tombstone or list entry names a house. */
+int BdKeyKnown(const std::string& key);   /* below */
+int BdOwnerReadPod(void* b, void** out);   /* below */
+int BdOwnerIsPlayerSide(void* o);          /* below */
+/* the row's piece in its house under a key that drifted over a reload: within a tenth of `key` or `alt` in x and z, whatever its height
+   (houserow::PickNear). A piece another live row holds, or that has a copy-list row or a record of its own, is another one and never
+   named; so is a piece off the row's height whose live owner is no player (or does not read). The engine's purchase gives every piece in
+   the house to the buyer: original furniture still there after it reads as a player's. *verdict becomes ambiguous when more than one is
+   left, else it stays. MAIN THREAD. */
+void* BdHostedNear(void* host, const std::string& key, const char* alt, int* verdict)
+{
+    static void* pcs[kBdInteriorCap];
+    const int kCands = 8;
+    void* cand[kCands];
+    int others[kCands], players[kCands];
+    long dy[kCands];
+    std::string at[2];
+    at[0] = key;
+    if (alt != 0 && key != alt) at[1] = alt;
+    long y[2] = { 0, 0 };
+    int ask[2];
+    for (int j = 0; j < 2; ++j) ask[j] = (!at[j].empty() && piecerec::PieceRecIdParse(piecerec::MakePieceRecId(at[j]), 0, 0, 0, 0, 0, &y[j]) != 0) ? 1 : 0;
+    const BdHostSearchNote was = g_bdPiecesNote;   /* the lines name the make road's counts, not this walk's */
+    const int n = BdHostPieces(host, pcs, kBdInteriorCap, 0);
+    g_bdPiecesNote = was;
+    int c = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        char k[kKeyCap];
+        k[0] = 0;
+        if (ObjectPositionKey(pcs[i], k, kKeyCap, "", 3, 1) == 0) continue;
+        const int j = (ask[0] != 0 && BoxKeyNearKey(k, at[0].c_str()) != 0) ? 0 : (ask[1] != 0 && BoxKeyNearKey(k, at[1].c_str()) != 0) ? 1 : -1;
+        long ky = 0;
+        if (j < 0 || piecerec::PieceRecIdParse(piecerec::MakePieceRecId(std::string(k)), 0, 0, 0, 0, 0, &ky) == 0) continue;
+        if (c == kCands) { *verdict = kObjKeyAmbiguous; return 0; }
+        std::string holder;
+        const int own = (at[0] == k || at[1] == k) ? 1 : 0;
+        others[c] = (own == 0 && (BdPieceHeldByOther(pcs[i], key, &holder) != coopbuild::kBuildRmHeldNone || BdKeyKnown(std::string(k)) != 0)) ? 1 : 0;
+        void* owner = 0;
+        players[c] = (BdOwnerReadPod(pcs[i], &owner) != 0 && BdOwnerIsPlayerSide(owner) != 0) ? 1 : 0;
+        cand[c] = pcs[i]; dy[c] = ky - y[j]; ++c;
+    }
+    const int pick = houserow::PickNear(others, players, dy, c);
+    if (pick == houserow::kPnUnsure) *verdict = kObjKeyAmbiguous;
+    return pick >= 0 ? cand[pick] : 0;
+}
+/* furniture inside its house: the house's own list by the exact key, then within a tenth of it (BdHostedNear), then the body standing at the
+   key (BdLooseAt). host 0 = the house does not resolve here. *verdict: found, else the house's own answer. Every look-up of a piece whose
+   row, tombstone or list entry names a house. */
 void* BdFindHosted(void* host, const std::string& key, const char* alt, int* verdict)
 {
     void* b = 0;
@@ -2107,6 +2239,7 @@ void* BdFindHosted(void* host, const std::string& key, const char* alt, int* ver
             const int n = BdHostPieces(host, pcs, kBdInteriorCap, 0);
             b = BdPickAtKey(pcs, n, key, key, host);
         }
+        else if (b == 0 && (*verdict == kObjKeyNone || *verdict == kObjKeyTruncated)) b = BdHostedNear(host, key, alt, verdict);
     }
     int v = 0;
     if (b == 0) b = BdLooseAt(key, key, host, &v);
@@ -2167,6 +2300,7 @@ const char* BdVerdictWord(int v)
     case kObjKeyTruncated: return "truncated (the walk could not list everything)";
     case kObjKeyTeardown: return "teardown";
     case kBdHostMissing: return "the host does not resolve here";
+    case kBdLooseHeld: return "blocked (a piece another row holds stands at that place)";
     default: return "refused (malformed key)";
     }
 }
@@ -2185,7 +2319,7 @@ int   g_commitLastN = -1;   /* T-1240: the last outer commit's piece count (-1 =
 
 /* the lever: armed on the main thread, drained at the safe point (also the main thread) */
 volatile LONG g_btPending = 0;   /* 1 place, 2 progress, 3 dismantle, 4 into (build1-e), 5 mats, 6 destroy, 7 broken, 8 order,
-                                    9 / 10 upgrade / downgrade, 11 canbuild, 12 cursor (T-923), 15 townhit (T-1333) */
+                                    9 / 10 upgrade / downgrade, 11 canbuild, 12 cursor (T-923), 15 townhit (T-1333), 17 order pick (T-1370) */
 std::string g_btArg;
 bldgrec::BgTownHitLever g_btTownHit;   /* T-1333 `buildtest townhit`: the parsed words (bldgrec.h BgTownHitLeverParse) */
 int g_btUpgWall = 0;     /* T-1294: `upgrade|downgrade <key-substring> wall` - a lone wall goes through the lever */
@@ -2220,6 +2354,30 @@ const float kBtLineStep = 10.0f;   /* the drag's end moves on by this per move: 
 const float kBtLineMaxD = 10000.0f;   /* the drag's own length cap: 0x42A110 shortens a longer drag to 10000.0 (0x14168CAE4, Read) */
 const int kBtLineHover = 3;   /* T-1506 TEST-ONLY: the hover steps (move, then the wall's test vt+0xC8) run on the head before the press, as a
                                  player's cursor update 0x4D4990 runs them each frame (decomp_4d4990.txt:54,75) */
+/* TEST-ONLY (DEV build) `buildtest ringpiece <sid> <cx> <cz> <side> <pieces|gate=<length>[,<gap>]> <k>`: piece k of a closed ring round
+   (cx, cz) through the cursor's by-position commit (the player's own road: preview move, the rotate key's turn 0x4D44F0, the place test,
+   the click, the confirm's steps, PlacementCommit - so the commit hook sends the piece to the other games as any placement), the preview
+   turned to the piece's heading after its move as `chain` turns it. The engine pulls a preview asked near a standing piece's free end onto
+   that end; the piece is clicked where the engine put it and the game's own checks decide (BdRingSnapTake).
+   `buildtest ringcheck <wallSid> <gateSid> <cx> <cz> <side> gate=<length>[,<gap>] [<step>]`: the DRY RUN (BdTestRingCheck). For each
+   centre of a grid each piece's preview is made, moved, turned, put through the engine's place test and asked the click's own checks,
+   then destroyed; nothing is clicked. The first centre whose four pieces all pass is CHOSEN, and `ringpiece <sid> chosen chosen ..` uses it.
+   In a players' build the three names the cursor's road reads are the constant 0. */
+#ifdef SW_DEV_BUILD
+int g_btRingOn = 0, g_btRingN = 0, g_btRingK = 0;
+float g_btRingYaw = 0.0f, g_btRingCx = 0.0f, g_btRingCz = 0.0f, g_btRingSide = 0.0f;
+float g_btRingGate = 0.0f, g_btRingGap = 0.0f;   /* 0 = a regular ring; the gate's clearance from each wall end */
+int g_btRingDry = 0;
+std::string g_btRingWallSid, g_btRingGateSid;
+float g_btRcCx = 0.0f, g_btRcCz = 0.0f, g_btRcSide = 0.0f, g_btRcGate = 0.0f, g_btRcGap = 0.0f, g_btRcStep = 0.0f;
+int g_btRingChosenOk = 0;
+float g_btRingChosenX = 0.0f, g_btRingChosenZ = 0.0f;
+const int kBtRingScanRings = 3;   /* 7 x 7 = 49 centres at most; each stops at its first refused piece */
+#else
+static const int g_btRingDry = 0;
+static const int g_btRingOn = 0;
+static const float g_btRingYaw = 0.0f;
+#endif
 int g_btCanAbs = 0;   /* T-923 canbuild: 1 = g_btDx / g_btDz are a world x / z (`abs`), 0 = offsets from the first own character */
 float g_btHitCut = 0.0f, g_btHitBlunt = 0.0f;   /* T-904 `buildtest hit`: the two damage numbers (damage +0 / +4) */
 int g_btHitDoor = 0, g_btHitTimes = 1;          /* T-904 `buildtest hit`: 1 = hit the piece's first door; how many hits in one safe point */
@@ -2227,6 +2385,13 @@ int g_btHitDoor = 0, g_btHitTimes = 1;          /* T-904 `buildtest hit`: 1 = hi
    buildings (BuildTestPlacedLive), never read on its own, so a piece that unloaded or was freed no longer matches and the lever refuses */
 void* g_btPlaced = 0;
 char g_btPlacedKey[kKeyCap] = { 0 };
+#ifdef SW_DEV_BUILD
+void* g_btMountWall = 0;      /* TEST-ONLY `buildtest mount`: the wall the preview is put on, its height, the record placed */
+float g_btMountY = 0.0f, g_btMountDx = 0.0f, g_btMountDz = 0.0f;   /* the last two: how far from the wall's own place the mount is looked for */
+int g_btMountFloor = -1;      /* 0 or more: the preview is told this floor instead of the mount's own */
+std::string g_btMountSid;
+float g_btOldDrop = -1.0f;    /* TEST-ONLY `buildtest oldcopy`: 0 or more = the next copy of a mounted piece is made on no wall, this much too low */
+#endif
 
 int BdOnMain()
 {
@@ -3506,10 +3671,11 @@ struct BdPickCap
     float hostPos[3];  /* review F3: the host building's world position (+0x48), so identical houses do not all draw alike */
     int haveHost;
     void* owner;       /* T-1635: the call's owner faction (0 = the engine decides), its saved state, and the building it goes into or is a door of - */
-    void* save;        /* read only when the area town pick inside this call answers another player's outpost (BdCreateForPlayer) */
+    void* save;        /* read only when the area town pick inside this call may end in another player's outpost (BdCreateWhose) */
     void* furnitureOf;
     void* indoorsOf;
     void* doorOf;
+    int ownPicked;     /* T-1304: 1 = the area town pick was asked for this player's own building with another player's copy in reach (BdAreaPickOwn) */
     BdPickCap* prev;   /* the createBuilding this one is nested in on this thread (a building's own doors and furniture) */
 };
 DWORD g_pickTls = TLS_OUT_OF_INDEXES;   /* TlsAlloc, not __declspec(thread): this DLL is loaded after the process started (items.cpp, peace.cpp) */
@@ -3523,7 +3689,7 @@ int BdHostFormPod(void* fo, void* indoors, void** host, int* form);   /* below *
    call (a door, a piece of furniture) never leaves the outer one pointing at its own record */
 void BdPickCapPush(BdPickCap* c, void* data, void* pos, void* save, void* fo, void* indoors, void* owner, void* doorOf)
 {
-    c->prev = 0; c->havePos = 0; c->haveHost = 0;
+    c->prev = 0; c->havePos = 0; c->haveHost = 0; c->ownPicked = 0;
     c->owner = owner; c->save = save; c->furnitureOf = fo; c->indoorsOf = indoors; c->doorOf = doorOf;   /* T-1635 */
     c->data = (data != 0) ? data : (save != 0 ? BdPtrAt(save, 0) : 0);
     if (g_pickTls == TLS_OUT_OF_INDEXES) return;
@@ -3668,18 +3834,30 @@ void* detour_swapPick(void* fac, void* data)
     void* res = BdSwapPickBody(fac, data);
     return res;
 }
-void* BdCallCreateTownRaw(BdCreateFn fn, void* factory, void* data, float* pos, void* town, void* owner, float* rot, bool completed, int* faulted)
+/* the engine's own object for a piece put on a wall (createBuilding's argument 7): createBuilding calls its one function with the new piece
+   before it works out the piece's height, and keeps nothing of it. +8 is never read by that function */
+static unsigned long long kBdMountCbVtRva = 0; static AddrReg kBdMountCbVtRva_reg("SetMountedBuildingCallbackVt", &kBdMountCbVtRva);
+struct BdMountCb { const void* vt; void* unread; void* wall; };
+void BdMountCbSet(BdMountCb* cb, void* wall)
 {
-    __try { return fn(factory, data, pos, town, owner, rot, 0, 0, 0, 0, 0, false, completed, false, 0, false); }
+    cb->vt = (const void*)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kBdMountCbVtRva); cb->unread = 0; cb->wall = wall;
+}
+void* BdCallCreateTownRaw(BdCreateFn fn, void* factory, void* data, float* pos, void* town, void* owner, float* rot, bool completed, int* faulted, void* wall)
+{
+    BdMountCb cb;
+    BdMountCbSet(&cb, wall);
+    void* const arg7 = (wall != 0 && kBdMountCbVtRva != 0) ? (void*)&cb : 0;
+    __try { return fn(factory, data, pos, town, owner, rot, arg7, 0, 0, 0, 0, false, completed, false, 0, false); }
     __except (EXCEPTION_EXECUTE_HANDLER) { *faulted = 1; return 0; }
 }
 /* T-906: the mod's own call goes past detour_create (fn is the original), so its record and spot are left for the pick here */
-void* BdCallCreateTown(BdCreateFn fn, void* factory, void* data, float* pos, void* town, void* owner, float* rot, bool completed, int* faulted)
+void* BdCallCreateTown(BdCreateFn fn, void* factory, void* data, float* pos, void* town, void* owner, float* rot, bool completed, int* faulted, void* wall = 0)
 {
     BdPickCap cap;
     BdPickCapPush(&cap, data, pos, 0, 0, 0, owner, 0);
-    void* r = BdCallCreateTownRaw(fn, factory, data, pos, town, owner, rot, completed, faulted);
+    void* r = BdCallCreateTownRaw(fn, factory, data, pos, town, owner, rot, completed, faulted, wall);
     BdPickCapPop(&cap);
+    ItemsBuildingMade(r);
     return r;
 }
 void* BdCallCreate(BdCreateFn fn, void* factory, void* data, float* pos, void* owner, float* rot, bool completed, int* faulted)
@@ -3772,6 +3950,7 @@ void* BdCallCreateEx(BdCreateFn fn, void* factory, void* data, float* pos, void*
     BdPickCapPush(&cap, data, pos, 0, fo, indoors, owner, 0);
     void* r = BdCallCreateExRaw(fn, factory, data, pos, owner, rot, fo, indoors, completed, floor, outside, faulted);
     BdPickCapPop(&cap);
+    ItemsBuildingMade(r);
     return r;
 }
 /* build1-e: v rotated by the INVERSE of the unit quaternion q (Ogre w,x,y,z): the host's local frame (answers R1) */
@@ -3846,7 +4025,7 @@ int BdMatsDiffer(int na, const float* a, int nb, const float* b)
 }
 
 // PROBE-START: P082
-// ANY THREAD, no allocation: one POD record into the queue BuildTick drains.
+// ANY THREAD: one POD record for the queue BuildTick drains.
 void BdEventFill(BdEvent& e, int kind, void* b, float amount, int onMain, int dismBefore, int harvest, float amount2, int door, const char* why)
 {
     std::memset(&e, 0, sizeof e);
@@ -3870,16 +4049,17 @@ void BdEventFill(BdEvent& e, int kind, void* b, float amount, int onMain, int di
     int matTotal = -1;
     e.nMats = BdReadMats(b, e.mats, (int)coopbuild::kBuildMaxMats, &matTotal);   /* build1-c */
 }
-/* ANY THREAD: the lock covers the record's copy into the queue only. 1 = queued, 0 = dropped (counted) */
+/* ANY THREAD: the lock covers the record's copy into the queue only (bldqueue.h: no fixed number of places; a piece's repeated work is
+   one entry). 1 = queued, 0 = not (counted) */
 int BdQueuePush(const BdEvent& e)
 {
     if (::InterlockedCompareExchange(&g_qInit, 0, 0) == 0) { ::InterlockedIncrement64(&g_queueDropped); return 0; }
     ::EnterCriticalSection(&g_qcs);
-    const int ok = (g_qn < kQueueCap) ? 1 : 0;
-    if (ok) g_q[g_qn++] = e;
+    const int r = g_q.Push(e);
     ::LeaveCriticalSection(&g_qcs);
-    ::InterlockedIncrement64(ok ? &g_queued : &g_queueDropped);
-    return ok;
+    if (r == bldq::kPushFolded) ::InterlockedIncrement64(&g_queueFolded);
+    ::InterlockedIncrement64(r > 0 ? &g_queued : (r == bldq::kPushLeftOut ? &g_queueLogCut : &g_queueDropped));
+    return r > 0 ? 1 : 0;
 }
 void BdQueueEvent(int kind, void* b, float amount, int onMain, int dismBefore, int harvest = 0, float amount2 = 0.0f, int door = -1, const char* why = 0, const BdAtk* atk = 0)
 {
@@ -4749,8 +4929,8 @@ void BdHelpTick()
    of the player whose stand-in `owner` is? Yes for a faction-mate (PolicyTeammateFaction - the T-805 dismantle gate's own any-thread
    test), or when that player has set this player FRIENDLY: the PLAYERS tab's friendly / neutral / enemy buttons (and `relate`) set the
    SETTER's relation towards the other player's faction to +100 / 0 / -100 through the engine's setRelation (relations.cpp RelateSet),
-   one value per side; the owner's side is forwarded and written here as "stand-in -> this player's faction", and read with
-   RelationsStanceLevels as `them` - the side the PLAYERS tab and the name tag show as theirs (friendly = nametag::LevelOf: 50 or more,
+   one value per side; the owner's side is forwarded, held here as that player's choice, and read with
+   RelationsStanceLevels as `them` - the owner's choice, never the stance in effect between the two (friendly = nametag::LevelOf: 50 or more,
    or the ally flag). The owner's side is the one asked: it is the owner's building. coopbuild::HelpAllowed holds the rule. */
 int BdHelpAllowedHere(::Faction* owner, int* mate, int* friendly, int* stanceKnown = 0)
 {
@@ -5158,6 +5338,30 @@ int BdDismantleOff(int t, void* subject)
     ::InterlockedIncrement(&g_dmOffMainRefused);
     return 1;
 }
+/* T-1370 (owner 1648, 2248) and T-1704 (owner 2251), ANY THREAD: this player's order to pick, cut or force the lock (cooptake1::LockOpenTask) of a chest,
+   door or gate, or to smash a door or gate (cooptake1::SmashTask), that Owner only keeps shut for them is not given, as a stranger's
+   dismantle is not: counted, one [BUILD] line on the main thread, nothing shown. The owner, a teammate, an NPC's or a town's chest or
+   door and every other setting pass (PolicyBoxOpenRefused); picking a cage's lock passes (cooptake1::LockPickProtected). 1 = not given. */
+int BdPickLockGate(int t, void* subject, const char* road)
+{
+    if (!cooptake1::LockOrderTask(t) || subject == 0) return 0;
+    int slot = -1;
+    const int shut = PolicyBoxOpenRefused(subject, &slot);
+    if (shut == 0) return 0;
+    const int kind = BoxLockKind(subject);
+    if (cooptake1::LockOrderRefuse(t, kind, shut) == 0) return 0;
+    const long n = (long)::InterlockedIncrement(&g_pickOrderRefused);
+    if (BdOnMain() == 0) return 1;
+    char k[kKeyCap];
+    k[0] = 0;
+    if (ObjectPositionKey(subject, k, kKeyCap, "", 3, 0) == 0) { k[0] = '?'; k[1] = 0; }
+    char line[400];
+    const bool smash = cooptake1::SmashTask(t);
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] %s order NOT GIVEN: task=%d on slot%d's %s key=%.63s via %s - Owner only: a player of another team does not %s; pickOrderRefused=%ld",
+                smash ? "smash" : "pick-lock", t, slot, kind == cooptake1::kT1LockDoor ? "door" : "chest", k, road, smash ? "smash it" : "pick its lock", n);
+    BdLogCapped(line);
+    return 1;
+}
 /* house2: the gated TaskTypes (build 2, add-materials 71, repair 95, dismantle 96) are coopbuild::BuildTaskGated (suite-tested) */
 void detour_order(void* pi, void* indoors, void* task, void* subject, void* shift, void* addDontClear, void* location)
 {
@@ -5171,6 +5375,7 @@ void detour_order(void* pi, void* indoors, void* task, void* subject, void* shif
     /* PROBE P140 END */
     if (BdOnMain() != 0 && BdDismantleGate(t, subject, road) != 0) return;   /* T-805: a dismantle on another player's piece */
     if (BdOnMain() == 0 && BdDismantleOff(t, subject) != 0) return;   /* T-805 fold: the same piece off the main thread - refused */
+    if (BdPickLockGate(t, subject, road) != 0) return;   /* T-1370: the lock of another player's chest or door under Owner only */
     /* help1 (owner 172) + T-903 (decision 920 a): a build / add-materials order on a copy of another player's piece, or a repair on a
        ruin or damaged copy, is help - given when that player is a faction-mate or has set this player friendly, else not given
        (BdHelpRefuse); this was the house1b refusal for a handed piece. What still reaches the refusal below: a repair on a handed piece
@@ -5202,6 +5407,7 @@ void detour_job(void* pi, void* task, void* subject, void* shift, void* add, voi
     /* PROBE P140 BEGIN */
     if (t == 0x6B) P140PlayerOrder(pi, t, subject, ((unsigned char)(uintptr_t)shift) != 0 ? 1 : 0, "a Shift job");   /* T-806 */
     /* PROBE P140 END */
+    if (BdPickLockGate(t, subject, "a Shift job") != 0) return;   /* T-1370: the lock of another player's chest or door under Owner only */
     if (coopbuild::BuildTaskGated(t) && subject != 0)
     {
         if (BdOnMain() == 0)
@@ -5280,22 +5486,23 @@ int BdHandToHouseOwner(void* b, void* host, int* why, int posOk = 1)
 const int kHoOffMain = 13;   /* T-1128: the commit ran off the main thread - no hand-over was tried */
 const int kMateDropCap = 16;
 const int kMateDropTries = 60;   /* drains (safe points) an entry is tried before it is given up: the house or the piece may resolve a few frames late */
-struct BdMateDrop { volatile LONG state; int why; int tries; char key[kKeyCap]; char hostKey[kKeyCap]; };   /* state 0 free, 1 being written, 2 queued */
+struct BdMateDrop { volatile LONG state; int why; int tries; int mounted; char key[kKeyCap]; char hostKey[kKeyCap]; };   /* state 0 free, 1 being written, 2 queued */
 BdMateDrop g_mateDrop[kMateDropCap];
 volatile LONG64 g_mateDropQueued = 0, g_mateDropFull = 0, g_mateDropNoKey = 0, g_mateDropRemoved = 0, g_mateDropFailed = 0,
                 g_mateDropNotFound = 0, g_mateDropNotMate = 0, g_mateDropNotMine = 0, g_mateDropGaveUp = 0, g_mateDropUnresolved = 0,
                 g_mateDropRetried = 0;
 const char* BdHandWhyWords(int why)
 {
-    if (why == coopown::kHoUnresolved) return "the house owner could not be resolved";
-    if (why == kHoPreflight) return "no key for the piece or the house, no placement position, or the registry is full";
-    if (why == kHoNoStandIn) return "the house owner has no stand-in here";
+    if (why == coopown::kHoUnresolved) return "the owner of the house or wall could not be resolved";
+    if (why == kHoPreflight) return "no key for the piece, the house or the wall, no placement position, or the registry is full";
+    if (why == kHoNoStandIn) return "the owner of the house or wall has no stand-in here";
     if (why == kHoSetFailed) return "the engine's faction change failed";
     if (why == kHoOffMain) return "the placement ran off the main thread (no hand-over tried)";
     return "the hand-over did not happen";
 }
-/* ANY THREAD: 1 = queued (the caller announces nothing), 0 = not queued (the caller keeps today's road) */
-int BdMateDropQueue(void* b, void* host, int why)
+/* ANY THREAD: 1 = queued (the caller announces nothing), 0 = not queued (the caller keeps today's road). mounted: 1 = `host` is the wall
+   the piece is mounted on, not a house it stands in */
+int BdMateDropQueue(void* b, void* host, int why, int mounted = 0)
 {
     char pk[kKeyCap], hk[kKeyCap];
     pk[0] = 0; hk[0] = 0;
@@ -5307,6 +5514,7 @@ int BdMateDropQueue(void* b, void* host, int why)
         std::memcpy(g_mateDrop[k].key, pk, sizeof pk);
         std::memcpy(g_mateDrop[k].hostKey, hk, sizeof hk);
         g_mateDrop[k].why = why;
+        g_mateDrop[k].mounted = mounted;
         g_mateDrop[k].tries = 0;
         ::InterlockedExchange(&g_mateDrop[k].state, 2);
         ::InterlockedIncrement64(&g_mateDropQueued);
@@ -5314,6 +5522,14 @@ int BdMateDropQueue(void* b, void* host, int why)
     }
     ::InterlockedIncrement64(&g_mateDropFull);
     return 0;
+}
+/* MAIN THREAD: the piece at `key` that the engine tied to `wall`; 0 = none (*verdict: the search's answer) */
+void* BdMountedAtKey(void* wall, const char* key, int* verdict)
+{
+    void* const b = ObjectByPositionKey(key);
+    void* on = 0;
+    *verdict = ObjectByPositionKeyVerdict();
+    return (b != 0 && BdMountOf(b, &on) == 1 && on == wall) ? b : 0;
 }
 /* MAIN THREAD, at the safe point (engine writes not blocked). An entry whose house or piece does not resolve, or whose dismantle
    faulted, stays queued and is tried again at the next drains, up to kMateDropTries; then it is given up with one line. An entry
@@ -5327,15 +5543,19 @@ void BdMateDropDrain()
         const int why = e.why;
         char line[460];
         void* const host = ObjectByPositionKey(e.hostKey);
-        if (host != 0 && PolicyTeammateSlot(BdOwnerPod(host)) < 0)   /* an off-main entry in another house: today's road */
+        if (host != 0 && e.mounted == 0 && PolicyTeammateSlot(BdOwnerPod(host)) < 0)   /* an off-main entry in another house: today's road. A mounted entry was queued for a teammate's wall only, also when the team ended since */
         { ::InterlockedIncrement64(&g_mateDropNotMate); ::InterlockedExchange(&e.state, 0); continue; }
         int v = 0;
-        void* const b = (host != 0) ? BdFindInHostNear(host, e.key, &v) : 0;
+        const char* const at = (e.mounted != 0) ? "on a teammate's wall" : "inside a teammate's house";
+        void* b = (host != 0 && e.mounted != 0) ? BdMountedAtKey(host, e.key, &v) : 0;
+        if (b == 0 && host != 0) b = BdFindInHostNear(host, e.key, &v);   /* a wall's upper mount counts as inside the wall too */
         int ok = 0;
         if (b != 0)
         {
             if (BdOwnerPod(b) != (void*)LocalPlayerFaction())   /* no longer this player's: nothing to undo */
             { ::InterlockedIncrement64(&g_mateDropNotMine); ::InterlockedExchange(&e.state, 0); continue; }
+            if (e.tries == 0 && e.mounted != 0) BdPieceLogLive(b, "removing (on a teammate's wall, its hand-over failed)", "this-game", e.key, host);
+            else
             if (e.tries == 0) BdPieceLogLive(b, "removing (in a teammate's house, its hand-over failed)", "this-game", e.key, host);   /* owner 2038 */
             int ret = -1;
             BdWalkMapNote(b, coopbuild::kWmRemoved, 0);   /* T-1294 design A: its box rebuilt without it (the box is copied first) */
@@ -5343,9 +5563,9 @@ void BdMateDropDrain()
             if (ok != 0)
             {
                 ::InterlockedIncrement64(&g_mateDropRemoved);
-                _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] piece key=%.63s inside a teammate's house REMOVED (try %d) - the hand-over to the house owner failed: %s (why=%d)"
-                            " - a piece in a teammate's house is the house owner's or is not kept",
-                            e.key, e.tries + 1, BdHandWhyWords(why), why);
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] piece key=%.63s %s REMOVED (try %d) - the hand-over to the owner of the house or wall failed: %s (why=%d)"
+                            " - a piece in a teammate's house or on a teammate's wall is that owner's or is not kept",
+                            e.key, at, e.tries + 1, BdHandWhyWords(why), why);
                 BdLogCapped(line);
                 ::InterlockedExchange(&e.state, 0);
                 continue;
@@ -5362,8 +5582,8 @@ void BdMateDropDrain()
         {
             ::InterlockedIncrement64(b == 0 ? &g_mateDropNotFound : &g_mateDropFailed);
             ::InterlockedIncrement64(&g_mateDropGaveUp);
-            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] piece key=%.63s inside a teammate's house NOT REMOVED after %d tries - GIVEN UP: %s (the hand-over failed: %s, why=%d)",
-                        e.key, e.tries, b != 0 ? "the dismantle call faulted" : (host == 0 ? "the house does not resolve here" : BdVerdictWord(v)),
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] piece key=%.63s %s NOT REMOVED after %d tries - GIVEN UP: %s (the hand-over failed: %s, why=%d)",
+                        e.key, at, e.tries, b != 0 ? "the dismantle call faulted" : (host == 0 ? "the house or wall does not resolve here" : BdVerdictWord(v)),
                         BdHandWhyWords(why), why);
         }
         BdLogCapped(line);
@@ -5778,9 +5998,9 @@ void PcTick()
         const PcAreaDue a = g_pcAreaDue[i];
         g_pcAreaDue.erase(g_pcAreaDue.begin() + (std::ptrdiff_t)i);   /* one area per tick */
         if (ZoneLoadedSectorTri(a.sx, a.sy) != 1) return;
-        static void* list[4096];
+        static BuildingList list;
         int trunc = 0;
-        const int m = LoadedBuildingsInSector(a.sx, a.sy, list, 4096, &trunc);
+        const int m = LoadedBuildingsInSector(a.sx, a.sy, &list, &trunc);
         for (int j = 0; j < m; ++j)
         {
             char k[kKeyCap];
@@ -6530,6 +6750,139 @@ int BdHostOfPod(void* b, void** host, int* type)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *host = 0; return 0; }
 }
+/* ---- A PIECE MOUNTED ON A WALL ---- MAIN THREAD. The engine ties it by a hand in the piece (vt+0x438), which the wall's dismantle, ruin and
+   upgrade find it by. BdMountOf: 1 = tied to *wall, 0 = not mounted (or unreadable), -1 = tied, but that wall does not answer now */
+const size_t kBVtMountHand = 0x438, kBVtFunction = 0x358;
+int BdMountOf(void* b, void** wall)
+{
+    typedef void* (*BdVtHandFn)(void*);
+    typedef void* (*BdHandBldFn)(const void*);
+    *wall = 0;
+    if (b == 0 || kBdHostHandBldRva == 0) return 0;
+    __try
+    {
+        void* h = ((BdVtHandFn)(*(void* const* const*)b)[kBVtMountHand / 8])(b);
+        if (h == 0 || *(const int*)((const char*)h + kHostHandType) == kHostHandNone) return 0;
+        *wall = ((BdHandBldFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kBdHostHandBldRva))(h);
+        return *wall != 0 ? 1 : -1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *wall = 0; return 0; }
+}
+/* 1 = a piece of a kind the engine mounts: its building function is 8 (turret) or 0xB (light), the two the engine's callback ties */
+int BdMountable(void* b)
+{
+    typedef int (*BdVtIntFn)(void*);
+    __try { const int f = ((BdVtIntFn)(*(void* const* const*)b)[kBVtFunction / 8])(b); return (f == 8 || f == 0xB) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the same asked of a record's game data, before the piece is made: the first entry of its "functionality" list carries a "function" number,
+   by which createBuilding picks the class - 0xC the turret's, 0xF the light's (the made piece then answers 8 and 0xB) */
+static int BdMountableData(void* gd)
+{
+    typedef GameHashMap<std::string, Ogre::vector<GameDataReference>::type>::type Lists;
+    typedef GameHashMap<std::string, int>::type Ints;
+    if (gd == 0) return 0;
+    __try
+    {
+        const Lists& m = ((const ::GameData*)gd)->referenceLists;
+        for (Lists::const_iterator it = m.begin(); it != m.end(); ++it)
+        {
+            if (it->first.size() != 13 || std::memcmp(it->first.c_str(), "functionality", 13) != 0) continue;
+            if (it->second.size() == 0) return 0;
+            const void* t = (const void*)it->second[0].ptr;
+            if (t == 0) t = (const void*)coop::GameWorldPtr()->gamedata.getData(it->second[0].sid);
+            if (t == 0) return 0;
+            const Ints& v = ((const ::GameData*)t)->intFields;
+            for (Ints::const_iterator f = v.begin(); f != v.end(); ++f)
+                if (f->first.size() == 8 && std::memcmp(f->first.c_str(), "function", 8) == 0) return (f->second == 0xC || f->second == 0xF) ? 1 : 0;
+            return 0;
+        }
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static void* BdSidData(const std::string& sid)
+{
+    const unsigned long long rGet = Rva("GdcGetData"), rCont = Rva("GdContainer");
+    const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
+    return (rGet != 0 && rCont != 0) ? BdGetData(base + (uintptr_t)rGet, base + (uintptr_t)rCont, &sid) : 0;
+}
+int BdSidMountable(const std::string& sid) { return BdMountableData(BdSidData(sid)); }
+/* 1 = game data createBuilding makes a wall of: its "links together" mark, which it asks for after the wall gate's */
+static int BdWallData(void* gd)
+{
+    typedef GameHashMap<std::string, bool>::type Bools;
+    if (gd == 0) return 0;
+    __try
+    {
+        const Bools& m = ((const ::GameData*)gd)->boolFields;
+        int links = 0, gate = 0;
+        for (Bools::const_iterator it = m.begin(); it != m.end(); ++it)
+        {
+            if (it->first.size() == 14 && std::memcmp(it->first.c_str(), "links together", 14) == 0) links = it->second ? 1 : 0;
+            else if (it->first.size() == 12 && std::memcmp(it->first.c_str(), "is wall gate", 12) == 0) gate = it->second ? 1 : 0;
+        }
+        return (links != 0 && gate == 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int BdKeyIsWall(const std::string& key) { return BdWallData(BdSidData(key.substr(0, key.find('@')))); }
+/* MAIN THREAD: a placement or a list row as read: a wall's turret held as a piece inside the wall becomes one on it. 1 = changed */
+template <class T> int BdWallNotHouse(T* m)
+{
+    if (m->hostKey.empty() || m->hostForm != coopbuild::kBuildHostIndoorsOnly) return 0;
+    return coopbuild::BuildHouseIsWall(m, BdSidMountable(m->sid), BdKeyIsWall(m->hostKey));
+}
+/* 1 = a placement that names a wall as the house of a turret or a light, in whatever form: no house to take from it */
+int BdHouseIsWall(const coopbuild::BuildMsg& m) { return (!m.hostKey.empty() && BdSidMountable(m.sid) != 0 && BdKeyIsWall(m.hostKey) != 0) ? 1 : 0; }
+/* setDestroyed takes the pieces mounted on a building that became a ruin. 1 = that is why `b` goes: the wall it is tied to reads as a ruin
+   and is a player's (a load writes the ruin byte itself; a town's own houses are made ruins while the town is set up) */
+int BdRuinTakes(void* b)
+{
+    void* w = 0;
+    return (BdMountOf(b, &w) == 1 && BdByteAtOr0(w, kBDestroyed) != 0 && BdOwnerIsPlayerSide(BdOwnerPod(w)) != 0) ? 1 : 0;
+}
+/* a standing piece tied to a wall by the engine's own callback; 1 = tied to it now */
+int BdMountTie(void* b, void* wall)
+{
+    typedef void (*BdMountCbFn)(void*, void*);
+    BdMountCb cb;
+    void* w = 0;
+    if (BdMountOf(b, &w) == 1 && w == wall) return 1;
+    if (kBdMountCbVtRva == 0) return 0;
+    BdMountCbSet(&cb, wall);
+    __try { ((BdMountCbFn)(*(void* const*)cb.vt))(&cb, b); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return (BdMountOf(b, &w) == 1 && w == wall) ? 1 : 0;
+}
+/* as BdMountOf, with the wall's own key and height; 1 only when both read */
+int BdMountKeyOf(void* b, std::string* key, float* wallY)
+{
+    void* w = 0;
+    float p[3];
+    char k[kKeyCap];
+    k[0] = 0;
+    const int t = BdMountOf(b, &w);
+    if (t != 1) return t;
+    if (!BdCopyF((const char*)w + kObjPos, p, 3) || ObjectPositionKey(w, k, kKeyCap, "", 3, 0) == 0) return -1;
+    *key = k; *wallY = p[1];
+    return 1;
+}
+void BdMountSay(void* b, const char* what, int always = 0)   /* always: a developer's report, written whatever the kind's line limit */
+{
+    char k[kKeyCap], line[460];
+    k[0] = 0;
+    float p[3] = { 0.0f, 0.0f, 0.0f }, wy = 0.0f;
+    std::string wk;
+    const int t = BdMountKeyOf(b, &wk, &wy);
+    (void)BdCopyF((const char*)b + kObjPos, p, 3);
+    if (ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0) k[0] = 0;
+    std::map<std::string, std::string>::const_iterator al = g_liveAlias.find(k);
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(al != g_liveAlias.end() ? al->second : std::string(k));
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] mounted piece (%s) key=%.63s height=%.1f wall=%.63s aboveWall=%.1f tied=%s row=%.63s rowWall=%.63s", what, k, p[1], t == 1 ? wk.c_str() : "-",
+                t == 1 ? p[1] - wy : 0.0f, t == 1 ? "yes" : "no", r != g_reg.end() ? r->first.c_str() : "-", (r != g_reg.end() && !r->second.mountKey.empty()) ? r->second.mountKey.c_str() : "-");
+    if (always != 0) DebugLog(std::string(line)); else BdLogCapped(line);
+}
 /* Owner 2038 (F2445 R2, LOG ONLY): ONE release line each time a building piece or furniture is placed on this game or taken down by
    the mod - its key, its record id (type), its world position, the building it sits in or snaps to as the engine says (BdHostOfPod;
    'none' = no host, '?' = the host read is unavailable), who caused it (this-game = this player's placement or this game's own
@@ -7187,6 +7540,9 @@ void BdOnNewPiece(void* b, int via, const float* pos, const float* rot, int meta
     hkey[0] = 0;
     const int hkOk = (host != 0) ? ObjectPositionKey(host, hkey, kKeyCap, "", 3, 0) : 0;
     char key[kKeyCap];
+    std::string mkey;   /* the wall the piece was put on, read from the tie the engine's callback set inside createBuilding */
+    float mwy = 0.0f;
+    if (host == 0) (void)BdMountKeyOf(b, &mkey, &mwy);
     key[0] = 0;
     const int keyOk = ObjectPositionKey(b, key, kKeyCap, "", 3, 0);
     char sid[96];
@@ -7230,6 +7586,7 @@ void BdOnNewPiece(void* b, int via, const float* pos, const float* rot, int meta
             if (wasCopy == 0)   /* build1-e: an own piece's host, so the lever and buildlist can re-find furniture */
             {
                 r.hostKey = (hkOk != 0) ? std::string(hkey) : std::string();
+                r.mountKey = mkey;
                 r.hostForm = hostForm; r.liveKey.clear(); r.keySame = 1;
                 r.houseMeas = 0; g_houseOwed.erase(std::string(key)); g_ppHouse.erase(std::string(key));   /* createBuilding's own arguments: no earlier placement's record decides them */
                 /* build1-f: what the PLACE carries, kept so the link-up roster can send it again */
@@ -7273,6 +7630,13 @@ void BdOnNewPiece(void* b, int via, const float* pos, const float* rot, int meta
                     BdTownName(handTown).c_str(), handedTo, handWhy, g_townHanded, g_houseOwnerUnresolved);
         BdLogCapped(line);
     }
+    else if (host == 0 && !mkey.empty() && (handedTo >= 0 || handWhy == coopown::kHoUnresolved || handWhy == kHoNoStandIn || handWhy == kHoSetFailed || handWhy == kHoPreflight))
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] wall mount %s key=%.63s wall=%.63s ownerSlot=%d why=%d wallHanded=%lld houseOwnerUnresolved=%lld",
+                    handedTo >= 0 ? "handed (the piece is the wall owner's)" : "owner UNRESOLVED (the placer keeps it)", keyOk != 0 ? key : "?", mkey.c_str(),
+                    handedTo, handWhy, g_wallHanded, g_houseOwnerUnresolved);
+        BdLogCapped(line);
+    }
     else if (handedTo >= 0 || handWhy == coopown::kHoUnresolved || handWhy == kHoNoStandIn || handWhy == kHoSetFailed || handWhy == kHoPreflight)   /* build1h; house1b */
     {
         std::sprintf(line, "[BUILD] house %s key=%s host=%.63s form=%d ownerSlot=%d why=%d houseHanded=%lld houseOwnerUnresolved=%lld",
@@ -7307,6 +7671,7 @@ void BdOnNewPiece(void* b, int via, const float* pos, const float* rot, int meta
         std::map<std::string, BdReg>::const_iterator nr = g_reg.find(std::string(key));
         m.nonce = (nr != g_reg.end() && nr->second.nonce != 0) ? nr->second.nonce : BdNewNonce();
     }
+    m.mountKey = mkey;   /* pos[1] above is then the height above that wall, as createBuilding received it */
     if (furn != 0)   /* build1-e: pos / rot above are host-local, exactly as createBuilding received them */
     {
         m.hostKey = hkey;
@@ -7350,7 +7715,7 @@ void BdOnNewPiece(void* b, int via, const float* pos, const float* rot, int meta
         }
     }
     std::sprintf(line, "[BUILD] placed key=%s sid=%s pos=(%.1f, %.1f, %.1f) complete=%d progress=%.2f/%.2f host=%s form=%d floor=%d ownerSlot=%d%s", key, sid,
-                 pos[0], pos[1], pos[2], c, p, n, furn != 0 ? hkey : "-", furn != 0 ? hostForm : 0, furn != 0 ? floor : 0, handedTo,
+                 pos[0], pos[1], pos[2], c, p, n, furn != 0 ? hkey : (mkey.empty() ? "-" : mkey.c_str()), furn != 0 ? hostForm : (mkey.empty() ? 0 : (int)coopbuild::kBuildHostMounted), furn != 0 ? floor : 0, handedTo,
                  sent ? "" : " NOT SENT (link down)");
     BdLogCapped(line);
 #ifdef SW_DEV_BUILD
@@ -7436,7 +7801,7 @@ void BdSendRemove(const std::string& key, BdReg& r, int reason, int boxGoes = 1)
     PieceRecRemoved(key, r.nonce, reason);   /* the world-server record becomes a removal mark */
     if (boxGoes != 0) coop::BoxRecPieceRemoved(key);   /* the piece's box record goes with it (a re-key moves it instead: BoxRecPieceRekeyed) */
     if (coopbuild::BuildTombNeeded(r.sentOk, r.progress, (r.via == 1 && r.gen == g_bdGen) ? 1 : 0) != 0)
-        BdTombNote(key, r);   /* P87: kept in pp.build and owed its REMOVE at every roster round until a live own piece stands here again */
+        BdTombNote(key, r, reason);   /* P87: kept in pp.build and owed its REMOVE at every roster round until a live own piece stands here again */
     else ++g_tombNotShared;   /* P87 fold 1 (L1): a blueprint placed here in this world and never shared - no copy anywhere, no tombstone */
     if (r.sentOk == 0) { ++g_removeNoPlace; return; }   /* the other game never got its PLACE: no copy there */
     coopbuild::BuildMsg m;
@@ -7456,7 +7821,7 @@ void BdSendRemove(const std::string& key, BdReg& r, int reason, int boxGoes = 1)
     /* par13 (parity P13): the other game still holds its copy - the REMOVE is owed and BdRosterTick sends it once the link is up */
     if (!sent && enc && coopbuild::BuildOweRemoveAdd(&g_dmOweRemove, key) != 0) ++g_dmOweAdded;
     char line[300];
-    std::sprintf(line, "[BUILD] removed key=%.63s reason=%d (%s)%s", key.c_str(), reason, reason == 1 ? "dismantled" : "destroyed",
+    std::sprintf(line, "[BUILD] removed key=%.63s reason=%d (%s)%s", key.c_str(), reason, reason == 1 ? "dismantled" : (reason == 3 ? "replaced" : "destroyed"),
                  sent ? "" : (enc ? " NOT SENT (link down) - owed: sent when the link is up" : " NOT SENT (not encodable)"));
     BdLogRemove(line);
 }
@@ -7592,6 +7957,26 @@ struct PcrW
       for (unsigned int i = 0; i < coopbuild::kBuildMaxMats; ++i) hMats[i] = 0.0f; }
 };
 std::map<std::string, PcrW> g_pcrW;   /* record id -> this game's write state of that piece */
+std::map<std::string, std::vector<unsigned int> > g_pcrTook;   /* record id -> the placements this game took down there, their removal not confirmed (piecerec::PieceTookHas) */
+void PcrTookNote(const std::string& id, unsigned int placement)
+{
+    if (id.empty()) return;
+    piecerec::PieceTookNote(&g_pcrTook[id], placement);
+}
+const std::vector<unsigned int>& PcrTookOf(const std::string& id)
+{
+    static const std::vector<unsigned int> none;
+    std::map<std::string, std::vector<unsigned int> >::const_iterator it = g_pcrTook.find(id);
+    return it != g_pcrTook.end() ? it->second : none;
+}
+/* a record the world server stores (its feed, or this game's write it took) */
+void PcrTookStored(const std::string& id, const piecerec::PieceHeader& h)
+{
+    std::map<std::string, std::vector<unsigned int> >::iterator it = g_pcrTook.find(id);
+    if (it == g_pcrTook.end() || piecerec::PieceTookStored(&it->second, (h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0, h.placement) == 0) return;
+    if (it->second.empty()) g_pcrTook.erase(it);
+    BdOwnDirty(2);   /* its tombstone row no longer says 'owed' */
+}
 std::set<std::string> g_pcrSeedSeen;  /* record ids the seed pass looked at on this link */
 size_t g_pcrSeedSize = (size_t)-1;    /* the registry's size at the last seed pass (-1: pass again) */
 long long g_pcrMarked = 0, g_pcrSent = 0, g_pcrTaken = 0, g_pcrRepeat = 0, g_pcrRefused = 0, g_pcrSeeded = 0, g_pcrKeptBytes = 0,
@@ -7608,7 +7993,7 @@ long long g_pcaMade = 0, g_pcaStated = 0, g_pcaRemoved = 0, g_pcaReowned = 0, g_
           g_pcaSkipped = 0, g_pcaAreas = 0, g_pcaNone = 0, g_pcaPpHeldN = 0, g_pcaPpLaid = 0, g_pcaPpFromRecord = 0, g_pcaPpDropped = 0,
           g_pcaWordDropped = 0, g_pcaRemakeLeft = 0, g_pcaOwnStated = 0, g_pcaOwnRemoved = 0, g_pcaOwnRemovedDone = 0, g_pcaFirstYield = 0,
           g_pcaRebuiltLeft = 0, g_pcaRebuiltShared = 0, g_pcaLinesQuiet = 0, g_pcaOwnPendCancelled = 0, g_pcaOwnPlacementUnknown = 0, g_pcaOwnRemoveGaveUp = 0,
-          g_pcaRecordAheadApplied = 0, g_pcaOwnMatsKept = 0;
+          g_pcaRecordAheadApplied = 0, g_pcaOwnMatsKept = 0, g_pcaTookDown = 0;
 unsigned char g_pcaSeen[coopbuild::kBuildZoneSectorCells];      /* 1 = the area was applied once since the world loaded (a later apply is not the first) */
 long long g_pcaWaitingAlready = 0, g_pcaSeenGenSkip = 0;
 std::map<std::string, unsigned int> g_pcaSeenGen;   /* record id -> the highest generation this game applied or wrote in this world */
@@ -7713,7 +8098,7 @@ int PcrHcWhyOf(const long long* before)
 }
 void PcaApplyOneCarried(const std::string& id, const PcrKept& k, int mySlot);
 int BdPlacePending(const std::string& key);
-int PcaOwnStateQueue(const coopbuild::BuildMsg& st);
+void PcaOwnStateQueue(const coopbuild::BuildMsg& st);
 int BdOwnRowRecordWait(const std::string& key);   /* T-1408 fold 4: below, beside PcaOwnStateQueue */
 int BdHouseSettle(const std::string& key, BdReg& r, int* took);   /* below, beside PcaBodyMsgs */
 void BdHouseOwe(const std::string& key);   /* below, beside BdHouseOf */
@@ -7904,7 +8289,34 @@ int PieceRecRemoved(const std::string& key, unsigned int nonce, int reason, int 
     if (w == 0) return 0;
     w->removed = 1; w->rmNonce = nonce; w->rmReason = reason; w->holder = 0;
     w->rmOwner = ownerSlot;
+    if (ownerSlot < 0)
+    {   /* this game's own piece (another player's stands here until its mark is stored); its number not known here: the one this player's record shows */
+        const std::string id = piecerec::MakePieceRecId(key);
+        std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
+        const int shown = (k != g_pcrKept.end() && (k->second.h.flags & piecerec::kPrFlagRemoved) == 0 && k->second.h.ownerSlot == StoreMySlot()) ? 1 : 0;
+        PcrTookNote(id, (nonce == 0u && shown != 0) ? k->second.h.placement : nonce);
+    }
     PcrMarkW(*w, key, piecerec::kPeRemoved);
+    return 1;
+}
+/* what ended the piece at `key`, for a removal said again: its tombstone's word, the removal mark this game wrote last, or the record's */
+int BdRemovedReason(const std::string& key)
+{
+    std::map<std::string, BdTombInfo>::const_iterator t = g_tombInfo.find(key);
+    if (t != g_tombInfo.end()) return t->second.reason;
+    std::map<std::string, PcrW>::const_iterator w = g_pcrW.find(piecerec::MakePieceRecId(key));
+    if (w != g_pcrW.end() && w->second.rmReason != 0) return w->second.rmReason;
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+    return (k != g_pcrKept.end() && (k->second.h.flags & piecerec::kPrFlagRemoved) != 0 && k->second.b.reason != 0u) ? (int)k->second.b.reason : (int)coopbuild::kBuildReasonDismantled;
+}
+/* MAIN THREAD (PcaApplyOne): the record shows standing the very placement this game took down - its removal was lost. Written again where no
+   removal mark waits or is under way (a game started again since has no write state), the piece's box record with it. 1 = owed again */
+int PcrTookOweAgain(const std::string& id, const std::string& key, unsigned int placement)
+{
+    std::map<std::string, PcrW>::const_iterator w = g_pcrW.find(id);
+    if (w != g_pcrW.end() && w->second.removed != 0 && (w->second.marked != 0 || !w->second.fly.empty())) return 0;
+    if (PieceRecRemoved(key, placement, BdRemovedReason(key)) == 0) return 0;
+    coop::BoxRecPieceRemoved(key);
     return 1;
 }
 /* another player's piece this game hit as its writer (the owner away): its state after the hit is written over its kept record */
@@ -8965,6 +9377,7 @@ void BdOwnRowMsgs(const std::string& key, const BdReg& r, coopbuild::BuildMsg* m
     m->progress = BdProgressKeep(r.progress, r.needed); m->needed = r.needed;   /* T-1408 fold 10 (F1331 1c) */
     m->ownerSlot = coopbuild::kBuildOwnerSender;
     m->nonce = r.nonce;
+    m->mountKey = r.mountKey;
     if (!r.hostKey.empty())
     {
         m->hostKey = r.hostKey;
@@ -9008,6 +9421,8 @@ int BdBuildingSetTownPod(void* b, void* t, int* cycle);   /* T-1493: below, with
 int BdWgKeyXZ(const std::string& key, double* x, double* z);   /* T-1493: below, beside the wall group code */
 int TlOwnTeamHeld();   /* fold 2: below, with the outposts' show code - this game holds the team list (else counted) */
 void TlOwnAreaApplied(int area);   /* fold 2: below - an area's records applied here: its own pieces' links checked once */
+void TlPickedNote(const std::string& key, int picked);   /* T-1304: below - a loaded own piece whose town the engine picked itself */
+int TlPickedAny();
 void TlRestoredNote(const std::string& key);   /* T-1158 step 6: below, with the outposts' show code - a piece rebuilt from its own record waits for its outpost */
 int TlRestoredWaits(const std::string& key);   /* T-1158 step 6: below - 1 = that piece still waits (its record's link is kept) */
 int TlRsDropFill(const std::string& key, void* pc, unsigned keptLink, unsigned engineId);   /* T-1158 step 6 (D3): below - 1 = this write of a released piece carries no outpost */
@@ -9032,7 +9447,7 @@ std::string PcrTownCapText(int owed, const piecerec::PieceTownFact& f, const int
     char b[160];
     if (owed != 0) _snprintf_s(b, sizeof b, _TRUNCATE, "OWED - a player's town whose outpost id is not known here (words %d/%d/%d/%d/%d)", words[0], words[1], words[2], words[3], words[4]);
     else if (f.kind == piecerec::kPtfOutpost) _snprintf_s(b, sizeof b, _TRUNCATE, "outpost id %u", f.id);
-    else if (f.kind == piecerec::kPtfWorld) _snprintf_s(b, sizeof b, _TRUNCATE, "world town %.60s", f.sid.c_str());
+    else if (f.kind == piecerec::kPtfWorld) _snprintf_s(b, sizeof b, _TRUNCATE, "world town %.90s", f.sid.c_str());
     else if (f.kind == piecerec::kPtfNowhere) _snprintf_s(b, sizeof b, _TRUNCATE, "'Nowhere'");
     else _snprintf_s(b, sizeof b, _TRUNCATE, "no town");
     return std::string(b);
@@ -9148,8 +9563,12 @@ void PcrTownFill(const std::string& id, PcrW& w, int slot, piecerec::PieceLive* 
         int bh[5];
         if (own != 0 && top == 1 && baseshow::OwnStepDue(TlOwnTeamHeld(), top) != 0 && BdBuildingTownHandPod(pc, bh) != 0) engineId = TlTeamIdOfTownWords(bh);   /* fold 2: not while the team list is not held - the stored link written */
         if (handRow != 0 && top == 1 && BdBuildingTownHandPod(pc, bh) != 0) engineId = TlHandSeedTownId(bh, row->second.ownerSlot);   /* T-23 review fold 2 */
+        /* a piece handed to the owner of the wall it is mounted on: that wall may stand in the placer's or a third teammate's outpost, and a
+           record's link may name its owner's teammate's outpost (baseshow::LinkOwnerOk) */
+        if (handRow != 0 && engineId == 0 && top == 1 && !row->second.mountKey.empty() && BdBuildingTownHandPod(pc, bh) != 0) engineId = TlTeamIdOfTownWords(bh);
         if (TlRestoredWaits(w.key) != 0) engineId = 0;   /* T-1158 step 6: a rebuilt piece waiting for its outpost carries its record's link, not the engine's pick for a townless piece */
     }
+    engineId = onebase::LinkFor(g_tlMarks, keptLink, engineId);   /* T-1724: standing in the outpost its record's stands in for - the record keeps its id */
     unsigned link = piecerec::PieceTownWriteId((own != 0 || handRow != 0) ? 1 : 0, engineId, keptLink);
     if (link != 0 && own != 0 && pc != 0 && TlRsDropFill(w.key, pc, keptLink, engineId) != 0)
     {   /* T-1158 step 6 (D3): a released rebuilt piece standing in no live outpost - its record lets go of the dead outpost's id
@@ -9169,6 +9588,7 @@ void PcrTownFill(const std::string& id, PcrW& w, int slot, piecerec::PieceLive* 
         if (kept != g_pcrKept.end() && (kept->second.h.flags & piecerec::kPrFlagRemoved) == 0) keptF = piecerec::PieceTownFactOf(kept->second.b.live);
         fact = piecerec::PieceTownFactWrite(own, eng, keptF);
         if (fact.kind == piecerec::kPtfNone) return;
+        TlFactPlace(w.key, &fact);   /* a stored town named by its id alone goes on with its place, whoever writes */
     }
     if (lv->have == 0)
     {
@@ -9198,6 +9618,15 @@ void BdSentFromRow(BdReg& r)
 {
     coopbuild::BuildSentTakeRow(r, coopbuild::kBuildMaxMats);   /* review fold 3: broken and materials too - read into the row first */
 }
+/* 1 = the own row is a placement made here (the commit hook or the placing lever), of another number than the record's, whose write is
+   still to go out: none of it is unanswered (fly), and no refusal said that another player's live record stands (confirm / srv) */
+int PcrPlacedOpen(const PcrW& w, const BdReg& r, unsigned int recPlacement)
+{
+    if (!w.fly.empty()) return 0;
+    if ((r.via != 1 && r.via != 2) || w.marked == 0 || w.confirm != 0 || (w.srv.have != 0 && w.srv.removed == 0)) return 0;
+    return piecerec::PieceApplySamePlacement(1, recPlacement, r.nonce) == 0 ? 1 : 0;
+}
+long long g_pcrOtherOwner = 0;   /* own-row writes not sent: the live record names another player */
 int PcrWriteOne(const std::string& id, PcrW& w, int slot)
 {
     int stateFromFly = 0;   /* this write carries the state of an unanswered write (a hit, or one made from it) */
@@ -9235,11 +9664,25 @@ int PcrWriteOne(const std::string& id, PcrW& w, int slot)
     {   /* a piece taken down here: its removal mark - this game's own, or (T-1615) another player's this game writes, naming its owner */
         if (knowRecord == 0 && w.haveSent == 0) { ++g_pcrRmNoRecord; w.marked = 0; return 0; }   /* no record stands on the world server to mark */
         h.flags = piecerec::kPrFlagRemoved; h.ownerSlot = piecerec::PieceRemovalOwner(w.rmOwner, slot); h.placement = w.rmNonce; b.reason = (unsigned int)w.rmReason;
+        if (w.rmOwner < 0) h.placement = piecerec::PieceMarkPlacement(PcrTookOf(id), w.fly, (haveKept != 0 && keptRemoved == 0 && kept->second.h.ownerSlot == slot) ? 1 : 0, haveKept != 0 ? kept->second.h.placement : 0u, w.rmNonce);
     }
     else if (ownRow != 0)
     {
         BdReg& r = row->second;
         if (r.removed != 0 || r.dismantled != 0) { ++g_pcrRowGone; w.marked = 0; return 0; }   /* taken down: its removal mark is owed through PieceRecRemoved */
+        if (haveKept != 0 && coopowner::OwnRowMayWrite(coopowner::PieceOwnerOfHeld(kept->second.h.ownerSlot, keptRemoved), slot,
+                                                       PcrPlacedOpen(w, r, kept->second.h.placement), r.handed == 2 ? 1 : 0) == 0)
+        {   /* another player's piece by its live record: nothing is written over it, the record is applied here instead (PcaOwnRowYield).
+               While an earlier write of it is unanswered the change waits: taken, the piece is this game's and the change goes out */
+            if (!w.fly.empty()) return 0;
+            ++g_pcrOtherOwner;
+            w.marked = 0;
+            PcaLookAgainNow(id);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "record %.90s NOT written key=%.63s (event %s): its live record names player %d (this game is %d) - that record is applied here; pieceRecOtherOwner=%lld",
+                        id.c_str(), w.key.c_str(), piecerec::PieceEventName(w.event), kept->second.h.ownerSlot, slot, g_pcrOtherOwner);
+            PcrSay(line);
+            return 0;
+        }
         int houseTook = 0;
         if (BdHouseSettle(w.key, r, &houseTook) == 0 || r.houseMeas != 0)
         {   /* read from the live piece, its records not read yet: nothing is written before they are (BdHouseOwedTick looks at it then) */
@@ -9400,7 +9843,7 @@ int PcrWriteOne(const std::string& id, PcrW& w, int slot)
     { unsigned int& sg = g_pcaSeenGen[id]; sg = piecerec::PieceSeenGenNote(sg, gen); }   /* written here: a record at or below it is never applied after */
     { const int gc = PcrSecOfId(id); if (gc >= 0 && gc < coopbuild::kBuildZoneSectorCells) { g_pcaGenHeld[gc] = 1; PcaAreaLeftOwe(gc); } }   /* while the area stays loaded (a write at its unload: forgotten by the next clean-up) */
     const int hitWrite = (w.removed == 0 && ownRow == 0 && (w.holder != 0 || stateFromFly != 0)) ? 1 : 0;   /* another player's piece: this write carries the state after a hit */
-    piecerec::PieceFlyAdd(&w.fly, gen, w.removed != 0 ? 1 : 0, stamp, hitWrite);   /* its answer: RECORD_SEQ carries the stamp back, PIECE_REFUSE names the generation */
+    piecerec::PieceFlyAdd(&w.fly, gen, w.removed != 0 ? 1 : 0, stamp, hitWrite, h.placement);   /* its answer: RECORD_SEQ carries the stamp back, PIECE_REFUSE names the generation */
     w.flyBytes[std::pair<long long, unsigned int>(stamp, gen)] = bytes;   /* kept until answered: an accepted write becomes this game's own record */
     PcrFlyBytesPrune(w);
     if (ownRow != 0 && w.removed == 0) PcrSnap(w, row->second);
@@ -10057,7 +10500,7 @@ void PcrHandLoadPass()
         float kx = 0.0f, ky = 0.0f, kz = 0.0f;
         piecerec::PieceRecPosOf(id, &kx, &ky, &kz);   /* the key's own world position (a furniture entry's PLACE pose is its host's local one) */
         BdReg tmp;
-        tmp.sid = rec.sid; tmp.hostKey = rec.hostKey; tmp.hostForm = rec.hostForm;
+        tmp.sid = rec.sid; tmp.hostKey = rec.hostKey; tmp.mountKey = rec.mountKey; tmp.hostForm = rec.hostForm;
         void* pc = 0;
         int verdict = 0;
         int ask = piecerec::PieceHandLoadChoice(rowHere, listDone, haveRecord, recRemoved, recPlacement, rec.nonce, 1);
@@ -10250,6 +10693,7 @@ void PieceRecDrain()
     const int snap = StoreSnapshotApplied() != 0 ? 1 : 0;
     PcrRecheckOnEvents();   /* fold 4 (review): held pieces are asked again only on an event */
     int sent = 0;
+    const TlFactLook factLook;   /* a write not sent does not count: any number of records may have their town looked up here (PcrTownFill) */
     for (std::map<std::string, PcrW>::iterator it = g_pcrW.begin(); it != g_pcrW.end() && sent < kPcrPerDrain; ++it)
     {
         PcrW& w = it->second;
@@ -10368,6 +10812,7 @@ void PcrArrive(const std::string& id, const std::vector<char>& bytes, unsigned l
     slot.seq = seq; slot.at = at;   /* T-1429 machine age (fold 1: the stamp) */
     g_pcrKeptBytes += (long long)bytes.size();
     ++g_pcrKeptGen;   /* T-1443 fold 3 */
+    PcrTookStored(id, slot.h);
     WgFactFromKept(id, std::string(slot.b.state.begin(), slot.b.state.end()), (slot.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0);   /* T-1408 fold 13 */
     const int c = PcrSecOfId(id);
     if (c >= 0 && c < coopbuild::kBuildZoneSectorCells && g_pcaDone[c] != 0 && !RoleIsSingle())
@@ -10408,7 +10853,24 @@ void PcrKeepOwn(const std::string& id, const std::vector<char>& bytes, unsigned 
     slot.seq = seq; slot.at = at;   /* T-1429 machine age (fold 1: the stamp) */
     g_pcrKeptBytes += (long long)bytes.size();
     ++g_pcrKeptGen;   /* T-1443 fold 3 */
+    PcrTookStored(id, slot.h);
     WgFactFromKept(id, std::string(slot.b.state.begin(), slot.b.state.end()), (slot.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0);   /* T-1408 fold 13 */
+}
+/* 1 = a write of this piece from this game has no answer yet */
+int PcrInFlight(const std::string& key)
+{
+    std::map<std::string, PcrW>::const_iterator w = g_pcrW.find(piecerec::MakePieceRecId(key));
+    return (w != g_pcrW.end() && !w->second.fly.empty()) ? 1 : 0;
+}
+/* a write of the piece was answered: an own row whose live record still names another player (kept until this answer, or claimed wrongly)
+   meets that record again now (PcaOwnRowYield) */
+void PcrOwnRowLookAgain(const std::string& id, const std::string& key)
+{
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(key);
+    if (k == g_pcrKept.end() || r == g_reg.end() || r->second.own == 0 || r->second.via == 3) return;
+    const int held = coopowner::PieceOwnerOfHeld(k->second.h.ownerSlot, (k->second.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0);
+    if (coopowner::ScanMineOf(1, held, StoreMySlot()) == coopowner::kSmOtherRecord) PcaLookAgainNow(id);
 }
 void PcrEcho(const std::string& id, int hasStamp, long long stamp, unsigned long long seq)
 {
@@ -10431,6 +10893,7 @@ void PcrEcho(const std::string& id, int hasStamp, long long stamp, unsigned long
     if (it != g_pcrW.end()) it->second.lastHit = piecerec::PieceFlyHit(it->second.fly);   /* a hit's write answered: its state is not sent again */
     if (!accepted.empty()) PcrKeepOwn(id, accepted, seq, hasStamp != 0 ? stamp : 0);   /* T-1429 machine age: the seq it was stored with, and its stamp (machine age fold 1) */
     if (it != g_pcrW.end()) it->second.confirm = 0;   /* fold 4 (review): a write taken - the two sides agree again */
+    if (it != g_pcrW.end()) PcrOwnRowLookAgain(id, it->second.key);
     if (it != g_pcrW.end() && it->second.fly.empty()) PcrLiveSettled(it->second);   /* every write answered: the LIVE roll-back store is let go */
     if (it != g_pcrW.end() && it->second.srv.have != 0 && it->second.srv.removed != 0) BdCopyDmSettle(id, 1);   /* T-1615 re-check fold B: this game's removal mark is stored - a copy dismantle waiting on it runs now */
 }
@@ -10486,6 +10949,7 @@ void PcrRefuseArrive(const std::vector<char>& payload)
             PcrWatch(id);
         }
         else { w.marked = 0; PcrLiveSettled(w); }
+        PcrOwnRowLookAgain(id, w.key);
         if (next == piecerec::kPwrSeed) forgetKept = 1;
     }
     if (rmRefused != 0) BdCopyDmSettle(id, 0);   /* T-1615 re-check fold B: a copy dismantle waiting on that mark is not done; the mark is dropped */
@@ -10506,6 +10970,7 @@ void PieceRecForgetWorld()
     BdCopyDmForget();   /* T-1615 re-check fold B */
     BdWallRefusedUnpark();   /* T-1615 third re-check fold 4: the parked groups belong to the world going away */
     g_pcrW.clear();
+    g_pcrTook.clear();   /* the next load's tombstone rows bring back what is still owed */
     g_pcrWatch.clear();   /* fold 4 (review) */
     g_pcrWkOwed.clear();  /* T-23 re-check fold */
     g_pcrHandW.clear();   /* T-1459 review fold 2: the pieces whose writer answer's turn is watched belong to the world going away */
@@ -10748,6 +11213,9 @@ void detour_commit(void* list)
         if (p.host != 0 && p.handed < 0 && PolicyTeammateSlot(BdOwnerPod(p.host)) >= 0
             && BdMateDropQueue(p.b, p.host, p.handWhy) != 0)
         { BdPieceLogLive(p.b, "placed (in a teammate's house, its hand-over failed - queued to be taken down)", "this-game", 0, p.host); continue; }   /* owner 2038 */
+        /* and so is one on a teammate's wall */
+        if (p.wall != 0 && p.handed < 0 && PolicyTeammateSlot(BdOwnerPod(p.wall)) >= 0 && BdMateDropQueue(p.b, p.wall, p.handWhy, 1) != 0)
+        { BdPieceLogLive(p.b, "placed (on a teammate's wall, its hand-over failed - queued to be taken down)", "this-game", 0, p.wall); continue; }
         BdOnNewPiece(p.b, 1, p.pos, p.rot, p.meta, p.host,
                      p.form, p.floor, p.outside, p.handed, p.handWhy, p.town);   /* the same call, so the pointers are still live */
     }
@@ -10840,6 +11308,16 @@ void BdOwnerRestoreDrain()
                       : ls == coopowner::kOlRemove ? "restored (taken off this game's owned list)" : ls == coopowner::kOlAdd ? "restored (put on this game's owned list)" : "restored");
     }
 }
+/* T-1304, MAIN THREAD: the engine made r, a top-level building, from a saved state. picked 1: its town is the engine's own pick - noted by
+   its key until the own-piece check has asked its record; 0: a note of an earlier load of that key is dropped */
+void BdOwnPickNote(void* r, int picked)
+{
+    if (picked == 0 && TlPickedAny() == 0) return;
+    char key[kKeyCap];
+    key[0] = 0;
+    if (ObjectPositionKey(r, key, kKeyCap, "", 3, 1) == 0 || key[0] == 0) return;
+    TlPickedNote(std::string(key), picked);
+}
 /* fold 1: the engine's call with the restore's nesting count; __finally lowers it on every exit (an exception unwinding through it
    too - then the restores owed in that outermost call are dropped and counted, their buildings not known to stand). No C++ object here. */
 void* BdCreateCounted(void* factory, void* data, void* pos, void* town, void* owner, void* rot, void* cb, void* furnitureOf,
@@ -10869,7 +11347,9 @@ void* detour_create(void* factory, void* data, void* pos, void* town, void* owne
     void* r = BdCreateCounted(factory, data, pos, town, owner, rot, cb, furnitureOf, isDoorOf, save, isIndoorsOf, invisible,
                               completed, isFoliage, floor, outsideFurniture, onMain);   /* fold 1: lowers g_ownRestDepth on every exit */
     BdPickCapPop(&cap);
+    if (onMain != 0) ItemsBuildingMade(r);
     if (save != 0 && r != 0) BdOwnerRestoreNote(r, save, onMain);   /* T-1391 fix A2 */
+    if (save != 0 && r != 0 && onMain != 0 && furnitureOf == 0 && isIndoorsOf == 0 && isDoorOf == 0) BdOwnPickNote(r, cap.ownPicked);   /* T-1304 */
     if (onMain != 0 && g_ownRestDepth == 0 && g_ownRestN > 0) BdOwnerRestoreDrain();   /* inner (nested) calls queued theirs first: they drain first, in the order made */
     if (inCommit != 0)
     {
@@ -10884,17 +11364,42 @@ void* detour_create(void* factory, void* data, void* pos, void* town, void* owne
             coopbuild::CommitPiece p = coopbuild::CommitPieceOf(r);
             /* build1-b: the exact floats this createBuilding received - what the PLACE carries */
             const int got = (pos != 0 && rot != 0 && BdCopyF(pos, p.pos, 3) != 0 && BdCopyF(rot, p.rot, 4) != 0) ? 1 : 0;
-            p.meta = got | ((furnitureOf != 0 || isIndoorsOf != 0) ? 2 : 0);
+            /* a piece the callback above tied to a wall is on that wall, whether or not the mount's floor made the wall its house too */
+            void* mw = 0;
+            const int tied = (furnitureOf == 0 && BdOnMain() != 0) ? BdMountOf(r, &mw) : 0;
+            const int onWall = (tied == 1 && isIndoorsOf != 0) ? placeinput::OnWallNotInside(tied, BdIsWall(mw), mw == isIndoorsOf ? 1 : 0, 0) : 0;
+            void* const inside = (onWall != 0) ? 0 : isIndoorsOf;
+            if (onWall != 0)
+            {
+                char ml[240];
+                _snprintf_s(ml, sizeof(ml), _TRUNCATE, "[BUILD] mounted piece (placed): its mount is on floor %d, so the engine names the wall as its house too - it goes as a piece on the wall", floor);
+                BdLogCapped(ml);
+            }
+            p.meta = got | ((furnitureOf != 0 || inside != 0) ? 2 : 0);
             /* build1-e: the host and the furnitureOf form (POD loads only), floor and outside as received */
             p.host = 0; p.form = 0;
-            p.floor = floor; p.outside = outsideFurniture ? 1 : 0;
-            if (furnitureOf != 0 || isIndoorsOf != 0) BdHostFormPod(furnitureOf, isIndoorsOf, &p.host, &p.form);
+            p.floor = (onWall != 0) ? 0 : floor; p.outside = (outsideFurniture && onWall == 0) ? 1 : 0;
+            if (furnitureOf != 0 || inside != 0) BdHostFormPod(furnitureOf, inside, &p.host, &p.form);
+            p.wall = (tied == 1 && furnitureOf == 0 && inside == 0) ? mw : 0;
             /* build1h H1: inside another player's house -> the house owner's NOW, before the commit goes on (design 2(a)) */
             p.handed = -1; p.handWhy = coopown::kHoNoHost;
             if (p.host != 0 && BdOnMain() != 0) p.handed = BdHandToHouseOwner(r, p.host, &p.handWhy, got);   /* house1b: got = the PLACE's pos / rot */
+            /* a piece mounted on another player's wall -> the wall owner's, the same way, whatever outpost it stands in */
+            if (p.wall != 0)
+            {
+                p.handed = BdHandToHouseOwner(r, p.wall, &p.handWhy, got);
+                if (p.handed >= 0) ++g_wallHanded;
+            }
+            const int wallSays = coopown::MountDecidesOwner(p.wall != 0 ? 1 : 0, p.handWhy);
             /* T-923 (decision 967 a): an outdoor piece placed in a teammate's outpost town -> that teammate's NOW, the same way */
             p.town = 0;
-            if (p.host == 0 && furnitureOf == 0 && isIndoorsOf == 0 && BdOnMain() != 0)
+            if (wallSays != 0)
+            {   /* its owner is known: only a town of no teammate is still left */
+                int townWhy = 0;
+                void* townOf = 0;
+                (void)BdHandByActualTown(r, town, &townWhy, got, &townOf, 1);
+            }
+            else if (p.host == 0 && furnitureOf == 0 && inside == 0 && BdOnMain() != 0)
                 p.handed = BdHandByActualTown(r, town, &p.handWhy, got, &p.town);   /* fold 3 LOW B: the town the piece GOT, not the argument */
             if (k < g_commitPieces.size() && g_commitPieces[k].b == r) g_commitPieces[k] = p;
         }
@@ -12044,6 +12549,17 @@ void BdPieceCopyDropCount(void* b, int door, unsigned int uid, float cut, float 
     else if (pc == 0) ::InterlockedIncrement64(&g_pcCopyDropNpc);
     BdQueueEvent(11, b, cut, onMain, (int)uid, 1, blunt, door);
 }
+/* T-1704 (owner 2251), ANY THREAD: asked first at both hit hooks, before the copy's drop and the road to the piece's writer - under Owner
+   only a blow by a player's character outside the owner's team does nothing: no damage, no message, no event; counted, one line per
+   attacker and piece. The mod's own replay of a hit that already happened is never asked. 1 = refused. */
+int BdBlowRefused(void* piece, void* attacker, int replay)
+{
+    if (replay != 0) return 0;
+    int as = -1, os = -1;
+    if (PolicyBlowRefused(attacker, piece, &as, &os) == 0) return 0;
+    PolicyBlowRefusedNote(attacker, piece, as, os, 0, cooptake1::kT1DoorTaskPanel);
+    return 1;
+}
 /* WallBuilding's melee hit (vt+0x1F0, 0x29D520): progress (the wall's health) less the weighed damage, setDestroyed(1) at 0; it returns
    1 whatever it did. ANY THREAD: plain reads and the event queue only. A PLAYER's wall (this game's player faction or another player's
    stand-in owns it) is written by one game - the machines' writer, asked on the main thread - so the engine's hit is not run where it
@@ -12055,6 +12571,9 @@ void BdPieceCopyDropCount(void* b, int door, unsigned int uid, float cut, float 
    struct that cannot be read, and the mod's own replay (g_hitReplay, main thread) take the engine's hit. */
 unsigned long long detour_wallHit(void* t, unsigned long long hand, void* dmg, void* attacker, unsigned long long five, unsigned long long six)
 {
+    const int onMain = BdOnMain();
+    const int replay = (onMain != 0 && g_hitReplay > 0) ? 1 : 0;
+    if (BdBlowRefused(t, attacker, replay) != 0) return 1ULL;   /* T-1704: what 0x29D520 returns on every road (the bash step reads no answer) */
     float cut = 0.0f, blunt = 0.0f;
     int dmgOk = BdHitDamagePod(dmg, &cut, &blunt);
     if (dmgOk != 0 && !(cut >= 0.0f && cut <= coopbuild::kBuildHitMax && blunt >= 0.0f && blunt <= coopbuild::kBuildHitMax)) dmgOk = 0;   /* NaN fails too */
@@ -12062,8 +12581,6 @@ unsigned long long detour_wallHit(void* t, unsigned long long hand, void* dmg, v
     const int standIn = IsStandInFaction((::Faction*)f) ? 1 : 0;
     const int player = (standIn != 0 || BdFactionIsPlayerPod(f) == 1) ? 1 : 0;
     const int others = (standIn != 0 || StandInAnyAnyThread() != 0) ? 1 : 0;
-    const int onMain = BdOnMain();
-    const int replay = (onMain != 0 && g_hitReplay > 0) ? 1 : 0;
     unsigned int pcUid = 0;   /* decision 1609 a: a copy's blow on a player's wall is dropped - its own game sends it to the writer */
     const int pcCopy = (player != 0 && others != 0 && replay == 0) ? TbAttackerIsCopy(attacker, &pcUid) : 0;
     if (bldgrec::BgPlayerHitDropCopy(BdIsWall(t) == 1 ? 1 : 0, player, others, replay, pcCopy) != 0)
@@ -12150,6 +12667,9 @@ unsigned long long detour_doorHit(void* t, unsigned long long hand, void* dmg, v
 #ifdef SW_DEV_BUILD
     DoorTestGoneNoteHit(attacker);   /* `doortest gone arm` (DEV): the event the armed lever waits for */
 #endif
+    const int onMain = BdOnMain();
+    const int replay = (onMain != 0 && g_hitReplay > 0) ? 1 : 0;
+    if (BdBlowRefused(t, attacker, replay) != 0) return BdDoorHitQueuedRc(t);   /* T-1704: what the engine's hit would return */
     float cut = 0.0f, blunt = 0.0f;
     int dmgOk = BdHitDamagePod(dmg, &cut, &blunt);
     if (dmgOk != 0 && !(cut >= 0.0f && cut <= coopbuild::kBuildHitMax && blunt >= 0.0f && blunt <= coopbuild::kBuildHitMax)) dmgOk = 0;   /* NaN fails too */
@@ -12160,8 +12680,6 @@ unsigned long long detour_doorHit(void* t, unsigned long long hand, void* dmg, v
     const int standIn = (f != 0 && IsStandInFaction((::Faction*)f)) ? 1 : 0;
     const int player = (standIn != 0 || (f != 0 && BdFactionIsPlayerPod(f) == 1)) ? 1 : 0;
     const int others = (standIn != 0 || StandInAnyAnyThread() != 0) ? 1 : 0;
-    const int onMain = BdOnMain();
-    const int replay = (onMain != 0 && g_hitReplay > 0) ? 1 : 0;
     unsigned int pcUid = 0;   /* decision 1609 a: a copy's blow on a player piece's door is dropped - its own game sends it to the writer */
     const int pcCopy = (isDoor != 0 && parent != 0 && player != 0 && others != 0 && replay == 0) ? TbAttackerIsCopy(attacker, &pcUid) : 0;
     if (bldgrec::BgPlayerHitDropCopy((isDoor != 0 && parent != 0) ? 1 : 0, player, others, replay, pcCopy) != 0)
@@ -12236,7 +12754,7 @@ void detour_destroy(void* b, bool destroyed)
         if (BdReadState(b, &rp, &rn, &rc, &rd, &rx) != 0) { g_rbP = rp; g_rbRead = 1; }
     }
     if (before == 0 && after > 0) DoorsRecRuinAfter(b, 1);   /* its doors' records leave the world server (by the area's holder) */
-    BdQueueEvent(3, b, g_bdSelf > 0 ? 1.0f : 0.0f, 1, -1);   /* P15: amount 1 = the mod's own write (a STATE applied here), 0 = this game's engine */
+    BdQueueEvent(3, b, g_bdSelf > 0 ? (g_hitReplay > 0 ? 2.0f : 1.0f) : 0.0f, 1, -1);   /* P15: amount 1 = the mod's own write (a STATE applied here), 2 = a hit run again here (BdHitReplayHere), 0 = this game's engine */
 }
 
 int BdHook(uintptr_t base, unsigned long long rva, void* detour, void** orig)
@@ -12247,13 +12765,16 @@ int BdHook(uintptr_t base, unsigned long long rva, void* detour, void** orig)
 // PROBE-END: P082
 
 }   /* T-609 U fix: the two below are defined in namespace coop, beside BuildTick, outside this unnamed namespace */
+void* BuildTaskPiece(void* task) { return BdHjPiecePod(task); }   /* T-1704, ANY THREAD: the building a task's target hand names (0 none / gone) - doors.cpp's bash step */
 void BdKeptPendDropped(BdPending& p);   /* namespace coop, beside the KEPT table: a dropped placement hands its claim back */
-void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long gen, void* b);
+struct BdMountSeat { std::string row; void* piece; };   /* an own mounted piece just before the engine moves it: its row's key, the piece (0 not found) */
+void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long gen, void* b, const std::vector<BdMountSeat>* seats);
 void BdRekeyQueue(const char* k0, const char* k1, const char* sid, int down);
 int BuildRegLastKey(const std::string& arg, std::string* key, long long* hits);   /* T-904: the `@last` key form, defined beside BuildTestArm */
 unsigned BdDoorsPod(void* b, void** out, unsigned cap);   /* T-904 buildtest hit: defined in namespace coop with the buy effects */
 extern int g_showLinkDue;   /* owner 936 / 937: 1 = the copies' links to the teammates' shown towns are looked at the next drain (defined in namespace coop with the SHOW code) */
 namespace {
+void BdMountSeatsOf(void* wall, const char* wk, std::vector<BdMountSeat>* out);   /* below */
 /* T-609 U: one call of the engine's upgrade (down = 0) or downgrade (down = 1) on building b. The key (ObjectPositionKey, any thread)
    and the record's stringID are read before and after the original; the registry is read on the main thread only - off it the line
    says own=- reg=-. One line per call up to kUpgLineCap; the REPORT t609upgrade counts every call. */
@@ -12264,6 +12785,8 @@ void BdUpgradeCall(void* b, unsigned long long arg, int down)
     const int onMain = BdOnMain();
     ObjectPositionKey(b, k0, kKeyCap, "", 3, 0);
     BdSidOf(b, s0, kUpgSidCap);
+    std::vector<BdMountSeat> seats;   /* which piece is whose: the engine's call moves the pieces mounted on the wall to its new mounts */
+    if (onMain != 0) BdMountSeatsOf(b, k0, &seats);
     if (down != 0) orig_downgrade(b, arg);
     else orig_upgrade(b, arg);
     ObjectPositionKey(b, k1, kKeyCap, "", 3, 0);
@@ -12283,7 +12806,7 @@ void BdUpgradeCall(void* b, unsigned long long arg, int down)
        queued for BuildTick. Each linked wall passes through here on its own, so a wall group is re-keyed piece by piece. */
     if (std::strcmp(k0, k1) != 0 || std::strcmp(s0, s1) != 0)
     {
-        if (onMain != 0) BdRekeyMain(k0, k1, s1, down, g_bdGen, b);
+        if (onMain != 0) BdRekeyMain(k0, k1, s1, down, g_bdGen, b, &seats);
         else if (k0[0] != 0 && k1[0] != 0 && s1[0] != 0) BdRekeyQueue(k0, k1, s1, down);
         else ::InterlockedIncrement64(&g_rekeyDropped);   /* a key or the new record could not be read: nothing to move */
     }
@@ -12574,9 +13097,9 @@ void BdTestPlace()
 void* BdTestPlacedLive(std::string* why)
 {
     if (g_btPlaced == 0) { *why = "no piece was made by buildtest place on this game in this world"; return 0; }
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     for (int i = 0; i < n; ++i)
     {
         if (list[i] != g_btPlaced) continue;
@@ -12604,6 +13127,27 @@ void BdIntoFail(const std::string& why)
     ++g_testIntoFailed;
     BdTestFail("into: " + why);
 }
+/* MAIN THREAD: the 'outside' flag of furniture made in `host` when no player's placing gave one. The game's placing sets it when nothing
+   covers the spot, and always when the house's vt+0x330 answers yes (the ruin flag +0x1A1: 1.0.65 0x4D6810, 1.0.68 0x4D72A0). Only the
+   second is asked here. Without the flag a piece in a ruin gets no model: only entering a whole house shows its inside. */
+int BdHostRuinPod(void* host, int* ruin)
+{
+    typedef char (*BdRuinFn)(void* self);
+    __try { *ruin = ((BdRuinFn)((*(void***)host)[0x330 / 8]))(host) != 0 ? 1 : 0; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int BdMadeOutside(void* host)
+{
+    int ruin = 0;
+    const int read = (host != 0) ? BdHostRuinPod(host, &ruin) : 0;
+    static bool said = false;
+    if (read == 0 && !said)
+    {
+        said = true;
+        DebugLog("[BUILD] a house could not be asked whether it is a ruin - its furniture is made as inside a whole one (said once)");
+    }
+    return houserow::MadeOutside(read, ruin);
+}
 const float kIntoLift = 1.0f;   /* T-1122 (effort cursorjoin): `buildtest into`'s height above the host's origin (never 0.0, F1025) */
 void BdTestInto()
 {
@@ -12619,9 +13163,9 @@ void BdTestInto()
     if (mine == 0) { BdIntoFail("this game has no player faction"); return; }
     float cp[3];
     if (!BdFindMyCharPos(mine, cp)) { BdIntoFail("no own player-faction character with a readable position"); return; }
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     void* host = 0;
     float hp[3], best = (g_btHost == "near") ? 3000.0f * 3000.0f : 1.0e30f;   /* build1h: a named host at any distance */
     hp[0] = 0; hp[1] = 0; hp[2] = 0;
@@ -12678,7 +13222,8 @@ void BdTestInto()
     void* fo = (g_btIndoors != 0) ? (void*)0 : (void*)(interior + kInteriorLayout);   /* build1h: indoors = isIndoorsOf only (form 2) */
     const BdCreateFn fn = (orig_create != 0) ? orig_create : (BdCreateFn)(base + (uintptr_t)kBdCreateRva);
     int faulted = 0;
-    void* b = BdCallCreateEx(fn, factory, gd, local, (void*)mine, rot, fo, host, false, 0, false, &faulted);
+    const int outside = BdMadeOutside(host);
+    void* b = BdCallCreateEx(fn, factory, gd, local, (void*)mine, rot, fo, host, false, 0, outside != 0, &faulted);
     if (b == 0)
     {
         std::sprintf(l, "createBuilding %s for '%.80s' in host=%s local=(%.1f, %.1f, %.1f)", faulted ? "FAULTED" : "returned null",
@@ -12699,7 +13244,7 @@ void BdTestInto()
     DebugLog(std::string(l));
     int hw = coopown::kHoNoHost;
     const int handed = BdHandToHouseOwner(b, host, &hw);   /* build1h: the same step as the commit's */
-    BdOnNewPiece(b, 2, local, rot, 1 | 2, host, g_btIndoors != 0 ? (int)coopbuild::kBuildHostIndoorsOnly : (int)coopbuild::kBuildHostPlain, 0, 0,
+    BdOnNewPiece(b, 2, local, rot, 1 | 2, host, g_btIndoors != 0 ? (int)coopbuild::kBuildHostIndoorsOnly : (int)coopbuild::kBuildHostPlain, 0, outside,
                  handed, hw);
 }
 
@@ -12807,6 +13352,25 @@ void BdTestUpgrade(int down)
     DebugLog(std::string(l) + road);
 }
 
+/* TEST-ONLY `buildtest flood <n>`: the next `buildtest dismantle` / `destroy` first notes n events of its own piece, by turns work
+   that added nothing and a step of taking apart that ended nothing - neither folds into the other, so n entries wait in the queue
+   when the engine's own call is noted. They carry the piece's live state, so handling them changes nothing. */
+int g_btFlood = 0;
+void BdTestFloodNow(void* b)
+{
+    const int n = g_btFlood;
+    if (n <= 0) return;
+    g_btFlood = 0;
+    const long long lost = ::InterlockedCompareExchange64(&g_queueDropped, 0, 0);
+    for (int i = 0; i < n; ++i) BdQueueEvent((i & 1) != 0 ? 2 : 1, b, 0.0f, 1, (i & 1) != 0 ? 0 : -1);
+    ::EnterCriticalSection(&g_qcs);
+    const unsigned int waiting = g_q.waiting;
+    ::LeaveCriticalSection(&g_qcs);
+    char l[200];
+    _snprintf_s(l, sizeof(l), _TRUNCATE, "[BUILD] buildtest flood NOTED n=%d waiting=%u lost=%lld - the engine's own call is next", n, waiting,
+                (long long)(::InterlockedCompareExchange64(&g_queueDropped, 0, 0) - lost));
+    DebugLog(std::string(l));
+}
 void BdTestOnEntry(LONG kind)
 {
     const char* verb = (kind == 2) ? "progress" : "dismantle";
@@ -12835,7 +13399,7 @@ void BdTestOnEntry(LONG kind)
     void* b = (placed != 0) ? placed : ((trow != g_reg.end()) ? BdFindPiece(key, trow->second, &tv) : 0);   /* build1-e: furniture inside its host */
     char k2[kKeyCap];
     k2[0] = 0;
-    if (b == 0 || ObjectPositionKey(b, k2, kKeyCap, "", 3, 0) == 0 || key != std::string(k2))
+    if (b == 0 || ObjectPositionKey(b, k2, kKeyCap, "", 3, 0) == 0 || (key != std::string(k2) && (trow == g_reg.end() || trow->second.liveKey != k2)))   /* the row's own live key too: its piece came back from the save at another height */
     {
         ++g_testNotLoaded;
         DebugLog(std::string("[BUILD] buildtest ") + verb + " SKIPPED: key=" + key + (b == 0 ? " is not loaded here (no live piece)" : " live piece's key reads '" + std::string(k2) + "'"));
@@ -12892,7 +13456,7 @@ void BdTestOnEntry(LONG kind)
     }
     int ok = 0, ret = -1;
     if (kind == 2) ok = BdProgressPod(b, g_btAmount);
-    else ok = BdDismantlePod(b, FLT_MAX, &ret);
+    else { BdTestFloodNow(b); ok = BdDismantlePod(b, FLT_MAX, &ret); }
     const int stOk = BdReadState(b, &p1, &n1, &c1, &d1, &x1);
     if (!ok) ++g_testFaulted;
     else if (kind == 2) ++g_testProgress;
@@ -12944,6 +13508,7 @@ void BdTestDestroy()
         return;
     }
     DoorsForgetOwner(b);   /* P15 fold 1 (CRASH 1a): the building's door rows go before its doors do */
+    BdTestFloodNow(b);
     const int ok = BdDestroyPod(b, true);
     BdReadState(b, &p1, &n1, &c1, &d1, &x1);
     if (!ok) ++g_testFaulted;
@@ -12990,14 +13555,17 @@ void BdTestBroken()
 /* T-904 TEST-ONLY `buildtest hit`: the engine's own hit routine (vt+0x1F0) on a wall or a door, called the way the engine's bash-door
    task step (0x348BB0) calls it: (target, 1, &damage, attacker, 0, 1). The damage is the struct that step fills from the weapon - float
    +0 and float +4 (the two numbers WallBuilding's 0x29D520 and DoorStuff's 0x29D650 weigh into the hit), float +8, the rest zero; this
-   lever fills +0 / +4 from the command and leaves the rest zero. The attacker is passed as 0: neither routine reads it. Only those two
+   lever fills +0 / +4 from the command and leaves the rest zero. The attacker is passed as 0 (neither engine routine reads it), or with
+   `by=<uid>|me|npc` as that loaded character, which the hooks judge as a real blow's (T-1704). Only those two
    classes are hit - another class's +0x1F0 has not been read. */
 typedef unsigned int (*BdHitFn)(void* t, int one, void* dmg, void* attacker, unsigned long long five, int six);
 const size_t kVtHit = 0x1F0;
 const size_t kHitDoorBroken = 0x3EC;   /* DoorStuff's broken flag (doors.cpp kDoorBroken) */
 const size_t kHitDoorState = 0x380;    /* DoorStuff::state (doors.h): 0 closed, 1 open, 2 opening, 3 closing */
 struct BdHitDamage { float f0, f4, f8, fC; unsigned long long q10, q18; };
-int BdHitPod(void* t, float cut, float blunt, unsigned int* ret)
+unsigned int g_btHitBy = 0;   /* `by=<uid>`: that character is the blow's attacker (0 = none passed) */
+int g_btHitByWho = 0;         /* 1 `by=me`: this game's watched character; 2 `by=npc`: the nearest NPC this game runs within 3000 of the piece; 0 the uid */
+int BdHitPod(void* t, float cut, float blunt, unsigned int* ret, void* attacker = 0)
 {
     __try
     {
@@ -13005,7 +13573,7 @@ int BdHitPod(void* t, float cut, float blunt, unsigned int* ret)
         std::memset(&d, 0, sizeof d);
         d.f0 = cut;
         d.f4 = blunt;
-        *ret = ((BdHitFn)((*(void***)t)[kVtHit / 8]))(t, 1, &d, 0, 0ULL, 1);
+        *ret = ((BdHitFn)((*(void***)t)[kVtHit / 8]))(t, 1, &d, attacker, 0ULL, 1);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
@@ -13078,6 +13646,24 @@ void BdTestHit()
         DebugLog(std::string(l0));
         return;
     }
+    void* by = 0;
+    if (g_btHitByWho == 1) by = (void*)GetTarget();
+    else if (g_btHitByWho == 2)
+    {
+        float at[3] = { 0.0f, 0.0f, 0.0f }, dist = 0.0f;
+        unsigned int nu = 0;
+        int count = 0;
+        std::string nm;
+        if (BdCopyF((const char*)b + kObjPos, at, 3)) by = (void*)LeverNearestOwnNpc(at[0], at[2], 3000.0f, &nu, &dist, &nm, &count);
+    }
+    else if (g_btHitBy != 0) by = (void*)FindSpawned(g_btHitBy);
+    if (by == 0 && (g_btHitByWho != 0 || g_btHitBy != 0))
+    {
+        ++g_testNotLoaded;
+        DebugLog("[BUILD] buildtest hit SKIPPED: the character `by=` names is not loaded here");
+        return;
+    }
+    const unsigned int byUid = (by != 0) ? FindSpawnedUid(by) : 0;
     float p0 = 0, n0 = 0, p1 = 0, n1 = 0;
     int c0 = 0, d0 = 0, x0 = 0, c1 = 0, d1 = 0, x1 = 0;
     const int st0 = BdReadState(t, &p0, &n0, &c0, &d0, &x0);
@@ -13088,7 +13674,7 @@ void BdTestHit()
     int st1 = 0, br1 = br0;
     for (int i = 0; i < g_btHitTimes; ++i)
     {
-        ok = BdHitPod(t, g_btHitCut, g_btHitBlunt, &ret);
+        ok = BdHitPod(t, g_btHitCut, g_btHitBlunt, &ret, by);
         if (!ok) break;
         ++hits;
         st1 = BdReadState(t, &p1, &n1, &c1, &d1, &x1);
@@ -13099,10 +13685,10 @@ void BdTestHit()
     const int ds1 = isDoor != 0 ? BdIntAtOr(t, kHitDoorState, -2) : -1;
     if (!ok) ++g_testFaulted;
     else ++g_testHit;
-    char l[600];
-    std::sprintf(l, "[BUILD] buildtest hit %s key=%.120s row=%s target=%s class=%s cut=%g blunt=%g hits=%d/%d before progress=%.2f/%.2f broken=%d destroyed=%d"
+    char l[640];
+    std::sprintf(l, "[BUILD] buildtest hit %s by=%u key=%.120s row=%s target=%s class=%s cut=%g blunt=%g hits=%d/%d before progress=%.2f/%.2f broken=%d destroyed=%d"
                  " complete=%d doorState=%d%s -> ret=%u after progress=%.2f/%.2f broken=%d destroyed=%d complete=%d doorState=%d%s (vt+0x1F0)",
-                 ok ? "CALLED" : "FAULTED", key.c_str(), row, g_btHitDoor != 0 ? "door" : "piece", cls, g_btHitCut, g_btHitBlunt, hits, g_btHitTimes,
+                 ok ? "CALLED" : "FAULTED", byUid, key.c_str(), row, g_btHitDoor != 0 ? "door" : "piece", cls, g_btHitCut, g_btHitBlunt, hits, g_btHitTimes,
                  p0, n0, br0, x0, c0, ds0, st0 ? "" : " state=unreadable", ret, p1, n1, br1, x1, c1, ds1, st1 ? "" : " state=unreadable");
     DebugLog(std::string(l));
 }
@@ -13490,14 +14076,14 @@ void BdMarkRestored(BdReg& r, BdPending& p, void* b, int slot)
     if (msRoad == piecerec::kMsStateRoad)
     {   /* made from its piece record: the record's state goes on the STATE road every piece kind takes (BdApplyOne - walls too); T-1408 fold 4:
            a wall rebuilt from its build-list row (no record) takes the row's state on the same road */
-        const int q = PcaOwnStateQueue(p.st);
-        if (q != 0) ++g_pcaOwnStateLaid;
+        PcaOwnStateQueue(p.st);
+        ++g_pcaOwnStateLaid;
         if (p.recMake == 0)
         {
-            if (q != 0) ++g_ogListWall;
+            ++g_ogListWall;
             char wl[360];
-            _snprintf_s(wl, sizeof(wl), _TRUNCATE, "[BUILD] wall key=%.63s rebuilt from its build-list row (no record): the row's state %.3f/%.2f complete=%d %s; ownGroupListWall=%lld",
-                        m.key.c_str(), p.st.progress, p.st.needed, (int)p.st.complete, q != 0 ? "queued on the STATE road (BdApplyOne writes it the wall's way)" : "NOT queued (the STATE list is full)", g_ogListWall);
+            _snprintf_s(wl, sizeof(wl), _TRUNCATE, "[BUILD] wall key=%.63s rebuilt from its build-list row (no record): the row's state %.3f/%.2f complete=%d queued on the STATE road (BdApplyOne writes it the wall's way); ownGroupListWall=%lld",
+                        m.key.c_str(), p.st.progress, p.st.needed, (int)p.st.complete, g_ogListWall);
             BdLogState(wl);
         }
     }
@@ -13619,7 +14205,13 @@ int BdHouseOf(void* b, BdHouseAns* a)
 {
     void* h = 0;
     int ready = 0;
-    const int ask = LayoutOuterAsk(b, &h);
+    int ask = LayoutOuterAsk(b, &h);
+    if (ask == coopbed::kOuterAskFound)
+    {   /* on a wall whose mount made it the piece's house too: in no house */
+        void* mw = 0;
+        const int tied = BdMountOf(b, &mw);
+        if (tied == 1 && placeinput::OnWallNotInside(tied, BdIsWall(mw), mw == h ? 1 : 0, 0) != 0) ask = coopbed::kOuterAskNone;
+    }
     if (ask == coopbed::kOuterAskFound)
     {
         char hk[kKeyCap];
@@ -13728,6 +14320,7 @@ void BdHouseInto(const std::string& key, BdReg& r, const BdHouseAns& a, const ch
 {
     const int had = r.hostKey.empty() ? 0 : 1;
     r.hostKey = a.key;
+    r.mountKey.clear();   /* a piece is in a house or on a wall: a row that names both cannot be written */
     for (int i = 0; i < 3; ++i) r.placePos[i] = a.pos[i];
     for (int i = 0; i < 4; ++i) r.placeRot[i] = a.rot[i];
     r.placeMark = 1; r.placeOk = 1;
@@ -13768,12 +14361,13 @@ int BdHouseHealRow(const std::string& key, BdReg& r, void* b, const char* road)
     if (had == 0) BdLiveKeyNote(key, r, b);
     return houserow::kHrInside;
 }
+long long g_turretNamed = 0, g_turretGone = 0, g_turretEnded = 0;   /* turrets a load set lower: filed under the placed name, told as taken down, second names ended */
 std::string BdHouseReportText()
 {
-    char t[480];
-    _snprintf_s(t, sizeof(t), _TRUNCATE, " house[new,healed,moved,waits,other,fromRecord,kept,held,recordNoted,recordOwed,rewalks]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%u,%lld houseCopy[stands,bodyWaits,twins,searches]=%lld,%lld,%lld,%lld",
+    char t[600];
+    _snprintf_s(t, sizeof(t), _TRUNCATE, " house[new,healed,moved,waits,other,fromRecord,kept,held,recordNoted,recordOwed,rewalks]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%u,%lld houseCopy[stands,bodyWaits,twins,searches]=%lld,%lld,%lld,%lld turretNames[placed,gone,ended]=%lld,%lld,%lld",
                 g_houseNew, g_houseHealed, g_houseMoved, g_houseWaits, g_houseOther, g_houseFromRecord, g_houseKept, g_houseHeld, g_houseNoted, (unsigned int)g_houseOwed.size(), g_houseRewalks,
-                g_houseStands, g_houseBodyWaits, g_houseTwins, g_houseSearches);
+                g_houseStands, g_houseBodyWaits, g_houseTwins, g_houseSearches, g_turretNamed, g_turretGone, g_turretEnded);
     return std::string(t);
 }
 
@@ -13783,6 +14377,7 @@ std::string BdHouseReportText()
    liveAbs 1: pos is the piece's LIVE position, turned into the placement input (height above the ground) by BdPlaceInputFromLive;
    when no ground height is answered the row keeps placeOk 0 (no PLACE is sent from it) and a later scan reads it again.
    liveAbs 0: pos already is a placement input (a PLACE record's own). */
+void* BdMountStays(const std::string& wk, std::string* now, int* going, int* unsettled);   /* below, with the wall a record names */
 BdReg& BdRegisterOwnLive(void* b, const std::string& key, const float* pos, const float* rot, float p, float nd, int c, int x, int liveAbs)
 {
     char sid[96];
@@ -13796,11 +14391,23 @@ BdReg& BdRegisterOwnLive(void* b, const std::string& key, const float* pos, cons
     r.nMats = nmN;
     for (int j = 0; j < nmN; ++j) r.mats[j] = nm[j];
     r.sentOk = 0; r.removed = 0;
-    r.hostKey.clear(); r.hostForm = 0; r.liveKey.clear(); r.keySame = 1;
+    r.hostKey.clear(); r.mountKey.clear(); r.hostForm = 0; r.liveKey.clear(); r.keySame = 1;
     r.gen = g_bdGen;   /* mmo8a2 (H1) */
-    float in[3];
+    float in[3], wy = 0.0f;
     for (int j = 0; j < 3; ++j) in[j] = pos[j];
-    r.placeOk = (liveAbs == 0 || BdPlaceInputFromLive(key, pos, in) != 0) ? 1 : 0;
+    int mt = (liveAbs != 0) ? BdMountKeyOf(b, &r.mountKey, &wy) : 0;
+    if (mt == 0 && liveAbs != 0 && BdMountable(b) != 0)
+    {   /* the area was saved with the piece on no wall, and its record names one: tied now where that wall stands, else the row keeps the name (BdMountLook) */
+        const std::string named = BdRecordWall(key);
+        std::string now;
+        int going = 0, unsettled = 0;
+        void* const wall = named.empty() ? 0 : BdMountStays(named, &now, &going, &unsettled);
+        if (wall != 0 && BdMountTie(b, wall) != 0) mt = BdMountKeyOf(b, &r.mountKey, &wy);
+        else if (!named.empty() && placeinput::KeyHeightOf(named, &wy) != 0) { r.mountKey = named; mt = 1; }
+        if (!named.empty()) BdMountSay(b, "loaded on no wall, its record names one");
+    }
+    if (mt == 1) in[1] = placeinput::MountInputY(pos[1], wy);
+    r.placeOk = (liveAbs == 0 || mt == 1 || (mt == 0 && BdPlaceInputFromLive(key, pos, in) != 0)) ? 1 : 0;   /* its wall does not answer now: no PLACE until a scan reads it */
     for (int j = 0; j < 3; ++j) r.placePos[j] = in[j];
     r.placeMark = 1;   /* T-1372: measured here, or a PLACE's input BdCopyOne converted / furniture's host-local one */
     for (int j = 0; j < 4; ++j) r.placeRot[j] = rot[j];
@@ -13875,13 +14482,14 @@ const char* BdVerdictShort(int v)
     case kObjKeyNone: return "none";
     case kObjKeyAmbiguous: return "ambiguous";
     case kObjKeyTruncated: return "truncated";
+    case kBdLooseHeld: return "held";
     default: return "other";
     }
 }
 void BdHostNoteText(const BdHostSearchNote& o, int verdict, char* out, size_t cap)
 {
-    _snprintf_s(out, cap, _TRUNCATE, "%s[listed=%d n=%d cut=%d torn=%d typed=%d resolved=%d unresolved=%d keyed=%d]", BdVerdictShort(verdict),
-                o.listed, o.n, o.cut, o.torn, o.typed, o.resolved, o.typed - o.resolved, o.keyed);
+    _snprintf_s(out, cap, _TRUNCATE, "%s[listed=%d n=%d cut=%d torn=%d typed=%d resolved=%d unresolved=%d keyed=%d dead=%d]", BdVerdictShort(verdict),
+                o.listed, o.n, o.cut, o.torn, o.typed, o.resolved, o.typed - o.resolved, o.keyed, o.dead);
 }
 }   /* T-1130 re-check: step out of the unnamed namespace for BdHandLookupPod (the enclosing namespace), declared in build.h - items.cpp's shop home walk sorts its handles with it (the C2668 class) */
 /* T-903 (F1026): a hand's engine lookup, guarded. which 0 = hand::asBuilding (0x791D70), 1 = hand::asObjectBase (0x79C890).
@@ -13894,142 +14502,899 @@ int BdHandLookupPod(const hand* h, int which, void** out)
 }
 void BdOwnGroupLanded(const std::string& key, void* lead, unsigned int stamp);   /* T-1408 fold 4 / 5 / 7: namespace coop, below BdWallGroupsMark (the C2668 class) */
 std::vector<std::string> BdWallGroupOf(const std::string& lead, const BdReg& lr);   /* T-1408 fold 5: the same namespace, below */
+const keptwire::Row* KeptRowFind(unsigned row);      /* store.cpp */
+int BdKeptWallComing(const std::string& wk);          /* with the kept rows below */
 namespace {   /* the same unnamed namespace, reopened (T-1130 re-check) */
-/* T-903 (F1026), MAIN THREAD: a host's interior list read again and every BUILDING handle on it sorted for BuildDeadHandlesIgnore -
-   good, hit (at `key` or within BoxKeyNearKey's window of it), dead (both lookups null, neither faulted) or other - with the list's
-   read counts. *sig = the dead handles' set (BuildDeadSetSig). Fills every field of *x except areaLoaded, setAge and the row flags. */
-void BdHostDeadScan(void* host, const char* key, coopbuild::BuildDeadHandleIn* x, std::string* sig, const std::string& rowSid = std::string())
+/* MAIN THREAD: 1 = the world knows a piece under this very key: a copy-list row or a piece record that is no removal */
+int BdKeyKnown(const std::string& key)
 {
-    x->goodMayBeCopy = 0;   /* T-1343 review: 'good' pieces that may be the copy-list row's copy (rowSid; empty = no row, not counted) */
-    int listed = -1, cut = 0, torn = 0;
-    const int n = InteriorPieceIds(host, g_bdIds, kBdInteriorCap, &listed, &cut, &torn);
-    x->listed = listed; x->n = n; x->cut = cut; x->torn = torn;
-    x->typed = 0; x->good = 0; x->hits = 0; x->dead = 0; x->other = 0;
-    std::vector<unsigned int> deadIds;
+    std::map<std::string, BdCopyEnt>::const_iterator cl = g_copyList.find(key);
+    if (cl != g_copyList.end() && cl->second.rec.removed == 0) return 1;
+    const std::string id = piecerec::MakePieceRecId(key);
+    std::map<std::string, PcrKept>::const_iterator kr = g_pcrKept.find(id);
+    return (!id.empty() && kr != g_pcrKept.end() && (kr->second.h.flags & piecerec::kPrFlagRemoved) == 0) ? 1 : 0;
+}
+/* ---- A TURRET THE GAME'S OWN LOAD SET LOWER ---- MAIN THREAD. A turret on a house's ground floor comes back from the save lower than it was
+   built, so its body gives another key than the name its row, its pp.build row and its piece record have. The scan files it under that
+   name with the body's key as its live key (BdTurretName); a restore that meets two names for one body ends one (BdTurretHeal); the
+   removal of an ended name never takes the turret down (BdTurretOtherName). The rules: houserow::TurretScanName, TurretTwin. */
+int PcaBodyMsgs(const PcrKept& k, coopbuild::BuildMsg* pl, coopbuild::BuildMsg* st);   /* below */
+int BdIsTurret(void* b)
+{
+    char cls[48];
+    cls[0] = 0;
+    const unsigned int vt = PolicyVtableRvaPod(b);
+    return (vt != 0 && PolicyClassNamePod(vt, cls, (int)sizeof cls) != 0 && std::strcmp(cls, ".?AVTurretBuilding@@") == 0) ? 1 : 0;
+}
+int BdNearOrSame(const std::string& a, const std::string& b) { return (a == b || BoxKeyNearKey(a.c_str(), b.c_str()) != 0) ? 1 : 0; }
+/* the turrets of key's record at its spot, at any height, on the ground floor inside `house`: how many; the last one found into *one and
+   its key into *oneKey. -1 = not known (the walk was cut short, or a house does not answer now) */
+int BdTurretsAt(const std::string& key, const std::string& house, void** one, std::string* oneKey)
+{
+    static BuildingList list;
+    int sx = 0, sy = 0, cut = 0, c = 0;
+    long x = 0, z = 0;
+    if (piecerec::PieceRecIdParse(piecerec::MakePieceRecId(key), &sx, &sy, 0, &x, &z, 0) == 0) return -1;
+    const int n = LoadedBuildingsInSector(sx, sy, &list, &cut);
+    if (cut != 0) return -1;
     for (int i = 0; i < n; ++i)
     {
-        const unsigned int* f = g_bdIds + (size_t)i * 5;
-        if (f[0] != 0 || (f[3] == 0 && f[4] == 0)) continue;   /* the searches' own filter: BUILDING (0) with an index or serial */
-        ++x->typed;
-        hand h(f[3], f[4], (itemType)f[0], f[1], f[2]);
-        void* b = 0;
-        if (BdHandLookupPod(&h, 0, &b) == 0) { ++x->other; continue; }   /* asBuilding faulted */
-        if (b == 0)
-        {
-            void* o = 0;
-            if (BdHandLookupPod(&h, 1, &o) == 0 || o != 0) { ++x->other; continue; }   /* asObjectBase faulted, or answered an object */
-            ++x->dead;
-            deadIds.push_back(f[1]); deadIds.push_back(f[3]); deadIds.push_back(f[4]);   /* container, index, serial */
-            continue;
-        }
-        unsigned int own[5];
-        if (ObjectHandIds(b, own) == 0 || std::memcmp(own, f, sizeof(own)) != 0) { ++x->other; continue; }
+        float p[3];
+        if (list[i] == 0 || !BdCopyF((const char*)list[i] + kObjPos, p, 3)) continue;
+        const float dx = p[0] - (float)x * 0.1f, dz = p[2] - (float)z * 0.1f;
+        if (dx > 1.0f || dx < -1.0f || dz > 1.0f || dz < -1.0f) continue;
         char k[kKeyCap];
         k[0] = 0;
-        if (ObjectPositionKey(b, k, kKeyCap, "", 3, 1) == 0) { ++x->other; continue; }
-        if (std::strcmp(k, key) == 0 || BoxKeyNearKey(k, key) != 0) ++x->hits;
-        else
-        {
-            ++x->good;
-            if (!rowSid.empty())
-            {
-                char gs[160];
-                BdSidOf(b, gs, (int)sizeof(gs));
-                const int same = (gs[0] == 0) ? -1 : (rowSid == gs ? 1 : 0);   /* unread: may be it (the hold stays) */
-                const std::string gk(k);
-                x->goodMayBeCopy += coopbuild::BuildGoodMayBeCopy(same, g_reg.find(gk) != g_reg.end() ? 1 : 0, BdCopyListFind(gk, 0) != 0 ? 1 : 0);
-            }
-        }
+        if (ObjectPositionKey(list[i], k, kKeyCap, "", 3, 1) == 0 || BdNearOrSame(key, std::string(k)) == 0
+            || BdIsTurret(list[i]) == 0 || BdByteAtOr0(list[i], kBOwnDismantled) != 0) continue;
+        BdHouseAns a;
+        const int in = BdHouseOf(list[i], &a);
+        if (in == houserow::kHrWait) return -1;
+        if (in != houserow::kHrInside || a.floor != 0 || a.outside != 0 || BdNearOrSame(a.key, house) == 0) continue;
+        *one = list[i]; *oneKey = k; ++c;
     }
-    *sig = coopbuild::BuildDeadSetSig(deadIds);
+    return c;
 }
-/* T-903 (F1026), MAIN THREAD: each host's dead set as last seen (host key -> signature, the safe point it was first seen unchanged),
-   and the hosts whose dead handles were already said once */
-struct BdDeadSetMem
+/* 1 = this name of an own piece was taken down: its row, its tombstone or its piece record says so */
+int BdNameGone(const std::string& key)
 {
-    int had;
-    std::string sig;
-    unsigned int at;
-    BdDeadSetMem() : had(0), at(0) {}
-};
-std::map<std::string, BdDeadSetMem> g_deadSets;
-std::set<std::string> g_deadSaid;
-const size_t kDeadSetsCap = 512;   /* more hosts than this remembered at once: the memory starts over (every wait restarts - only slower) */
-/* T-903 (F1026), MAIN THREAD: a furniture copy's truncated search inside `host` - 1 = its dead handles count as no piece
-   (coopbuild::BuildDeadHandlesIgnore: every condition held), counted and said once per host; 0 = the hold stays. */
-int PcaOwnRowsState();   /* the piece-record apply below, this unnamed namespace */
-int PcaHandedRowsState();   /* T-1240: the dead-handle gate's own-rows answer (coopbuild::BuildHandedRowsState) */
-coopbuild::BuildDeadHandleIn g_dhLastIn;   /* T-1429 (owner 1972) LOG ONLY: the last BdDeadHandlesNoPiece input - the restore hold line names its failed condition */
-long long g_dhScans = 0;                   /* T-1429 LOG ONLY: BdDeadHandlesNoPiece scans made (the hold line tells whether this search ran one) */
-int BdDeadHandlesNoPiece(const BdPending& p, void* host, const float* hostPos)
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(key);
+    if ((r != g_reg.end() && r->second.removed != 0) || g_tombInfo.find(key) != g_tombInfo.end()) return 1;
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+    return (k != g_pcrKept.end() && (k->second.h.flags & piecerec::kPrFlagRemoved) != 0) ? 1 : 0;
+}
+/* 1 = the world has this very key as a piece of this game: a pp.build row of this load, a live piece record, or a write of one already
+   sent. *placement = its placement number when one is known */
+int BdNameShared(const std::string& key, unsigned int* placement)
 {
-    const coopbuild::BuildMsg& m = p.m;
-    coopbuild::BuildDeadHandleIn x;
-    std::string sig;
-    std::map<std::string, BdCopyEnt>::const_iterator cl = g_copyList.find(m.key);
-    const std::string rowSid = (cl == g_copyList.end()) ? std::string() : (!cl->second.rec.sid.empty() ? cl->second.rec.sid : m.sid);   /* T-1343 review */
-    BdHostDeadScan(host, m.key.c_str(), &x, &sig, rowSid);
-    x.areaLoaded = (BdAreaReady(p, hostPos[0], hostPos[1], hostPos[2]) != 0 && ZoneBuildingsInHereTri(hostPos[0], hostPos[1], hostPos[2]) > 0) ? 1 : 0;
-    if (g_deadSets.size() >= kDeadSetsCap && g_deadSets.find(m.hostKey) == g_deadSets.end()) g_deadSets.clear();
-    BdDeadSetMem& mem = g_deadSets[m.hostKey];
-    x.setAge = coopbuild::BuildDeadSetStep(&mem.had, &mem.sig, &mem.at, sig, g_drainNo);
-    x.regRow = g_reg.find(m.key) != g_reg.end() ? 1 : 0;
-    x.copyListRow = cl != g_copyList.end() ? 1 : 0;
-    x.copyRowPlain = (cl != g_copyList.end()) ? coopbuild::BuildCopyRowPlain(1, cl->second.rec.removed, cl->second.rec.handed) : 0;   /* T-1343 */
-    x.removedMark = (BdRemovedAnyNonce(m.key) != 0 || g_recentRemoved.find(m.key) != g_recentRemoved.end()) ? 1 : 0;
-    g_dhLastIn = x; ++g_dhScans;   /* T-1429 LOG ONLY */
-    if (coopbuild::BuildDeadHandlesIgnore(x) == 0) return 0;
-    ++g_deadHandlesIgnored;
-    if (x.copyListRow != 0)
-    {   /* T-1343 (F1065): the plain copy-list row was this game's memory of a copy the area does not hold - void for this search; the copy
-           made below refreshes it (BdCopyListNote). Every voided search counted; the line once per key (a retried make does not say it
-           again), for the first kCopyRowVoidLineCap keys. */
-        ++g_copyRowVoided;
-        if ((long long)g_copyRowVoidSaid.size() < kCopyRowVoidLineCap && g_copyRowVoidSaid.insert(m.key).second)
+    *placement = 0u;
+    if (BdNameGone(key) != 0) return 0;
+    int have = 0;
+    const std::string id = piecerec::MakePieceRecId(key);
+    std::map<std::string, coopbuild::BuildMsg>::const_iterator h = g_ppHouse.find(key);
+    if (h != g_ppHouse.end()) { have = 1; *placement = h->second.nonce; }
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
+    if (k != g_pcrKept.end() && k->second.h.ownerSlot == StoreOwnSideSlot()) { have = 1; if (*placement == 0u) *placement = k->second.h.placement; }
+    std::map<std::string, PcrW>::const_iterator w = g_pcrW.find(id);
+    if (w != g_pcrW.end() && w->second.removed == 0 && (w->second.haveSent != 0 || !w->second.fly.empty())) have = 1;
+    return have;
+}
+/* ---- THE WALL A MOUNTED PIECE'S RECORD NAMES ---- MAIN THREAD. 1 = a building at the wall's spot is about to be made here */
+int BdMountWallComing(const std::string& wk)
+{
+    for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.mountKey.empty() && placeinput::SameSpot(wk, g_pend[i].m.key) != 0) return 1;
+    for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.mountKey.empty() && placeinput::SameSpot(wk, g_wait[i].m.key) != 0) return 1;
+    return BdKeptWallComing(wk);
+}
+/* 1 = the building `w`, whose key is `k`, is due to go (placeinput::WallLeaves) */
+int BdWallLeaves(void* w, const std::string& k)
+{
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(k);
+    const int lives = (r != g_reg.end() && r->second.removed == 0 && r->second.dismantled == 0 && r->second.gen == g_bdGen) ? 1 : 0;
+    return placeinput::WallLeaves(BdByteAtOr0(w, kBOwnDismantled) != 0 ? 1 : 0, (g_tombKill.find(k) != g_tombKill.end() || g_pendRemove.find(k) != g_pendRemove.end()) ? 1 : 0, lives, BdNameGone(k));
+}
+/* the wall a turret's record names by wk, standing here and staying: the building at wk, else the one at its spot under another record (an upgrade
+   changes the wall in place); *now = its key. 0 = none; *going = 1 when one stands there that is due to go, *unsettled = 1 when the world is going
+   or not listed yet */
+void* BdMountStays(const std::string& wk, std::string* now, int* going, int* unsettled)
+{
+    static BuildingList list;
+    coopbrec::BoxKeyParts k;
+    int cut = 0;
+    *going = 0; *unsettled = 0;
+    if (coopbrec::BoxKeyParse(wk, &k) == 0) return 0;
+    void* const at = ObjectByPositionKey(wk.c_str());
+    const int v = ObjectByPositionKeyVerdict();
+    *unsettled = (v == kObjKeyTeardown || (v == kObjKeyTruncated && ObjectByPositionKeyEmptyWalk() != 0)) ? 1 : 0;
+    if (at != 0 && BdWallLeaves(at, wk) == 0) { *now = wk; return at; }
+    if (at != 0) *going = 1;
+    const int n = LoadedBuildingsInSector(k.sx, k.sy, &list, &cut);
+    for (int i = 0; i < n; ++i)
+    {
+        char lk[kKeyCap];
+        lk[0] = 0;
+        if (list[i] == 0 || list[i] == at || ObjectPositionKey(list[i], lk, kKeyCap, "", 3, 1) == 0 || placeinput::SameSpot(wk, std::string(lk)) == 0 || BdMountable(list[i]) != 0) continue;
+        if (BdWallLeaves(list[i], std::string(lk)) != 0) { *going = 1; continue; }
+        *now = lk;
+        return list[i];
+    }
+    return 0;
+}
+/* the wall a waiting make goes on (BdMountStays): placeinput::kMw*. While a wall that is due to go stands there the make waits for the one after it */
+int BdMountWallFind(const BdPending& p, const std::string& wk, void** wall, std::string* now)
+{
+    coopbrec::BoxKeyParts k;
+    *wall = 0;
+    if (coopbrec::BoxKeyParse(wk, &k) == 0) return placeinput::kMwGone;
+    const int loaded = BdAreaReady(p, (float)k.x10 * 0.1f, (float)k.y10 * 0.1f, (float)k.z10 * 0.1f);
+    if (loaded == 0) return placeinput::MountWallWord(0, 0, 0, 0, 0, 0, 0);
+    int going = 0, unsettled = 0;
+    *wall = BdMountStays(wk, now, &going, &unsettled);
+    if (*wall == 0 && going != 0 && p.hostLogged == 0 && !p.m.key.empty())
+    {
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy key=%.63s: the wall standing at the place of %.63s is due to go - not put on it, it waits for its own", p.m.key.c_str(), wk.c_str());
+        BdLogCapped(line);
+    }
+    const std::string id = piecerec::MakePieceRecId(wk);
+    const int c = PcrSecOfId(id);
+    const int gone = BdNameGone(wk);
+    const int recs = coopbuild::BuildAreaRecordsKnown(RoleIsSingle() ? 1 : 0, (c >= 0 && c < coopbuild::kBuildZoneSectorCells && g_pcaDone[c] != 0) ? 1 : 0);
+    return placeinput::MountWallWord(1, (*wall != 0 || going != 0) ? 1 : 0, *wall == 0 ? going : 0,
+                                     (gone != 0 && BdRemovedReason(wk) == (int)coopbuild::kBuildReasonReplaced) ? 1 : 0,
+                                     gone, (unsettled == 0 && recs != 0) ? 1 : 0,
+                                     (*wall == 0) ? BdMountWallComing(wk) : 0);
+}
+/* BdCopyOneBody, a piece on no house: 1 = go on - *wall is the wall it goes on, or 0 and p.untiedY (a wall was named) or p.m.pos[1] is its height above
+   the ground, by its key; 0 = its wall is not here yet, asked again as a furniture piece asks for its house */
+int BdMountReady(BdPending& p, void** wall)
+{
+    coopbuild::BuildMsg& m = p.m;
+    char line[420];
+    const int named = m.mountKey.empty() ? 0 : 1;
+    *wall = 0;
+    if (named == 0 && (p.keptRow >= 0 || BdSidMountable(m.sid) == 0)) return 1;   /* no turret and no light: its input stands. A kept row's was read from its own height */
+    if (named != 0)
+    {
+        if (g_hostLookups >= kHostLookupsPerDrain) { p.nextTry = g_drainNo + 1; return 0; }
+        ++g_hostLookups;
+        std::string now(m.mountKey);
+        const int w = BdMountWallFind(p, m.mountKey, wall, &now);
+        if (w == placeinput::kMwStands)
         {
-            char vl[900];
-            _snprintf_s(vl, sizeof(vl), _TRUNCATE, "[BUILD] copy key=%.63s host=%.63s: its copy-list row (slot %d's copy, read back from pp.build=%d, emptyLoads=%d) is VOID for this search -"
-                        " the row says this game made the copy once, but the area's saved pieces are all in, the host's other %d pieces resolved with none at or near the key, and"
-                        " its %d unresolved handles answer null from both engine lookups (the same set for %lld safe points): the copy is not here, so it is made and the row"
-                        " refreshed by it; no unaccounted piece of its type in the house (copyRowVoided=%lld searches; said once per key, first %lld keys)", m.key.c_str(), m.hostKey.c_str(), cl->second.rec.slot, cl->second.readBack,
-                        (int)cl->second.rec.emptyLoads, x.good, x.dead, x.setAge, g_copyRowVoided, kCopyRowVoidLineCap);
-            DebugLog(std::string(vl));
+            float wy[3];
+            const keptwire::Row* kw = (p.keptRow >= 0) ? KeptRowFind((unsigned)p.keptRow) : 0;
+            m.mountKey = now; p.untiedY = placeinput::kNoHeight;
+            if (kw != 0 && BdCopyF((const char*)*wall + kObjPos, wy, 3)) m.pos[1] = placeinput::MountInputY(kw->p.pos[1], wy[1]);   /* a kept row holds the height it stood at */
+            return 1;
+        }
+        *wall = 0;
+        if (w == placeinput::kMwWait)
+        {
+            if (p.hostLogged == 0)
+            {
+                p.hostLogged = 1;
+                ++g_hostPending;
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy pending key=%.63s wall=%.63s: the wall it is mounted on is not here yet - retried every %u safe points", m.key.c_str(), m.mountKey.c_str(), kRetryGap);
+                BdLogCapped(line);
+            }
+            p.nextTry = g_drainNo + kRetryGap;
+            return 0;
         }
     }
-    if (g_deadSaid.size() < kDeadSetsCap && g_deadSaid.insert(m.hostKey).second)
-    {
-        char line[600];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy key=%.63s host=%.63s: the host's interior list holds %d handles that answer null from both"
-                    " engine lookups, the same set for %lld safe points, in a fully loaded area; the other %d pieces resolved and keyed, none at or near"
-                    " the key - counted as no piece, the copy is made (said once per host; deadHandlesIgnored=%lld)", m.key.c_str(), m.hostKey.c_str(),
-                    x.dead, x.setAge, x.good, g_deadHandlesIgnored);
-        DebugLog(std::string(line));
-    }
+    float ky = 0.0f, g = 0.0f, y = m.pos[1];
+    const float was = m.pos[1];
+    const int said = (p.untiedY != placeinput::kNoHeight) ? 1 : 0;
+    if (placeinput::KeyHeightOf(m.key, &ky) == 0) { m.mountKey.clear(); return 1; }
+    if (GroundPlaceHeightAt(m.pos[0], m.pos[2], &g) != 1) { if (named == 0) return 1; p.nextTry = g_drainNo + kRetryGap; return 0; }
+    if (placeinput::UntiedInputY(named, ky, g, &y) == 0) return 1;
+    if (named != 0) p.untiedY = y;
+    else { m.pos[1] = y; p.bodyY = g + was; }   /* where a body made from this record without its wall stands */
+    if (said != 0) return 1;
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy key=%.63s: %s%.63s - made untied at its key's height %.1f (input %.1f -> %.1f over the ground %.1f)", m.key.c_str(),
+                named != 0 ? "the wall it was mounted on is gone, " : "its record names no wall and holds another height", m.mountKey.c_str(), ky, was, y, g);
+    BdLogCapped(line);
     return 1;
 }
-/* T-1429 (owner 1972, LOG ONLY, every build): a furniture RESTORE that keeps its hold - the host search was not complete-and-empty -
-   says which way out failed: not a truncated search at all (escape=verdict.<word>), the dead-handle rule's entry gate
-   (coopbuild::BuildDeadHandlesEntryOk: escape=entry.<word>) or its scan (coopbuild::BuildDeadHandlesIgnore: escape=scan.<word>), with
-   the exact search's counts (g_bdExactNote). Once per key and escape word a launch (the word moves as the dead set ages), at most
-   kRsHoldLineCap lines. Decides nothing. MAIN THREAD (the safe point's drain). */
+/* 1 = the world knows a piece of its own under the live key `at`, which piece `key`'s copy-list row may name too */
+int BdLiveKeyNamed(const std::string& at, const std::string& key)
+{
+    std::map<std::string, PcrKept>::const_iterator kr = g_pcrKept.find(piecerec::MakePieceRecId(at));
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(at), l = BdRowByLiveKey(at);
+    return ((kr != g_pcrKept.end() && (kr->second.h.flags & piecerec::kPrFlagRemoved) == 0) || (r != g_reg.end() && r->second.removed == 0) || (l != g_reg.end() && l->first != key)
+            || BdCopyOwnRowAt(at) != 0 || g_pend.Has(at) || g_wait.Has(at)) ? 1 : 0;
+}
+/* the standing body of a mounted piece whose own key differs from the record's in height alone: tied to `wall`, or at height wantY; a body the
+   world knows by its own key is another piece. 0 = none; *cut = the walk was cut short. *old: `of`'s copies that stand at an older version's
+   height, tied to nothing, where `wall` stands */
+void* BdMountBody(const std::string& key, void* wall, float wantY, const coopbuild::BuildCopyRec& of, std::vector<void*>* old, int* cut)
+{
+    static BuildingList list;
+    void* piece = 0;
+    coopbrec::BoxKeyParts kp;
+    if (coopbrec::BoxKeyParse(key, &kp) == 0) return 0;
+    const int n = LoadedBuildingsInSector(kp.sx, kp.sy, &list, cut);
+    for (int i = 0; i < n; ++i)
+    {
+        char k[kKeyCap];
+        k[0] = 0;
+        float p[3];
+        void* w = 0;
+        if (list[i] == 0 || ObjectPositionKey(list[i], k, kKeyCap, "", 3, 1) == 0 || BoxKeyNearKey(k, key.c_str()) == 0 || BdMountable(list[i]) == 0
+            || BdByteAtOr0(list[i], kBOwnDismantled) != 0 || !BdCopyF((const char*)list[i] + kObjPos, p, 3)) continue;
+        const std::string at(k);
+        const int tied = BdMountOf(list[i], &w);
+        const int fits = placeinput::MountBodyIs((wall != 0 && tied == 1 && w == wall) ? 1 : 0, p[1], wantY);
+        std::map<std::string, BdCopyEnt>::const_iterator al = g_copyList.find(at);
+        const int word = (al != g_copyList.end()) ? coopbuild::BuildOldCopyWord(of, al->second.rec, 1, BdLiveKeyNamed(at, key), tied, fits, wall != 0 ? 1 : 0) : coopbuild::kOldCopyOther;
+        if (word == coopbuild::kOldCopyGoes) old->push_back(list[i]);
+        else if (piece == 0 && fits != 0 && (word == coopbuild::kOldCopyStays || at == key || BdKeyKnown(at) == 0)) piece = list[i];
+    }
+    return piece;
+}
+/* an older version's body of a copy goes, as a removal of its owner's takes a copy: the owner's stand-in first, its materials to 0 (nothing drops).
+   Its list row stays marked removed until a save without the body has landed. 1 = the engine reads it as dismantled; 0 = it still stands, its
+   row unmarked */
+int BdOldCopyTake(void* b, void* owner)
+{
+    char k[kKeyCap], line[300];
+    k[0] = 0;
+    float before = 0.0f;
+    int ret = -1;
+    if (ObjectPositionKey(b, k, kKeyCap, "", 3, 1) == 0) return 0;
+    (void)BdOwnerFixToSender(b, coopbuild::kBuildLiveOwnSenderList, owner);
+    int ok = (BdOwnerPod(b) == owner && BdMatsSumZero(b, 1, &before) >= 0) ? 1 : 0;
+    if (ok != 0)
+    {
+        BdWalkMapNote(b, coopbuild::kWmRemoved, 0);
+        ++g_bdSelf;
+        ok = BdDismantlePod(b, FLT_MAX, &ret);
+        --g_bdSelf;
+        float prog = 0.0f, need = 0.0f;
+        int complete = 0, dism = 0, ruin = 0;
+        if (ok != 0) ok = (BdReadState(b, &prog, &need, &complete, &dism, &ruin) && BdDismOf(b, dism) != 0) ? 1 : 0;
+    }
+    if (ok != 0) BdCopyListMarkRemoved(std::string(k), BdReg());
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] mounted copy at an older version's height key=%.63s: %s (materials %.1f, none dropped)", k, ok != 0 ? "taken away, made again on its wall" : "NOT taken away - nothing is made beside it, tried again", before);
+    BdLogCapped(line);
+    return ok;
+}
+/* MAIN THREAD: the row an own piece goes on with under another key after the engine's upgrade or downgrade: its placement and state as old row r
+   holds them, nothing sent yet, and a placement number of its own */
+BdReg BdRekeyedRow(const BdReg& r, const std::string& sid)
+{
+    BdReg nr;
+    nr.sid = sid; nr.owner = r.owner; nr.progress = r.progress; nr.needed = r.needed;
+    nr.complete = r.complete; nr.dismantled = 0; nr.destroyed = r.destroyed; nr.via = r.via; nr.own = 1;
+    nr.nMats = r.nMats;
+    for (unsigned int i = 0; i < coopbuild::kBuildMaxMats; ++i) nr.mats[i] = r.mats[i];
+    nr.hasPos = r.hasPos;
+    for (int i = 0; i < 3; ++i) nr.pos[i] = r.pos[i];
+    nr.hostKey = r.hostKey; nr.mountKey = r.mountKey; nr.hostForm = r.hostForm; nr.liveKey.clear(); nr.keySame = 1;
+    nr.placeOk = r.placeOk;
+    for (int i = 0; i < 3; ++i) nr.placePos[i] = r.placePos[i];
+    nr.placeMark = r.placeMark;   /* T-1372 */
+    for (int i = 0; i < 4; ++i) nr.placeRot[i] = r.placeRot[i];
+    nr.floor = r.floor; nr.outside = r.outside; nr.ownerSlot = r.ownerSlot; nr.handed = r.handed;
+    nr.broken = r.broken;
+    nr.gen = g_bdGen;
+    nr.nonce = BdNewNonce();   /* a new placement: the other game's removed list holds the old key's nonce, never this one */
+    return nr;
+}
+/* the time the piece at `key` was placed here, taken from the key; 0.0 = not placed here */
+double BdMadeHereTake(const std::string& key)
+{
+    std::map<std::string, double>::iterator mh = g_madeHere.find(key);
+    const double since = (mh != g_madeHere.end()) ? mh->second : 0.0;
+    if (mh != g_madeHere.end()) g_madeHere.erase(mh);
+    return since;
+}
+/* MAIN THREAD: the row of `nk` was made by BdRekeyedRow: what an earlier placement left at nk ends (its mark in pp.build goes, and nk's PLACE,
+   which is owed now, is written over the mark in the world), and the piece keeps the time it was placed here */
+void BdRekeyedOnto(const std::string& nk, double since)
+{
+    g_placeNonceRestore.erase(nk);   /* pp.build's PLACE nonce for the new key (if any) was an earlier placement's */
+    BdTombDrop(nk, "U: this game's own piece was re-keyed onto the key (its upgrade / downgrade)", 0);   /* an owed REMOVE of the key still goes first */
+    BdCopyListRetire(nk, "this game's own piece was re-keyed onto the key (its upgrade / downgrade)");
+    if (since != 0.0) g_madeHere[nk] = since; else g_madeHere.erase(nk);
+    g_rsOwePlace.push_back(nk);
+}
+void BdHouseTakeHeld(const std::string& key, BdReg& r);   /* below */
+/* MAIN THREAD: own mounted pieces stand at other mounts since their wall's upgrade or downgrade, and their keys move with them. Each old key ends as
+   the upgraded wall's does (BdRekeyMain): its record becomes a removal mark and pp.build keeps a tombstone, both saying it was replaced. An
+   area file older than the upgrade then cannot bring a piece back beside the one under its new key: that one is made from its own record.
+   Every old key ends before any new one starts: a piece may stand where another of them stood */
+void BdMountRekey(const std::vector<placeinput::MountMove>& mv)
+{
+    std::vector<BdReg> rows;
+    std::vector<double> since;
+    for (size_t i = 0; i < mv.size(); ++i) BdTombDropNear(mv[i].to);   /* earlier placements' marks, not the ones made next */
+    for (size_t i = 0; i < mv.size(); ++i)
+    {
+        const std::string& ok = mv[i].from;
+        BdReg& o = g_reg[ok];
+        const long long sent0 = g_removeSent;
+        BdSendRemove(ok, o, (int)coopbuild::kBuildReasonReplaced);
+        if (g_removeSent == sent0 && g_tombInfo.find(ok) != g_tombInfo.end() && coopbuild::BuildOweRemoveAdd(&g_dmOweRemove, ok) != 0) ++g_dmOweAdded;   /* the other game may hold a copy from its save: its REMOVE goes before the new key's PLACE */
+        o.gen = g_bdGen; o.liveKey.clear();
+        BdHouseTakeHeld(ok, o);
+        rows.push_back(BdRekeyedRow(o, o.sid));
+        since.push_back(BdMadeHereTake(ok));
+    }
+    for (size_t i = 0; i < mv.size(); ++i)
+    {
+        const std::string& nk = mv[i].to;
+        std::map<std::string, BdReg>::iterator n = g_reg.find(nk);
+        if (n != g_reg.end() && n->second.via != 3) BdHelpPlacementEnds(nk, n->second);   /* an earlier placement's removed row: its help goes to its own gone record */
+        g_reg[nk] = rows[i];
+        g_liveAlias.erase(nk);
+        BdRekeyedOnto(nk, since[i]);
+        coop::BoxRecMark(nk);
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] rekey mounted key=%.63s -> %.63s (its wall's upgrade moved it): the old key is marked replaced", mv[i].from.c_str(), nk.c_str());
+        BdLogCapped(line);
+    }
+}
+/* MAIN THREAD, just before the engine's upgrade or downgrade of the wall `wall`, whose key is wk: the piece of each standing row mounted on it. The
+   engine keeps the pieces themselves (0x54BD80), so each row's piece is known after the call wherever it went */
+void BdMountSeatsOf(void* wall, const char* wk, std::vector<BdMountSeat>* out)
+{
+    const std::string key(wk != 0 ? wk : "");
+    if (wall == 0 || key.empty()) return;
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+    {
+        if (it->second.mountKey.empty() || it->second.removed != 0 || placeinput::SameSpot(it->second.mountKey, key) == 0) continue;
+        BdMountSeat s;
+        int v = 0;
+        void* w = 0;
+        s.row = it->first;
+        s.piece = BdFindPiece(it->first, it->second, &v);
+        if (s.piece != 0 && (BdMountOf(s.piece, &w) != 1 || w != wall)) s.piece = 0;
+        out->push_back(s);
+    }
+}
+int BdMountNumber(const std::vector<void*>& at, const void* pc)   /* the piece's number in the list, -1 = not in it */
+{
+    for (size_t i = 0; i < at.size(); ++i) if (at[i] == pc) return (int)i;
+    return -1;
+}
+/* one piece on wall b, read into the list placeinput::MountPieceOf asks; at: the piece itself, by the same number */
+void BdMountPieceAdd(void* pc, void* b, std::vector<placeinput::MountPiece>* pieces, std::vector<void*>* at)
+{
+    char k[kKeyCap], sid[96];
+    void* w = 0;
+    k[0] = 0; sid[0] = 0;
+    if (pc == 0 || BdMountNumber(*at, pc) >= 0 || BdMountOf(pc, &w) != 1 || w != b || ObjectPositionKey(pc, k, kKeyCap, "", 3, 1) == 0) return;
+    BdSidOf(pc, sid, (int)sizeof sid);
+    placeinput::MountPiece p;
+    p.key = k; p.sid = sid;
+    pieces->push_back(p);
+    at->push_back(pc);
+}
+/* MAIN THREAD: the engine has just moved wall b's pieces - the piece of each row in keys (0: not certain, and the row keeps its key) */
+void BdMountPieces(const std::string& wk, void* b, const std::vector<std::string>& keys, const std::vector<BdMountSeat>* seats, std::vector<void*>* pcs)
+{
+    static BuildingList list;
+    std::vector<placeinput::MountRow> rows;
+    std::vector<placeinput::MountPiece> pieces;
+    std::vector<void*> at;
+    int sx = 0, sy = 0, cut = 0;
+    const int n = (piecerec::PieceRecIdParse(piecerec::MakePieceRecId(wk), &sx, &sy, 0, 0, 0, 0) != 0) ? LoadedBuildingsInSector(sx, sy, &list, &cut) : 0;
+    for (int j = 0; j < n; ++j) BdMountPieceAdd(list[j], b, &pieces, &at);
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        const BdReg& r = g_reg[keys[i]];
+        placeinput::MountRow q;
+        q.key = keys[i]; q.live = r.liveKey; q.sid = r.sid; q.stands = (r.removed == 0) ? 1 : 0;
+        for (size_t j = 0; seats != 0 && j < seats->size(); ++j)
+        {
+            void* const pc = (*seats)[j].piece;
+            if ((*seats)[j].row != keys[i] || pc == 0) continue;
+            char k[kKeyCap];
+            k[0] = 0;
+            if (BdMountNumber(at, pc) < 0 && ObjectPositionKey(pc, k, kKeyCap, "", 3, 1) != 0 && ObjectByPositionKey(k) == pc)
+                BdMountPieceAdd(pc, b, &pieces, &at);   /* over the area's border: found by its own key, so it stands in the world */
+            q.piece = BdMountNumber(at, pc);
+            if (q.piece < 0) q.piece = placeinput::kMountSeenGone;
+        }
+        rows.push_back(q);
+    }
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        const int j = placeinput::MountPieceOf(rows, i, pieces, (n > 0 && cut == 0) ? 1 : 0);
+        pcs->push_back(j != placeinput::kMountUnsure ? at[j] : 0);
+        if (j != placeinput::kMountUnsure || rows[i].stands == 0) continue;
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] mounted key=%.63s: its wall was upgraded and %s - the key stays as it is (pieces on the wall %u)", keys[i].c_str(),
+                    rows[i].piece == placeinput::kMountSeenGone ? "the engine took the piece off it" : "which piece is its is not certain", (unsigned int)pieces.size());
+        BdLogCapped(line);
+    }
+}
+/* where an own mounted piece stands: the place its record gives (y: above its wall) */
+struct BdMountPlace { float p[3]; BdMountPlace() { p[0] = p[1] = p[2] = 0.0f; } };
+void BdMountPlaceSet(BdReg& r, const BdMountPlace& at)
+{
+    for (int i = 0; i < 3; ++i) r.placePos[i] = at.p[i];
+    r.placeMark = 1; r.placeOk = 1;
+    BdOwnDirty(2);
+}
+int BdMountAtHeight(void* pc, const std::string& key);   /* below */
+/* the wall `b` stands at key wk (made here, or upgraded in place): every row whose wall it is names it by that key, its piece is tied to it,
+   and an own piece's height above it is read again. moved: 1 = the engine has just moved the pieces to the new wall's mounts; seats: which piece
+   was whose just before (0: not known) */
+void BdMountFollow(const std::string& wk, void* b, int moved, const std::vector<BdMountSeat>* seats)
+{
+    std::vector<std::string> keys;
+    std::vector<void*> pcs;
+    std::vector<int> looks;   /* why a piece was not found, in the order of keys */
+    std::vector<placeinput::MountMove> moves;
+    std::map<std::string, BdMountPlace> places;   /* of each row that moves: written only for the moves that are made */
+    float w3[3];
+    if (b == 0 || !BdCopyF((const char*)b + kObjPos, w3, 3)) return;
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+        if (!it->second.mountKey.empty() && placeinput::SameSpot(it->second.mountKey, wk) != 0) keys.push_back(it->first);
+    if (keys.empty()) return;
+    if (moved != 0) BdMountPieces(wk, b, keys, seats, &pcs);
+    else for (size_t i = 0; i < keys.size(); ++i)
+    {
+        int v = 0;
+        pcs.push_back(g_reg[keys[i]].removed == 0 ? BdFindPiece(keys[i], g_reg[keys[i]], &v) : 0);
+        looks.push_back(v);
+    }
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        BdReg& r = g_reg[keys[i]];
+        void* const pc = pcs[i];
+        void* on = 0;
+        if (r.removed != 0) continue;
+        const int tied = (pc != 0) ? BdMountOf(pc, &on) : 0;
+        if (moved == 0 && tied == 1 && on == b && r.mountKey == wk) continue;   /* nothing of it changes */
+        const int low = (moved == 0 && pc != 0 && BdMountAtHeight(pc, keys[i]) == 0) ? 1 : 0;
+        if (pc == 0 || low != 0 || BdMountTie(pc, b) == 0)
+        {
+            char miss[320];
+            _snprintf_s(miss, sizeof(miss), _TRUNCATE, "[BUILD] mounted key=%.63s: NOT tied to the wall %.63s that stands: %s", keys[i].c_str(), wk.c_str(),
+                        low != 0 ? "its body stands at another height than its key" : pc != 0 ? "the engine's tie did not take" : (i < looks.size() ? BdVerdictWord(looks[i]) : "no piece on the wall is its"));
+            BdLogCapped(miss);
+            continue;
+        }
+        BdMountSay(pc, "its wall stands");
+        r.mountKey = wk;
+        char lk[kKeyCap];
+        lk[0] = 0;
+        if (r.own == 0 || r.via == 3) { if (moved != 0) BdLiveKeyNote(keys[i], r, pc); continue; }   /* another player's piece keeps the name he gave it, and is found where it stands now */
+        BdMountPlace at3;
+        if (!BdCopyF((const char*)pc + kObjPos, at3.p, 3) || ObjectPositionKey(pc, lk, kKeyCap, "", 3, 1) == 0) continue;
+        at3.p[1] = placeinput::MountInputY(at3.p[1], w3[1]);
+        if (BdNearOrSame(keys[i], std::string(lk)) != 0) { BdMountPlaceSet(r, at3); BdLiveKeyNote(keys[i], r, pc); PieceRecMark(keys[i], piecerec::kPeAgain); continue; }
+        placeinput::MountMove mv;
+        mv.from = keys[i]; mv.to = lk;
+        const std::map<std::string, BdReg>::const_iterator at = BdRowByLiveKey(mv.to);
+        if (at != g_reg.end() && at->second.removed == 0) mv.held = at->first;   /* a removed row names no piece: a downgrade moves it back to a mount it had */
+        moves.push_back(mv);
+        places[mv.from] = at3;
+    }
+    const std::vector<placeinput::MountMove> asked = moves;
+    placeinput::MountMovesTrim(&moves);
+    for (size_t i = 0; i < moves.size(); ++i) { BdMountPlaceSet(g_reg[moves[i].from], places[moves[i].from]); places.erase(moves[i].from); }
+    for (size_t i = 0; i < asked.size(); ++i)
+    {
+        if (places.count(asked[i].from) == 0) continue;
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] mounted key=%.63s: its piece stands at %.63s now, a name %.63s holds - its key and place stay as they were", asked[i].from.c_str(),
+                    asked[i].to.c_str(), asked[i].held.empty() ? "another moved piece" : asked[i].held.c_str());
+        BdLogCapped(line);
+    }
+    if (!moves.empty()) BdMountRekey(moves);
+}
+/* 1 = the body stands at the height its key names (a key without one says nothing against it); 0 = at another, or not read */
+int BdMountAtHeight(void* pc, const std::string& key)
+{
+    float ky = 0.0f, p[3];
+    if (!BdCopyF((const char*)pc + kObjPos, p, 3)) return 0;
+    return (placeinput::KeyHeightOf(key, &ky) == 0) ? 1 : placeinput::MountBodyIs(0, p[1], ky);
+}
+/* THE TIE IS A STATE. MAIN THREAD, a safe point (TlTick's look, every 5 s): each row that names a wall, whose piece stands here on none or on one that is
+   due to go, is tied to the staying wall at that spot - in whatever order the wall, the piece and the record came */
+void BdMountLook()
+{
+    std::map<std::string, void*> owed;   /* the staying walls that lack a piece; the follow below may move rows, so it runs after the walk */
+    int sx = -1, sy = -1, up = 0;        /* the last area asked about: rows of one kind in one area follow each other */
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+    {
+        const BdReg& r = it->second;
+        coopbrec::BoxKeyParts at;
+        if (r.mountKey.empty() || r.removed != 0 || r.dismantled != 0 || coopbrec::BoxKeyParse(r.mountKey, &at) == 0) continue;
+        if (at.sx != sx || at.sy != sy) { sx = at.sx; sy = at.sy; up = (ZoneLoadedSectorTri(sx, sy) == 1) ? 1 : 0; }
+        if (up == 0) continue;
+        int v = 0, leaves = 0, going = 0, unsettled = 0;
+        void* on = 0;
+        void* const pc = BdFindPiece(it->first, r, &v);
+        if (pc == 0 || BdByteAtOr0(pc, kBOwnDismantled) != 0) continue;
+        const int tied = BdMountOf(pc, &on);
+        char k[kKeyCap];
+        k[0] = 0;
+        if (tied == 1) leaves = (ObjectPositionKey(on, k, kKeyCap, "", 3, 1) != 0) ? BdWallLeaves(on, std::string(k)) : 0;
+        if (placeinput::MountOwed(tied, leaves, BdMountAtHeight(pc, it->first)) == 0) continue;
+        std::string now;
+        void* const wall = BdMountStays(r.mountKey, &now, &going, &unsettled);
+        if (wall != 0 && wall != on) owed[now] = wall;
+    }
+    for (std::map<std::string, void*>::const_iterator w = owed.begin(); w != owed.end(); ++w) BdMountFollow(w->first, w->second, 0, 0);
+}
+/* the wall at key wk was upgraded and its old body is about to be taken down. The engine ends whatever is tied to it then, so the pieces whose rows go on
+   are tied to the wall after it first. 1 = that one is still being made here: the removal waits (placeinput::WallHolds) */
+int BdMountHold(const std::string& wk, void* wall, int* looks)
+{
+    int n = 0, going = 0, unsettled = 0;
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+    {
+        if (it->second.mountKey.empty() || it->second.removed != 0 || placeinput::SameSpot(it->second.mountKey, wk) == 0 || g_pendRemove.find(it->first) != g_pendRemove.end()) continue;
+        int v = 0;
+        void* on = 0;
+        void* const pc = BdFindPiece(it->first, it->second, &v);
+        if (pc != 0 && BdMountOf(pc, &on) == 1 && on == wall) ++n;
+    }
+    if (n == 0) return 0;
+    std::string now;
+    void* const next = BdMountStays(wk, &now, &going, &unsettled);
+    if (next != 0 && next != wall) { BdMountFollow(now, next, 0, 0); return 0; }
+    const int c = PcrSecOfId(piecerec::MakePieceRecId(wk));
+    const int recs = coopbuild::BuildAreaRecordsKnown(RoleIsSingle() ? 1 : 0, (c >= 0 && c < coopbuild::kBuildZoneSectorCells && g_pcaDone[c] != 0) ? 1 : 0);
+    /* a new piece at this very key waits for this removal; before the area's records are laid the wall after it may be among them */
+    const int coming = (g_pend.Has(wk) || g_wait.Has(wk)) ? 0 : (recs == 0 ? 1 : BdMountWallComing(wk));
+    const int waits = placeinput::WallHolds(n, coming, *looks);
+    if (waits == 0 && coming != 0) BdLogCapped(("[BUILD] removal of the upgraded wall key=" + wk + " waited long enough: it goes with what is still tied to it").c_str());
+    if (waits != 0 && ++*looks == 1)
+    {
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] removal of the upgraded wall key=%.63s waits: %d mounted piece(s) stand on it and the wall after it is being made", wk.c_str(), n);
+        BdLogCapped(line);
+    }
+    return waits;
+}
+/* a wall ends here by another game's word (vt+0x248 alone, which leaves what is mounted on it): this game's own pieces on it end as the
+   engine's own confirm ends them (0x54F410), which marks their records removed; another player's piece ends by its own record */
+int BdMountedDestroyPod(void* pc)
+{
+    __try { return (coop::GameWorldPtr() != 0 && coop::GameWorldPtr()->destroy((::RootObject*)pc, false, "Building::confirmDismantle")) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* 1 = the wall at key wk goes on under another key: a building's live row or piece record names its spot */
+int BdWallGoesOn(const std::string& wk)
+{
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+        if (placeinput::GoesOnAs(wk, it->first, it->second.removed) != 0 && BdSidMountable(it->second.sid) == 0) return 1;
+    for (std::map<std::string, PcrKept>::const_iterator it = g_pcrKept.begin(); it != g_pcrKept.end(); ++it)
+        if (placeinput::GoesOnAs(wk, it->second.h.key, (it->second.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0) != 0
+            && BdSidMountable(it->second.h.key.substr(0, it->second.h.key.find('@'))) == 0) return 1;
+    return 0;
+}
+/* their keys, read before the wall's dismantle: its hand answers then */
+void BdMountedOwn(const std::string& wk, void* wall, std::vector<std::string>* on)
+{
+    static BuildingList list;
+    int sx = 0, sy = 0, cut = 0;
+    on->clear();
+    if (BdWallGoesOn(wk) != 0) return;
+    if (piecerec::PieceRecIdParse(piecerec::MakePieceRecId(wk), &sx, &sy, 0, 0, 0, 0) == 0 || LocalPlayerFaction() == 0) return;
+    const int n = LoadedBuildingsInSector(sx, sy, &list, &cut);
+    for (int i = 0; i < n; ++i)
+    {
+        void* w = 0;
+        char k[kKeyCap];
+        k[0] = 0;
+        if (list[i] != 0 && BdMountOf(list[i], &w) == 1 && w == wall && BdOwnerPod(list[i]) == (void*)LocalPlayerFaction() && ObjectPositionKey(list[i], k, kKeyCap, "", 3, 1) != 0) on->push_back(k);
+    }
+}
+/* the wall is down (`wall`, or 0 once it is freed): the pieces read on it go. One tied to another wall by now stays */
+void BdMountedTake(const std::vector<std::string>& on, void* wall)
+{
+    for (size_t i = 0; i < on.size(); ++i)
+    {
+        void* w = 0;
+        void* const pc = ObjectByPositionKey(on[i].c_str());
+        if (pc == 0 || BdMountable(pc) == 0 || BdOwnerPod(pc) != (void*)LocalPlayerFaction() || (BdMountOf(pc, &w) == 1 && w != wall)) continue;
+        BdMountSay(pc, "its wall is taken down: it goes too");
+        (void)BdMountedDestroyPod(pc);
+    }
+}
+/* the scan's name for a mounted piece whose own key no record has: the one own name at its x and z on the same wall. -1 = not mounted, 1 = `key`
+   is that name now, 0 = its own key stays */
+int BdMountName(void* b, const std::string& at, char* key, size_t cap)
+{
+    std::string wk, name;
+    float wy = 0.0f;
+    int names = 0;
+    if (BdMountKeyOf(b, &wk, &wy) != 1) return -1;
+    if (BdKeyKnown(at) != 0) return 0;
+    std::map<std::string, BdTombInfo>::const_iterator ended = g_tombInfo.find(at);
+    if (ended != g_tombInfo.end() && ended->second.readBack != 0) return 0;   /* an older area file's piece, ended under this key: the caller's look at the tombstones takes it away */
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+        if (it->second.own != 0 && it->second.via != 3 && !it->second.mountKey.empty() && it->first != at && BoxKeyNearKey(it->first.c_str(), at.c_str()) != 0
+            && placeinput::SameSpot(it->second.mountKey, wk) != 0 && BdNameGone(it->first) == 0) { name = it->first; ++names; }
+    for (std::map<std::string, coopbuild::BuildMsg>::const_iterator it = g_ppHouse.begin(); it != g_ppHouse.end(); ++it)
+        if (!it->second.mountKey.empty() && it->first != at && it->first != name && BoxKeyNearKey(it->first.c_str(), at.c_str()) != 0
+            && placeinput::SameSpot(it->second.mountKey, wk) != 0 && BdNameGone(it->first) == 0) { name = it->first; ++names; }
+    if (names != 1 || name.size() >= cap) return 0;
+    std::memcpy(key, name.c_str(), name.size() + 1);
+    BdMountSay(b, "filed under the name it was placed by");
+    return 1;
+}
+/* this game's names, other than `key`, for a turret at key's spot on the ground floor of `house`: rows, pp.build rows, piece records */
+void BdTurretNames(const std::string& key, const std::string& house, std::set<std::string>* names)
+{
+    for (std::map<std::string, BdReg>::const_iterator it = g_reg.begin(); it != g_reg.end(); ++it)
+    {
+        const BdReg& r = it->second;
+        if (r.own == 0 || r.via == 3 || r.hostKey.empty() || r.floor != 0 || r.outside != 0 || it->first == key || BoxKeyNearKey(it->first.c_str(), key.c_str()) == 0) continue;
+        if (BdNearOrSame(r.hostKey, house) != 0 && BdNameGone(it->first) == 0) names->insert(it->first);
+    }
+    for (std::map<std::string, coopbuild::BuildMsg>::const_iterator it = g_ppHouse.begin(); it != g_ppHouse.end(); ++it)
+    {
+        const coopbuild::BuildMsg& m = it->second;
+        if (m.floor != 0 || m.outside != 0 || it->first == key || BoxKeyNearKey(it->first.c_str(), key.c_str()) == 0) continue;
+        if (BdNearOrSame(m.hostKey, house) != 0 && BdNameGone(it->first) == 0) names->insert(it->first);
+    }
+    const int me = StoreOwnSideSlot();
+    for (std::map<std::string, PcrKept>::const_iterator it = g_pcrKept.begin(); it != g_pcrKept.end(); ++it)
+    {
+        const piecerec::PieceHeader& h = it->second.h;
+        if ((h.flags & piecerec::kPrFlagRemoved) != 0 || h.ownerSlot != me || h.key == key || BoxKeyNearKey(h.key.c_str(), key.c_str()) == 0) continue;
+        coopbuild::BuildMsg pl, st;
+        if (PcaBodyMsgs(it->second, &pl, &st) == 0 || pl.hostKey.empty() || pl.floor != 0 || pl.outside != 0) continue;
+        if (BdNearOrSame(pl.hostKey, house) != 0 && BdNameGone(h.key) == 0) names->insert(h.key);
+    }
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `turretsplit arm <key part> | disarm | status` (DEV build): the next launch, and that one only, looks at own turrets whose key
+   holds the part by their bodies' keys alone, in the scan and at the restore: one the load set lower gets a second name. `arm` writes the part into
+   turretsplit.arm beside session.cfg; that launch takes the file at its first look at a turret, before any of them has a row, and
+   deletes it. */
+int g_tsRead = 0;        /* 1 = this launch has looked for the file */
+std::string g_tsPart;    /* this launch's part, empty = off */
+std::string BdTurretSplitPath()
+{
+    const std::string cfg = ConfigFilePath();
+    const std::string::size_type k = cfg.find_last_of("\\/");
+    return k == std::string::npos ? std::string() : cfg.substr(0, k + 1) + "turretsplit.arm";
+}
+void BdTurretSplitTake()
+{
+    if (g_tsRead != 0) return;
+    g_tsRead = 1;
+    const std::string p = BdTurretSplitPath();
+    FILE* const f = p.empty() ? 0 : U8fopen(p.c_str(), "rb");
+    if (f == 0) return;
+    char t[128];
+    const size_t n = std::fread(t, 1, sizeof(t) - 1, f);
+    std::fclose(f);
+    t[n] = 0;
+    if (!U8DeleteFile(p.c_str())) { DebugLog("[BUILD] TEST turretsplit NOT taken: its file could not be deleted"); return; }
+    g_tsPart = t;
+    DebugLog("[BUILD] TEST turretsplit in force for this launch: turrets whose key holds '" + g_tsPart + "' go by their bodies' keys alone");
+}
+int BdTurretSplit(const std::string& key, const char* road)
+{
+    BdTurretSplitTake();
+    if (g_tsPart.empty() || key.find(g_tsPart) == std::string::npos) return 0;
+    DebugLog("[BUILD] TEST turretsplit " + std::string(road) + " key=" + key + ": no other name is looked for");
+    return 1;
+}
+#endif
+/* the scan met piece b, whose own key is `key`: 1 = a turret that goes under another name, now in `key` - the placed piece's, or that of
+   the one taken down there (the caller's look at the tombstones then takes this copy of it away) */
+int BdTurretName(void* b, char* key, size_t cap)
+{
+    const std::string at(key);
+    if (g_reg.find(at) != g_reg.end() || BdRowByLiveKey(at) != g_reg.end()) return 0;
+    const int mn = BdMountName(b, at, key, cap);
+    if (mn >= 0) return mn;
+    if (BdIsTurret(b) == 0) return 0;
+#ifdef SW_DEV_BUILD
+    if (BdTurretSplit(at, "scan") != 0) return 0;
+#endif
+    BdHouseAns a;
+    if (BdHouseOf(b, &a) != houserow::kHrInside || a.floor != 0 || a.outside != 0) return 0;
+    std::set<std::string> names, gone;
+    BdTurretNames(at, a.key, &names);
+    for (std::map<std::string, BdTombInfo>::const_iterator it = g_tombInfo.begin(); it != g_tombInfo.end(); ++it)
+        if (it->second.readBack != 0 && it->second.furn != 0 && it->first != at && BoxKeyNearKey(it->first.c_str(), key) != 0
+            && BdNearOrSame(it->second.hostKey, a.key) != 0 && g_tombKillNo.count(it->first) == 0) gone.insert(it->first);
+    if (names.empty() && gone.empty()) return 0;
+    unsigned int num = 0u;
+    void* one = 0;
+    std::string oneKey;
+    const int known = (BdNameShared(at, &num) != 0 || g_tombInfo.find(at) != g_tombInfo.end()) ? 1 : 0;
+    const int act = houserow::TurretScanName(known, BdTurretsAt(at, a.key, &one, &oneKey), (int)names.size(), (int)gone.size());
+    if (act == houserow::kTsOwn) return 0;
+    const std::string name = (act == houserow::kTsPlaced) ? *names.begin() : *gone.begin();
+    if (name.size() >= cap) return 0;
+    std::memcpy(key, name.c_str(), name.size() + 1);
+    long long& cnt = (act == houserow::kTsPlaced) ? g_turretNamed : g_turretGone;
+    if (++cnt > 20) return 1;
+    char line[360];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] turret key=%.63s: the load set it lower (its own key here is %.63s) - %s; turretNames[placed,gone,ended]=%lld,%lld,%lld (the first 20)",
+                name.c_str(), at.c_str(), act == houserow::kTsPlaced ? "filed under the name it was placed by" : "it was taken down under this name", g_turretNamed, g_turretGone, g_turretEnded);
+    DebugLog(std::string(line));
+    return 1;
+}
+/* 1 = piece b is the ground-floor turret of `house` that stood at `key` when it was named, and the only one at that spot */
+int BdTurretSank(void* b, const std::string& key, const std::string& house)
+{
+    if (house.empty() || BdIsTurret(b) == 0) return 0;
+    void* one = 0;
+    std::string oneKey;
+    return (BdTurretsAt(key, house, &one, &oneKey) == 1 && one == b) ? 1 : 0;
+}
+/* 1 = piece b, found by its place for the removal of `key`, is a ground-floor turret the world knows under its own key: the removal ends a
+   second name of it and never the turret. *name = its own key */
+int BdTurretOtherName(void* b, const std::string& key, std::string* name)
+{
+    char k[kKeyCap];
+    k[0] = 0;
+    if (b == 0 || ObjectPositionKey(b, k, kKeyCap, "", 3, 1) == 0 || key == k || BoxKeyNearKey(k, key.c_str()) == 0) return 0;
+    if (BdKeyKnown(std::string(k)) == 0 || BdIsTurret(b) == 0) return 0;
+    BdHouseAns a;
+    if (BdHouseOf(b, &a) != houserow::kHrInside || a.floor != 0 || a.outside != 0) return 0;
+    *name = k;
+    return 1;
+}
+/* one name of a turret ends, the turret stays: its row, its pp.build row and what is owed for it go. shared 1 = the world has the name: its
+   piece record becomes a removal mark (BdSendOwedRemove), which ends it on every other game, now or when it joins */
+void BdTurretNameEnd(const std::string& key, int shared)
+{
+    std::map<std::string, BdReg>::iterator r = g_reg.find(key);
+    if (r != g_reg.end())
+    {
+        std::map<std::string, std::string>::iterator al = g_liveAlias.find(r->second.liveKey);
+        if (al != g_liveAlias.end() && al->second == key) g_liveAlias.erase(al);
+        g_reg.erase(r);
+    }
+    coopown::BuildRetireNote(&g_ownRetireOwed, key, g_bdGen);
+    g_ppHouse.erase(key); g_placeNonceRestore.erase(key); g_houseOwed.erase(key);
+    for (size_t i = 0; i < g_rsOwePlace.size(); ) { if (g_rsOwePlace[i] == key) g_rsOwePlace.erase(g_rsOwePlace.begin() + (std::ptrdiff_t)i); else ++i; }
+    std::map<std::string, PcrW>::iterator w = g_pcrW.find(piecerec::MakePieceRecId(key));
+    if (w != g_pcrW.end() && w->second.removed == 0) w->second.marked = 0;
+    int owed = 0;
+    for (size_t i = 0; i < g_rsOweRemove.size(); ++i) if (g_rsOweRemove[i] == key) owed = 1;
+    if (shared != 0 && owed == 0) g_rsOweRemove.push_back(key);
+    BdOwnDirty(2);
+}
+/* the restore of name m in its house: a turret at its spot that has another name too is left with one. 1 = m's name ended, nothing is to
+   be restored; 0 = the restore goes on */
+int BdTurretHeal(const coopbuild::BuildMsg& m)
+{
+    if (m.floor != 0 || m.outside != 0) return 0;
+    void* b = 0;
+    std::string at;
+    const int bodies = BdTurretsAt(m.key, m.hostKey, &b, &at);
+    if (bodies != 1 || BdOwnerPod(b) != (void*)LocalPlayerFaction()) return 0;
+#ifdef SW_DEV_BUILD
+    if (BdTurretSplit(m.key, "restore") != 0) return 0;
+#endif
+    const int same = (at == m.key) ? 1 : 0;
+    std::map<std::string, BdReg>::iterator r = g_reg.find(at);
+    if (r == g_reg.end() || r->second.removed != 0) r = BdRowByLiveKey(at);
+    int holder = houserow::kThNone;
+    if (r != g_reg.end() && r->second.removed == 0 && r->second.own != 0 && r->second.via != 3)
+        holder = (r->first == m.key) ? houserow::kThThis : (r->first == at ? houserow::kThBody : houserow::kThOther);
+    unsigned int num = 0u, numHeld = 0u;
+    const int known = BdNameShared(at, &num);
+    const std::string held = (holder == houserow::kThOther) ? r->first : std::string();
+    if (!held.empty()) { (void)BdNameShared(held, &numHeld); if (same != 0 || known == 0) num = numHeld; }
+    const int act = houserow::TurretTwin(bodies, same, holder, known, m.nonce, num);
+    if (act == houserow::kTwNone) return 0;
+    if (act == houserow::kTwDropBody) { BdTurretNameEnd(at, 0); return 0; }
+    const std::string ends = (act == houserow::kTwEndThis) ? m.key : held, stays = (act == houserow::kTwEndThis) ? (known != 0 ? at : held) : m.key;
+    BdTurretNameEnd(ends, 1);
+    if (++g_turretEnded <= 20)
+    {
+        char line[360];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] turret key=%.63s: a second name of the turret at %.63s - ended here, its record becomes a removal mark; the turret stays; turretNames[placed,gone,ended]=%lld,%lld,%lld (the first 20)",
+                    ends.c_str(), stays.c_str(), g_turretNamed, g_turretGone, g_turretEnded);
+        DebugLog(std::string(line));
+    }
+    return act == houserow::kTwEndThis ? 1 : 0;
+}
+/* MAIN THREAD: a search of a house ended whole over its dead entries (BdHostSearchEnd) - counted, and said once per house and load of
+   its area, at most kDeadHouseLines lines */
+std::map<std::string, unsigned int> g_deadHouseSaid;   /* house key -> its area's load (g_pcaLoadN) it was said for */
+const size_t kDeadHousesCap = 512;
+const long long kDeadHouseLines = 200;
+void BdDeadPassed(void* host, int dead)
+{
+    ++g_deadPassed;
+    char hk[kKeyCap];
+    hk[0] = 0;
+    if (ObjectPositionKey(host, hk, kKeyCap, "", 3, 1) == 0) return;
+    const std::string house(hk);
+    const int c = PcrSecOfId(piecerec::MakePieceRecId(house));
+    const unsigned int load = (c >= 0 && c < coopbuild::kBuildZoneSectorCells) ? g_pcaLoadN[c] : 0u;
+    std::map<std::string, unsigned int>::iterator it = g_deadHouseSaid.find(house);
+    if (it != g_deadHouseSaid.end() && it->second == load) return;
+    if (it == g_deadHouseSaid.end() && g_deadHouseSaid.size() >= kDeadHousesCap) g_deadHouseSaid.clear();
+    g_deadHouseSaid[house] = load;
+    if (++g_deadHouses > kDeadHouseLines) return;
+    char line[260];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] house %.63s: %d entries of its inside list point to nothing - passed over, its area is loaded (said once an area load)", house.c_str(), dead);
+    DebugLog(std::string(line));
+}
+/* MAIN THREAD: the pieces of `host` that may be the copy-list row's own copy under another key than `key` (coopbuild::BuildGoodMayBeCopy) */
+int BdHostMayBeCopy(void* host, const std::string& key, const std::string& rowSid)
+{
+    static void* pcs[kBdInteriorCap];
+    const BdHostSearchNote was = g_bdPiecesNote;   /* the lines name the search's counts, not this walk's */
+    const int n = BdHostPieces(host, pcs, kBdInteriorCap, 0);
+    g_bdPiecesNote = was;
+    int may = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        char k[kKeyCap], gs[160];
+        k[0] = 0; gs[0] = 0;
+        if (ObjectPositionKey(pcs[i], k, kKeyCap, "", 3, 1) == 0) { ++may; continue; }
+        const std::string gk(k);
+        if (gk == key) continue;
+        BdSidOf(pcs[i], gs, (int)sizeof(gs));
+        may += coopbuild::BuildGoodMayBeCopy((gs[0] == 0) ? -1 : (rowSid == gs ? 1 : 0), g_reg.find(gk) != g_reg.end() ? 1 : 0, BdCopyListFind(gk, 0) != 0 ? 1 : 0);
+    }
+    return may;
+}
+/* MAIN THREAD: the search of `host` passed over dead entries and found nothing at `key` - may the piece be made (coopbuild::kBdp*,
+   BuildDeadPassAnswer)? nonce = its placement (0 not known); byRecord 1 = made again, 0 = a new placement. */
+int BdDeadPassCheck(const std::string& key, const std::string& sid, unsigned int nonce, int byRecord, void* host)
+{
+    coopbuild::BuildDeadPassIn x;
+    const std::string id = piecerec::MakePieceRecId(key);
+    const int c = PcrSecOfId(id);
+    std::map<std::string, PcrKept>::const_iterator kr = g_pcrKept.find(id);
+    const int have = (!id.empty() && kr != g_pcrKept.end()) ? 1 : 0;
+    const int flagged = (have != 0 && (kr->second.h.flags & piecerec::kPrFlagRemoved) != 0) ? 1 : 0;
+    const unsigned int placed = (have != 0) ? kr->second.h.placement : 0u;
+    x.byRecord = byRecord;
+    x.recordsKnown = coopbuild::BuildAreaRecordsKnown(RoleIsSingle() ? 1 : 0, (c >= 0 && c < coopbuild::kBuildZoneSectorCells && g_pcaDone[c] != 0) ? 1 : 0);
+    x.recordRemoved = coopbuild::BuildRecordRemovedHolds(flagged, placed, nonce, byRecord);
+    x.removedMark = coopbuild::BuildRemovedMarkHolds((byRecord != 0 && nonce != 0u) ? 1 : 0, BdRemovedExact(key, nonce), BdRemovedExact(key, 0u), BdRemovedAnyNonce(key),
+                                                     g_recentRemoved.find(key) != g_recentRemoved.end() ? 1 : 0, (have != 0 && flagged == 0 && placed == nonce) ? 1 : 0);
+    std::map<std::string, BdCopyEnt>::const_iterator cl = g_copyList.find(key);
+    x.copyRow = (cl != g_copyList.end()) ? 1 : 0;
+    x.copyRowPlain = (x.copyRow != 0) ? coopbuild::BuildCopyRowPlain(1, cl->second.rec.removed, cl->second.rec.handed) : 0;
+    x.mayBeCopy = (x.copyRow != 0) ? BdHostMayBeCopy(host, key, !cl->second.rec.sid.empty() ? cl->second.rec.sid : sid) : 0;
+    const int a = coopbuild::BuildDeadPassAnswer(x);
+    if (a != coopbuild::kBdpGo) return a;
+    ++g_deadHandlesIgnored;
+    if (x.copyRow != 0)
+    {   /* a plain copy-list row is this game's memory of a copy the area does not hold: void for this search, and refreshed by the piece made
+           (BdCopyListNote). Every such search is counted; the line once per key, for the first kCopyRowVoidLineCap keys */
+        ++g_copyRowVoided;
+        if ((long long)g_copyRowVoidSaid.size() < kCopyRowVoidLineCap && g_copyRowVoidSaid.insert(key).second)
+        {
+            char line[300];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy key=%.63s: its copy-list row (slot %d) is VOID for this search - the house holds no such piece; copyRowVoided=%lld (once per key)",
+                        key.c_str(), cl->second.rec.slot, g_copyRowVoided);
+            DebugLog(std::string(line));
+        }
+    }
+    return a;
+}
+/* a furniture RESTORE that keeps waiting says why: the search's verdict (escape=verdict.<word>), what was short in the house's list
+   (escape=search.<coopbuild::BuildHouseSearchWord>), or what holds the piece after a whole search over dead entries (escape=deadEntries.
+   <coopbuild::BuildDeadPassWord>, held). Once per key and word a launch, at most kRsHoldLineCap lines. Decides nothing. MAIN THREAD. */
 const size_t kRsHoldLineCap = 256;
 std::set<std::string> g_rsHoldSaid;
-void BdRestoreHoldSay(const BdPending& p, int lv, int dhScanned)
+void BdRestoreHoldSay(const BdPending& p, int lv, const char* held)
 {
     if (g_rsHoldSaid.size() >= kRsHoldLineCap) return;
     const coopbuild::BuildMsg& m = p.m;
-    std::string esc;
-    if (lv != kObjKeyTruncated) esc = std::string("verdict.") + BdVerdictWord(lv);
-    else if (dhScanned == 0)   /* truncated, and the scan did not run: the entry gate said no (read again here - a pure rule over reads) */
-        esc = std::string("entry.") + coopbuild::BuildDeadHandlesEntryFailWord(p.restore, p.recMake, PcaHandedRowsState(), g_pcaOwnRowKeys.count(m.key) != 0 ? 1 : 0,
-                                                                                g_madeHere.count(m.key) != 0 ? 1 : 0);
-    else esc = std::string("scan.") + coopbuild::BuildDeadHandlesFailWord(g_dhLastIn);
-    if (!g_rsHoldSaid.insert(m.key + "|" + esc).second) return;
     const BdHostSearchNote& e = g_bdExactNote;
+    std::string esc;
+    if (held != 0) esc = std::string("deadEntries.") + held;
+    else if (lv != kObjKeyTruncated) esc = std::string("verdict.") + BdVerdictShort(lv);
+    else esc = std::string("search.") + coopbuild::BuildHouseSearchWord(e.answer != coopbuild::kBhsWhole ? e.answer : g_bdPiecesNote.answer);
+    if (!g_rsHoldSaid.insert(m.key + "|" + esc).second) return;
     char line[400];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] restore hold kept key=%.63s listed=%d resolved=%d unresolved=%d trunc=%d torn=%d deadHandles=%d setAge=%lld escape=%s",
-                m.key.c_str(), e.listed, e.resolved, e.typed - e.resolved, (e.cut != 0 || (e.listed >= 0 && e.n != e.listed)) ? 1 : 0, e.torn,
-                dhScanned != 0 ? g_dhLastIn.dead : -1, dhScanned != 0 ? g_dhLastIn.setAge : -1LL, esc.c_str());
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] restore hold kept key=%.63s listed=%d resolved=%d unresolved=%d trunc=%d torn=%d deadHandles=%d escape=%s",
+                m.key.c_str(), e.listed, e.resolved, e.typed - e.resolved, (e.cut != 0 || (e.listed >= 0 && e.n != e.listed)) ? 1 : 0, e.torn, e.dead, esc.c_str());
     DebugLog(std::string(line));
 }
 int BdHostInsidePod(void* host);   /* with the after-load pass below: 1 = the host's inside is loaded */
@@ -14143,7 +15508,6 @@ void BdRemakeLanded(BdPending& p, const std::string& key, BdReg& r, int made)
     const int sa = coopbuild::BuildRebuildRestoreState(1, p.remake == 2 ? p.rsHasState : r.ownerKnown, hs != g_pendState.end() ? 1 : 0, 0);   /* a record's re-make: the record's STATE */
     if (sa == coopbuild::kBuildRrStateHeld) { hs->second.nextTry = 0; st = "held (a newer STATE waits)"; }
     else if (sa == coopbuild::kBuildRrStateUnknown) { BdQueuePlaceState(p.m); st = "ownerUnknown (made as the copy row last read it)"; }
-    else if ((int)g_pendState.size() >= kPendCap) { ++g_stateDropped; st = "dropped (the STATE list is full)"; }
     else
     {
         BdStatePend& s = g_pendState[key];
@@ -14220,6 +15584,11 @@ static int BdCopyOneBody(BdPending& p, int* called)
 {
     const coopbuild::BuildMsg& m = p.m;
     char line[600];
+    if (BdWallNotHouse(&p.m) != 0)
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy key=%.63s: its placement names the wall %.63s as its house - made as a piece mounted on that wall", m.key.c_str(), m.mountKey.c_str());
+        BdLogCapped(line);
+    }
     /* build1h H1: whose the piece is. 0xFF = the sender's (its stand-in, as before); MY slot = handed to this game - made as its OWN
        piece; another slot = that slot's stand-in. A handed PLACE while this game does not know its own slot waits. */
     const int mySlot = MySlotForWire();
@@ -14412,18 +15781,30 @@ static int BdCopyOneBody(BdPending& p, int* called)
        list unjudged; no height of an area not loaded here is ever written into a marked record) and before the piece is made; no
        ground answered in a loaded area = not placed now, asked again after kRetryGap */
     if (BdConvertOldPlace(p) == 0) return 0;
+    void* wall = 0;   /* the wall a mounted piece goes on */
+    if (furn == 0 && BdMountReady(p, &wall) == 0) return 0;
+#ifdef SW_DEV_BUILD
+    const int btOld = (wall != 0 && g_btOldDrop >= 0.0f && p.restore == 0 && remake == 0 && toMe == 0) ? 1 : 0;
+    if (btOld != 0)
+    {   /* TEST-ONLY: as an older version left a copy; a drop of 0 = at its right height, only the tie is missing */
+        float ky = 0.0f, g = 0.0f, y = m.pos[1];
+        if (g_btOldDrop == 0.0f && placeinput::KeyHeightOf(m.key, &ky) != 0 && GroundPlaceHeightAt(m.pos[0], m.pos[2], &g) == 1) placeinput::UntiedInputY(1, ky, g, &y);
+        wall = 0; p.untiedY = y - g_btOldDrop;
+    }
+#endif
     if (p.restore != 0)   /* mmo8a3 (A): the gate above read ZoneMap+0xB1 - the zone's saved pieces are all in, so the search runs now */
     {
         if (g_rsSearches >= kRsSearchPerDrain) { ++g_rsSearchCapped; p.nextTry = g_drainNo + 1; return 0; }   /* LOW: at most 4 restore searches per safe point */
         ++g_rsSearches;
     }
+    if (p.restore != 0 && furn != 0 && p.keptRow < 0 && BdTurretHeal(m) != 0) { ++g_rsPresent; p.rsOutcome = 1; return 1; }   /* the turret stands here under its other name */
     /* re-find by key first: the area record may already have brought the piece in */
     int lv = 0;
-    const char* remakeAlt = 0;   /* a re-make inside a host asks the copy's own (live) key with the builder's, as the pass (BdFindPiece) */
-    if (remake != 0 && furn != 0)
+    const char* remakeAlt = 0;   /* a piece made again inside a host is asked by its row's own (live) key too, as the pass (BdFindPiece) */
+    if ((remake != 0 || p.restore != 0) && furn != 0)
     {
         std::map<std::string, BdReg>::const_iterator ra = g_reg.find(m.key);
-        if (ra != g_reg.end() && !ra->second.liveKey.empty()) remakeAlt = ra->second.liveKey.c_str();
+        if (ra != g_reg.end() && (remake != 0 || ra->second.own != 0) && !ra->second.liveKey.empty()) remakeAlt = ra->second.liveKey.c_str();
     }
     void* live = (furn != 0) ? BdFindInHost(host, m.key.c_str(), remakeAlt, &lv) : ObjectByPositionKey(m.key.c_str());   /* build1-e */
     if (furn == 0) lv = ObjectByPositionKeyVerdict();   /* mmo8a: the free-standing search's own verdict */
@@ -14433,36 +15814,14 @@ static int BdCopyOneBody(BdPending& p, int* called)
     {   /* furniture the exact search missed - a copy's or a restore's: looked for in the drift window, as the kept road does (a piece's
            height in its key can change across a reload). One piece in the window is the piece, even when the host's list also held
            entries that did not resolve; two = ambiguous, one is picked below (houserow::PickBody); none keeps the more cautious of the two verdicts - never an empty
-           twin built beside it (the one exception, dead handles, follows this block) */
+           twin built beside it */
         int nv = 0;
         void* const inWindow = BdFindInHostNear(host, m.key.c_str(), &nv);
         nearRan = 1; nearV = nv;
         if (inWindow != 0) { live = inWindow; lv = kObjKeyFound; }
         else if (nv == kObjKeyAmbiguous || (lv == kObjKeyNone && nv != kObjKeyNone)) lv = nv;
     }
-    /* T-903 (F1026): a copy's search held as truncated only because some handles on the host's list resolve to nothing. A handle that
-       answers null from both engine lookups, unchanged across two searches at least kBuildDeadHandleWait safe points apart, in a fully
-       loaded area, with every other piece resolved and keyed and none at or near the key, for a key this game holds no row of and never
-       removed (T-1343: a plain copy-list row does not count - it is void, the world's pieces answer; coopbuild::BuildDeadHandlesIgnore), counts as no piece (BdDeadHandlesNoPiece / coopbuild::BuildDeadHandlesIgnore): the search is complete and empty and the
-       copy is made below. Any condition short - the hold stays (it may be this very piece not loaded yet: never an empty twin). Copies
-       only; a restore keeps the hold - T-1240: except a piece another game wrote into this game's ownership and never made here
-       (coopbuild::BuildDeadHandlesEntryOk: from its record, own rows read - or no own record at all, T2039 LEG F - no own pp.build row
-       of the key, not placed here). */
-    const long long dhScans0 = g_dhScans;   /* T-1429 (owner 1972) LOG ONLY: whether the dead-handle scan below ran, for the restore hold line */
-    if (live == 0 && furn != 0 && lv == kObjKeyTruncated
-        && coopbuild::BuildDeadHandlesEntryOk(p.restore, p.recMake, (p.restore != 0) ? PcaHandedRowsState() : 1, g_pcaOwnRowKeys.count(m.key) != 0 ? 1 : 0,
-                                              g_madeHere.count(m.key) != 0 ? 1 : 0) != 0
-        && BdDeadHandlesNoPiece(p, host, hostPos) != 0)
-    {
-        lv = kObjKeyNone;
-        if (p.restore != 0)
-        {
-            ++g_rsHandedDead;
-            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] restore of a handed piece (never made here) key=%.63s host=%.63s: dead handles count as no piece - made as this game's own; restoreHandedDead=%lld",
-                        m.key.c_str(), m.hostKey.c_str(), g_rsHandedDead);
-            BdLogCapped(line);
-        }
-    }
+    const int deadPassed = (furn != 0) ? g_bdExactNote.dead : 0;   /* dead entries the search passed over (BdHostSearchEnd) */
     if (live == 0 && furn != 0 && lv == kObjKeyAmbiguous)
     {   /* two at the key in the house itself: one is the piece (houserow::PickBody), no third is made */
         static void* pcs[kBdInteriorCap];
@@ -14476,8 +15835,9 @@ static int BdCopyOneBody(BdPending& p, int* called)
         int sv = 0;
         const long long searched = g_houseSearches;
         void* body = BdLooseAt(m.key, m.key, host, &sv);
-        if (body == 0 && remakeAlt != 0 && m.key != remakeAlt) body = BdLooseAt(m.key, std::string(remakeAlt), host, &sv);
+        if (body == 0 && sv != kBdLooseHeld && remakeAlt != 0 && m.key != remakeAlt) body = BdLooseAt(m.key, std::string(remakeAlt), host, &sv);
         if (g_houseSearches != searched) ++g_hostLookups;
+        if (body == 0 && sv == kBdLooseHeld && lv == kObjKeyNone) lv = kBdLooseHeld;   /* waits below: made once that piece is gone */
         const int bs = houserow::BodyStands(0, lv == kObjKeyNone ? 1 : 0, body != 0 ? 1 : (sv == kObjKeyNone ? 0 : -1));
         if (bs == houserow::kBsStands)
         {
@@ -14502,6 +15862,51 @@ static int BdCopyOneBody(BdPending& p, int* called)
             p.nextTry = g_drainNo + kRetryGap;
             return 0;
         }
+    }
+    if (furn == 0 && (wall != 0 || p.bodyY != placeinput::kNoHeight) && (live != 0 || lv == kObjKeyNone || lv == kObjKeyAmbiguous))
+    {   /* the search names a lone body whatever its height, and none of several at other heights: every body at the spot is judged by its own
+           height and list row. The piece itself is taken on; an old copy at a wrong height goes first, and while it stands nothing is made */
+        float wy[3];
+        int cut = 0;
+        std::vector<void*> old;
+        coopbuild::BuildCopyRec of;   /* what this game listed when it made the copy; not listed: the record's own words */
+        std::map<std::string, BdCopyEnt>::const_iterator lm = g_copyList.find(m.key);
+        if (lm != g_copyList.end() && lm->second.rec.alias == 0 && lm->second.rec.removed == 0) of = lm->second.rec;
+        else { of.sid = m.sid; of.slot = recSlot; of.nonce = m.nonce; }
+        void* const piece = BdMountBody(m.key, wall, (wall != 0 && BdCopyF((const char*)wall + kObjPos, wy, 3)) ? wy[1] + m.pos[1] : p.bodyY, of, &old, &cut);
+        if (p.restore != 0 || toMe != 0 || of.slot != recSlot) old.clear();   /* only another player's copy is taken away */
+        int foundOld = 0, failed = 0;
+        for (size_t i = 0; i < old.size(); ++i)
+        {
+            if (old[i] == live) foundOld = 1;
+            if (BdOldCopyTake(old[i], (void*)want) == 0) ++failed;
+        }
+        const int spot = placeinput::MountSpotWord(live != 0 ? placeinput::kSpotOne : (lv == kObjKeyAmbiguous ? placeinput::kSpotMany : placeinput::kSpotNone),
+                                                   foundOld, piece != 0 ? 1 : 0, (int)old.size(), failed, cut);
+        if (spot == placeinput::kMountAgain) { p.nextTry = g_drainNo + kRetryGap; return 0; }
+        if (spot == placeinput::kMountTake) { live = piece; lv = kObjKeyFound; }
+        else if (spot == placeinput::kMountMake) { live = 0; lv = kObjKeyNone; }
+        if (live != 0 && live == piece && wall == 0)
+        {
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] key=%.63s: the piece stands here at %.1f, a height an older version gave it, not at its key's - left as it stands", m.key.c_str(), p.bodyY);
+            BdLogCapped(line);
+        }
+    }
+    if (live != 0 && wall != 0) { (void)BdMountTie(live, wall); BdMountSay(live, "stands here"); }
+    const char* passHeld = 0;   /* the word of what holds a piece the house does not hold */
+    if (live == 0 && furn != 0 && lv == kObjKeyNone && deadPassed > 0)
+    {   /* the house's list has entries that point to nothing and the piece stands nowhere: the world's word on it decides (BdDeadPassCheck).
+           A kept row's placement here is a new one, so any removal at its key holds it */
+        const int dp = BdDeadPassCheck(m.key, m.sid, p.keptRow >= 0 ? 0u : m.nonce, (p.restore != 0 || remake != 0) ? 1 : 0, host);
+        if (dp == coopbuild::kBdpRecordRemoved && p.restore != 0 && p.keptRow < 0)
+        {
+            ++g_rsRefused; p.rsOutcome = 3;
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] restore key=%.63s refused (its area's record says it was taken down) owner=mine", m.key.c_str());
+            BdLogRestore(line);
+            return 1;
+        }
+        if (dp == coopbuild::kBdpRecordsWait && remake != 0) { p.nextTry = g_drainNo + kRetryGap; return 0; }   /* the records come by themselves: no try is spent */
+        if (dp != coopbuild::kBdpGo) { lv = kObjKeyTruncated; passHeld = coopbuild::BuildDeadPassWord(dp); }
     }
     if (live == 0 && p.restore != 0 && furn == 0 && lv != kObjKeyNone)   /* mmo8a: a restore makes a piece only after a COMPLETE empty search, as furniture */
     {
@@ -14546,14 +15951,16 @@ static int BdCopyOneBody(BdPending& p, int* called)
     }
     if (live == 0 && furn != 0 && lv != kObjKeyNone)   /* build1-e (F2's rule): a new copy only after a COMPLETE empty search */
     {
-        if (p.restore != 0) BdRestoreHoldSay(p, lv, g_dhScans != dhScans0 ? 1 : 0);   /* T-1429 (owner 1972) LOG ONLY: which escape condition failed */
+        if (p.restore != 0) BdRestoreHoldSay(p, lv, passHeld);
         if (p.hostLogged < 2)
         {
             p.hostLogged = 2;
             ++g_hostPending;
+            if (passHeld != 0) ++g_deadHeld;
+            if (lv == kBdLooseHeld) ++g_looseHeld;
             /* T-903: which search gave the verdict (the nearby search runs only when the exact one was not ambiguous; its verdict
                replaces the exact one's when it is ambiguous or the exact one was none) and both searches' counts */
-            const char* gaveUp = (nearRan == 0) ? "exact" : (lv != lvExact ? "near" : (nearV == lv ? "both" : "exact"));
+            const char* gaveUp = (passHeld != 0) ? passHeld : (lv == kBdLooseHeld) ? "place" : (nearRan == 0) ? "exact" : (lv != lvExact ? "near" : (nearV == lv ? "both" : "exact"));
             char ex[200], nr[200];
             BdHostNoteText(g_bdExactNote, lvExact, ex, sizeof(ex));
             if (nearRan != 0) BdHostNoteText(g_bdPiecesNote, nearV, nr, sizeof(nr));
@@ -14622,6 +16029,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
                     for (int i = 0; i < 4 && livePos == 0; ++i) rrot[i] = m.rot[i];
                     BdReg& nr = BdRegisterOwnLive(live, m.key, rpos, rrot, lp, ln, lc, lx, livePos);   /* a live position becomes a height above the ground; a PLACE record's inputs are kept as they are */
                     if (furn != 0) { nr.hostKey = m.hostKey; nr.hostForm = m.hostForm; nr.floor = m.floor; nr.outside = (m.outside != 0) ? 1 : 0; }
+                    else if (livePos == 0) nr.mountKey = m.mountKey;
                     const coopbuild::BuildRsPresentPlan rp = coopbuild::BuildRsPresentPlanOf(act);
                     if (rp.owePlace != 0) g_rsOwePlace.push_back(m.key);   /* mmo8a2 (M4): BdRosterTick sends its PLACE + STATE as a roster piece (the STATE announces it - T-269) */
                     if (rp.applyRecord != 0) { PcaLookAgainNow(recId); ++g_rsPresentRecord; regd = 2; }   /* T-1587 rule 13: the record decides the piece - nothing of the area copy is sent */
@@ -14633,6 +16041,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
                 if (houseRow != g_reg.end() && houseRow->second.own != 0 && houseRow->second.via != 3 && furn == 0)
                 {   /* a row that names no house: the engine's answer fills it in, else its records decide once read (BdHouseSettle); a house
                        named that does not answer now - no placement is written from it until a scan reads it */
+                    if (wall != 0) BdLiveKeyNote(m.key, houseRow->second, live);
                     const int fresh1 = (act != coopbuild::kBuildRsPresentNonce && houseRow->second.via == 4) ? 1 : 0;
                     const int hw = BdHouseHealRow(m.key, houseRow->second, live, "restore");
                     if (fresh1 != 0 && hw == houserow::kHrWait) houseRow->second.placeOk = 0;
@@ -14744,7 +16153,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
         r.complete = lc; r.dismantled = 0; r.destroyed = lx; r.via = 3;
         r.helpTailKnown = 0; r.helpTailSeq = 0; r.helpTailLive = 0; r.helpOverP = 0.0f;   /* help1 fold 2 (HIGH 1): a (re)made copy - new help waits for the owner's STATE again */
         r.hasPos = 1; for (int i = 0; i < 3; ++i) r.pos[i] = (furn != 0) ? hostPos[i] : m.pos[i];   /* review-build1d D3; build1-e: the host's */
-        r.hostKey = m.hostKey; r.hostForm = m.hostForm; r.liveKey.clear(); r.keySame = 1;   /* build1-e: found by the builder's key */
+        r.hostKey = m.hostKey; r.mountKey = m.mountKey; r.hostForm = m.hostForm; r.liveKey.clear(); r.keySame = 1;   /* build1-e: found by the builder's key */
         {   /* found in the drift window: the piece's own key differs - kept as its live key so later lookups and the box road find it */
             char ak[kKeyCap];
             ak[0] = 0;
@@ -14808,6 +16217,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
     if (fresh > 0) ++g_copyZoneFresh;
     float pos[3], rot[4];
     for (int i = 0; i < 3; ++i) pos[i] = m.pos[i];
+    if (wall == 0 && p.untiedY != placeinput::kNoHeight) pos[1] = p.untiedY;
     for (int i = 0; i < 4; ++i) rot[i] = m.rot[i];
     const BdCreateFn fn = (orig_create != 0) ? orig_create : (BdCreateFn)(base + (uintptr_t)kBdCreateRva);
     int faulted = 0;
@@ -14865,6 +16275,21 @@ static int BdCopyOneBody(BdPending& p, int* called)
             BdLogCapped(wl);
             }
         }
+        {   /* a record that names a world town with no town here: never an outpost near the spot */
+            const std::map<std::string, PcrKept>::const_iterator rk = g_pcrKept.find(piecerec::MakePieceRecId(m.key));
+            const int recWorld = (recLk == 0 && rk != g_pcrKept.end() && (rk->second.h.flags & piecerec::kPrFlagRemoved) == 0
+                                  && piecerec::PieceTownFactOf(rk->second.b.live).kind == piecerec::kPtfWorld) ? 1 : 0;
+            void* wild = (coopbuild::CopyTownWorldGone(recWorld, recT != 0 ? 1 : 0, ct.rule) != 0) ? BdWildTownPod() : 0;
+            if (wild != 0)
+            {
+                ++g_ctWorldGone;
+                char wl[400];
+                _snprintf_s(wl, sizeof wl, _TRUNCATE, "[BUILD] copy key=%.63s: its record names the world town %.90s, which does not stand here - made in 'Nowhere' (the rule '%s' not used); ctWorldGone=%lld",
+                            m.key.c_str(), piecerec::PieceTownFactOf(rk->second.b.live).sid.c_str(), coopbuild::CopyTownRuleWord(ct.rule), g_ctWorldGone);
+                BdLogCapped(wl);
+                ct.rule = coopbuild::kCtNowhere; ct.town = wild; ct.dist = -1.0f; ct.off = -1.0f;
+            }
+        }
         if (toMe != 0 && p.restore == 0)
         {
             if (ct.rule == coopbuild::kCtNamed || ct.rule == coopbuild::kCtNamedArea) { handTown = ct.town; handTownBy = 1; handTownRoute = (ct.rule == coopbuild::kCtNamedArea) ? 2 : 1; handTownD = ct.dist; }
@@ -14874,7 +16299,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
     }
     void* b = (furn != 0)   /* build1-e: furnitureOf rebuilt from THIS game's host in the builder's form, isIndoorsOf = host */
         ? BdCallCreateEx(fn, factory, gd, pos, (void*)want, rot, fo, host, m.complete != 0, m.floor, m.outside != 0, &faulted)
-        : BdCallCreateTown(fn, factory, gd, pos, ct.town, (void*)want, rot, m.complete != 0, &faulted);
+        : BdCallCreateTown(fn, factory, gd, pos, ct.town, (void*)want, rot, m.complete != 0, &faulted, wall);   /* on its wall: through the engine's own mounted road */
     if (b == 0)
     {
         ++g_copyFailed;
@@ -14916,7 +16341,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
     r.helpTailKnown = 0; r.helpTailSeq = 0; r.helpTailLive = 0; r.helpOverP = 0.0f;   /* help1 fold 2 (HIGH 1): a (re)made copy - new help waits for the owner's STATE again */
     r.hasPos = 1; for (int i = 0; i < 3; ++i) r.pos[i] = (furn != 0) ? hostPos[i] : m.pos[i];   /* review-build1d D3; build1-e: the host's */
     /* build1-e (recheck-build1d F2): marked at creation - a copy whose own key differs is never finished early by a REMOVE */
-    r.hostKey = m.hostKey; r.hostForm = m.hostForm; r.keySame = keySame;
+    r.hostKey = m.hostKey; r.mountKey = m.mountKey; r.hostForm = m.hostForm; r.keySame = keySame;
     r.liveKey = (keySame == 0 && k2ok != 0) ? std::string(k2) : std::string();
     if (!r.liveKey.empty()) g_liveAlias[r.liveKey] = m.key;   /* build1h: the box road asks by the live key */
     if (furn != 0) ++g_hostResolved;
@@ -14943,6 +16368,13 @@ static int BdCopyOneBody(BdPending& p, int* called)
                  (toMe != 0 || p.restore != 0) ? 1 : 0, handed, p.restore,
                  keySame != 0 ? "" : " KEY MISMATCH live=", keySame != 0 ? "" : (k2ok != 0 ? k2 : "?"));
     BdLogCapped(line);
+    if (deadPassed > 0) ++g_deadMade;
+    if (furn != 0 && p.hostLogged != 0)
+    {
+        ++g_waitedMade;
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] key=%.63s host=%.63s: this piece waited for its house and is made after all; waitedMade=%lld", m.key.c_str(), m.hostKey.c_str(), g_waitedMade);
+        BdLogCapped(line);
+    }
     if (p.restore == 0) PcCopyMadeNote(m.key);   /* T-1389 fold 1: made or re-made here - no owner's STATE since */
     PcQueue(m.key, p.restore != 0 ? coopbuild::kPcRoadRestored : coopbuild::kPcRoadCopyMade);   /* T-988; T-1389: at any stage */
     BdWalkMapNote(b, p.restore != 0 ? coopbuild::kWmCopyRestored : coopbuild::kWmCopyMade, m.key.c_str());   /* T-1294 design A: as the placement confirm (an upgrade's replacement on this game is a copy made) */
@@ -14975,7 +16407,12 @@ static int BdCopyOneBody(BdPending& p, int* called)
                      liveSid[0] != 0 ? liveSid : "?");
         BdLogCapped(line);
     }
-    if (p.restore != 0 && keySame == 0 && k2ok != 0) BdRsRekey(m.key, std::string(k2));   /* mmo8a2 (LOW): the next load searches the created piece's own key */
+    if (wall != 0) BdMountSay(b, "made");
+#ifdef SW_DEV_BUILD
+    if (btOld != 0) { g_btOldDrop = -1.0f; BdMountSay(b, "oldcopy made"); }
+#endif
+    if (furn == 0) BdMountFollow(m.key, b, 0, 0);   /* a wall made again: what is mounted on it is tied to it */
+    if (p.restore != 0 && keySame == 0 && k2ok != 0 && placeinput::RekeyMade((wall != 0 || (furn == 0 && BdMountable(b) != 0)) ? 1 : 0, BoxKeyNearKey(m.key.c_str(), k2)) != 0) BdRsRekey(m.key, std::string(k2));   /* mmo8a2 (LOW): the next load searches the created piece's own key */
     if (BdIsWall(b) == 1) { BdWgLeadReset(m.key); BdWallJoinFromRecord(m.key, b, "copy"); }   /* T-1408 fold 13: a copy made - joined by its owner's group fact */
     return 1;
 }
@@ -14983,9 +16420,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
 /* build1-c: is a PLACE for this key still waiting (either list)? */
 int BdPlacePending(const std::string& key)
 {
-    for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.key == key) return 1;
-    for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.key == key) return 1;
-    return 0;
+    return (g_pend.Has(key) || g_wait.Has(key)) ? 1 : 0;
 }
 
 /* help1: the mod's own K2 writes - vt+0x230 inside them is never a helper's work */
@@ -15100,9 +16535,11 @@ void BdBodyArrivedTick()   /* MAIN THREAD, every tick (BdWalkMapHeldTick) */
     }
 }
 /* T-1294 fold 2 (M2): Building::createPhysical (0x55FF50, vt+0x200) - any thread. Only while pieces wait: one made with its body
-   (returned 1) that is in the waiting copy is left in a free slot for the next main tick. Nothing else is read or written */
+   (returned 1) that is in the waiting copy is left in a free slot for the next main tick. T-1724: first a piece standing in a joined
+   outpost is given the town of the one it stands in for (BdJoinedAtModels: on the main thread only) */
 unsigned long long detour_createPhys(void* b)
 {
+    BdJoinedAtModels(b);
     const unsigned long long r = orig_createPhys(b);
     if (g_wmBodyWaitN <= 0 || (r & 0xFFu) == 0 || b == 0) return r;
     const int n = (int)g_wmBodyWaitN;
@@ -17038,6 +18475,7 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
     {
         if (rp.tries > 0)   /* our call ran and the piece is gone: the kill list freed it (answers-build1b R3: one frame later) */
         {
+            BdMountedTake(rp.on, 0);
             r.removed = 1; r.dismantled = 1;
             BdNoteRemoved(key);   /* review-build1d D5 */
             ++g_copyRemoved;
@@ -17109,7 +18547,7 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
            refused for it (K1 made at K2, PLACE K2 adopted, REMOVE K1 refused, REMOVE K2 refused forever). The holder row and the piece stay. */
         std::string holder;
         const int held = BdPieceHeldByOther(b, key, &holder);
-        if (held != coopbuild::kBuildRmHeldNone)
+        if (held != coopbuild::kBuildRmHeldNone || BdTurretOtherName(b, key, &holder) != 0)
         {
             ++g_rmOtherRowRemove;
             if (!r.liveKey.empty())
@@ -17123,7 +18561,7 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
             r.removed = 1; r.dismantled = 1;
             BdNoteRemoved(key);
             std::sprintf(line, "[BUILD] REMOVE %.63s refused - the piece it finds is row %.63s (%s); this key's own row is retired without a dismantle; removeRefusedOtherRow[remove,reconcile]=%lld,%lld",
-                         key.c_str(), holder.c_str(), held == coopbuild::kBuildRmHeldByKey ? "filed under the piece's own key" : "that row's live key",
+                         key.c_str(), holder.c_str(), held == coopbuild::kBuildRmHeldByAlias ? "that row's live key" : "filed under the piece's own key",
                          g_rmOtherRowRemove, g_rmOtherRowRecon);
             BdLogRemove(line);
             return 1;
@@ -17171,6 +18609,8 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
     ld = BdDismOf(b, ld);   /* review-build1d D2: a wall segment's own +0x162, not the run's shared state */
     if (ld != 0)   /* +0x162 set: our earlier call landed (a wall's deferred flush), or something else dismantled it first - skipped */
     {
+        if (rp.tries == 0 && coopbuild::BuildRemoveTakesMounted(rp.reason) != 0) BdMountedOwn(key, b, &rp.on);
+        BdMountedTake(rp.on, b);
         r.removed = 1; r.dismantled = 1;
         BdNoteRemoved(key);   /* review-build1d D5 */
         if (rp.tries > 0) ++g_copyRemoved;
@@ -17191,6 +18631,7 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
         BdLogRemove(line);
         return 1;
     }
+    if (rp.tries == 0 && wall == 1 && rp.reason == (int)coopbuild::kBuildReasonReplaced && BdMountHold(key, b, &rp.mountWaits) != 0) { rp.nextTry = g_drainNo + 1; return 0; }
     if (rp.ownRec != 0 && wall == 1 && BdDmWallOwnScope(b) == 0) { ++g_dmWallOwnHeld; rp.nextTry = g_drainNo + kRetryGap; return 0; }   /* T-1615 (owner 2147): its group's lead refunds later, in its own update - removed here too; wall fold 2: no room - waits */
     /* FIRST the delivered mats go to 0 (on every call: nothing may re-deliver in between), so the engine's refund drops nothing.
        review-build1d D4: not for a wall copy - a wall run's delivered mats sit in its lead's shared state, zeroing them here would
@@ -17210,6 +18651,7 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
     if (rp.tries == 0) BdPieceLogLive(b, "removing", rp.ownRec != 0 ? "this-game-record" : "another-game", key.c_str(), 0);   /* owner 2038 */
     BdWalkMapNote(b, coopbuild::kWmRemoved, 0);   /* T-1294 design A: every try (a wall's dismantle may defer); the box is copied first */
     g_bdOwnMarkRm = (rp.ownRec != 0) ? 1 : 0;   /* T-1615 re-check fold A: an own piece under a removal mark - its spill was dropped by the mark's writer */
+    if (coopbuild::BuildRemoveTakesMounted(rp.reason) != 0) BdMountedOwn(key, b, &rp.on); else rp.on.clear();
     const int ok = BdDismantlePod(b, rp.tries == 0 ? FLT_MAX : kRemoveRetryAmount, &ret);   /* the engine's own dismantle path */
     g_bdOwnMarkRm = 0;
     ++rp.tries;
@@ -17229,6 +18671,7 @@ int BdRemoveOne(const std::string& key, BdRemovePend& rp)
     {
         r.removed = 1; r.dismantled = 1;
         BdNoteRemoved(key);   /* review-build1d D5 */
+        BdMountedTake(rp.on, b);
         ++g_copyRemoved;
         std::sprintf(line, "[BUILD] <- REMOVE key=%.63s removed=1 dismantled=1 how=call tries=%d wall=%d reason=%d mats(%d) %.1f -> %.1f"
                      " refundCalls=%lld refundDrops=%lld returned=%d progress %.2f/%.2f",
@@ -17367,6 +18810,7 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
     char key[kKeyCap];
     key[0] = 0;
     if (ObjectPositionKey(b, key, kKeyCap, "", 3, 1) == 0) { if (zoneScan != 0) ++g_zsSkipped; else ++g_scanNoKey; return 0; }
+    const int lowered = BdTurretName(b, key, kKeyCap);   /* 1 = a turret the load set lower: from here on `key` is its name, not its body's key */
     {   /* T-1391 fix A2 (F1807) + fold 1: a piece this game's faction owns live is this game's only when the piece record held here does
            not name another player (T2748: B's wall, re-owned by the engine's town rule, was registered here and its record rewritten as
            this game's own) - coopowner::ScanMineOf. Such a piece is never registered; an OWN row already at its key (a world an earlier
@@ -17386,6 +18830,7 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
             if (kr == g_reg.end()) kr = BdRowByLiveKey(k0);
             if (kr != g_reg.end() && kr->second.own != 0 && kr->second.via != 3)
             {
+                if (PcrInFlight(kr->first) != 0) return 0;   /* this game's write of it is not answered: the row stays until then (PcrOwnRowLookAgain) */
                 coopown::BuildRetireNote(&g_ownRetireOwed, kr->first, g_bdGen);
                 g_reg.erase(kr);
                 BdOwnDirty(2);
@@ -17500,9 +18945,12 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
             if (BoxWalkGen() == gen0) houseWait = (BdHouseHealRow(kn->first, kn->second, b, zoneScan != 0 ? "ZONESCAN" : "ROSTER scan") == houserow::kHrWait) ? 1 : 0;
             if (houseWait == 0 && kn->second.own != 0 && kn->second.via == 4 && kn->second.placeOk == 0 && kn->second.hostKey.empty() && BoxWalkGen() == gen0)
             {   /* a scan-registered piece whose ground height was not answered then: its placement input is read again now */
-                float lpos[3], lrot[4], in[3];
-                if (BdCopyF((const char*)b + kObjPos, lpos, 3) && BdOrientPod(b, lrot) && BdPlaceInputFromLive(kn->first, lpos, in) != 0)
+                float lpos[3], lrot[4], in[3], wy = 0.0f;
+                std::string wk;
+                const int mt = BdMountKeyOf(b, &wk, &wy);   /* -1 = mounted on a wall that does not answer now: the next scan asks again */
+                if (mt >= 0 && BdCopyF((const char*)b + kObjPos, lpos, 3) && BdOrientPod(b, lrot) && (mt == 1 || BdPlaceInputFromLive(kn->first, lpos, in) != 0))
                 {
+                    if (mt == 1) { in[0] = lpos[0]; in[1] = placeinput::MountInputY(lpos[1], wy); in[2] = lpos[2]; kn->second.mountKey = wk; }
                     kn->second.placeOk = 1;
                     for (int j = 0; j < 3; ++j) kn->second.placePos[j] = in[j];
                     kn->second.placeMark = 1;   /* T-1372 */
@@ -17565,6 +19013,7 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
     BdReg& r = BdRegisterOwnLive(b, std::string(key), inHouse != 0 ? ha.pos : pos, inHouse != 0 ? ha.rot : rot, p, nd, c, x, inHouse != 0 ? 0 : 1);   /* free-standing: pos is the live position, stored as a height above the ground */
     if (inHouse != 0) { ++g_houseNew; BdHouseInto(std::string(key), r, ha, "new"); }
     else { r.houseMeas = 1; BdHouseOwe(std::string(key)); }   /* the body names no house; a record that names one decides once read (BdHouseSettle) - nothing is written before */
+    if (lowered != 0) BdLiveKeyNote(std::string(key), r, b);
     const std::string scId = piecerec::MakePieceRecId(std::string(key));   /* T-1587: the stored piece record is looked up first */
     const int scArea = PcrSecOfId(scId);
     const int scApplied = (scArea >= 0 && scArea < coopbuild::kBuildZoneSectorCells && g_pcaDone[scArea] != 0) ? 1 : 0;   /* review MED-1: not applied = not known */
@@ -17592,10 +19041,10 @@ int BdScanLoaded()   /* 1 = done; 0 = the zone walk moved under it (review-build
     ::Faction* mine = LocalPlayerFaction();
     if (mine == 0) return 1;
     ++g_scanRuns;
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();   /* review-build1f C1: a zone deactivation (any thread) frees what the list names */
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     if (trunc != 0) ++g_scanTruncated;
     g_rdTrunc = trunc;
     for (int i = 0; i < n; ++i)
@@ -17606,6 +19055,7 @@ int BdScanLoaded()   /* 1 = done; 0 = the zone walk moved under it (review-build
 /* P18, the setFaction hook. Off the main thread (a zone loading its buildings) only counted. On the main thread the owner is read before
    and after the engine's own call and only the outermost call is judged (coopbuild::BuildOwnerChangeAct): a change TO this game's player
    that the mod did not write is queued by key for BdOwnerChangeDrain. No __try here (C2712): the reads are the guarded Bd* helpers. */
+void PwPubAskAgain(void* b);   /* the power section, below */
 void detour_setfaction(void* b, void* f, void* platoon)
 {
     /* T-1222 (owner 1444: a rock is never owned): the worker job set-up's claim of a world resource node is skipped - nothing is
@@ -17618,10 +19068,11 @@ void detour_setfaction(void* b, void* f, void* platoon)
         if (g_ocClaimSkipOff == 0) { ::InterlockedIncrement64(&g_ocClaimSkipped); return; }
         ::InterlockedIncrement64(&g_ocClaimSkipBypassed);   /* TEST-ONLY claimskip off: the engine's own claim runs below, as in single player */
     }
-    if (BdOnMain() == 0) { ::InterlockedIncrement64(&g_ocOffMain); orig_setfaction(b, f, platoon); return; }
+    if (BdOnMain() == 0) { ::InterlockedIncrement64(&g_ocOffMain); orig_setfaction(b, f, platoon); PwPubAskAgain(b); return; }
     void* before = (b != 0) ? BdOwnerPod(b) : 0;
     const int depth = ++g_ocDepth;
     orig_setfaction(b, f, platoon);
+    PwPubAskAgain(b);   /* its power row's need and writer hang on its owner: asked again at its next engine step */
     --g_ocDepth;
     ++g_ocSeen;
     void* after = (b != 0) ? BdOwnerPod(b) : 0;
@@ -17650,7 +19101,8 @@ void detour_setfaction(void* b, void* f, void* platoon)
 }
 
 /* P18 fold 1 (item 5), ANY THREAD (the AI asks too): Building::isForSale (vt+0x2C0, 0x29C4C0, build/decomp_29c4c0.txt). The engine's own
-   answer, refused for a house a stand-in owns (coopbuild::BuildForSaleKeep) - pointer compares, no lock, an interlocked count. A house
+   answer, refused for a house a stand-in owns (coopbuild::BuildForSaleKeep) and for a deleted building that waits here for its
+   removal (TbWaitsRemoval) - pointer compares, no lock, an interlocked count. A house
    whose residents are on hold stays for sale (owner 809 b): the buy callback below makes them first. */
 bool detour_isforsale(void* b)
 {
@@ -17658,6 +19110,7 @@ bool detour_isforsale(void* b)
     if (!r || b == 0) return r;
     void* o = *(void* const*)((const char*)b + kRootOwner);   /* the engine's own read in isForSale (param_1[2]) */
     if (coopbuild::BuildForSaleKeep(1, (o != 0 && IsStandInFaction((::Faction*)o)) ? 1 : 0) == 0) { ::InterlockedIncrement64(&g_ocNotForSale); return false; }
+    if (TbWaitsRemoval(b) != 0) { ::InterlockedIncrement64(&g_ocNotForSale); return false; }
     return r;
 }
 
@@ -17827,10 +19280,20 @@ void BdBuyMeOrig(void* b, int result, int armed)
    the house are made HERE, before the original, through the re-offer's own steps (towngen.cpp TownGenBuyHeld), so the engine's own
    purchase collects and rehomes them; when they cannot be made the waiting entry is dropped and the purchase goes on (owner 813 b).
    Asked only on result 2 when the ENGINE's isForSale (not this mod's answer) says yes and the purse covers the price as the afford
-   test asks it (townreoffer::BuyHeldAsk). MAIN THREAD only (the UI); another thread, a load or a teardown passes straight through. */
+   test asks it (townreoffer::BuyHeldAsk). MAIN THREAD only (the UI); another thread, a load or a teardown passes straight through.
+   A building an admin deleted that waits here for its removal is not sold by a window that was open already: the engine gets the
+   answer that buys nothing and takes no money. */
 void detour_buyme(void* b, int result)
 {
     int held = 0;
+    const int answer = admindelete::BuyAnswer(result, b != 0 ? TbWaitsRemoval(b) : 0);
+    if (answer != result)
+    {
+        char l[160];
+        _snprintf_s(l, sizeof(l), _TRUNCATE, "[BUILD] oc: a purchase is not done - the building is deleted and waits for its removal (answer %d passed as %d)", result, answer);
+        BdLogOc(l);
+        result = answer;
+    }
     ::InterlockedIncrement64(&g_buymeSeen);
     if (BdOnMain() == 0) ::InterlockedIncrement64(&g_buymeOffMain);
     if (result == 2 && b != 0 && BdOnMain() != 0 && !EngineWritesBlocked())
@@ -18299,6 +19762,7 @@ int PcaBodyMsgs(const PcrKept& k, coopbuild::BuildMsg* pl, coopbuild::BuildMsg* 
     if (coopbuild::DecodeBuildSaved(k.b.place.data(), k.b.place.size(), pl) != coopbuild::kBuildDecodeOk || pl->kind != coopbuild::kBuildPlace || pl->key != k.h.key) return 0;
     if (coopbuild::DecodeBuild(k.b.state.data(), k.b.state.size(), st) != coopbuild::kBuildDecodeOk || st->kind != coopbuild::kBuildState || st->key != k.h.key) return 0;
     pl->ownerSlot = coopbuild::kBuildOwnerSender;
+    (void)BdWallNotHouse(pl);
     return 1;
 }
 /* the placement a stored record gives own row r a house by: its shared piece record, else its pp.build row of this world load - each
@@ -18310,10 +19774,10 @@ int BdHouseRecordOf(const std::string& key, const BdReg& r, coopbuild::BuildMsg*
         && (k->second.h.placement == 0u || r.nonce == 0u || k->second.h.placement == r.nonce))
     {
         coopbuild::BuildMsg st;
-        if (PcaBodyMsgs(k->second, pl, &st) != 0 && !pl->hostKey.empty()) return 1;
+        if (PcaBodyMsgs(k->second, pl, &st) != 0 && !pl->hostKey.empty() && BdHouseIsWall(*pl) == 0) return 1;
     }
     std::map<std::string, coopbuild::BuildMsg>::const_iterator h = g_ppHouse.find(key);
-    if (h == g_ppHouse.end() || (h->second.nonce != 0u && r.nonce != 0u && h->second.nonce != r.nonce)) return 0;
+    if (h == g_ppHouse.end() || h->second.hostKey.empty() || (h->second.nonce != 0u && r.nonce != 0u && h->second.nonce != r.nonce) || BdHouseIsWall(h->second) != 0) return 0;
     *pl = h->second;
     return 1;
 }
@@ -18371,12 +19835,10 @@ void BdHouseTakeHeld(const std::string& key, BdReg& r)
     if (houserow::RowHouse(1, 1, had, same) == houserow::kRhTake) BdHouseTake(key, r, pl);
 }
 /* an own piece missing here: the restore road (it searches the loaded area and makes the piece only where none stands), with the
-   record's STATE. 1 = queued, 0 = a placement of the key already waits, -1 = the list is full */
+   record's STATE. 1 = queued, 0 = a placement of the key already waits */
 int PcaOwnRestore(const BdPending& from)
 {
-    for (size_t j = 0; j < g_pend.size(); ++j) if (g_pend[j].m.key == from.m.key) return 0;
-    for (size_t j = 0; j < g_wait.size(); ++j) if (g_wait[j].m.key == from.m.key) return 0;
-    if ((int)(g_pend.size() + g_wait.size()) >= kPendCap) { ++g_pendingDropped; return -1; }
+    if (g_pend.Has(from.m.key) || g_wait.Has(from.m.key)) return 0;
     if (from.m.nonce != 0) g_placeNonceRestore[from.m.key] = from.m.nonce;
     g_pend.push_back(from);
     ++g_rsQueued;
@@ -18390,19 +19852,17 @@ BdPending PcaRestoreEntry(const coopbuild::BuildMsg& pl, const coopbuild::BuildM
     return p;
 }
 /* another player's piece whose copy row stands and whose piece is not found: a re-make from the record (made with the record's STATE
-   once it lands). 1 = queued */
-int PcaRemakeQueue(const coopbuild::BuildMsg& pl, const coopbuild::BuildMsg& st, int ownerSlot)
+   once it lands) */
+void PcaRemakeQueue(const coopbuild::BuildMsg& pl, const coopbuild::BuildMsg& st, int ownerSlot)
 {
-    if ((int)(g_pend.size() + g_wait.size()) >= kPendCap) { ++g_pendingDropped; return 0; }
     BdPending p;
     p.m = pl; p.tries = 0; p.waitLogged = 0; p.nextTry = 0; p.hostLogged = 0; p.slotWaitCounted = 0;
     p.restore = 0; p.rsOutcome = 0; p.rsHasState = 1; p.st = st;
     p.fromSlot = ownerSlot; p.remake = 2;
     g_pend.push_back(p);
-    return 1;
 }
 /* an own piece's record state queued for the STATE road, which writes an own row's piece as it writes a copy's (BdApplyOne, ownRec):
-   materials, progress only for an unfinished piece. 1 = queued */
+   materials, progress only for an unfinished piece */
 /* an own record's state landed or dropped (the STATE drain): the piece is noted - with no baseline booked a first look, else a change */
 void PcaOwnStateDone(const std::string& key)
 {
@@ -18411,14 +19871,11 @@ void PcaOwnStateDone(const std::string& key)
     ++g_pcaOwnStateNoted;
     PieceRecNoteState(key, r->second);
 }
-int PcaOwnStateQueue(const coopbuild::BuildMsg& st)
+void PcaOwnStateQueue(const coopbuild::BuildMsg& st)
 {
-    std::map<std::string, BdStatePend>::iterator it = g_pendState.find(st.key);
-    if (it == g_pendState.end() && (int)g_pendState.size() >= kPendCap) { ++g_stateDropped; return 0; }
     BdStatePend& s = g_pendState[st.key];
     s.m = st; s.nextTry = 0; s.fromPlace = 0; s.waitLogged = 0; s.deferTries = 0; s.completeTries = 0; s.ruinPutPend = 0; s.ruinPutVal = 0.0f; s.ownRec = 1;
     if (st.groupStamp > g_gsClock) g_gsClock = st.groupStamp;   /* T-1408: the highest stamp seen here */
-    return 1;
 }
 /* T-1408 fold 4 (F1256), MAIN THREAD: 1 = this own piece's state is not written out yet (pp.build row, piece record) - the shared record is
    still to be applied over it here (piecerec::PieceOwnRowHold: its record's STATE queued, or its area loaded and its records not applied
@@ -18471,12 +19928,6 @@ int PcaOwnRowsState()
     if (StoreOwnRestorePending()) return -1;
     return StoreOwnBuildRowsRead() != 0 ? 1 : 0;
 }
-/* T-1240 (T2039 LEG F): the dead-handle gate's answer - PcaOwnRowsState, except a load whose store had no record yet ("no-record")
-   answers 1: a house owner that started with an empty store took a handed piece only after a restart */
-int PcaHandedRowsState()
-{
-    return coopbuild::BuildHandedRowsState(StoreOwnRestorePending() ? 1 : 0, StoreOwnBuildRowsRead(), StoreOwnRestoreNoRecord());
-}
 /* a make on an unfinished live search (or before this load's own rows are handed) asked again by an event (piecerec::PieceLookDue):
    id -> why, whether it was the area's first apply since the world load (decision 1067 decides by it), and whether an event made it due.
    Dropped at the area's unload and at world teardown */
@@ -18521,6 +19972,47 @@ int PcaOwnMakeState(const std::string& key, int fresh, BdPending* re)
 }
 void PwLiveQueue(const std::string& key, int owe);   /* the power section below, this namespace */
 void PwLiveAreaLeft(int c);   /* the power section below, this namespace: a left area's dropped and given-up LIVE applies forgotten */
+/* MAIN THREAD (PcaApplyOne): another player's live record over this game's own row of the piece - coopowner::OwnRowYield decides. An
+   ended row goes as the scan ends one: its pp.build row retires, no REMOVE, no removal mark, no tombstone; the standing piece is given
+   to that player's stand-in first (this game's owned list with it), so the placement road below takes it on as that player's copy.
+   An owner write that did not take leaves the row and is asked again after the area's next walk. */
+int PcaOwnRowYield(const std::string& id, const PcrKept& k, int mySlot)
+{
+    const std::string& key = k.h.key;
+    std::map<std::string, BdReg>::iterator row = g_reg.find(key);
+    const int ownRow = (row != g_reg.end() && row->second.own != 0 && row->second.via != 3 && row->second.removed == 0 && row->second.dismantled == 0) ? 1 : 0;
+    const int held = coopowner::PieceOwnerOfHeld(k.h.ownerSlot, (k.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0);
+    if (ownRow == 0 || coopowner::ScanMineOf(1, held, mySlot) != coopowner::kSmOtherRecord) return coopowner::kOyNone;
+    coopbuild::BuildMsg pl, st;
+    if (PcaBodyMsgs(k, &pl, &st) == 0) return coopowner::kOyNone;   /* it does not read: nothing is done with it */
+    const BdReg& r = row->second;
+    std::map<std::string, PcrW>::const_iterator w = g_pcrW.find(id);
+    const int inFlight = PcrInFlight(key);   /* whatever made the row: taken, the piece is this game's; refused, PcrOwnRowLookAgain asks again */
+    const int placedOpen = (w != g_pcrW.end()) ? PcrPlacedOpen(w->second, r, k.h.placement) : 0;
+    int fv = 0;
+    void* const live = BdFindPiece(key, r, &fv);
+    int act = coopowner::OwnRowYield(ownRow, held, mySlot, inFlight, placedOpen, r.handed == 2 ? 1 : 0, piecerec::PieceApplySamePlacement(0, k.h.placement, r.nonce),
+                                     live != 0 ? 1 : (fv == kObjKeyNone ? 0 : -1));
+    if (act == coopowner::kOyEnd && live != 0 && BdOwnerPod(live) == (void*)LocalPlayerFaction())
+    {
+        ::Faction* const back = OwnerFactionForSlot(held, true);
+        if (back != 0 && BdOwnerSetBack(live, (void*)back, 0) != 0) ++g_scanOwnerSetBack;
+        else act = coopowner::kOyWait;
+    }
+    char line[360];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "own row key=%.63s: its live record names player %d (this game is %d) - %s", key.c_str(), held, mySlot,
+                act == coopowner::kOyEnd ? "the own row ends (no REMOVE), the piece is that player's"
+                : act == coopowner::kOyPlaced ? "kept: this game's own write of it is not answered yet"
+                : act == coopowner::kOyHanded ? "kept: handed to this game, the record is older" : "asked again after the area's next walk");
+    PcaSay(line);
+    if (act != coopowner::kOyEnd) return act;
+    coopown::BuildRetireNote(&g_ownRetireOwed, key, g_bdGen);
+    g_pendState.erase(key);   /* a state queued for the own piece is not the copy's */
+    g_reg.erase(row);
+    BdOwnDirty(2);
+    ++g_scanOwnRowRetired;
+    return act;
+}
 int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
 {
     const std::string& key = k.h.key;
@@ -18535,6 +20027,8 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
         std::map<std::string, unsigned int>::const_iterator sg = g_pcaSeenGen.find(id);
         seenSkip = piecerec::PieceSeenGenSkip(fresh, (sg != g_pcaSeenGen.end() && PcaSeenLoadValid(id, area) != 0) ? 1 : 0, sg != g_pcaSeenGen.end() ? sg->second : 0u, k.h.generation);
     }
+    const int oy = PcaOwnRowYield(id, k, mySlot);   /* before the row is read: an ended own row is gone from here on */
+    if (oy == coopowner::kOyPlaced || oy == coopowner::kOyHanded) { g_pcaLookAgain.erase(id); return 0; }   /* not noted as seen */
     std::map<std::string, BdReg>::iterator row = g_reg.find(key);
     const int rowCur = (row != g_reg.end() && row->second.removed == 0 && row->second.dismantled == 0 && row->second.gen == g_bdGen) ? 1 : 0;
     const int ownRow = (rowCur != 0 && row->second.own != 0 && row->second.via != 3) ? 1 : 0;
@@ -18599,6 +20093,18 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
         PcaSay(sl);
         return 0;
     }
+    if (piecerec::PieceTookNoMake(own, ch, ownRow, PcrTookOf(id), k.h.placement) != 0)
+    {   /* this game took this very placement down and the world server does not know it: nothing is made, nothing of it is laid - the
+           removal goes (again). Another placement at the key, a later one of this player or another player's, is made as ever */
+        g_pcaLookAgain.erase(id);
+        ++g_pcaTookDown;
+        const int again = PcrTookOweAgain(id, key, k.h.placement);
+        char tl[360];
+        _snprintf_s(tl, sizeof(tl), _TRUNCATE, "apply %.90s none gen=%u placement=%u - this game took this placement down and its removal is not confirmed: not made, the removal mark %s; tookDownNotMade=%lld",
+                    id.c_str(), k.h.generation, k.h.placement, again != 0 ? "is owed again" : "is already owed or under way", g_pcaTookDown);
+        PcaSay(tl);
+        return 0;
+    }
     {   /* the record's LIVE part (a power piece's switch, gets battery, battery, input stocks): written onto the standing piece where it
            differs, or owed to the piece a make brings - the record outranks the area save's values (piecerec::PieceLiveApplyChoice) */
         const int la = piecerec::PieceLiveApplyChoice(removed, body, piecerec::PieceLivePowerKnown(k.b.live), seenSkip, writerMine, fresh, ch);   /* a doors-only part is never queued or owed as power */
@@ -18617,7 +20123,7 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
     const char* why = "";
     int word = ch;
     int waitNoState = 0;   /* a waiting placement that carries no state: this record is not noted as seen */
-    const int lookUnknown = piecerec::PieceApplyLookUnknown(own, ch, present, (own != 0 && fresh != 0) ? PcaOwnRowsState() : 1);
+    const int lookUnknown = (oy == coopowner::kOyWait) ? 1 : piecerec::PieceApplyLookUnknown(own, ch, present, (own != 0 && fresh != 0) ? PcaOwnRowsState() : 1);
     if (lookUnknown == 0) g_pcaLookAgain.erase(id);
     if (ch == piecerec::kPaUnreadable) { ++g_pcaUnreadable; why = "its PLACE / STATE do not decode - nothing done"; }
     else if (ch == piecerec::kPaNone)
@@ -18638,8 +20144,8 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
             int carried = 0;
             if (body != 0)
             {
-                for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.key == key && g_pend[i].rsHasState != 0) { g_pend[i].st = st; ++carried; }
-                for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.key == key && g_wait[i].rsHasState != 0) { g_wait[i].st = st; ++carried; }
+                if (g_pend.Has(key)) for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.key == key && g_pend[i].rsHasState != 0) { g_pend[i].st = st; ++carried; }
+                if (g_wait.Has(key)) for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.key == key && g_wait[i].rsHasState != 0) { g_wait[i].st = st; ++carried; }
                 std::map<std::string, BdStatePend>::iterator ps = g_pendState.find(key);
                 if (ps != g_pendState.end() && ps->second.fromPlace == 0) { ps->second.m = st; ps->second.nextTry = 0; ++carried; }
             }
@@ -18657,16 +20163,16 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
     else if (ch == piecerec::kPaRemove && own != 0 && present == 0)
     {   /* an own piece still waiting to be placed under a removal mark: the waiting placement of that very placement is cancelled */
         int n = 0;
-        for (size_t i = 0; i < g_pend.size(); )
+        if (g_pend.Has(key)) for (size_t i = 0; i < g_pend.size(); )
         {
             if (g_pend[i].m.key == key && piecerec::PieceApplySamePlacement(1, k.h.placement, g_pend[i].m.nonce) != 0)
-            { BdKeptPendDropped(g_pend[i]); BdRemakeDropped(g_pend[i]); g_pend.erase(g_pend.begin() + (std::ptrdiff_t)i); ++n; }
+            { BdKeptPendDropped(g_pend[i]); BdRemakeDropped(g_pend[i]); g_pend.EraseAt(i); ++n; }
             else ++i;
         }
-        for (size_t i = 0; i < g_wait.size(); )
+        if (g_wait.Has(key)) for (size_t i = 0; i < g_wait.size(); )
         {
             if (g_wait[i].m.key == key && piecerec::PieceApplySamePlacement(1, k.h.placement, g_wait[i].m.nonce) != 0)
-            { BdKeptPendDropped(g_wait[i]); BdRemakeDropped(g_wait[i]); g_wait.erase(g_wait.begin() + (std::ptrdiff_t)i); ++n; }
+            { BdKeptPendDropped(g_wait[i]); BdRemakeDropped(g_wait[i]); g_wait.EraseAt(i); ++n; }
             else ++i;
         }
         if (n > 0)
@@ -18723,15 +20229,14 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
             else ++g_pcaOwnMatsRecord;
         }
         if (q > 0) { ++g_pcaMade; why = "an own piece missing here: the restore road (made only where a complete search finds none)"; }
-        else if (q == 0) { ++g_pcaNone; word = piecerec::kPaNone; why = "a placement of the key already waits"; }
-        else { ++g_pcaSkipped; word = piecerec::kPaNone; why = "SKIPPED: the placement list is full"; }
+        else { ++g_pcaNone; word = piecerec::kPaNone; why = "a placement of the key already waits"; }
     }
     else if (ch == piecerec::kPaMake)
     {
         if (copyRow != 0 && pending == 0)
         {
-            if (PcaRemakeQueue(pl, st, k.h.ownerSlot) != 0) { ++g_pcaMade; why = "its copy row stands, its piece does not: a re-make from the record"; }
-            else { ++g_pcaSkipped; word = piecerec::kPaNone; why = "SKIPPED: the placement list is full"; }
+            PcaRemakeQueue(pl, st, k.h.ownerSlot);
+            ++g_pcaMade; why = "its copy row stands, its piece does not: a re-make from the record";
         }
         else
         {
@@ -18744,15 +20249,12 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
     {   /* an own piece standing: a holder's record whole, or this game's own record with the save's materials kept */
         coopbuild::BuildMsg os = st;
         if (ownRule == piecerec::kPoOwnKeepMats) os.nMats = 0;   /* no material is written: the save's stay (nothing is duplicated) */
-        if (PcaOwnStateQueue(os) != 0)
-        {
-            ++g_pcaOwnStated;
-            if (ahead != 0) ++g_pcaRecordAheadApplied;
-            if (ownRule == piecerec::kPoOwnKeepMats) { ++g_pcaOwnMatsKept; why = "own piece, its own record at the first apply since load: progress / finished from the record, the save's materials kept"; }
-            else why = piecerec::PieceApplyProgressGoes(st.complete, liveComplete) != 0 ? "own piece: the holder's record state on the STATE road (progress and materials)"
-                                                                                        : "own piece, finished: the holder's record materials on the STATE road (its progress kept)";
-        }
-        else { ++g_pcaSkipped; word = piecerec::kPaNone; why = "SKIPPED: the STATE list is full"; }
+        PcaOwnStateQueue(os);
+        ++g_pcaOwnStated;
+        if (ahead != 0) ++g_pcaRecordAheadApplied;
+        if (ownRule == piecerec::kPoOwnKeepMats) { ++g_pcaOwnMatsKept; why = "own piece, its own record at the first apply since load: progress / finished from the record, the save's materials kept"; }
+        else why = piecerec::PieceApplyProgressGoes(st.complete, liveComplete) != 0 ? "own piece: the holder's record state on the STATE road (progress and materials)"
+                                                                                    : "own piece, finished: the holder's record materials on the STATE road (its progress kept)";
     }
     else if (ch == piecerec::kPaReown)
     {   /* the record's owner; the area's walk re-owns the piece (BdRebuildRestoreZone) and the area is applied again after it - its
@@ -18769,8 +20271,8 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
         why = piecerec::PieceApplyProgressGoes(st.complete, liveComplete) != 0 ? "its STATE on the STATE road (progress and materials)" : "its STATE on the STATE road (finished: materials; the road keeps a finished piece's progress)";
         if (piecerec::PieceApplyStateGoes(present, 0) != 0) BdOwnerWordIn(st, k.h.ownerSlot, k.h.ownerSlot);
     }
-    if (word != piecerec::kPaUnreadable && word != piecerec::kPaReown && std::strncmp(why, "SKIPPED", 7) != 0 && waitNoState == 0)
-    {   /* decided at this generation (a re-own is applied again after the walk; a skip is tried again) */
+    if (word != piecerec::kPaUnreadable && word != piecerec::kPaReown && waitNoState == 0)
+    {   /* decided at this generation (a re-own is applied again after the walk) */
         PcaSeenLoadSync(id, area);
         unsigned int& sg = g_pcaSeenGen[id];
         sg = piecerec::PieceSeenGenNote(sg, k.h.generation);
@@ -18782,15 +20284,39 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
     PcaSay(line);
     return (word == piecerec::kPaNone || word == piecerec::kPaUnreadable) ? 0 : 1;
 }
+/* an own pp.build row (its key, its PLACE's placement number) against the piece record held here - coopowner::SavedRowOfOther: 1 = the piece
+   is another player's, the row is not used and leaves the list. A lone game reads no records. where: the step that asks, for the line */
+int PcaSavedRowGoes(const std::string& key, unsigned int rowPlacement, const char* where)
+{
+    if (RoleIsSingle()) return 0;
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+    if (k == g_pcrKept.end()) return 0;
+    const int removed = (k->second.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0;
+    const int me = StoreOwnSideSlot();
+    if (coopowner::SavedRowOfOther(k->second.h.ownerSlot, removed, k->second.h.placement, rowPlacement, me, PcrInFlight(key)) == 0) return 0;
+    ++g_pcaPpDropped;
+    char line[300];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "saved own row key=%.63s dropped at the %s: its %s names player %d (this game is %d)", key.c_str(), where,
+                removed != 0 ? "removal mark" : "live record", k->second.h.ownerSlot, me);
+    PcaSay(line);
+    return 1;
+}
 /* one area: every kept record of it, its held pp.build rows (their record decides), and its standing rows with no record (counted) */
-/* the held pp.build rows of area c, each against its record (laid, dropped under its removal mark, or the record decided); a row whose
-   piece's make waits (g_pcaLookAgain) stays held - it is that make's materials */
+/* the held pp.build rows of area c, each against its record (another player's piece: dropped; laid, dropped under its removal mark, or the
+   record decided); a row whose piece's make waits (g_pcaLookAgain) stays held - it is that make's materials */
 void PcaHeldRowsArea(int c)
 {
     for (std::map<std::string, BdPending>::iterator h = g_pcaPpHeld.begin(); h != g_pcaPpHeld.end(); )
     {
         const std::string id = piecerec::MakePieceRecId(h->first);
         if (PcrSecOfId(id) != c) { ++h; continue; }
+        if (PcaSavedRowGoes(h->first, h->second.m.nonce, "restore") != 0)
+        {
+            coopown::BuildRetireNote(&g_ownRetireOwed, h->first, g_bdGen);
+            BdOwnDirty(2);
+            g_pcaPpHeld.erase(h++);
+            continue;
+        }
         if (g_pcaLookAgain.find(id) != g_pcaLookAgain.end()) { ++h; ++g_pcaHeldKeptForLook; continue; }   /* its make waits: the row is its materials */
         std::map<std::string, PcrKept>::const_iterator kr = g_pcrKept.find(id);
         const int pc = piecerec::PiecePpRowChoice(0, 1, 1, kr != g_pcrKept.end() ? 1 : 0,
@@ -19033,10 +20559,10 @@ void BdZoneScanTick()
     if (pick < 0) return;
     g_bdZoneLastPick = coopbuild::BuildZoneSectorIndex(sx[pick], sy[pick]);   /* T-274 fold (LOW-2): the next pick starts after it */
     g_bdSpots.erase(g_bdZoneLastPick);
-    static void* list[4096];
+    static BuildingList list;
     int trunc = 0;
     const long long gen0 = BoxWalkGen();   /* taken before the list, as BdScanLoaded does */
-    const int m = LoadedBuildingsInSector(sx[pick], sy[pick], list, 4096, &trunc);
+    const int m = LoadedBuildingsInSector(sx[pick], sy[pick], &list, &trunc);
     if (m < 0) { ++g_zsRefused; return; }
     const long long f0 = g_zsFound, r0 = g_zsRegistered, k0 = g_zsKnown, u0 = g_zsFurn, i0 = g_zsInner, s0 = g_zsSkipped;
     int moved = 0;
@@ -19048,6 +20574,7 @@ void BdZoneScanTick()
         if (!g_helpIn.empty()) BdHelpWallWake(coopbuild::kBuildWakeAreaLaid, "an area's walk ended (given up)");   /* T-1408 fold 2 */
         BdRebuildRestoreArea(sx[pick], sy[pick]);   /* T-492: the restore looks rows up by key, not through this walk's list - it runs for a given-up area too */
         ItemOwnRepointArea();   /* stolen marks on items the area restored may name a body rebuilt since: re-pointed at the next walk */
+        StoreOwedHomeAreaLoaded(sx[pick], sy[pick]);   /* T-1663: its owed homes too - each building is found by its key, not through this walk's list */
         if (const int sw_qd = QuietLogDecide(&s_rlZsLines, "[BUILD] ZONESCAN sector", 0, 0))
         {
             ++g_zsLines;
@@ -19062,6 +20589,7 @@ void BdZoneScanTick()
     ++g_zsZones;
     DoorsRecAreaLoaded(g_bdZoneLastPick);   /* T-1400 review 1: an area with owed door keys - looked up by key now its zone has loaded */
     ItemOwnRepointArea();   /* stolen marks on items the area restored may name a body rebuilt since: re-pointed at the next walk */
+    StoreOwedHomeAreaLoaded(sx[pick], sy[pick]);   /* T-1663: the squads owed a home building in this area are given it (a trader's window shows that building's counters) */
     BdHouseWalkDone(g_bdZoneLastPick);   /* pieces whose house did not answer: their areas are looked at again */
     g_showPubDue = 1;   /* T-1580 (F2548 c): the town loader may have set a copy's open-to-public mark back - laid again at the next drain */
     if (!g_helpIn.empty()) BdHelpWallWake(coopbuild::kBuildWakeAreaLaid, "an area's pieces were laid here");   /* T-1408 fold 2: the event that can make a group whole */
@@ -19098,22 +20626,22 @@ int BdTombZone(const std::string& key, const BdTombInfo& ti, int* sxOut, int* sy
 /* P87 fold 2 (MED), MAIN THREAD: the furniture branch's second look. BdFindInHost compares keys exactly, but a layout piece's key can
    drift across a reload - an own keyed piece inside the host within ItBoxResolve's window of the tombstone key (BoxKeyNearKey) is
    taken as the owner's piece. 1 = an own piece, not dismantled, stands there; 2 = only an own dismantling one; 3 = none found but the
-   list was not complete (a building not resolved or not keyed, a truncated or torn list); 0 = a complete list, none */
+   list was not complete (coopbuild::BuildHouseSearchAnswer: dead entries of a loaded house count as no piece); 0 = a complete list, none */
 int BdTombNearOwnInHost(void* host, const std::string& key, void** found = 0)   /* P14: *found = the own piece (result 1) */
 {
     int listed = -1, trunc = 0, torn = 0;
     const int n = InteriorPieceIds(host, g_bdIds, kBdInteriorCap, &listed, &trunc, &torn);
     void* mine = (void*)LocalPlayerFaction();
-    int typed = 0, checked = 0, dismNear = 0;
+    int typed = 0, checked = 0, dead = 0, dismNear = 0;
     for (int i = 0; i < n; ++i)
     {
         const unsigned int* f = g_bdIds + (size_t)i * 5;
         if (f[0] != 0 || (f[3] == 0 && f[4] == 0)) continue;   /* BUILDING (0) only, as BdFindInHost */
         ++typed;
-        hand h(f[3], f[4], (itemType)f[0], f[1], f[2]);
-        void* b = (void*)h.asBuilding();
-        unsigned int ids[5];
-        if (b == 0 || ObjectHandIds(b, ids) == 0 || std::memcmp(ids, f, sizeof(ids)) != 0) continue;
+        void* b = 0;
+        const int kind = BdHostEntry(f, &b);
+        if (kind == coopbuild::kBheDead) ++dead;
+        if (b == 0) continue;
         void* o = BdOwnerPod(b);
         if (mine == 0 || o != mine) { ++checked; continue; }
         char k[kKeyCap];
@@ -19125,7 +20653,9 @@ int BdTombNearOwnInHost(void* host, const std::string& key, void** found = 0)   
         dismNear = 1;
     }
     if (dismNear != 0) return 2;
-    return (mine != 0 && listed >= 0 && trunc == 0 && torn == 0 && n == listed && checked == typed) ? 0 : 3;
+    BdHostSearchNote s;
+    BdHostNoteSet(&s, listed, n, trunc, torn, typed, checked, checked, dead);
+    return (mine != 0 && BdHostSearchEnd(host, key.c_str(), &s) == kObjKeyNone) ? 0 : 3;
 }
 /* P87 fold 2: mayLook 0 = no live lookup allowed (this call's cap spent) - a tombstone that would be looked up is left for later
    (*looked = -1); *looked = 1 when a lookup was made. LOW 1: the zone must be loaded NOW (ZoneLoadedSectorTri, the engine's own
@@ -19271,10 +20801,11 @@ void BdTombLoaded(const coopbuild::BuildMsg& m, const std::string& ledBytes)   /
     if (isNew != 0)
     {
         BdTombInfo& ti = g_tombInfo[key];
-        ti.readBack = 1; ti.verified = 0; ti.sent = 1; ti.nonce = m.nonce;
+        ti.readBack = 1; ti.verified = 0; ti.sent = 1; ti.nonce = m.nonce; ti.reason = (int)m.reason;
         ti.tail = ((m.rmFlags & coopbuild::kBuildRmTombTail) != 0) ? 1 : 0;
         ti.furn = ((m.rmFlags & coopbuild::kBuildRmFurniture) != 0) ? 1 : 0;
         ti.hostKey = (ti.furn != 0) ? m.hostKey : std::string();
+        if ((m.rmFlags & coopbuild::kBuildRmOwed) != 0) PcrTookNote(piecerec::MakePieceRecId(key), m.nonce);   /* this game ended before the world server confirmed it */
         if (!ledBytes.empty() && coopbuild::BuildLedgerDecode(ledBytes, &ti.led)) ++g_ledRead;   /* P14 fold 1: a row before fold 1 holds an empty STATE - no ledger */
     }
     g_tombSendOwed = 1;
@@ -19549,12 +21080,14 @@ void BdTombKillDrain()
                 if (look == 1 && ObjectPositionKey(b, fk, kKeyCap, "", 3, 1) != 0)
                 {   /* P14 fold 1 (F2): the FOUND piece's own key - the lookup's window (0.1 u) can answer a rebuilt piece */
                     foundKey = fk;
-                    exact = (foundKey == key) ? 1 : 0;
+                    exact = (foundKey == key || (tinfo.furn != 0 && BdTurretSank(b, key, tinfo.hostKey) != 0)) ? 1 : 0;   /* a turret the load set lower is the retired piece */
                     std::map<std::string, BdReg>::const_iterator rn = g_reg.find(foundKey);
                     named = (rn != g_reg.end() && rn->second.removed == 0 && rn->second.dismantled == 0) ? 1 : 0;
                 }
                 else if (look == 1) look = 2;   /* its key unreadable: not settled */
                 inner = (look == 1 && BdPtrAt(b, kBInterior) != 0) ? 1 : 0;   /* F4 */
+                const int asWall = (inner != 0 && BdIsWall(b) == 1) ? 1 : 0;
+                inner = coopbuild::BuildTombPanelAsks(inner, asWall, (asWall != 0 && (tinfo.reason == (int)coopbuild::kBuildReasonReplaced || BdWallGoesOn(key) != 0)) ? 1 : 0);
                 if (inner != 0 && kl.tries == 0)
                 {   /* T-1372 attempt 2 + review fold (B1, F2): the panel's teardown walks both interior sets and reads no owner - it is called
                        only once both read whole here with every resolved entry this game's own, and no furniture removal waits on this house */
@@ -19614,7 +21147,8 @@ void BdTombKillDrain()
             if (kl.tries > 0) ++g_p14Removed; else ++g_p14Gone;
             _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] tombstone key=%.63s: %s (calls=%d matsBefore=%.1f) - the tombstone stays; its REMOVE goes to the"
                         " other game once verified absent; p14Removed=%lld p14Gone=%lld", key.c_str(),
-                        kl.tries > 0 ? "the save's piece is GONE - removed here, its refund dropped again less the escape ledger" : "no piece stands at the key any more (nothing removed here)",
+                        kl.tries > 0 ? (tinfo.reason == (int)coopbuild::kBuildReasonReplaced ? "the save's piece is GONE - removed here, it goes on under another key"
+                                                                                              : "the save's piece is GONE - removed here, its refund dropped again less the escape ledger") : "no piece stands at the key any more (nothing removed here)",
                         kl.tries, kl.matsBefore, g_p14Removed, g_p14Gone);
             BdLogP14(line);
             g_tombKill.erase(it);
@@ -19693,7 +21227,9 @@ void BdTombKillDrain()
            state is never refunded (0x29DBD0), only read */
         const int wall = BdIsWall(b);
         float before = 0.0f, after = 0.0f;
-        const int mode = coopbuild::BuildTombKillMats(wall == 1 ? 1 : 0, kl.refunded);   /* P14 fold 2 (D4): once a call's refund fired, a retry zeroes them */
+        const int goesOn = (tinfo.reason == (int)coopbuild::kBuildReasonReplaced) ? 1 : 0;   /* the piece stands under another key, its materials with it */
+        if (kl.tries == 0 && wall == 1 && goesOn != 0 && BdMountHold(key, b, &kl.mountWaits) != 0) { kl.nextTry = g_drainNo + 1; continue; }
+        const int mode = coopbuild::BuildTombKillMats(wall == 1 ? 1 : 0, kl.refunded, goesOn);   /* P14 fold 2 (D4): once a call's refund fired, a retry zeroes them */
         int nz = -1;
         kl.wall = (wall == 1) ? 1 : 0;
         if (mode == coopbuild::kBuildTombMatsZero) { nz = BdMatsSumZero(b, 1, &before); ++g_p14RetryZeroed; }
@@ -19789,8 +21325,9 @@ void BdTombKillDrain()
         }
         else
             _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] tombstone key=%.63s: the save's own piece dismantled here (try %d) wall=%d mats(%d) %.1f -> %.1f"
-                        " refundCalls=%lld dismantled=%d returned=%d - its refund drops again less the escape ledger", key.c_str(),
-                        kl.tries, wall, nz, before, after, g_refundSeen - rf0, stOk != 0 ? ad : -1, ret);
+                        " refundCalls=%lld dismantled=%d returned=%d - %s", key.c_str(),
+                        kl.tries, wall, nz, before, after, g_refundSeen - rf0, stOk != 0 ? ad : -1, ret,
+                        goesOn != 0 ? "nothing drops: the piece goes on under another key" : "its refund drops again less the escape ledger");
         BdLogP14(line);
     }
 }
@@ -19826,6 +21363,16 @@ void BdReconQueue(const std::string& key, int fromSlot)
     g_recon[key] = rc;
     ++g_reconQueued;
 }
+/* MAIN THREAD: 1 = `key` is the marked row of a copy taken away under its own live key, and `b`, which the search named for it, is a turret or
+   light at another height: the one made since on the wall, not the copy come back */
+int BdOldCopyOther(const std::string& key, void* b)
+{
+    std::map<std::string, BdCopyEnt>::const_iterator it = g_copyList.find(key);
+    float ky = 0.0f, p[3];
+    if (it == g_copyList.end() || it->second.rec.alias == 0 || it->second.rec.removed == 0 || !it->second.rec.hostKey.empty()) return 0;
+    if (BdMountable(b) == 0 || placeinput::KeyHeightOf(key, &ky) != 1 || !BdCopyF((const char*)b + kObjPos, p, 3)) return 0;
+    return placeinput::MountBodyIs(0, p[1], ky) != 0 ? 0 : 1;
+}
 /* P87, MAIN THREAD (BuildCopyDrain: the K2 safe point). At most kReconPerDrain lookups per safe point. Each key is judged against the
    stand-in of ITS sender; a key whose sender's slot or stand-in is not known here yet is asked again later (reconLinkUnknown) - never
    judged against another player's stand-in. */
@@ -19850,6 +21397,7 @@ void BdReconDrain()
         {
             live = ObjectByPositionKey(key.c_str());
             v = ObjectByPositionKeyVerdict();
+            if (live != 0 && BdOldCopyOther(key, live) != 0) { live = 0; v = kObjKeyNone; }
         }
         float lp = 0, ln = 0;
         int lc = 0, ld = 0, lx = 0;
@@ -19878,11 +21426,11 @@ void BdReconDrain()
         }
         std::string holder;   /* T-1372 A2: the piece the unlisted key resolves by position may be another live row's (a re-key's new key) */
         const int held = (act == coopbuild::kBuildReconRemove) ? BdPieceHeldByOther(live, key, &holder) : coopbuild::kBuildRmHeldNone;
-        if (held != coopbuild::kBuildRmHeldNone)
+        if (held != coopbuild::kBuildRmHeldNone || (act == coopbuild::kBuildReconRemove && BdTurretOtherName(live, key, &holder) != 0))
         {
             ++g_rmOtherRowRecon;
             _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] REMOVE %.63s refused - the piece it finds is row %.63s (%s; the reconcile takes no copy row for it); removeRefusedOtherRow[remove,reconcile]=%lld,%lld",
-                        key.c_str(), holder.c_str(), held == coopbuild::kBuildRmHeldByKey ? "filed under the piece's own key" : "that row's live key",
+                        key.c_str(), holder.c_str(), held == coopbuild::kBuildRmHeldByAlias ? "that row's live key" : "filed under the piece's own key",
                         g_rmOtherRowRemove, g_rmOtherRowRecon);
             BdLogP87(line);
         }
@@ -19907,7 +21455,7 @@ void BdReconDrain()
             r.hostKey.clear(); r.liveKey.clear(); r.keySame = 1;
             r.ownerSlot = senderSlot; r.gen = g_bdGen; r.nonce = 0; r.handed = 0;
             BdRemovePend& rp = g_pendRemove[key];
-            rp.reason = (int)coopbuild::kBuildReasonDismantled; rp.tries = 0; rp.waitLogged = 0; rp.deferLogged = 0; rp.nextTry = 0; rp.matsBefore = 0.0f;
+            rp.reason = 0; rp.tries = 0; rp.waitLogged = 0; rp.deferLogged = 0; rp.nextTry = 0; rp.matsBefore = 0.0f;
             rp.missTries = 0;
             ++g_reconRemoved;
             _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] reconcile key=%.63s sid=%.80s ownerWas=%s ownerFixed=%d REMOVED: its owner (slot %d) no longer lists it - the piece this game's save brought back is taken as its copy and removed the REMOVE way (mats zeroed: no refund); reconcileRemoved=%lld",
@@ -20018,6 +21566,7 @@ int BdRosterOne(const std::string& key, int to)   /* [m11c2f1-1] to: the one slo
     m.complete = (unsigned char)(c != 0 ? 1 : 0);
     m.progress = p; m.needed = nd;
     m.nonce = r.nonce;   /* house2 fold 2: the placement's nonce (0 = unknown - none on the wire) */
+    m.mountKey = r.mountKey;
     if (furn != 0)
     {
         m.hostKey = r.hostKey;
@@ -20059,14 +21608,14 @@ int BdRosterOne(const std::string& key, int to)   /* [m11c2f1-1] to: the one slo
 }
 
 /* mmo8a3 (C), MAIN THREAD (BdRosterTick, link up): one owed REMOVE for a re-keyed restore's OLD key, through the same message
-   BdSendRemove sends (reason 1). 1 = sent (or not encodable: dropped, logged), 0 = the send failed - kept for the next tick. The
+   BdSendRemove sends (the piece stands on under its other key: replaced). 1 = sent (or not encodable: dropped, logged), 0 = the send failed - kept for the next tick. The
    other game removes a COPY ROW it holds at that key (BdRemoveOne); a piece it has only from its own save is not a copy row there. */
 int BdSendOwedRemove(const std::string& key)
 {
     coopbuild::BuildMsg m;
     m.kind = coopbuild::kBuildRemove;
     m.key = key;
-    m.reason = (unsigned char)coopbuild::kBuildReasonDismantled;
+    m.reason = (unsigned char)coopbuild::kBuildReasonReplaced;
     char line[300];
     if (!coopbuild::BuildEncodable(m))
     {
@@ -20074,7 +21623,7 @@ int BdSendOwedRemove(const std::string& key)
         BdLogRemove(line);
         return 1;
     }
-    PieceRecRemoved(key, 0u, (int)coopbuild::kBuildReasonDismantled);   /* no message: the old key's record becomes a removal mark */
+    PieceRecRemoved(key, 0u, (int)coopbuild::kBuildReasonReplaced);   /* no message: the old key's record becomes a removal mark */
     ++g_rsOweRemoveSent;
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] old key=%.63s of a re-keyed restore: its piece record becomes a removal mark (the piece's record follows under its created key)",
                 key.c_str());
@@ -20091,7 +21640,7 @@ struct BdDmOweSend
         coopbuild::BuildMsg m;
         m.kind = coopbuild::kBuildRemove;
         m.key = key;
-        m.reason = (unsigned char)coopbuild::kBuildReasonDismantled;
+        m.reason = (unsigned char)BdRemovedReason(key);
         std::map<std::string, BdTombInfo>::iterator ti = g_tombInfo.find(key);   /* P87 fold 1: a tombstone's REMOVE carries its placement's nonce (H2); a repeat says so (L3) */
         if (ti != g_tombInfo.end()) { m.nonce = ti->second.nonce; if (ti->second.sent != 0) m.rmFlags = coopbuild::kBuildRmResend; }
         char line[300];
@@ -20260,19 +21809,27 @@ static volatile LONG g_engRmPostLive = 0;   /* postponed captures held now (stat
 static volatile LONGLONG g_engRmPostFreed = 0, g_engRmPostAged = 0;   /* re-check fold F: postponed captures dropped (an unload, another object at the address), aged out */
 static volatile LONG g_engRmLock = 0;       /* re-check fold N3: one spin lock over every move into or out of state 3 (memory only, no engine call inside) */
 static volatile LONG g_engRmOtherPending = 0;   /* re-check fold N2: log-only events queued since BuildTick's last drain */
-static const LONG kEngRmOtherPerTick = 16;      /* at most this many of the 512-entry queue's places between two drains */
+static const LONG kEngRmOtherPerTick = 16;      /* at most this many log-only events queued between two drains */
 static long long g_engRmMarked = 0, g_engRmSkipped = 0, g_engRmLost = 0, g_engRmOtherOwn = 0, g_engRmLever = 0;
 static int g_engRmOtherLines = 0;
 /* T-1372 review fold 4: the log-only events of OWN rows are counted at BuildTick; past this many in a game life the destroy note stops
-   queuing log-only events at all (the queue serves progress too). Other players' copies and town buildings never count toward it. */
+   queuing log-only events at all. Other players' copies and town buildings never count toward it. */
 static const long long kEngRmOtherQueueCap = 200;
 static volatile LONG g_engRmOtherStop = 0;
 /* T-1372 review folds 2 + 3: the capture slots. 0 free; 1 captured (between the note and the engine's answer, the noting thread's own);
-   2 queued with door keys (BuildTick takes the keys and frees it); 3 postponed (a for-good capture whose destroy the engine queued -
-   kept until the same object's destroy completes, or taken back when every slot is in use). */
+   3 postponed (a for-good capture whose destroy the engine queued - kept until the same object's destroy completes). The slots come in
+   blocks, each twice the one before, made when every slot is in use (BdEngRmGrow) and never freed: a removal is not lost because many
+   are captured at once. */
 struct BdEngRmSlot { volatile LONG state; void* obj; DWORD postT; BdEvent e; DoorsPieceKeys dk; };
-static const int kEngRmSlots = 32;
-static BdEngRmSlot g_engRmSlot[kEngRmSlots];
+static const int kEngRmBlocks = 16, kEngRmFirstBlock = 32;
+static BdEngRmSlot* volatile g_engRmBlock[kEngRmBlocks];
+static volatile LONG g_engRmSlots = 0;   /* the slots made; written after their block stands */
+static BdEngRmSlot& BdEngRmSlotAt(int i)   /* ANY THREAD; i < g_engRmSlots */
+{
+    int b = 0, n = kEngRmFirstBlock;
+    while (i >= n) { i -= n; n *= 2; ++b; }
+    return g_engRmBlock[b][i];
+}
 static void BdEngRmLockTake() { while (::InterlockedCompareExchange(&g_engRmLock, 1, 0) != 0) ::SwitchToThread(); }
 static void BdEngRmLockGive() { ::InterlockedExchange(&g_engRmLock, 0); }
 /* ANY THREAD: under the one lock, every postponed capture past its age is freed, and obj's (if any) is taken (state 1). 1 + its slot, 0
@@ -20282,9 +21839,10 @@ static int BdEngRmPostponed(void* obj, unsigned long* ageMs)
     int found = 0;
     const DWORD now = ::GetTickCount();
     BdEngRmLockTake();
-    for (int i = 0; i < kEngRmSlots; ++i)
+    const int nSlots = (int)::InterlockedCompareExchange(&g_engRmSlots, 0, 0);
+    for (int i = 0; i < nSlots; ++i)
     {
-        BdEngRmSlot& s = g_engRmSlot[i];
+        BdEngRmSlot& s = BdEngRmSlotAt(i);
         if (s.state != 3) continue;
         const unsigned long age = (unsigned long)(now - s.postT);
         if (found == 0 && s.obj == obj) { s.state = 1; *ageMs = age; found = i + 1; ::InterlockedDecrement(&g_engRmPostLive); continue; }
@@ -20293,14 +21851,37 @@ static int BdEngRmPostponed(void* obj, unsigned long* ageMs)
     BdEngRmLockGive();
     return found;
 }
+/* ANY THREAD: the next block of slots, made under the one lock; `had` = the count the caller saw. 0 = no memory (or every block made) */
+static int BdEngRmGrow(int had)
+{
+    int ok = 1;
+    BdEngRmLockTake();
+    if ((int)::InterlockedCompareExchange(&g_engRmSlots, 0, 0) == had)   /* else another thread made one meanwhile */
+    {
+        int b = 0, n = kEngRmFirstBlock;
+        for (int first = 0; first < had; first += n, n *= 2) ++b;
+        n = kEngRmFirstBlock << b;
+        BdEngRmSlot* p = (b < kEngRmBlocks) ? (BdEngRmSlot*)std::calloc((size_t)n, sizeof(BdEngRmSlot)) : 0;
+        if (p == 0) ok = 0;
+        else { g_engRmBlock[b] = p; ::InterlockedExchange(&g_engRmSlots, (LONG)(had + n)); }
+    }
+    BdEngRmLockGive();
+    return ok;
+}
 static int BdEngRmClaim()   /* ANY THREAD: 1 + a free slot (now held), 0 none */
 {
-    for (int i = 0; i < kEngRmSlots; ++i)
-        if (::InterlockedCompareExchange(&g_engRmSlot[i].state, 1, 0) == 0) return i + 1;
+    for (;;)
+    {
+        const int n = (int)::InterlockedCompareExchange(&g_engRmSlots, 0, 0);
+        for (int i = 0; i < n; ++i)
+            if (::InterlockedCompareExchange(&BdEngRmSlotAt(i).state, 1, 0) == 0) return i + 1;
+        if (BdEngRmGrow(n) == 0) break;
+    }
     int got = 0;
-    BdEngRmLockTake();   /* every slot in use: a postponed capture is given up (counted) */
-    for (int i = 0; i < kEngRmSlots && got == 0; ++i)
-        if (g_engRmSlot[i].state == 3) { g_engRmSlot[i].state = 1; ::InterlockedDecrement(&g_engRmPostLive); got = i + 1; }
+    BdEngRmLockTake();   /* no memory for more slots: a postponed capture is given up (counted) */
+    const int nSlots = (int)::InterlockedCompareExchange(&g_engRmSlots, 0, 0);
+    for (int i = 0; i < nSlots && got == 0; ++i)
+        if (BdEngRmSlotAt(i).state == 3) { BdEngRmSlotAt(i).state = 1; ::InterlockedDecrement(&g_engRmPostLive); got = i + 1; }
     BdEngRmLockGive();
     ::InterlockedIncrement64(&g_engRmSlotFull);
     return got;
@@ -20346,7 +21927,7 @@ int BuildEngineDestroyNote(void* obj, int justUnloaded, const char* reason)
         const int pt = BdEngRmPostponed(obj, &age);
         if (pt != 0)
         {
-            BdEngRmSlot& ps = g_engRmSlot[pt - 1];
+            BdEngRmSlot& ps = BdEngRmSlotAt(pt - 1);
             const int isBld = (justUnloaded == 0 && BdObjTypePod(obj) == 0) ? 1 : 0;
             char pk[kKeyCap];
             pk[0] = 0;
@@ -20365,6 +21946,7 @@ int BuildEngineDestroyNote(void* obj, int justUnloaded, const char* reason)
     const int rc = BdReasonCopyPod(reason, why, (int)sizeof why);
     if (rc < 0) ::InterlockedIncrement64(&g_engRmReasonFault);
     const int cls = coopbuild::BuildEngineDestroyReason(rc > 0 ? why : 0);
+    if (rc > 0 && std::strcmp(why, "Building::setDestroyed") == 0 && BdRuinTakes(obj) == 0) return 0;
     int inEd = (::InterlockedCompareExchange(&g_edDelDepth, 0, 0) > 0
                 && ::InterlockedCompareExchange(&g_edDelTid, 0, 0) == (LONG)::GetCurrentThreadId()) ? 1 : 0;
     if (inEd == 0 && ::InterlockedCompareExchange(&g_panelDepth, 0, 0) > 0
@@ -20375,7 +21957,7 @@ int BuildEngineDestroyNote(void* obj, int justUnloaded, const char* reason)
     if (v == coopbuild::kBuildEngRmOther && ::InterlockedCompareExchange(&g_engRmOtherStop, 0, 0) != 0) { ::InterlockedIncrement64(&g_engRmOtherCapped); return 0; }
     const int t = BdEngRmClaim();
     if (t == 0) return 0;
-    BdEngRmSlot& s = g_engRmSlot[t - 1];
+    BdEngRmSlot& s = BdEngRmSlotAt(t - 1);
     const int onMain = BdOnMain();
     s.obj = obj;
     BdEventFill(s.e, 12, obj, v == coopbuild::kBuildEngRmRemoved ? 1.0f : 0.0f, onMain, inEd, 0, 0.0f, -1, rc > 0 ? why : (rc < 0 ? "(unreadable)" : "(none)"));
@@ -20392,12 +21974,12 @@ int BuildEngineDestroyNote(void* obj, int justUnloaded, const char* reason)
     }
     return t;
 }
-/* ANY THREAD (detour_destroy, after the engine's destroy): destroyed = the engine's answer. True: the capture is queued (its door keys stay
-   in the slot for BuildTick). False for a for-good capture: postponed - kept for the same object's completing destroy. Else freed. */
+/* ANY THREAD (detour_destroy, after the engine's destroy): destroyed = the engine's answer. True: the capture is queued with its
+   own copy of the door keys and the slot is free again. False for a for-good capture: postponed - kept for the same object's completing destroy. Else freed. */
 void BuildEngineDestroyDone(void* obj, int ticket, int destroyed)
 {
-    if (ticket <= 0 || ticket > kEngRmSlots) return;
-    BdEngRmSlot& s = g_engRmSlot[ticket - 1];
+    if (ticket <= 0 || ticket > (int)::InterlockedCompareExchange(&g_engRmSlots, 0, 0)) return;
+    BdEngRmSlot& s = BdEngRmSlotAt(ticket - 1);
     const int forGood = (s.e.amount > 0.5f) ? 1 : 0;
     if (destroyed == 0)
     {
@@ -20422,21 +22004,19 @@ void BuildEngineDestroyDone(void* obj, int ticket, int destroyed)
     }
     if (forGood != 0) ::InterlockedIncrement64(&g_engRmQueued);
     else ::InterlockedIncrement64(&g_engRmOtherQueued);
-    const int keep = (forGood != 0 && s.dk.n > 0) ? 1 : 0;
-    s.e.engSlot = keep != 0 ? ticket : 0;
-    if (keep != 0) ::InterlockedExchange(&s.state, 2);
+    s.e.engKeys = (forGood != 0 && s.dk.n > 0) ? (DoorsPieceKeys*)std::malloc(sizeof(DoorsPieceKeys)) : 0;   /* no memory: the removal goes without them */
+    if (s.e.engKeys != 0) *s.e.engKeys = s.dk;
     const int ok = BdQueuePush(s.e);
-    if (keep == 0 || ok == 0) ::InterlockedExchange(&s.state, 0);
+    if (ok == 0 && s.e.engKeys != 0) std::free(s.e.engKeys);
+    s.e.engKeys = 0;
+    ::InterlockedExchange(&s.state, 0);
 }
-/* MAIN THREAD (BuildTick): an event 12's door keys, copied out of its slot (the slot is freed). 0 = none */
+/* MAIN THREAD (BuildTick): an event 12's door keys (BuildTick frees the entry's copy). 0 = none */
 static int BdEngRmDoorKeysTake(const BdEvent& e, DoorsPieceKeys* out)
 {
     out->n = 0;
-    if (e.kind != 12 || e.engSlot <= 0 || e.engSlot > kEngRmSlots) return 0;
-    BdEngRmSlot& s = g_engRmSlot[e.engSlot - 1];
-    if (::InterlockedCompareExchange(&s.state, 2, 2) != 2) return 0;
-    *out = s.dk;
-    ::InterlockedExchange(&s.state, 0);
+    if (e.kind != 12 || e.engKeys == 0) return 0;
+    *out = *e.engKeys;
     return out->n;
 }
 /* T-1615 review fold 3, MAIN THREAD: the keys of copies this game dismantled as their writer (BdCopyDismantledHere), until the engine's
@@ -20490,8 +22070,9 @@ static void BdEngineRemovedTake(const std::string& key, BdReg& r, const BdEvent&
     {
         const int cpy = (r.via == 3 && r.own == 0) ? 1 : 0;
         const int cpyAsked = (cpy != 0) ? BdCopyDmKeyTake(key) : 0;
-        const int cpyW = (cpy != 0 && cpyAsked == 0 && r.removed == 0 && e.dismBefore == 2) ? BdCopyWriterHere(key) : 0;
-        if (coopbuild::BuildCopyDmEngineRemoved(cpy, e.dismBefore == 2 ? 1 : 0, cpyW, cpyAsked) != 0)
+        const int ruin = std::strcmp(e.why, "Building::setDestroyed") == 0 ? 1 : 0;   /* its wall was made a ruin: the game that writes the piece ends its record */
+        const int cpyW = (cpy != 0 && cpyAsked == 0 && r.removed == 0 && (e.dismBefore == 2 || ruin != 0)) ? BdCopyWriterHere(key) : 0;
+        if (coopbuild::BuildCopyDmEngineRemoved(cpy, (e.dismBefore == 2 || ruin != 0) ? 1 : 0, cpyW, cpyAsked) != 0)
         {   /* T-1615 review fold 3: a copy this game writes, taken down by its dismantle here (the dismantled piece, or one mounted on it) -
                its door records go as the owner's dismantle's do (this game is the area's holder: doorrec::DoorJudgeRemove), and a mounted
                piece's row, removal mark and box record go by the copy road */
@@ -20561,6 +22142,20 @@ int PieceRecLeaveFlush()
     ++g_pcrLeaveFlushes; g_pcrLeaveMarked += n;
     return (int)g_pcrLeaveIds.size();
 }
+/* a return to the title: the world goes in this same call, so what the flush marked is sent now - the drain's turns, one after another,
+   until one sends nothing. Returns the records sent. MAIN THREAD */
+int PieceRecSendNow()
+{
+    const long long before = g_pcrSent;
+    const size_t turns = g_pcrW.size() / (size_t)kPcrPerDrain + 1;
+    for (size_t k = 0; k < turns; ++k)
+    {
+        const long long was = g_pcrSent;
+        PieceRecDrain();
+        if (g_pcrSent == was) break;
+    }
+    return (int)(g_pcrSent - before);
+}
 int PieceRecLeavePending(int* confirmed, int* held)
 {
     int waits = 0, done = 0, hl = 0;
@@ -20592,6 +22187,7 @@ void* BuildTestPlacedLive(std::string* why) { return BdTestPlacedLive(why); }
    own (a real refund). MAIN THREAD (LocalPlayerFaction walks the faction list); both callers read it BEFORE the engine's original. */
 int BuildGroundSource(void* b)
 {
+    if (g_bdAdmRemove > 0 && BdOnMain() != 0) return coopground::kGroundSrcCopyApplying;   /* an admin deletes it: no materials back, everything inside goes with it */
     /* ground5 fold 2 (the re-check of fold 1, LOW-MED 2): an owner read that FAULTED, or no local player faction to compare with,
        is taken as this game's own piece - its spill / refund is then PUT (worst case a duplicate), never removed as a world spill */
     void* o = 0;
@@ -20660,6 +22256,7 @@ int BdAreaCallsPod(const unsigned char* create)
 void InstallPower();   /* P47: below */
 void PowerMarkPiece(void* b);   /* P47: below - a power piece the mod wrote, looked at by the next K2 drain */
 int BdInstallTownWake(uintptr_t base);   /* T-936: below, beside BdShowTownByHand (this namespace) */
+int BdInstallLoadTowns(uintptr_t base);  /* below, beside the every-town list (this namespace) */
 int BdInstallTownCarry(uintptr_t base);  /* T-1455: below, beside TlOwnTownAt (this namespace) */
 void InstallBuild()
 {
@@ -20879,6 +22476,7 @@ void InstallBuild()
     }
     InstallFarm();   /* par16: FarmBuilding::update / operate - one writer per farm */
     InstallPower();   /* P47: the battery charge and the fuel step - one writer per power piece */
+    BdInstallLoadTowns(base);   /* a teammate's outpost in a save stays theirs at its load */
     BdInstallTownWake(base);   /* T-936 (owner 936): a newly founded player outpost woken at the next safe point */
     BdInstallTownCarry(base);  /* T-1455: the engine's re-town of a piece at a merge of two own towns - its area's own-piece check */
 }
@@ -20918,7 +22516,6 @@ void BdCopyDestroyedHere(const std::string& key, BdReg& r, int modsOwn, int dest
     std::map<std::string, BdStatePend>::iterator it = g_pendState.find(key);
     if (it == g_pendState.end())
     {
-        if ((int)g_pendState.size() >= kPendCap) { ++g_stateDropped; return; }
         BdStatePend& s = g_pendState[key];
         s.m = r.ownerLast; s.nextTry = 0; s.fromPlace = 0; s.waitLogged = 0; s.deferTries = 0; s.completeTries = 0; s.ruinPutPend = 0; s.ruinPutVal = 0.0f;   /* P15 fold 1 */
     }
@@ -21878,7 +23475,7 @@ void BdOwnGroupLanded(const std::string& key, void* lead, unsigned int stamp)
    PLACE + STATE are owed (g_rsOwePlace - BdRosterTick sends every owed REMOVE first). A copy is never moved here: its owner's game
    re-keys it and sends the REMOVE + PLACE. The old key's tombstone cannot end the new piece: every near match (BoxKeyNearKey,
    BdTombDropNear, ItBoxResolve) needs the same record. */
-void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long gen, void* b)
+void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long gen, void* b, const std::vector<BdMountSeat>* seats)
 {
     const int keysOk = (k0 != 0 && k1 != 0 && sid != 0 && k0[0] != 0 && k1[0] != 0 && sid[0] != 0) ? 1 : 0;
     const std::string ok(keysOk != 0 ? k0 : ""), nk(keysOk != 0 ? k1 : "");
@@ -21912,7 +23509,7 @@ void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long
     {
         BdReg& r = it->second;
         const long long sent0 = g_removeSent;
-        BdSendRemove(it->first, r, (int)coopbuild::kBuildReasonDismantled, 0);
+        BdSendRemove(it->first, r, (int)coopbuild::kBuildReasonReplaced, 0);   /* the piece stands on under the new key: what is mounted on it stays */
         coop::BoxRecPieceRekeyed(ok, nk);   /* the same box under its new key: its record moves there */
         /* review S1: a tombstone noted but no REMOVE sent or owed (the old row's PLACE never went out this session, but the other game may
            hold a copy from its save) - owe the REMOVE now, so the roster's gate sends it before the new key's PLACE */
@@ -21925,22 +23522,7 @@ void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long
         {
             BdHouseTakeHeld(ok, r);   /* before the new row copies the placement: no record of the new key can name the house */
             if (nt != g_reg.end() && nt->second.via != 3) BdHelpPlacementEnds(nk, nt->second);   /* a removed row there (an earlier placement): its help goes to its own gone record, as BdOnNewPiece */
-            BdReg nr;
-            nr.sid = sid; nr.owner = r.owner; nr.progress = r.progress; nr.needed = r.needed;
-            nr.complete = r.complete; nr.dismantled = 0; nr.destroyed = r.destroyed; nr.via = r.via; nr.own = 1;
-            nr.nMats = r.nMats;
-            for (unsigned int i = 0; i < coopbuild::kBuildMaxMats; ++i) nr.mats[i] = r.mats[i];
-            nr.hasPos = r.hasPos;
-            for (int i = 0; i < 3; ++i) nr.pos[i] = r.pos[i];
-            nr.hostKey = r.hostKey; nr.hostForm = r.hostForm; nr.liveKey.clear(); nr.keySame = 1;
-            nr.placeOk = r.placeOk;
-            for (int i = 0; i < 3; ++i) nr.placePos[i] = r.placePos[i];
-            nr.placeMark = r.placeMark;   /* T-1372 */
-            for (int i = 0; i < 4; ++i) nr.placeRot[i] = r.placeRot[i];
-            nr.floor = r.floor; nr.outside = r.outside; nr.ownerSlot = r.ownerSlot; nr.handed = r.handed;
-            nr.broken = r.broken;
-            nr.gen = g_bdGen;
-            nr.nonce = BdNewNonce();   /* a new placement: the other game's removed list holds the old key's nonce, never this one */
+            const BdReg nr = BdRekeyedRow(r, sid);
             g_reg[nk] = nr;
             BdReg& live = g_reg[nk];
             if (piece == 0) { int v = 0; piece = BdFindPiece(nk, live, &v); if (v != kObjKeyFound) piece = 0; }
@@ -21955,16 +23537,9 @@ void BdRekeyMain(const char* k0, const char* k1, const char* sid, int down, long
                 if (nmN >= 0) { live.nMats = nmN; for (int j = 0; j < nmN && j < (int)coopbuild::kBuildMaxMats; ++j) live.mats[j] = nm[j]; }
                 live.broken = BdBrokenRead(piece);
             }
-            g_placeNonceRestore.erase(nk);   /* pp.build's PLACE nonce for the new key (if any) was an earlier placement's */
-            BdTombDrop(nk, "U: this game's own piece was re-keyed onto the key (its upgrade / downgrade)", 0);   /* an owed REMOVE of the key still goes first */
+            BdRekeyedOnto(nk, BdMadeHereTake(ok));
             BdTombDropNear(nk);
-            BdCopyListRetire(nk, "this game's own piece was re-keyed onto the key (its upgrade / downgrade)");
-            {
-                std::map<std::string, double>::iterator mh = g_madeHere.find(ok);   /* the same piece, placed here: its mark moves */
-                if (mh != g_madeHere.end()) { const double since = mh->second; g_madeHere.erase(mh); g_madeHere[nk] = since; }
-                else g_madeHere.erase(nk);
-            }
-            g_rsOwePlace.push_back(nk);
+            BdMountFollow(nk, piece, 1, seats);   /* seats 0: the engine's call ran off the main thread */
             g_wallCacheGen = -1;   /* the wall-group cache names keys: built again at its next use */
             BdOwnDirty(2);
         }
@@ -22009,7 +23584,7 @@ void BdRekeyDrain()
     if (n > 0) std::memcpy(g_rkTake, g_rkQ, sizeof(BdRekeyRec) * (size_t)n);
     g_rkN = 0;
     ::LeaveCriticalSection(&g_rkCs);
-    for (int i = 0; i < n; ++i) BdRekeyMain(g_rkTake[i].k0, g_rkTake[i].k1, g_rkTake[i].sid, g_rkTake[i].down, g_rkTake[i].gen, 0);
+    for (int i = 0; i < n; ++i) BdRekeyMain(g_rkTake[i].k0, g_rkTake[i].k1, g_rkTake[i].sid, g_rkTake[i].down, g_rkTake[i].gen, 0, 0);
 }
 
 /* ---- A WALL'S MELEE HIT ACROSS GAMES: a player wall's health is written by its WRITER only - the owner's game while it is online and
@@ -22753,7 +24328,11 @@ struct TbKept
     unsigned long long seq;   /* T-1554 review fold: the seq the kept record arrived with (0 not known: this game's own write) - the age rule */
     long long at;             /* and its writer's stamp */
     bldgrec::BgRankBook rank; /* T-1575: how new this copy is among its wall group's records (this game's unanswered write, the world server's seq) */
-    TbKept() : have(0), pending(0), sentStamp(0), confHave(0), floorGen(0u), rewrites(0), seq(0ULL), at(0) {}
+    long sentLink;            /* the link this game's last write went out on (StoreNotebookLinkGen) */
+    int lost;                 /* that write was never answered and its link is gone (lostwrite.h): sent again by the area's holder, or ended by the world's record */
+    bldgrec::BldgRec lostRec; /* what it said */
+    int resent;               /* the pending write is a lost one sent again */
+    TbKept() : have(0), pending(0), sentStamp(0), confHave(0), floorGen(0u), rewrites(0), seq(0ULL), at(0), sentLink(0), lost(0), resent(0) {}
 };
 std::map<std::string, TbKept> g_tb;              /* building record id -> kept */
 unsigned long long g_tbOwnWriteN = 0;            /* T-1575: this game's building record writes, counted (BgRankBook local) */
@@ -22771,6 +24350,10 @@ unsigned char g_tbLoadLaid[64 * 64];
 unsigned int g_tbLoadLaidN[64 * 64];   /* the area's load count at its last completed lay */
 long long g_tbReturnSkipOwn = 0, g_tbReturnLaidNewer = 0, g_tbArriveSkipOwn = 0;
 int g_tbLayNotMade = 0;   /* TbLiveLay: the last lay's farm had no plants yet - its crop is not carried */
+/* writes lost with their link, sent again, given up to another game's record, stored after all */
+long long g_tbLinkLost = 0, g_tbLinkSent = 0, g_tbLinkWorld = 0, g_tbLinkStored = 0;
+int g_tbLinkOpen = 0;      /* 1 = a lost write may wait for its decision (TbLostMapEvent looks only then) */
+long g_tbResetLink = -1;   /* the link TbLinkReset last ran on: no lost write is decided before it */
 void TbOwnNote(const std::string& id, unsigned int gen, int writer, int area)
 {
     bldgrec::BgCarriedNote(&g_tbOwnGen[id], gen, writer, area);
@@ -22877,6 +24460,7 @@ std::string TbRecText(const bldgrec::BldgRec& r)
     char b[160];
     _snprintf_s(b, sizeof(b), _TRUNCATE, "ruined=%d health %.2f/%.2f (step %d) gen=%u writer=slot%d%s", r.ruined, r.progress, r.needed,
                 bldgrec::BgBand(r.progress, r.needed), r.generation, r.writerSlot, (r.flags & bldgrec::kBgFlagSeed) != 0 ? " seed" : "");
+    if (bldgrec::BgRemovedFlag(r.flags) != 0) return std::string(b) + " REMOVED" + (bldgrec::BgOrderOpen(r.flags) != 0 ? " (order open)" : "");
     return std::string(b);
 }
 /* a write of building record id: the next generation, this game as writer, sent at the area's centre. 1 = sent */
@@ -22885,7 +24469,7 @@ int TbSend(const std::string& id, bldgrec::BldgRec rec, int seed, const std::str
     const int me = StoreMySlot();
     if (me < 0) { ++g_tbSendFailed; return 0; }
     TbKept& k = g_tb[id];
-    rec.flags = (seed != 0) ? bldgrec::kBgFlagSeed : 0u;
+    rec.flags = bldgrec::BgWriteFlags(rec.flags | (k.have != 0 ? (k.r.flags & bldgrec::kBgFlagsDelete) : 0u), seed);
     rec.generation = bldgrec::BgNextGen(k.have, k.r.generation, k.floorGen);
     rec.writerSlot = me;
     std::vector<char> bytes;
@@ -22897,9 +24481,7 @@ int TbSend(const std::string& id, bldgrec::BldgRec rec, int seed, const std::str
     SectorCentrePointTS(s, p);
     long long stamp = 0;
     if (!StoreSendBldgRecord(id, p[0], p[1], p[2], bytes, &stamp)) { ++g_tbSendFailed; TbLine("write " + id + " not sent (no world-server link): " + what); return 0; }
-    k.pending = 1;
-    k.sentStamp = stamp;
-    k.r = rec; k.have = 1;
+    bldgrec::BgNoteSent(k, rec, stamp, StoreNotebookLinkGen());
     k.seq = 0ULL; k.at = 0;   /* T-1554 review fold: this game's own write - the age rule reads its own clock */
     bldgrec::BgRankOnSend(&k.rank, ++g_tbOwnWriteN);   /* T-1575: newest of its group until the world server answers, the stored copy arrives or the link resets */
     TbOwnNote(id, rec.generation, me, area);   /* this game's own write: a link return does not lay it back over the live building */
@@ -23471,12 +25053,95 @@ int TbGroupLayRest(const std::string& only, const char* when)
     g_tbGrpArea = -1;
     return n;
 }
+/* ==== A TOWN BUILDING AN ADMIN DELETED (its record's 'removed' flag, bldgrec::kBgFlagRemoved) ====
+   Every place that lays the record queues its key here (TbLayOne, TbAreaLay, TownBldgRecordArrive, the writer's own TownBldgRecordEcho);
+   TbRemoveDrain takes the building down at the K2 safe point, once the record's order is ended (admindelete::RemoveStep). The key stays queued while its area is loaded, so a town rebuilt in the
+   loaded area loses the building again; the area's clean-up drops it (TbAreaLeft). */
+struct TbRm
+{
+    std::string id; int area; DWORD lookAt, calledAt, waitFrom; int calls, faults, goneSaid, keptSaid, waitSaid, unsureSaid, busy;
+    void* waits;    /* the building of a done deletion that still stands here: not for sale (detour_isforsale); 0 = none */
+    int refused;    /* 1 = this game's order ended without the removal: nothing is taken down until the record comes again (the world server takes its flag back) */
+    unsigned long long goneAt;   /* the loaded buildings (LoadedBuildingsStamp) as they stood right before a search found nothing: no new search while they stay so; 0 = search */
+    std::vector<std::string> inside;      /* what stood inside at the first removal call, on the area's holder: its records are removed once a call */
+    std::vector<DoorsPieceKeys> doors;    /* did not fault (TbRemoveInsideGone) */
+    TbRm() : area(-1), lookAt(0), calledAt(0), waitFrom(0), calls(0), faults(0), goneSaid(0), keptSaid(0), waitSaid(0), unsureSaid(0), busy(0), waits(0), refused(0), goneAt(0) {}
+};
+std::map<std::string, TbRm> g_tbRm;                /* by the building's key */
+const int kTbWaitMax = 64;
+void* volatile g_tbWaits[kTbWaitMax];              /* their TbRm::waits for any thread: written on the main thread (TbWaitsShow) */
+volatile long g_tbWaitN = 0;
+void TbWaitsShow()
+{
+    int n = 0;
+    for (std::map<std::string, TbRm>::const_iterator it = g_tbRm.begin(); it != g_tbRm.end() && n < kTbWaitMax; ++it)
+        if (it->second.waits != 0) g_tbWaits[n++] = it->second.waits;
+    g_tbWaitN = n;
+}
+/* ANY THREAD: 1 = an admin deleted building b and it only waits here for its removal */
+int TbWaitsRemoval(const void* b)
+{
+    const long n = g_tbWaitN;
+    for (long i = 0; i < n && i < kTbWaitMax; ++i) if (g_tbWaits[i] == b) return 1;
+    return 0;
+}
+struct TbAdmJob { unsigned job; std::string id; int wrote; DWORD at; TbAdmJob() : job(0u), wrote(0), at(0) {} };   /* wrote: its order wrote the flag; at: when it came */
+std::vector<TbAdmJob> g_tbAdmJobs;                 /* the admin orders whose record is written here and which are not answered yet */
+long long g_tbRmQueued = 0, g_tbRmDone = 0, g_tbRmNotNow = 0, g_tbRmFault = 0, g_tbRmBought = 0;
+void TbAdminAnswer(const std::string& id, int code)
+{
+    for (size_t i = 0; i < g_tbAdmJobs.size(); )
+    {
+        if (g_tbAdmJobs[i].id != id) { ++i; continue; }
+        const unsigned job = g_tbAdmJobs[i].job;
+        g_tbAdmJobs.erase(g_tbAdmJobs.begin() + i);
+        AdminDeleteAnswer(job, code);
+    }
+}
+void TbRemoveQueue(const std::string& key, const std::string& id, const char* when)
+{
+    std::map<std::string, TbKept>::const_iterator k = g_tb.find(id);
+    if (k != g_tb.end() && k->second.pending != 0) return;   /* this game's own write: taken down only once the world server stored it (TownBldgRecordEcho) */
+    std::map<std::string, TbRm>::iterator have = g_tbRm.find(key);
+    if (have != g_tbRm.end()) { have->second.lookAt = 0; have->second.goneAt = 0; return; }
+    TbRm r;
+    r.id = id; r.area = bldgrec::BgKeyArea(key);
+    if (r.area < 0) return;
+    g_tbRm[key] = r;
+    PcaAreaLeftOwe(r.area);   /* dropped by the area's clean-up (TbAreaLeft) */
+    ++g_tbRmQueued;
+    TbLine("record " + id + " key='" + key + "' says REMOVED (" + when + ") - " + (k != g_tb.end() && bldgrec::BgOrderOpen(k->second.r.flags) != 0 ? "its order is open: it stands until the world server ends that"
+           : "the building is taken down here at the next safe point") + "; removedQueued=" + TbNum(g_tbRmQueued));
+}
+/* the record came again with its flag, or its area is laid: what an ended order held back is taken down after all */
+void TbRemoveHeldEnd(const std::string& key)
+{
+    std::map<std::string, TbRm>::iterator it = g_tbRm.find(key);
+    if (it != g_tbRm.end()) it->second.refused = 0;
+}
+/* every order open for record `id` ends with `code`, nothing taken down */
+void TbRemoveRefuse(TbRm& r, const std::string& id, const std::string& key, int code, const char* why)
+{
+    int n = 0;
+    for (size_t i = 0; i < g_tbAdmJobs.size(); ++i)
+        if (g_tbAdmJobs[i].id == id) { ++n; if (g_tbAdmJobs[i].wrote != 0) r.refused = 1; }
+    if (n == 0) return;
+    TbLine("delete building key='" + key + "' NOT done: " + why + (r.refused != 0 ? " - the building stays, the world server takes the record's flag back" : ""));
+    TbAdminAnswer(id, code);
+}
+void TbRemoveDropArea(int c)
+{
+    for (std::map<std::string, TbRm>::iterator it = g_tbRm.begin(); it != g_tbRm.end(); )
+    { if (it->second.area == c) { TbAdminAnswer(it->second.id, admintool::kDoneFailed); g_tbRm.erase(it++); } else ++it; }
+    TbWaitsShow();
+}
 /* one kept record laid on its building (bldgrec BgLayActionFrom) through the engine's own setDestroyed (vt+0x340) and the construction
    state's write (BdApplyStatePod, the HIT result's), under g_bdSelf so none of it is written back; a carrier's lay lays its group's
    health record (TbGroupHealthOf). 1 = laid or already so */
 int TbLayOne(const std::string& id, const bldgrec::BldgRec& rec, const char* when)
 {
     g_tbLayNotMade = 0;
+    if (bldgrec::BgRemovedFlag(rec.flags) != 0) { TbRemoveQueue(rec.key, id, when); return 1; }   /* an admin deleted it */
     void* b = ObjectByPositionKey(rec.key.c_str());
     if (b == 0) { ++g_tbLayNoBuilding; return 0; }
     if (BdIsWall(b) != 1 && TbTownOwned(b) == 1 && rec.live.have != 0) return TbLiveLay(b, id, rec, when);   /* T-1554: a town machine's or farm's values */
@@ -23534,12 +25199,18 @@ void TbGoneFlush()
 /* a rebuilt town's area: its kept records describe the old town - forgotten here, never laid, and queued for removal by the holder */
 void TbRebuiltDrop(int c)
 {
-    int n = 0;
+    int n = 0, kept = 0;
     std::map<std::string, TbKept>::iterator it = g_tb.begin();
     while (it != g_tb.end())
     {
-        if (bldgrec::BgKeyArea(it->second.r.key) == c || bldgrec::BgKeyArea(it->second.conf.key) == c)
+        if (bldgrec::BgKeyArea(it->second.r.key) == c || bldgrec::BgKeyArea(it->second.conf.key) == c || (it->second.lost != 0 && bldgrec::BgKeyArea(it->second.lostRec.key) == c))
         {
+            if (bldgrec::BgRebuiltKeeps(it->second.r.flags) != 0)
+            {   /* an admin deleted it: the record stays and is laid on the new town too */
+                if (g_tbLaid[c] != 0) TbRemoveQueue(it->second.r.key, it->first, "its town was rebuilt");
+                ++kept; ++it;
+                continue;
+            }
             if (g_tbGoneQ.size() < 4096) g_tbGoneQ.push_back(std::make_pair(it->first, c));
             g_tbOwnGen.erase(it->first);
             g_tb.erase(it++);
@@ -23550,9 +25221,92 @@ void TbRebuiltDrop(int c)
     char b[200];
     _snprintf_s(b, sizeof(b), _TRUNCATE, "area %d,%d: its town was rebuilt - %d building record(s) of the old town dropped here, never laid; the area's holder removes them", c / 64, c % 64, n);
     TbLine(b);
+    if (kept > 0) TbLine("area " + TbNum(c / 64) + "," + TbNum(c % 64) + ": " + TbNum(kept) + " record(s) of deleted buildings KEPT for the rebuilt town");
     TbGoneFlush();
 }
 
+/* a deletion the world server had not stored when the link went is dropped (bldgrec BgDeletionDropped): the building stands, and the stored
+   record may be laid on it again. Stored after all, it comes with the new link's records */
+void TbDeletionDropSay(const std::string& id, const TbKept& k)
+{
+    g_tbOwnGen.erase(id);
+    TbLine("deletion of " + id + " was not stored before its link went - dropped, never sent again; " + (k.have != 0 ? "the confirmed copy is the known one again - " + TbRecText(k.r) : std::string("no record is known again")));
+}
+/* This game's write of building record id still unanswered when its link went is lost (lostwrite.h): the confirmed copy is the known one
+   again, its group rank with it. The building keeps what it shows (g_tbOwnGen) until the lost write is decided. Asked at the link reset and
+   before a stored record is compared (the new link's records can come before the reset). */
+void TbLostSettle(const std::string& id, TbKept& k)
+{
+    const int settled = bldgrec::BgLostSettle(k, StoreNotebookLinkGen());
+    if (settled == bldgrec::kBgSettleNone) return;
+    if (settled == bldgrec::kBgSettleDeletion) { TbDeletionDropSay(id, k); return; }
+    ++g_tbLinkLost; g_tbLinkOpen = 1;
+    TbLine("write " + id + " was not answered before its link went - " + (k.have != 0 ? "the confirmed copy is the known one again" : "no record is known again")
+           + "; decided once the area's records are in - " + TbRecText(k.lostRec));
+}
+/* The change of a lost write taken back: another game holds the area and the world has no record of the wall, so its group shows the newest
+   record another wall of it has, else it is whole. A machine or farm keeps its own values until the holder's first record of it is laid. */
+void TbLostTakeBack(const std::string& id, const bldgrec::BldgRec& lost, int c, const char* when)
+{
+    void* b = ObjectByPositionKey(lost.key.c_str());
+    if (b == 0 || BdIsWall(b) != 1 || !(lost.needed > 0.0f)) return;
+    bldgrec::BldgRec back = bldgrec::BgTakenBack(lost);
+    TbGroupPlan(c);
+    const std::map<void*, TbGrp>::const_iterator g = g_tbGrp.find(TbCarrier(b));
+    const std::map<std::string, TbKept>::const_iterator w = (g != g_tbGrp.end()) ? g_tb.find(g->second.win) : g_tb.end();
+    if (w != g_tb.end() && w->second.have != 0 && w->second.r.ruined == 0 && w->second.r.needed > 0.0f) { back.progress = w->second.r.progress; back.needed = w->second.r.needed; }
+    g_tbGrp.clear();   /* no plan: this lay's health is its own */
+    g_tbGrpArea = -1;
+    (void)TbLayOne(id, back, when);
+}
+/* The lost write of id, a building of area c, decided (bldgrec BgLostPlan). 1 = the building is to be laid from the kept record: the world's,
+   or this game's write just sent for a building that does not show it. 0 = nothing more to lay. */
+int TbLostDecide(const std::string& id, TbKept& k, int c)
+{
+    const std::map<std::string, bldgrec::BgCarried>::const_iterator o = g_tbOwnGen.find(id);
+    const int deleted = (k.have != 0) ? bldgrec::BgRemovedFlag(k.r.flags) : 0;   /* an admin deleted the building: nothing is sent over that */
+    const int plan = bldgrec::BgLostPlan(k.lost, TbHoldOfArea(c, 0), k.have, TbAreaStayed(c), o != g_tbOwnGen.end() ? &o->second : 0, k.lostRec.generation, k.lostRec.writerSlot, deleted);
+    if (plan == bldgrec::kBgLostNothing) return 0;
+    bldgrec::BldgRec rec = k.lostRec;
+    if (plan == bldgrec::kBgLostSendShown || plan == bldgrec::kBgLostSendLay)
+    {
+        if (plan == bldgrec::kBgLostSendShown)
+        {   /* a wall as it stands now: hits and repairs since the write are in it. A machine's values go as they were, its next note follows */
+            void* b = ObjectByPositionKey(rec.key.c_str());
+            bldgrec::BldgRec live;
+            if (b != 0 && BdIsWall(b) == 1 && TbTownOwned(b) == 1 && TbLive(b, rec.key, &live) != 0) rec = live;
+        }
+        if (TbSend(id, rec, k.have == 0 ? 1 : 0, "(a write the world server never answered, sent again)") == 0) return 0;   /* not sent: still lost */
+        ++g_tbLinkSent;
+        if (plan == bldgrec::kBgLostSendShown) return 0;
+        g_tbOwnGen.erase(id);   /* TbSend noted it as shown; it is not until it is laid */
+        return 1;
+    }
+    k.lost = 0; ++g_tbLinkWorld;
+    g_tbOwnGen.erase(id);   /* nothing holds a record of the world back from this building any more */
+    TbLine("the unanswered write of " + id + " is given up: " + (deleted != 0 ? "its building is deleted" : "another game holds its area") + " - "
+           + (plan == bldgrec::kBgLostLayWorld ? "the world's record is laid - " + TbRecText(k.r) : std::string(plan == bldgrec::kBgLostTakeBack ? "the world has no record of it: the change is taken back" : "the world has no record of it")));
+    if (plan == bldgrec::kBgLostTakeBack) TbLostTakeBack(id, rec, c, "an unanswered write taken back");
+    return (plan == bldgrec::kBgLostLayWorld) ? 1 : 0;
+}
+/* the piece of record id goes with the deleted building it stands in: its lost write is never sent */
+void TbLostDrop(const std::string& id)
+{
+    const std::map<std::string, TbKept>::iterator it = g_tb.find(id);
+    if (it == g_tb.end()) return;
+    TbLostSettle(id, it->second);
+    if (it->second.lost == 0) return;
+    it->second.lost = 0; ++g_tbLinkWorld;
+    g_tbOwnGen.erase(id);
+    TbLine("the unanswered write of " + id + " is given up: it stood in a deleted building");
+}
+/* area c's lost writes, before its records are laid: a write sent again here is the kept record the lay and the wall groups' plan read */
+void TbLostArea(int c)
+{
+    if (g_tbLinkOpen == 0) return;
+    for (std::map<std::string, TbKept>::iterator it = g_tb.begin(); it != g_tb.end(); ++it)
+        if (it->second.lost != 0 && bldgrec::BgKeyArea(it->second.lostRec.key) == c) (void)TbLostDecide(it->first, it->second, c);
+}
 /* T-1333: the public half, declared in build.h */
 void TbAreaLay(int c)
 {
@@ -23565,11 +25319,15 @@ void TbAreaLay(int c)
     if (bldgrec::BgAreaMarkGone(1, g_tbLoadLaid[c], g_tbLoadLaidN[c], g_pcaLoadN[c]) != 0) TbOwnForgetArea(c);   /* loaded again since its last lay: a load */
     const int stayed = TbAreaStayed(c);   /* 1: a link return - the area stayed loaded since its last completed lay */
     int n = 0, ok = 0, own = 0, newer = 0;
+    TbGoneFlush();   /* the owed removals first: a lost write of a building made there since goes behind its removal, as the first record */
+    TbLostArea(c);   /* writes lost with their link: sent again, or given up to the world's record, before anything is laid */
     TbGroupPlan(c);   /* T-1575: each wall group's health record, by the groups the engine made at this load */
     for (std::map<std::string, TbKept>::const_iterator it = g_tb.begin(); it != g_tb.end(); ++it)
     {
         if (it->second.have == 0 || bldgrec::BgKeyArea(it->second.r.key) != c) continue;
         ++n;
+        if (bldgrec::BgRemovedFlag(it->second.r.flags) != 0) TbRemoveHeldEnd(it->second.r.key);
+        if (bldgrec::BgRemovedFlag(it->second.r.flags) != 0) { TbRemoveQueue(it->second.r.key, it->first, "the area's records laid"); ++ok; continue; }   /* an admin deleted it: at every lay, a link return too */
         if (TbReturnLays(it->first, it->second.r, c) == 0) { ++own; ++g_tbReturnSkipOwn; continue; }   /* kept as this game's copy: its next write continues from it */
         if (stayed != 0) { ++newer; ++g_tbReturnLaidNewer; }
         const int okBefore = ok;
@@ -23608,13 +25366,23 @@ void TbAreaLeft(int c)
     g_tbLayDue[c] = 0;
     TbWaitDropArea(c);   /* fold 1 */
     TbLivePendDrop(c);   /* T-1554 */
+    TbRemoveDropArea(c);   /* its next lay queues its deleted buildings again */
     TbOwnForgetArea(c);   /* its next load lays every kept record */
 }
 void TbLinkReset()
 {
     std::memset(g_tbLaid, 0, sizeof(g_tbLaid));
     std::memset(g_tbLayDue, 0, sizeof(g_tbLayDue));
+    for (std::map<std::string, TbKept>::iterator it = g_tb.begin(); it != g_tb.end(); ++it)
+    {   /* a deletion not stored when the link ended: the last stored copy again (its admin was told it did not work); stored after all, it comes with the new link's records */
+        if (bldgrec::BgDeletionDropped(it->second) != 0) TbDeletionDropSay(it->first, it->second);
+    }
+    for (std::map<std::string, TbRm>::iterator w = g_tbRm.begin(); w != g_tbRm.end(); ++w)
+        for (size_t i = 0; i < g_tbAdmJobs.size(); ++i) if (g_tbAdmJobs[i].id == w->second.id && g_tbAdmJobs[i].wrote != 0 && w->second.calls == 0) w->second.refused = 1;
+    g_tbAdmJobs.clear();   /* the world server ended their jobs with the link and takes their flags back; the next lay says what stands */
     for (std::map<std::string, TbKept>::iterator it = g_tb.begin(); it != g_tb.end(); ++it) bldgrec::BgRankOnLinkReset(&it->second.rank);   /* T-1575: no answer comes for a write sent on the old link */
+    for (std::map<std::string, TbKept>::iterator it = g_tb.begin(); it != g_tb.end(); ++it) TbLostSettle(it->first, it->second);
+    g_tbResetLink = StoreNotebookLinkGen();
 }
 /* every tick, link or not: an area that left the active list or loaded again (g_pcaLoadN) loses its stay mark and carried generations - an area left and loaded again
    while the link was down (PieceRecApplyTick does not run then) lays every kept record at its next lay */
@@ -23627,6 +25395,15 @@ void TbWorldForget()
 {
     std::memset(g_tbLoadLaid, 0, sizeof(g_tbLoadLaid));
     g_tbOwnGen.clear();
+    g_tbRm.clear();
+    TbWaitsShow();
+    g_tbAdmJobs.clear();
+    for (std::map<std::string, TbKept>::iterator it = g_tb.begin(); it != g_tb.end(); ++it)
+    {   /* a write of the world that is going is never sent into the next one, nor kept as stored */
+        TbKept& k = it->second;
+        if (k.pending != 0) { k.r = k.conf; k.have = k.confHave; k.pending = 0; k.sentStamp = 0; bldgrec::BgRankOnRefuse(&k.rank, 1, 1); }
+        k.lost = 0; k.resent = 0;
+    }
 }
 void TbTick()
 {
@@ -23645,14 +25422,20 @@ void TownBldgRecordArrive(const std::string& id, const std::vector<char>& bytes,
         return;
     }
     TbKept& k = g_tb[id];
+    TbLostSettle(id, k);   /* before the compare: against a lost write the stored record would read as older and be dropped */
     const int taken = bldgrec::BgArrivalTakes(k.have, k.r.generation, r.generation);
     bldgrec::BgRankOnArrival(&k.rank, taken, (k.have != 0 && k.r.generation == r.generation) ? 1 : 0, seq);   /* T-1575: the stored copy - this game's unanswered rank ends */
     if (taken == 0) { ++g_tbArrivedOlder; return; }
-    k.r = r; k.have = 1; k.pending = 0; k.rewrites = 0;
-    k.conf = r; k.confHave = 1;
+    const int said = bldgrec::BgNoteArrived(k, r, StoreMySlot());
+    if (said == bldgrec::kBgLostStored) ++g_tbLinkStored;
+    else if (said == bldgrec::kBgLostOther) { ++g_tbLinkWorld; g_tbOwnGen.erase(id); }   /* the lost generation may be above r's: it must not keep r off the building */
+    if (said != bldgrec::kBgLostStands)
+        TbLine("the unanswered write of " + id + (said == bldgrec::kBgLostStored ? " was stored after all - " : " is given up: another game changed the building since - ") + TbRecText(r));
     k.seq = seq; k.at = writtenAt;
     const int c = bldgrec::BgKeyArea(r.key);
     if (c < 0 || g_tbLaid[c] == 0 || g_tbRebuilt[c] != 0) return;   /* laid with its area */
+    if (bldgrec::BgRemovedFlag(r.flags) != 0) TbRemoveHeldEnd(r.key);
+    if (bldgrec::BgRemovedFlag(r.flags) != 0) { TbRemoveQueue(r.key, id, "arrived for an area laid here"); return; }   /* an admin deleted it */
     if (TbReturnLays(id, r, c) == 0) { ++g_tbArriveSkipOwn; return; }   /* this game's own record sent back (a new link's feed): its live building carries it or newer */
     if (EngineWritesBlocked()) { g_tbLayDue[c] = 1; PcaAreaLeftOwe(c); return; }   /* the due mark is the clean-up's (TbAreaLeft) */
     TbGroupPlan(c);   /* T-1575: the arrival may be its group's newest record while another wall is the carrier */
@@ -23766,11 +25549,13 @@ int TbLiveNote(void* b, const std::string& key, const piecerec::PieceLive& part,
     if (id.empty() || area < 0) { ++g_tblNoId; return 0; }
     std::map<std::string, TbKept>::iterator k = g_tb.find(id);
     const int have = (k != g_tb.end() && k->second.have != 0) ? 1 : 0;
-    const piecerec::PieceLive base = (have != 0) ? k->second.r.live : piecerec::PieceLive();
+    if (have != 0 && bldgrec::BgRemovedFlag(k->second.r.flags) != 0) return 0;   /* deleted: nothing of it is noted */
+    const int lost = (k != g_tb.end() && k->second.lost != 0) ? 1 : 0;   /* a lost write's values are still this machine's: what is noted now goes on top of them */
+    const piecerec::PieceLive base = (lost != 0) ? k->second.lostRec.live : ((have != 0) ? k->second.r.live : piecerec::PieceLive());
     TbLivePeak& pk = g_tbLivePeak[key];
     PcaAreaLeftOwe(area);   /* area = BgKeyArea(key): the peak row is dropped by the area's clean-up (TbLivePendDrop) - it is made before the writer check, loaded or not */
     const int worked = (which == bldgrec::kBgLivePower && part.hasBar != 0 && MineWorkedRecently(key.c_str()) != 0) ? 1 : 0;
-    const int due = (force != 0) ? 1 : bldgrec::BgLiveDue(have, base, part, which, cap, pk.p, piecerec::PieceLiveBarBands(worked), stateHeldMs);   /* re-check fold: the node note's real hold; T-1587: force - a list whose finish count is not stored yet */
+    const int due = (force != 0) ? 1 : bldgrec::BgLiveDue((have != 0 || lost != 0) ? 1 : 0, base, part, which, cap, pk.p, piecerec::PieceLiveBarBands(worked), stateHeldMs);   /* re-check fold: the node note's real hold; T-1587: force - a list whose finish count is not stored yet */
     const int hold = TbHoldOfArea(area, 0);
     const int d = bldgrec::BgWriteDecide(hold, g_tbLaid[area], due, g_bdSelf > 0 ? 1 : 0);
     if (d == bldgrec::kBgSkipNotLaid)
@@ -23907,6 +25692,15 @@ int TbLiveNoteCraft(void* b, const std::string& key, int force = 0, unsigned lon
     part.have = 1; part.hasPower = 0;
     return TbLiveNote(b, key, part, bldgrec::kBgLiveCraft, 0.0f, piecerec::kPieceLiveStateHoldMs, force);   /* force: written even with no change (a list whose finish count is not stored yet) */
 }
+/* the removal of building record id was lost with its link and the record is still stored: queued again, sent at the next area map */
+void TownBldgGoneLost(const std::string& id)
+{
+    int sx = -1, sy = -1;
+    if (bldgrec::BldgRecIdParse(id, &sx, &sy) == 0 || g_tbGoneQ.size() >= 4096) return;
+    for (size_t i = 0; i < g_tbGoneQ.size(); ++i) if (g_tbGoneQ[i].first == id) return;
+    g_tbGoneQ.push_back(std::make_pair(id, sx * 64 + sy));
+    TbLine("record " + id + ": its removal was lost with its link - not kept, removed again by the area's holder");
+}
 void TownBldgRecordGone(const std::string& id)
 {
     g_tbOwnGen.erase(id);   /* a later record of the key starts a new count */
@@ -23918,11 +25712,12 @@ void TownBldgRecordEcho(const std::string& id, int hasStamp, long long stamp, un
     if (it == g_tb.end()) return;
     TbKept& k = it->second;
     if (doorrec::DoorRecEchoConfirms(k.pending, k.sentStamp, hasStamp, stamp) == 0) return;
-    k.pending = 0; k.sentStamp = 0; k.rewrites = 0;
+    k.pending = 0; k.sentStamp = 0; k.rewrites = 0; k.resent = 0;
     k.conf = k.r; k.confHave = 1;
     bldgrec::BgRankOnEcho(&k.rank, seq);   /* T-1575: the world server's version of this game's write - its age among the group's records */
     ++g_tbConfirmed;
     TbOwnNote(id, k.r.generation, k.r.writerSlot, bldgrec::BgKeyArea(k.r.key));
+    if (bldgrec::BgRemovedFlag(k.r.flags) != 0) TbRemoveQueue(k.r.key, id, "stored by the world server");   /* an admin's deletion: its order is answered only now */
 }
 void TownBldgRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen)
 {
@@ -23943,14 +25738,56 @@ void TownBldgRefuseArrive(const std::string& id, int reason, unsigned int stored
     _snprintf_s(b, sizeof(b), _TRUNCATE, " (stored generation %u, sent %u); refused=%lld", storedGen, sentGen, g_tbRefused);
     TbLine("write " + id + " REFUSED - " + coopbrec::BoxRefuseWhy(reason) + b
            + (next == doorrec::kDrRefuseRewrite ? " - written again above it" : (next == doorrec::kDrRefuseTakeStored ? " - the stored record wins and is laid when it arrives" : " - dropped")));
-    if (next != doorrec::kDrRefuseRewrite || undo == 0 || sent.key.empty()) return;
+    if (next != doorrec::kDrRefuseRewrite || undo == 0 || sent.key.empty())
+    {
+        if (undo != 0 && bldgrec::BgRemovedFlag(sent.flags) != 0) TbAdminAnswer(id, admintool::kDoneFailed);   /* an admin's deletion the world server did not take */
+        if (undo == 0 || k.resent == 0) return;
+        /* a lost write sent again and refused for good (another game holds the area): the building follows the world's record */
+        k.resent = 0;
+        g_tbOwnGen.erase(id);
+        const int c = bldgrec::BgKeyArea(k.have != 0 ? k.r.key : sent.key);
+        if (c < 0 || g_tbLaid[c] == 0) return;   /* laid at its arrival or with its area */
+        if (EngineWritesBlocked()) { g_tbLayDue[c] = 1; PcaAreaLeftOwe(c); return; }
+        if (k.have == 0) { TbLostTakeBack(id, sent, c, "a write sent again was refused"); return; }   /* a stored record that comes with the refusal is laid at its arrival */
+        const bldgrec::BldgRec back = k.r;
+        TbGroupPlan(c);
+        TbLaidNote(id, back, TbLayOne(id, back, "a write sent again was refused"));
+        (void)TbGroupLayRest(id, "a write sent again was refused");
+        return;
+    }
     ++k.rewrites;
     ++g_tbRewrites;
-    TbSend(id, sent, 0, "(written again above the generation a refusal named)");
+    if (TbSend(id, sent, 0, "(written again above the generation a refusal named)") == 0 && bldgrec::BgRemovedFlag(sent.flags) != 0) TbAdminAnswer(id, admintool::kDoneFailed);
+}
+/* the lost writes no holder was known for at their area's lay, asked again now that a map came */
+void TbLostMapEvent()
+{
+    if (g_tbLinkOpen == 0 || g_tbResetLink != StoreNotebookLinkGen() || EngineWritesBlocked()) return;
+    std::vector<std::string> ids;
+    int open = 0;
+    for (std::map<std::string, TbKept>::const_iterator it = g_tb.begin(); it != g_tb.end(); ++it)
+    {
+        const int c = (it->second.lost != 0) ? bldgrec::BgKeyArea(it->second.lostRec.key) : -1;
+        if (it->second.lost != 0) open = 1;
+        if (c >= 0 && g_tbLaid[c] != 0) ids.push_back(it->first);   /* laid on this link: its records are in */
+    }
+    g_tbLinkOpen = open;
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+        const std::map<std::string, TbKept>::iterator it = g_tb.find(ids[i]);
+        if (it == g_tb.end()) continue;
+        const int c = bldgrec::BgKeyArea(it->second.lostRec.key);
+        if (TbLostDecide(ids[i], it->second, c) == 0) continue;
+        const bldgrec::BldgRec rec = it->second.r;
+        TbGroupPlan(c);
+        TbLaidNote(ids[i], rec, TbLayOne(ids[i], rec, "an unanswered write decided"));
+        (void)TbGroupLayRest(ids[i], "an unanswered write decided");
+    }
 }
 void TownBldgMapEvent()
 {
     if (!g_tbGoneQ.empty()) TbGoneFlush();
+    TbLostMapEvent();
     if (!g_tbWait.empty()) TbWaitRelease(-1, "an area map arrived");   /* fold 1 C: a hit kept while the holder was not known */
 }
 /* fold 1 B: one capped line for a town wall / door blow dropped because its attacker is a copy here */
@@ -24020,7 +25857,7 @@ void TownBldgAreaRebuilt(int c)
 }
 void TownBldgReport()
 {
-    char b[2400];
+    char b[2560];
     _snprintf_s(b, sizeof(b), _TRUNCATE, "[TOWNBLDG] REPORT townBldg[written,sendFailed,arrived,arrivedOlder,bad,laid,laySame,layNoBuilding,layNotTown,layFault,groupHealthSkipped,refused,rewrites,confirmed,gone,rebuiltDropped,removedSent,removedDropped]"
                 "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld kept=%u goneQueued=%u"
                 " townSkip[notHolder,holderUnknown,notLaid,noChange,self,notTown,readFail]=%lld,%lld,%lld,%lld,%lld,%lld,%lld"
@@ -24031,6 +25868,7 @@ void TownBldgReport()
                 " pieceCopyDrop[wall,door,player,npc]=%lld,%lld,%lld,%lld"
                 " bldgLive[written,pend,pendSeeded,pendDropped,pendFull,notHolder,holderUnknown,notLaid,step,notKind,noId,sendFail,laid,layFault,barTaken]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                 " townReturn[skippedOwn,laidNewer,arriveSkippedOwn]=%lld,%lld,%lld"
+                " townLost[lost,sentAgain,worldKept,storedAfterAll]=%lld,%lld,%lld,%lld"
                 " linesSuppressed=%lld",
                 g_tbWritten, g_tbSendFailed, g_tbArrived, g_tbArrivedOlder, g_tbBad, g_tbLaidCount, g_tbLaySame, g_tbLayNoBuilding, g_tbLayNotTown, g_tbLayFault,
                 g_tbGroupHealthSkipped, g_tbRefused, g_tbRewrites, g_tbConfirmed, g_tbGone, g_tbRebuiltDropped, g_tbRemovedSent, g_tbRemovedDropped,
@@ -24048,6 +25886,7 @@ void TownBldgReport()
                 g_tblWritten, g_tblPend, g_tblPendSeeded, g_tblPendDropped, g_tblPendFull, g_tblSkipNotHolder, g_tblSkipUnknown, g_tblSkipNotLaid, g_tblSkipStep,
                 g_tblNotKind, g_tblNoId, g_tblSendFail, g_tblLaid, g_tblLayFault, g_tblBarTaken,
                 g_tbReturnSkipOwn, g_tbReturnLaidNewer, g_tbArriveSkipOwn,
+                g_tbLinkLost, g_tbLinkSent, g_tbLinkWorld, g_tbLinkStored,
                 g_tbLinesSuppressed);
     DebugLog(b);
 }
@@ -24228,8 +26067,12 @@ void BdHitDrain()
 }
 
 
+void PowerDumpTick();   /* below */
 void BuildTick()
 {
+#ifdef SW_DEV_BUILD
+    PowerDumpTick();   /* TEST-ONLY: the next part of a running `powerdump` */
+#endif
     {   /* T-1401: the hit and line-kind counts a minute old, looked at every 5 s */
         static DWORD s_bdFlushAt = 0;
         const DWORD nowF = ::GetTickCount();
@@ -24244,18 +26087,17 @@ void BuildTick()
     BdRekeyDrain();   /* T-609 U fix: the re-keys queued off the main thread, before the events that may name their new keys */
     PcpEvDrain();   /* T-1429 s3 (review S2; fold 2: after the re-keys, as the shared queue's events): the construction pause's engine events, on their own queue */
     ::EnterCriticalSection(&g_qcs);
-    const int n = g_qn;
-    if (n > 0) std::memcpy(g_drain, g_q, sizeof(BdEvent) * (size_t)n);
-    g_qn = 0;
+    bldq::Node<BdEvent>* const taken = g_q.Take();
     ::LeaveCriticalSection(&g_qcs);
     ::InterlockedExchange(&g_engRmOtherPending, 0);   /* T-1372 re-check fold N2: the queue is drained - the log-only allowance starts again */
     std::vector<std::string> touched;   /* build1-c: own pieces whose progress event arrived this tick - one STATE check per key */
     std::vector<std::string> progKeys;   /* own keys with a progress event this tick - a wall group's lead among them marks its group */
     std::vector<std::string> stepKeys;   /* T-1408 fold 7: those whose event was new work (coopbuild::BuildGroupNewWork) - only they step the group's stamp */
-    for (int i = 0; i < n; ++i)
+    std::set<std::string> touchedSeen, progSeen, stepSeen, harvestSeen;   /* the keys in each list: a burst names thousands */
+    for (const bldq::Node<BdEvent>* en = taken; en != 0; en = en->next)
     {
-        const BdEvent& e = g_drain[i];
-        DoorsPieceKeys engDk;   /* T-1372 review fold 2: an event 12's door keys, out of its capture slot (freed whatever happens next) */
+        const BdEvent& e = en->e;
+        DoorsPieceKeys engDk;   /* T-1372 review fold 2: an event 12's door keys */
         engDk.n = 0;
         if (e.kind == 12) BdEngRmDoorKeysTake(e, &engDk);
         if (e.kind == 11) { if (e.keyOk != 0) TbCopyDropLine(std::string(e.key), e.door, (unsigned int)e.dismBefore, e.amount, e.amount2, e.harvest); continue; }   /* T-1333 fold 1 B */
@@ -24274,9 +26116,8 @@ void BuildTick()
         if (e.kind == 1 && e.harvest != 0 && e.keyOk != 0)
         {   /* a copy's materials changed off the main thread: measured at the next K2 safe point (BdHarvestDrain), each key once */
             const std::string hk(e.key);
-            size_t q = 0;
-            while (q < g_bdHarvestDue.size() && g_bdHarvestDue[q] != hk) ++q;
-            if (q == g_bdHarvestDue.size()) g_bdHarvestDue.push_back(hk);
+            if (harvestSeen.empty()) harvestSeen.insert(g_bdHarvestDue.begin(), g_bdHarvestDue.end());
+            if (harvestSeen.insert(hk).second) g_bdHarvestDue.push_back(hk);
         }
         int hitAsked = 0;
         if (e.keyOk != 0 && e.stateOk != 0)
@@ -24332,9 +26173,7 @@ void BuildTick()
                 if (e.kind == 3 && it->second.own != 0 && it->second.via != 3 && it->second.removed == 0)
                 {
                     BdOwnDirty(1);   /* P15 fold 1 (LOW 6): the destroyed flag rides the pp.build STATE - written after the writer's gap */
-                    size_t t3 = 0;
-                    while (t3 < touched.size() && touched[t3] != it->first) ++t3;
-                    if (t3 == touched.size()) touched.push_back(it->first);
+                    if (touchedSeen.insert(it->first).second) touched.push_back(it->first);
                 }
                 if (e.kind == 3 && it->second.via == 3 && it->second.removed == 0)
                     BdCopyDestroyedHere(it->first, it->second, e.amount > 0.5f ? 1 : 0, e.destroyed);
@@ -24342,15 +26181,9 @@ void BuildTick()
                 {   /* a melee hit on this game's own wall: its health goes out at once (STATE why=hit); a grouped wall's group follows its lead */
                     it->second.hitForce = 1;
                     BdOwnDirty(1);
-                    size_t th = 0;
-                    while (th < touched.size() && touched[th] != it->first) ++th;
-                    if (th == touched.size()) touched.push_back(it->first);
-                    size_t ph = 0;
-                    while (ph < progKeys.size() && progKeys[ph] != it->first) ++ph;
-                    if (ph == progKeys.size()) progKeys.push_back(it->first);
-                    ph = 0;
-                    while (ph < stepKeys.size() && stepKeys[ph] != it->first) ++ph;
-                    if (ph == stepKeys.size()) stepKeys.push_back(it->first);   /* T-1408 fold 7: a hit is new work */
+                    if (touchedSeen.insert(it->first).second) touched.push_back(it->first);
+                    if (progSeen.insert(it->first).second) progKeys.push_back(it->first);
+                    if (stepSeen.insert(it->first).second) stepKeys.push_back(it->first);   /* T-1408 fold 7: a hit is new work */
                     ++g_hitOwn;
                     char hl[400];
                     _snprintf_s(hl, sizeof(hl), _TRUNCATE, "[BUILD] hit on an own wall key=%.63s cut=%g blunt=%g -> %.2f/%.2f complete=%d destroyed=%d thread=%s - its STATE goes now (why=hit); hitOwn=%lld",
@@ -24365,17 +26198,11 @@ void BuildTick()
                 if ((e.kind == 1 || e.kind == 2) && it->second.own != 0 && it->second.via != 3)   /* T-1408: a dismantle step is a group step too */
                 {
                     BdOwnDirty(1);   /* mmo8a: progress on an own piece - pp.build after the writer's 2 s gap */
-                    size_t t = 0;
-                    while (t < touched.size() && touched[t] != it->first) ++t;
-                    if (t == touched.size()) touched.push_back(it->first);
-                    size_t pk = 0;
-                    while (pk < progKeys.size() && progKeys[pk] != it->first) ++pk;
-                    if (pk == progKeys.size()) progKeys.push_back(it->first);
+                    if (touchedSeen.insert(it->first).second) touched.push_back(it->first);
+                    if (progSeen.insert(it->first).second) progKeys.push_back(it->first);
                     if (coopbuild::BuildGroupNewWork(e.kind, e.amount, e.recApply) != 0)   /* T-1408 fold 7: an amount-0 call (the mod's wall step, add-materials) or a record's apply is no new work */
                     {
-                        pk = 0;
-                        while (pk < stepKeys.size() && stepKeys[pk] != it->first) ++pk;
-                        if (pk == stepKeys.size()) stepKeys.push_back(it->first);
+                        if (stepSeen.insert(it->first).second) stepKeys.push_back(it->first);
                     }
                 }
             }
@@ -24413,10 +26240,12 @@ void BuildTick()
                          e.dismantled, e.amount, e.onMain ? "main" : "OTHER");
         else
             std::sprintf(line, "[BUILD] destroyed key=%s progress=%.2f/%.2f destroyed=%d by=%s", k, e.progress, e.needed, e.destroyed,
-                         e.amount > 0.5f ? "the mod (a STATE applied)" : "this game's engine");   /* P15: either flip */
+                         e.amount > 1.5f ? "a hit run again here (the engine's own hit)" : (e.amount > 0.5f ? "the mod (a STATE applied)" : "this game's engine"));   /* P15: either flip */
         if (e.kind == 1) BdLogProg(line);
         else BdLogCapped(line);
     }
+    for (bldq::Node<BdEvent>* en = taken; en != 0; en = bldq::Queue<BdEvent>::Free(en))
+        if (en->e.engKeys != 0) std::free(en->e.engKeys);
     if (!g_gsOwed.empty()) BdGroupOwedTick(progKeys, stepKeys, touched);   /* T-1408 fold 7: owed steps whose record left the queue unapplied */
     if (!progKeys.empty()) BdWallGroupsMark(progKeys, touched, &stepKeys, 0, 0);   /* each grouped own wall takes its lead's record and sends its own STATE */
     for (size_t t = 0; t < touched.size(); ++t)   /* coalesced: the registry now holds the tick's last whole state */
@@ -25199,10 +27028,11 @@ std::string BuildPartsCommand(const std::string& arg)
     float lp[3], g = 0.0f;
     if (liveOk != 0 && furn == 0 && BdCopyF((const char*)b + kObjPos, lp, 3) && GroundPlaceHeightAt(lp[0], lp[2], &g) == 1) { r.heightRead = 1; r.above = lp[1] - g; }
     const std::string v = coopbuild::BuildPartsVerdict(r);
+    int out = 0;   /* furniture: its 'outside' flag; - = not furniture, or not read */
     char l[900];
-    _snprintf_s(l, sizeof(l), _TRUNCATE, "[BUILD] bldparts key=%.63s node=%d shown=%d complete=%d destroyed=%d parts=%d/%d entities=%d/%d(+%d no-model interior) visible=%d doors=%d/%d interior=%d mask=%d floor=%d lights=%d material=%d offset=%.2f above=%s%.2f%s -> %s",
+    _snprintf_s(l, sizeof(l), _TRUNCATE, "[BUILD] bldparts key=%.63s node=%d shown=%d complete=%d destroyed=%d parts=%d/%d entities=%d/%d(+%d no-model interior) visible=%d doors=%d/%d interior=%d mask=%d floor=%d outside=%s lights=%d material=%d offset=%.2f above=%s%.2f%s -> %s",
                 key.c_str(), r.node, r.shown, r.complete, r.destroyed, r.parts, r.partsWant, r.entities, (r.partsWant >= 0 && r.innerWant >= 0) ? r.partsWant - r.innerWant : -1, r.innerWant, r.visible, r.doors, r.doorsWant, r.interior, r.mask,
-                BdPartsFloorPod((const char*)b), r.lights, r.material, r.offset, r.heightRead != 0 ? "" : "(not read) ", r.above,
+                BdPartsFloorPod((const char*)b), (furn == 0 || BdByteAt(b, kBOutsideFurn, &out) == 0) ? "-" : (out != 0 ? "1" : "0"), r.lights, r.material, r.offset, r.heightRead != 0 ? "" : "(not read) ", r.above,
                 liveOk != 0 ? "" : " (a read FAULTED)", v.c_str());
     DebugLog(std::string(l));
     return std::string("ok bldparts ") + v;
@@ -25695,9 +27525,108 @@ void BdTestOrder()
     DebugLog(std::string(l));
 }
 
+#ifdef SW_DEV_BUILD
+/* T-1370 TEST-ONLY (DEV build) `buildtest order pick [door] <key-substring>`: the pick-lock order (task 76) on the piece, or with
+   `door` on its door 0, given twice at the HOOKED entries a player's two roads take - 0x7F9280 (a click) and 0x7F4EF0 (a Shift job) -
+   so detour_order's and detour_job's own gate judges it; `jobtest work .. task=76` calls giveOrder and meets neither. One line:
+   GIVEN = both calls went on into the engine, which gives the order to the characters selected now (selected= says how many, 0 =
+   nobody got it); NOT GIVEN = both were refused by the gate; MIXED = anything else. The lock is read before the calls. A piece with no
+   lock whose order the setting lets through is SKIPPED: the engine's pick would have no lock to work on. */
+const int kBtTaskOpen = 72;   /* the word open: a door's plain Open, on a click's road alone (a Shift job would stand) */
+int g_btPickDoor = 0, g_btPickTask = cooptake1::kT1TaskPickLock;   /* the words cut / force / smash / smashgate in place of pick: tasks 285 / 286 / 226 / 290 */
+int BdTestJobCallPod(void* pi, void* subject, int task)
+{
+    static const float kZero[3] = { 0.0f, 0.0f, 0.0f };   /* the point newPlayerTask 0x7F9AB0 passes on this road */
+    __try
+    {
+        const BdJobFn entry = (BdJobFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kBdJobRva);
+        entry(pi, (void*)(uintptr_t)(unsigned int)task, subject, (void*)(uintptr_t)1, 0, (void*)kZero);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void BdTestPick()
+{
+    std::string key;
+    if (!BdFindReg(g_btArg, &key))
+    {
+        ++g_testNoEntry;
+        DebugLog("[BUILD] buildtest order pick SKIPPED: " + BdFindMiss(g_btArg));
+        return;
+    }
+    int tv = 0;
+    std::map<std::string, BdReg>::iterator trow = g_reg.find(key);
+    void* b = (trow != g_reg.end()) ? BdFindPiece(key, trow->second, &tv) : 0;
+    char k2[kKeyCap];
+    k2[0] = 0;
+    if (b == 0 || ObjectPositionKey(b, k2, kKeyCap, "", 3, 0) == 0 || (key != std::string(k2) && trow->second.liveKey != std::string(k2)))
+    {
+        ++g_testNotLoaded;
+        DebugLog("[BUILD] buildtest order pick SKIPPED: key=" + key + (b == 0 ? " is not loaded here (no live piece)" : " live piece's key reads '" + std::string(k2) + "'"));
+        return;
+    }
+    void* t = (g_btPickDoor != 0) ? DoorsKeptDoorAt(b, 0) : b;
+    if (t == 0) { ++g_testNotLoaded; DebugLog("[BUILD] buildtest order pick SKIPPED: key=" + key + " has no door 0"); return; }
+    if (g_hkOrder != 1 || g_hkJob != 1 || kBdOrderRva == 0 || kBdJobRva == 0)
+    {
+        DebugLog("[BUILD] buildtest order pick SKIPPED: an order gate (0x7F9280, 0x7F4EF0) is not hooked - the call would skip the gate");
+        return;
+    }
+    void* pi = BdPlayerIfacePod();
+    if (pi == 0) { DebugLog("[BUILD] buildtest order pick SKIPPED: no PlayerInterface here (PlayerInterfaceGlobal unread)"); return; }
+    const int kind = BoxLockKind(t);
+    void* lk = (g_btPickDoor != 0) ? DoorsLockOf(t) : (kind == cooptake1::kT1LockChest ? BdGetLockPod(t) : 0);
+    int lv = 0, lc = 0, lb = 0;
+    float lh = 0.0f;
+    char lock[80];
+    if (lk == 0) _snprintf_s(lock, sizeof(lock), _TRUNCATE, "none");
+    else if (BdLockReadPod(lk, &lv, &lh, &lc, &lb) == 0) _snprintf_s(lock, sizeof(lock), _TRUNCATE, "unread");
+    else _snprintf_s(lock, sizeof(lock), _TRUNCATE, "%s level=%d", lc != 0 ? "locked" : "open", lv);
+    int slot = -1;
+    const int shut = PolicyBoxOpenRefused(t, &slot);
+    const char* what = (g_btPickDoor != 0) ? "door 0" : (kind == cooptake1::kT1LockChest ? "chest" : "piece");
+    if (lk == 0 && shut == 0)
+    {
+        DebugLog("[BUILD] buildtest order pick SKIPPED: key=" + key + " (" + std::string(what) + ") has no lock and the setting lets the order through - nothing ordered");
+        return;
+    }
+    float at[3];
+    at[0] = 0.0f; at[1] = 0.0f; at[2] = 0.0f;
+    BdCopyF((const char*)t + kObjPos, at, 3);
+    void* sel[16];
+    const int nSel = SelectedCharactersRead(pi, sel, 16);
+    const unsigned int uid0 = (nSel > 0) ? FindSpawnedUid(sel[0]) : 0;
+    const std::string owner = BdFactionName(BdOwnerPod(b));
+    const long r0 = (long)g_pickOrderRefused;
+    g_inOrderLever = 1;
+    const int ok1 = BdTestOrderCallPod(pi, t, g_btPickTask, at);
+    g_inOrderLever = 0;
+    const long r1 = (long)g_pickOrderRefused;
+    const int noJob = (g_btPickTask == kBtTaskOpen) ? 1 : 0;
+    const int ok2 = (noJob != 0) ? 1 : BdTestJobCallPod(pi, t, g_btPickTask);
+    const long r2 = (long)g_pickOrderRefused;
+    if (ok1 != 0 && ok2 != 0) ++g_testOrder; else ++g_testFaulted;
+    const char* w1 = ok1 == 0 ? "FAULTED" : (r1 != r0 ? "refused" : "passed");
+    const char* w2 = noJob != 0 ? "not-asked" : (ok2 == 0 ? "FAULTED" : (r2 != r1 ? "refused" : "passed"));
+    const int passed = (ok1 != 0 && r1 == r0 ? 1 : 0) + (ok2 != 0 && r2 == r1 ? 1 : 0);
+    const int refused = (ok1 != 0 && r1 != r0 ? 1 : 0) + (ok2 != 0 && r2 != r1 ? 1 : 0);
+    char l[640];
+    _snprintf_s(l, sizeof(l), _TRUNCATE, "[BUILD] buildtest order pick %s task=%d key=%.63s target=%s lock=%s row=%s owner=%.60s ownerSlot=%d: click=%s shiftJob=%s"
+                " selected=%d firstUid=%u pickOrderRefused=%ld testOrder=%lld",
+                refused == 2 ? "NOT GIVEN" : (passed == 2 ? "GIVEN" : "MIXED"), g_btPickTask, key.c_str(), what, lock, trow->second.via == 3 ? "copy" : "own", owner.c_str(), slot, w1, w2,
+                nSel, uid0, r2, g_testOrder);
+    DebugLog(std::string(l));
+    if (g_btPickTask != kBtTaskOpen)   /* the lists are said with the orders that can be left out of them */
+        DebugLog("[BUILD] buildtest order menu key=" + key + " target=" + what + ": " + PolicyTestMenuLists(t));   /* T-1704: the right-click list on the same thing */
+}
+#endif
+
 std::string BdTestTown(const std::string& arg);   /* T-899 TEST-ONLY read, below with the outposts */
 void BdTestCanBuild();   /* T-923 TEST-ONLY read, below with the outposts */
 void BdTestCursor();   /* T-923 TEST-ONLY, below with the outposts */
+#ifdef SW_DEV_BUILD
+void BdTestRingCheck();   /* TEST-ONLY, below BdTestCursor */
+#endif
 void BdTestTownPick();   /* T-923 TEST-ONLY, below with the outposts */
 /* T-904 TEST-ONLY key form `<substring>@last`: among the registry rows whose key contains the substring, the newest one on this game
    (the highest BdReg::born) - on the placing game its own placed piece, on a teammate's game its copy - so a lever can name a piece
@@ -25736,6 +27665,41 @@ void* BuildRegFindPiece(const std::string& sub, std::string* key)
    to the command's reply, so the game log showed the command and no result (T2211 A:6943 - `buildtest place .. 430 -2100`, dz past
    500). BuildTestArm below logs every such refusal with its reason; an armed lever logs its own result line when it runs. */
 std::string BdTestArmAnswer(const std::string& arg);
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `dooronstop wall:<town wall key>=<damage>` (cut and blunt alike) (DEV, doors.cpp DoorOnStopTick), MAIN THREAD. step 0: can that wall be hit and written here
+   now; 1: `buildtest townhit` on it (run at the safe point); 2: 1 = the write of its record (its group's lead carries the health) is sent and not
+   answered; 3: the same read, for `show`. *said: the live wall and the kept record. */
+int TbOnStopWall(int step, const std::string& key, float damage, std::string* said)
+{
+    void* b = ObjectByPositionKey(key.c_str());
+    const int wall = (b != 0 && BdIsWall(b) == 1 && TbTownOwned(b) == 1) ? 1 : 0;
+    char ck[kKeyCap];
+    ck[0] = 0;
+    void* lead = (wall != 0) ? TbCarrier(b) : 0;
+    if (lead != 0 && ObjectPositionKey(lead, ck, kKeyCap, "", 3, 0) == 0) ck[0] = 0;
+    const std::string rk = (ck[0] != 0) ? std::string(ck) : key;
+    const int area = bldgrec::BgKeyArea(rk);
+    const std::map<std::string, TbKept>::const_iterator k = g_tb.find(bldgrec::MakeBldgRecId(rk));
+    bldgrec::BldgRec live;
+    const int liveOk = (lead != 0 && TbLive(lead, rk.c_str(), &live) != 0) ? 1 : 0;
+    *said = "record key=" + rk + " live " + (liveOk != 0 ? TbRecText(live) : std::string("not loaded here")) + " | kept "
+          + (k != g_tb.end() && k->second.have != 0 ? TbRecText(k->second.r) : std::string("none")) + (k != g_tb.end() && k->second.lost != 0 ? " LOST WRITE NOT DECIDED" : "");
+    if (step == 0)
+    {
+        if (liveOk == 0) { *said = "no town wall with that key is loaded here"; return 0; }
+        if (TbHoldOfArea(area, 0) != 1 || g_tbLaid[area] == 0) { *said = "this game does not hold its area, or its records are not laid here"; return 0; }
+        return 1;
+    }
+    if (step == 1)
+    {
+        char n[32];
+        _snprintf_s(n, sizeof n, _TRUNCATE, " %.0f %.0f", damage, damage);
+        *said = BuildTestArm("townhit " + key + n);
+        return (said->compare(0, 2, "ok") == 0) ? 1 : 0;
+    }
+    return (k != g_tb.end() && k->second.pending != 0) ? 1 : 0;
+}
+#endif
 std::string BuildTestArm(const std::string& arg)
 {
     const std::string r = BdTestArmAnswer(arg);
@@ -25747,13 +27711,24 @@ std::string BdTestArmAnswer(const std::string& arg)
 {
     std::istringstream is(arg);
     std::string sub, a1, a2, a3, a4, a5, a6, a7;
-    is >> sub >> a1 >> a2 >> a3 >> a4 >> a5 >> a6 >> a7;   /* a6 / a7: only `cursor .. line <n> [heading]` reads them */
-    const char* usage = "error buildtest: usage buildtest place <sid> [dx dz] | progress <key-substring|placed> <amount> | dismantle <key-substring|placed>"
+    is >> sub >> a1 >> a2 >> a3 >> a4 >> a5 >> a6 >> a7;   /* a6 / a7: `cursor .. line <n> [heading]`, `ringpiece` and `ringcheck` read them */
+#ifdef SW_DEV_BUILD
+    g_btRingOn = 0;   /* only `ringpiece` turns the cursor's preview to its own heading */
+#endif
+    const char* usage = "error buildtest: usage buildtest place <sid> [dx dz] | progress <key-substring|placed> <amount> | dismantle <key-substring|placed> | flood <n>"
                         " | into <near|host-key-substring> <sid> [indoors|<dx>,<dz>] | mats <key-substring> <n> | destroy <key-substring> | broken <key-substring> 0|1"
-                        " | order <key-substring> repair|dismantle|build|materials | town <sid|key-substring> | upgrade|downgrade <key-substring> [wall|copy]"
+                        " | order <key-substring> repair|dismantle|build|materials | order pick|cut|force|smash|smashgate|open [door] <key-substring> (DEV build) | town <sid|key-substring> | upgrade|downgrade <key-substring> [wall|copy]"
                         " | canbuild <sid> [dx dz | abs <x> <z>] | cursor <sid> abs <x> <z> [commit | preview | line <n> [heading]] | cursor <sid> chain <wall key part|last> | townpick <sid> abs <x> <z> [place | hold | confirm]"
-                        " | hit <key-substring> <cut> <blunt> [door] [times] | townhit <key> <cut> <blunt> [door|door=<i>] [times] [recon <wallKey|member>] | areaflag <x,y>"
-                        " | editordelete <key-substring> (DEV build)";
+                        " | hit <key-substring> <cut> <blunt> [door] [times] [by=<uid>|me|npc] | townhit <key> <cut> <blunt> [door|door=<i>] [times] [recon <wallKey|member>] | areaflag <x,y>"
+                        " | editordelete <key-substring> (DEV build) | claim <key-substring> (DEV build)";
+    if (sub == "flood")   /* TEST-ONLY: armed for the next dismantle / destroy (BdTestFloodNow) */
+    {
+        const int n = std::atoi(a1.c_str());
+        if (n < 1 || n > 20000) return usage;
+        g_btFlood = n;
+        DebugLog("[BUILD] buildtest flood armed n=" + std::to_string((long long)n));
+        return "ok buildtest flood armed";
+    }
     if (sub == "farm")   /* par16: the farm lever (farm.cpp FarmTestArm) */
     {
         const std::string::size_type at = arg.find("farm");
@@ -25876,21 +27851,44 @@ std::string BdTestArmAnswer(const std::string& arg)
     }
     else if (sub == "order")   /* T-805: TEST-ONLY - the engine's own order through the hooked order gate */
     {
+#ifdef SW_DEV_BUILD
+        if (a1 == "pick" || a1 == "cut" || a1 == "force" || a1 == "smash" || a1 == "smashgate" || a1 == "open")   /* T-1370, T-1704: TEST-ONLY (DEV build) - the pick-lock or smash order at both hooked order gates, or a click's Open (BdTestPick) */
+        {
+            const int door = (a2 == "door") ? 1 : 0;
+            if ((door != 0 ? a3 : a2).empty() || !(door != 0 ? a4 : a3).empty()) return usage;
+            g_btPickDoor = door;
+            g_btPickTask = (a1 == "cut") ? cooptake1::kT1TaskCutLock : (a1 == "force") ? cooptake1::kT1TaskForceLock
+                        : (a1 == "smash") ? cooptake1::kT1TaskSmashDoor : (a1 == "smashgate") ? cooptake1::kT1TaskSmashGate : (a1 == "open") ? kBtTaskOpen : cooptake1::kT1TaskPickLock;
+            a1 = (door != 0) ? a3 : a2;
+            kind = 22;
+        }
+        else
+        {
+#endif
         if (a1.empty() || (a2 != "repair" && a2 != "dismantle" && a2 != "build" && a2 != "materials")) return usage;
         g_btOrderTask = (a2 == "repair") ? coopbuild::kBuildTaskRepair : (a2 == "dismantle") ? coopbuild::kBuildTaskDismantle
                       : (a2 == "build") ? coopbuild::kBuildTaskBuild : coopbuild::kBuildTaskAddMaterials;   /* T-903: build / materials too */
         kind = 8;
+#ifdef SW_DEV_BUILD
+        }
+#endif
     }
     else if (sub == "hit")   /* T-904: TEST-ONLY - the engine's own hit routine (vt+0x1F0) on a wall, or with `door` on the piece's first door */
     {
-        if (a1.empty() || a3.empty()) return usage;
+        std::string by;   /* T-1704: `by=<uid>|me|npc`, the last word - the character that strikes */
+        if (a4.compare(0, 3, "by=") == 0) { by = a4; a4 = a5; a5 = a6; a6 = a7; }
+        else if (a5.compare(0, 3, "by=") == 0) { by = a5; a5 = a6; a6 = a7; }
+        else if (a6.compare(0, 3, "by=") == 0) { by = a6; a6 = a7; }
+        const int who = (by == "by=me") ? 1 : (by == "by=npc") ? 2 : 0;
+        const int byUid = (by.empty() || who != 0) ? 0 : std::atoi(by.c_str() + 3);
+        if (a1.empty() || a3.empty() || (!by.empty() && ((who == 0 && byUid <= 0) || !a6.empty()))) return usage;
         const float cut = (float)std::atof(a2.c_str()), blunt = (float)std::atof(a3.c_str());
         if (!(cut >= 0.0f && cut <= 100000.0f && blunt >= 0.0f && blunt <= 100000.0f)) return "error buildtest: cut / blunt must be in [0, 1e5]";
         const int door = (a4 == "door") ? 1 : 0;
         const std::string ts = door != 0 ? a5 : a4;
         const int times = ts.empty() ? 1 : std::atoi(ts.c_str());
         if (times < 1 || times > 200 || (door == 0 && !a5.empty())) return usage;
-        g_btHitCut = cut; g_btHitBlunt = blunt; g_btHitDoor = door; g_btHitTimes = times;
+        g_btHitCut = cut; g_btHitBlunt = blunt; g_btHitDoor = door; g_btHitTimes = times; g_btHitBy = (unsigned int)byUid; g_btHitByWho = who;
         kind = 14;
     }
     else if (sub == "townhit")   /* T-1333: TEST-ONLY - the engine's own hit (vt+0x1F0, through the hooks) on a TOWN building by its whole key */
@@ -25931,10 +27929,92 @@ std::string BdTestArmAnswer(const std::string& arg)
         kind = 4;
     }
 #ifdef SW_DEV_BUILD
+    else if (sub == "mount")   /* TEST-ONLY (DEV build): a turret or light put on a wall by the cursor's own road, the confirm's callback inside its commit */
+    {
+        std::string fl;
+        if (a3 == "floor") { fl = a4.empty() ? "?" : a4; a3.clear(); a4.clear(); }
+        else if (a5 == "floor") fl = a6.empty() ? "?" : a6;
+        g_btMountFloor = fl.empty() ? -1 : ((fl.size() == 1 && fl[0] >= '0' && fl[0] <= '9') ? fl[0] - '0' : -2);
+        g_btMountDx = (float)std::atof(a3.c_str()); g_btMountDz = (float)std::atof(a4.c_str());
+        if (a1.empty() || a2.empty() || a3.empty() != a4.empty() || (!a5.empty() && fl.empty()) || g_btMountFloor == -2 || !(std::fabs(g_btMountDx) <= 300.0f && std::fabs(g_btMountDz) <= 300.0f))
+            return "error buildtest: usage buildtest mount <wall key|placed> <sid> [<dx> <dz>] [floor <0-9>] (the free mount nearest that far from the wall's place, 300 at most; floor: the mount counts as one of that floor)";
+        g_btMountSid = a2;
+        kind = 18;
+    }
+    else if (sub == "oldcopy")   /* TEST-ONLY (DEV build): the next copy of a mounted piece stands as an older version left it: on no wall, too low */
+    {
+        const float drop = (float)std::atof(a1.c_str());
+        if (!a2.empty() || !(a1 == "0" || (drop >= 2.0f && drop <= 100.0f))) return "error buildtest: usage buildtest oldcopy <units too low 2-100, or 0: at its height, only the tie is missing>";
+        g_btOldDrop = drop;
+        kind = 21;
+    }
+    else if (sub == "mounts")   /* TEST-ONLY (DEV build): one line per mounted piece standing here */
+    {
+        if (!a2.empty()) return "error buildtest: usage buildtest mounts [<part of the key>]";
+        kind = 19;
+    }
+    else if (sub == "confirm")   /* TEST-ONLY (DEV build): the building window's own dismantle, the mounted pieces with it (`dismantle` is its first step alone) */
+    {
+        if (a1.empty() || !a2.empty()) return usage;
+        kind = 20;
+    }
     else if (sub == "editordelete")   /* T-1372: TEST-ONLY (DEV build) - the Level Editor's own delete on this game's own piece */
     {
         if (a1.empty() || !a2.empty()) return usage;
         kind = 16;
+    }
+    else if (sub == "claim")   /* TEST-ONLY (DEV build) - another player's piece claimed wrongly by this game */
+    {
+        if (a1.empty() || !a2.empty()) return usage;
+        kind = 17;
+    }
+    else if (sub == "ringpiece")   /* TEST-ONLY (DEV build): piece k of a closed ring (common/ringgeom.h) */
+    {
+        std::string extra;
+        is >> extra;
+        /* `gate=<length>` in the <pieces> place: the 4-piece gated ring */
+        const char* ringUsage = "error buildtest: usage buildtest ringpiece <sid> <cx> <cz> <side> <pieces|gate=<length>[,<gap>]> <k> (gate=: 4 pieces, piece 0 the gate; chosen chosen for the centre: ringcheck's)";
+        if (a1.empty() || a6.empty() || !a7.empty() || !extra.empty()) return ringUsage;
+        const bool gated = a5.compare(0, 5, "gate=") == 0;
+        const bool chosen = (a2 == "chosen" && a3 == "chosen");
+        if (chosen && g_btRingChosenOk == 0) return "error buildtest: ringpiece chosen: no ringcheck on this game has chosen a centre - nothing placed";
+        const float cx = chosen ? g_btRingChosenX : (float)std::atof(a2.c_str()), cz = chosen ? g_btRingChosenZ : (float)std::atof(a3.c_str());
+        const float side = (float)std::atof(a4.c_str());
+        const int n = gated ? ringgeom::kGatedPieces : std::atoi(a5.c_str()), k = std::atoi(a6.c_str());
+        float gate = 0.0f, gap = 0.0f;
+        if (gated && ringgeom::ParseGateSpec(a5.c_str(), &gate, &gap) == 0) return ringUsage;
+        if (!(cx >= -1.0e6f && cx <= 1.0e6f && cz >= -1.0e6f && cz <= 1.0e6f)) return "error buildtest: ringpiece centre out of range";
+        float sx = 0.0f, sz = 0.0f, hd = 0.0f;
+        if (gated)
+        {
+            if (ringgeom::GatedGapOk(side, gate, gap, k) == 0) return "error buildtest: ringpiece with a gate wants a side of 5..400, a gate of 5..side less twice its gap, a gap of 0..20 and 0 <= k < 4";
+            ringgeom::GatedGapPiece(cx, cz, side, gate, gap, k, &sx, &sz, &hd);
+        }
+        else
+        {
+            if (ringgeom::ArgsOk(side, n, k) == 0) return "error buildtest: ringpiece wants 3..64 pieces, a side of 5..400 and 0 <= k < pieces";
+            ringgeom::Piece(cx, cz, side, n, k, &sx, &sz, &hd);
+        }
+        g_btChain = 0; g_btLine = 0; g_btDx = sx; g_btDz = sz; g_btCursorCommit = 1; g_btCursorPreview = 0;
+        g_btRingOn = 1; g_btRingYaw = hd; g_btRingN = n; g_btRingK = k; g_btRingCx = cx; g_btRingCz = cz; g_btRingSide = side; g_btRingGate = gate; g_btRingGap = gap;
+        kind = 12;   /* the cursor's by-position commit, turned (BdCursorPod) */
+    }
+    else if (sub == "ringcheck")   /* TEST-ONLY (DEV build): the dry run (BdTestRingCheck) */
+    {
+        std::string extra;
+        is >> extra;
+        const char* rcUsage = "error buildtest: usage buildtest ringcheck <wallSid> <gateSid> <cx> <cz> <side> gate=<length>[,<gap>] [<step>]";
+        float gate = 0.0f, gap = 0.0f;
+        if (a1.empty() || a2.empty() || a6.empty() || !extra.empty() || ringgeom::ParseGateSpec(a6.c_str(), &gate, &gap) == 0) return rcUsage;
+        const float cx = (float)std::atof(a3.c_str()), cz = (float)std::atof(a4.c_str()), side = (float)std::atof(a5.c_str());
+        const float step = a7.empty() ? 40.0f : (float)std::atof(a7.c_str());
+        if (!(cx >= -1.0e6f && cx <= 1.0e6f && cz >= -1.0e6f && cz <= 1.0e6f)) return "error buildtest: ringcheck centre out of range";
+        if (ringgeom::GatedGapOk(side, gate, gap, 0) == 0) return "error buildtest: ringcheck wants a side of 5..400, a gate of 5..side less twice its gap and a gap of 0..20";
+        if (!(step >= 5.0f && step <= 200.0f)) return "error buildtest: ringcheck step wants 5..200";
+        g_btRingWallSid = a1; g_btRingGateSid = a2;
+        g_btRcCx = cx; g_btRcCz = cz; g_btRcSide = side; g_btRcGate = gate; g_btRcGap = gap; g_btRcStep = step;
+        g_btRingChosenOk = 0;
+        kind = 23;
     }
 #endif
     else return usage;
@@ -25945,6 +28025,62 @@ std::string BdTestArmAnswer(const std::string& arg)
     return "ok buildtest armed";
 }
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (DEV build): each turret and light standing here - its key, height, wall and tie, and the wall its row names */
+void BdTestMounts(const std::string& only)   /* only: a part of the key, "" = every one */
+{
+    static BuildingList list;
+    int zones = 0, trunc = 0, shown = 0;
+    const int n = LoadedBuildings(&list, &zones, &trunc);
+    for (int i = 0; i < n; ++i)
+    {
+        char k[kKeyCap];
+        k[0] = 0;
+        if (list[i] == 0 || BdMountable(list[i]) == 0) continue;
+        if (!only.empty() && (ObjectPositionKey(list[i], k, kKeyCap, "", 3, 0) == 0 || std::string(k).find(only) == std::string::npos)) continue;
+        BdMountSay(list[i], "report", 1);
+        ++shown;
+    }
+    DebugLog("[BUILD] buildtest mounts: " + zonekeep::ZkNum((long long)shown) + " pieces" + (only.empty() ? "" : " with '" + only + "' in their key") + (trunc != 0 ? " (the list was cut short)" : ""));
+}
+void BdTestConfirm()   /* TEST-ONLY (DEV build) */
+{
+    std::string key;
+    int v = 0;
+    void* b = 0;
+    if (BdFindReg(g_btArg, &key) && g_reg[key].own != 0 && g_reg[key].via != 3) b = BdFindPiece(key, g_reg[key], &v);
+    if (b == 0) { DebugLog("[BUILD] buildtest confirm SKIPPED: no piece of this game's own stands here as '" + g_btArg + "'"); return; }
+    const int ok = BdConfirmDismantlePod(b);
+    DebugLog("[BUILD] buildtest confirm " + std::string(ok != 0 ? "CALLED" : "FAULTED") + " key=" + key);
+}
+void BdTestMount()
+{
+    std::string why, key;
+    void* wall = 0;
+    int v = 0;
+    float p[3];
+    if (g_btArg == "placed") wall = BdTestPlacedLive(&why);
+    else if (BdFindReg(g_btArg, &key)) wall = BdFindPiece(key, g_reg[key], &v);
+    else wall = ObjectByPositionKey(g_btArg.c_str());
+    if (wall == 0 || !BdCopyF((const char*)wall + kObjPos, p, 3)) { DebugLog("[BUILD] buildtest mount SKIPPED: no wall stands here as '" + g_btArg + "' " + why); return; }
+    g_btArg = g_btMountSid;
+    g_btDx = p[0]; g_btDz = p[2]; g_btChain = 0; g_btLine = 0; g_btCursorPreview = 0; g_btCursorCommit = 1;
+    {
+        char ol[420];
+        void* const wo = BdOwnerPod(wall);
+        const char* stubWhy = "";
+        const long long hits = PolicyMountWallHits(&stubWhy);
+        const int may = PolicyMountWallAsk(wo);
+        _snprintf_s(ol, sizeof(ol), _TRUNCATE, "[BUILD] buildtest mount wall owner='%.60s' teammateSlot=%d: the game's own test of the wall's owner answers %s; stub %s hits=%lld",
+                    BdFactionName(wo).c_str(), PolicyTeammateSlot(wo), may == 1 ? "YES" : may == 0 ? "NO (refused)" : "nothing (not asked)", stubWhy, hits);
+        DebugLog(std::string(ol));
+    }
+    g_btMountWall = wall; g_btMountY = p[1];
+    BdTestCursor();
+    g_btMountWall = 0;
+    BdTestMounts(g_btMountSid);
+}
+#endif
 /* T-1333 TEST-ONLY `buildtest townhit <key> <cut> <blunt> [door|door=<i>] [times]`: THIS game's engine hits a town (no player's)
    building found by its whole position key - the wall itself, or with door / door=<i> that door of it - through the engine's own hit
    routine (vt+0x1F0: 0x29D520 for a WallBuilding, 0x29D650 for a DoorStuff), called the way `buildtest hit` calls it (BdHitPod). The
@@ -26312,6 +28448,45 @@ void BdTestEditorDelete()
                 (long long)g_edDelRuns - runs0, (long long)g_engRmQueued - q0, HkWord(g_hkEditorDelete), why[0] != 0 ? " - " : "", why);
     DebugLog(std::string(l));
 }
+/* TEST-ONLY `buildtest claim <key-substring>` (DEV build), MAIN THREAD (the K2 safe point): the state of a game that claimed another
+   player's piece before that piece's record reached it - the free-standing copy gets this game's faction and an own row as the scan
+   makes one, its copy row and copy-list entry go; then the piece's record is put up for applying again. Writes no record itself. */
+void BdTestClaim()
+{
+    std::string key;
+    if (!BdFindReg(g_btArg, &key))
+    {
+        ++g_testNoEntry;
+        DebugLog("[BUILD] buildtest claim SKIPPED: " + BdFindMiss(g_btArg));
+        return;
+    }
+    std::map<std::string, BdReg>::iterator row = g_reg.find(key);
+    const std::string id = piecerec::MakePieceRecId(key);
+    int rm = 0, fv = 0;
+    const int held = coopowner::PieceOwnerOfHeld(BuildPieceRecordOwner(id, &rm), rm);
+    const BdReg& cr = row->second;
+    const int copy = (cr.via == 3 && cr.own == 0 && cr.removed == 0 && cr.dismantled == 0 && cr.hostKey.empty()) ? 1 : 0;
+    void* const b = (copy != 0) ? BdFindPiece(key, cr, &fv) : 0;
+    ::Faction* const mine = LocalPlayerFaction();
+    float pos[3], rot[4], p = 0.0f, n = 0.0f;
+    int c = 0, d = 0, x = 0;
+    if (b == 0 || mine == 0 || coopowner::ScanMineOf(1, held, StoreMySlot()) != coopowner::kSmOtherRecord
+        || !BdCopyF((const char*)b + kObjPos, pos, 3) || BdOrientPod(b, rot) == 0 || BdReadState(b, &p, &n, &c, &d, &x) == 0)
+    {
+        DebugLog("[BUILD] buildtest claim REFUSED: key=" + key + " - not another player's standing free-standing piece with a live record here");
+        return;
+    }
+    const int took = BdOwnerSetBack(b, (void*)mine, 0);
+    BdCopyListRetire(key, "TEST-ONLY claim");
+    g_reg.erase(row);
+    BdRegisterOwnLive(b, key, pos, rot, p, n, c, x, 1);
+    BdOwnDirty(2);
+    PcaLookAgainNow(id);
+    char l[400];
+    _snprintf_s(l, sizeof(l), _TRUNCATE, "[BUILD] buildtest claim CLAIMED key=%.63s: an own row and this game's faction (%s) on player %d's piece (this game is %d); its record is applied again next",
+                key.c_str(), took != 0 ? "written" : "NOT written", held, StoreMySlot());
+    DebugLog(std::string(l));
+}
 #endif
 void BuildTestDrain()
 {
@@ -26340,6 +28515,13 @@ void BuildTestDrain()
     else if (kind == 15) BdTestTownHit();   /* T-1333 */
 #ifdef SW_DEV_BUILD
     else if (kind == 16) BdTestEditorDelete();   /* T-1372 */
+    else if (kind == 17) BdTestClaim();
+    else if (kind == 18) BdTestMount();
+    else if (kind == 19) BdTestMounts(g_btArg);
+    else if (kind == 20) BdTestConfirm();
+    else if (kind == 21) DebugLog("[BUILD] buildtest oldcopy: the next copy of a mounted piece is made on no wall, " + std::to_string((long long)g_btOldDrop) + " too low");
+    else if (kind == 22) BdTestPick();   /* T-1370 */
+    else if (kind == 23) BdTestRingCheck();
 #endif
     else BdTestOnEntry(kind);
 }
@@ -26630,6 +28812,31 @@ int BdKeptRowWorkLeft(unsigned row)
     const BdKeptLoc& L = it->second;
     if (L.itemsWaiting != 0 || !L.waitsToMake.empty()) return 1;
     return (L.pieceHow != 0 && L.pieceHow != keptwire::kHowRefused && L.layHere != 0 && keptwire::ExtrasFinished(L.extrasWant, L.extrasDone, L.extrasEnded) == 0) ? 1 : 0;
+}
+/* 1 = a kept building at the wall's spot that this game has neither laid nor been refused yet */
+int BdKeptWallComing(const std::string& wk)
+{
+    std::vector<unsigned> order;
+    KeptRowNumbers(&order);
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        const keptwire::Row* w = KeptRowFind(order[i]);
+        if (w == 0 || keptwire::RowDone(w->flags) != 0 || !w->p.hostKey.empty() || placeinput::SameSpot(wk, w->p.key) == 0) continue;
+        std::map<unsigned, BdKeptLoc>::const_iterator l = g_kept.find(order[i]);
+        if (l == g_kept.end() || l->second.pieceHow == 0) return 1;
+    }
+    return 0;
+}
+/* the wall the piece at `key` is mounted on, by its row or its record; empty = none named */
+std::string BdRecordWall(const std::string& key)
+{
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(key);
+    if (r != g_reg.end() && !r->second.mountKey.empty()) return r->second.mountKey;
+    std::map<std::string, coopbuild::BuildMsg>::const_iterator h = g_ppHouse.find(key);
+    if (h != g_ppHouse.end() && !h->second.mountKey.empty()) return h->second.mountKey;
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+    coopbuild::BuildMsg pl, st;
+    return (k != g_pcrKept.end() && (k->second.h.flags & piecerec::kPrFlagRemoved) == 0 && PcaBodyMsgs(k->second, &pl, &st) != 0) ? pl.mountKey : std::string();
 }
 /* 1 = items this game laid in row `row`'s box still wait for a place, or wait to be made again (its SETTLED waits) */
 int BdKeptItemsWaitLeft(unsigned row)
@@ -27165,7 +29372,7 @@ int BdKeptOwnerState(const keptwire::Row& w, void* live, const std::string& lk, 
 /* createBuilding for another player's kept piece, owned by `owner` (the recipe BdCopyOneBody uses). 0 = not made (*why). T-1427 part 2:
    an outdoor piece is made in `town` (its outpost, BdKeptTownFor) through the copies' one town rule (BdCopyTownFor: the record's
    town, else 'Nowhere') - never town 0, the engine's own pick */
-void* BdKeptCreate(const keptwire::Row& w, int furn, void* host, float* pos, float* rot, void* owner, void* town, const char** why)
+void* BdKeptCreate(const keptwire::Row& w, int furn, void* host, float* pos, float* rot, void* owner, void* town, const char** why, void* wall)
 {
     const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
     const unsigned long long rGet = Rva("GdcGetData"), rCont = Rva("GdContainer");
@@ -27187,8 +29394,8 @@ void* BdKeptCreate(const keptwire::Row& w, int furn, void* host, float* pos, flo
     BdCopyTown ct;
     ct.rule = coopbuild::kCtNowhere; ct.town = 0; ct.dist = -1.0f; ct.off = -1.0f;
     if (furn == 0) ct = BdCopyTownFor(-2, MySlotForWire(), 0, pos, town != 0 ? town : TlRecordFactTown(w.p.key));   /* slot -2: no candidate but the row's own town (T-1427 fold 1: its outpost, else its record's town fact) */
-    void* b = (furn != 0) ? BdCallCreateEx(fn, factory, gd, pos, owner, rot, fo, host, w.p.complete != 0, w.p.floor, false, &faulted)
-                          : BdCallCreateTown(fn, factory, gd, pos, ct.town, owner, rot, w.p.complete != 0, &faulted);
+    void* b = (furn != 0) ? BdCallCreateEx(fn, factory, gd, pos, owner, rot, fo, host, w.p.complete != 0, w.p.floor, BdMadeOutside(host) != 0, &faulted)
+                          : BdCallCreateTown(fn, factory, gd, pos, ct.town, owner, rot, w.p.complete != 0, &faulted, wall);
     if (b == 0) { *why = faulted != 0 ? "createBuilding FAULTED" : "createBuilding returned null"; return 0; }
     if (BdOwnerPod(b) != owner) BdOwnerSetBack(b, owner, 0);   /* T-1391 A2 fold 1: this game's owned list with it */
     if (furn == 0) BdCopyTownMade(w.p.key, b, ct, BdAreaFlag(SectorOf(pos[0], pos[2]).x, SectorOf(pos[0], pos[2]).y));   /* T-1427 part 2 */
@@ -27228,11 +29435,19 @@ int BdKeptHandBack(const keptwire::Row& w, void* live, int furn, void* host, con
     float lp[3], lq[4], in[3], rq[4];
     if (!BdCopyF((const char*)live + kObjPos, lp, 3) || BdOrientPod(live, lq) == 0) { for (int i = 0; i < 3; ++i) lp[i] = w.p.pos[i]; for (int i = 0; i < 4; ++i) lq[i] = w.p.rot[i]; }
     int inOk = 1;   /* T-1372 A1: 0 = no placement input was read (no ground answered) - never the world y in its place */
+    std::string wallKey;
     if (furn != 0) keptwire::LocalOfWorld(hostPos, hostQ, lp, lq, in, rq);
     else
     {
         for (int i = 0; i < 4; ++i) rq[i] = lq[i];
-        if (BdPlaceInputFromLive(w.p.key, lp, in) == 0) { inOk = 0; for (int i = 0; i < 3; ++i) in[i] = lp[i]; }   /* in[] kept defined; placeOk 0 below */
+        float wy = 0.0f;
+        const int mt = BdMountKeyOf(live, &wallKey, &wy);
+        if (mt != 0)
+        {   /* on a wall: the input is the height above it; -1 = the wall does not answer now, a later scan reads it */
+            for (int i = 0; i < 3; ++i) in[i] = lp[i];
+            if (mt == 1) in[1] = placeinput::MountInputY(lp[1], wy); else inOk = 0;
+        }
+        else if (BdPlaceInputFromLive(w.p.key, lp, in) == 0) { inOk = 0; for (int i = 0; i < 3; ++i) in[i] = lp[i]; }   /* in[] kept defined; placeOk 0 below */
     }
     float p = 0, n = 0;
     int c = 0, d = 0, x = 0;
@@ -27245,12 +29460,13 @@ int BdKeptHandBack(const keptwire::Row& w, void* live, int furn, void* host, con
         BdReg& r = BdRegisterOwnLive(live, key, in, rq, p, n, c, x, 0);
         r.liveSeq = BdNoteSeqNow();   /* T-1525 (T3546): the repair's own notes (BdRepairWhole: the reset's 0.4 share) are older than this read */
         if (inOk == 0) r.placeOk = 0;   /* T-1372 A1: no PLACE from it until a scan reads its input (the scan's retry: an own via-4 row, no host) */
+        r.mountKey = wallKey;
         r.broken = BdBrokenRead(live);
-        if (furn != 0) { char hk[kKeyCap]; hk[0] = 0; if (ObjectPositionKey(host, hk, kKeyCap, "", 3, 0) != 0) r.hostKey = hk; r.hostForm = coopbuild::kBuildHostPlain; r.floor = w.p.floor; r.outside = 0; }
+        if (furn != 0) { char hk[kKeyCap]; hk[0] = 0; if (ObjectPositionKey(host, hk, kKeyCap, "", 3, 0) != 0) r.hostKey = hk; r.hostForm = coopbuild::kBuildHostPlain; r.floor = w.p.floor; r.outside = BdByteAtOr0(live, kBOutsideFurn) != 0 ? 1 : 0; }
         g_rsOwePlace.push_back(key);   /* the other games are owed its PLACE + STATE (BdRosterTick) */
         BdOwnDirty(2);
     }
-    else BdOnNewPiece(live, 2, inOk != 0 ? in : 0, rq, furn != 0 ? 3 : 1, furn != 0 ? host : 0, coopbuild::kBuildHostPlain, w.p.floor, 0, slot, 0);   /* T-1372 A1: no input read -> no placement kept (placeOk 0) */
+    else BdOnNewPiece(live, 2, inOk != 0 ? in : 0, rq, furn != 0 ? 3 : 1, furn != 0 ? host : 0, coopbuild::kBuildHostPlain, w.p.floor, (furn != 0 && BdByteAtOr0(live, kBOutsideFurn) != 0) ? 1 : 0, slot, 0);   /* T-1372 A1: no input read -> no placement kept (placeOk 0) */
     ++g_keptHandedBack;
     if (sale != 0) g_ocLastKey = key;   /* KEPT: `buyhouse show last` names the house given back */
     char line[700];
@@ -27275,7 +29491,7 @@ int BdKeptHandBack(const keptwire::Row& w, void* live, int furn, void* host, con
    founding; a town is destroyed only while its store is empty (BdTownStoreReadPod, baseshow::StoreKeep). (+0x80, words +0x88, is the
    hand of the building a piece stands inside, not a town.)
    - THIS GAME'S OUTPOSTS are said to the world server (TOWNS SAY): looked at every 5 s, sent when they changed, on a new link slot and
-     again every 60 s - name, centre and handle words of each player town of this player's faction (at most kMaxTownsPerSlot).
+     again every 60 s - name, centre and handle words of each player town of this player's faction (at most kMaxTownsHeld).
    - THE KEPT OUTPOSTS (TOWNS LIST) come before the first kept rows of a link, each with the keys of its kept pieces. Before a kept piece
      of an outpost is laid here (made, made again on the restore road, found standing, or found by its owner's game) the outpost is
      taken or founded (townkeep TownLayStep): the town this world already holds for it, else a town of the piece owner's faction
@@ -27306,6 +29522,12 @@ long g_townRowsGen = -1;                        /* KeptWorldGen() when g_townRow
 long long g_townLinkHost = 0;                   /* kept pieces of an outpost standing inside a building: their town is their host's, nothing written */
 std::map<size_t, void*> g_townLive;             /* an outpost -> the town standing for it in this world */
 std::set<size_t> g_townFailed;                  /* outposts whose founding failed in this world: not tried again */
+std::set<std::string> g_townLoadedDone;   /* MAIN THREAD: outpost keys whose piece was settled here (BdKeptTownPlaceKey non-zero) - not looked for again this world, until a LIST names the key again (BuildTownsNote) */
+/* MAIN THREAD: looks after which an open outpost key's area had its buildings loaded here and its building records laid
+   (townkeep::KeyLookCounts) and the key was still not settled. At kTownLoadedMissMax the key is settled too (its
+   piece is gone, inside a building, or cannot be linked), so the 5 s walk stops
+   once nothing more can come of it */
+std::map<std::string, int> g_townLoadedMiss;
 /* (BdKeptTownForKey, BdKtRepairStep, BdKtKnownGoneStep): per kept row, the own town words of its loaded keyed pieces (links), and of
    every loaded top-level piece its owner's faction owns within the row's reach, keyed or not (owned: townkeep::OwnedInReach) */
 struct BdKtTally { std::vector<townkeep::HandCount> links, owned; void* fac; float reachD; int loaded; int unread; BdKtTally() : fac(0), reachD(0.0f), loaded(0), unread(0) {} };
@@ -27415,6 +29637,21 @@ const size_t kTownPublic = 0x380;
 int BdTownPublicPod(void* t)
 {
     __try { return *((const unsigned char*)t + kTownPublic) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* a player outpost's reach (Town+0x51C, the save's "override"): the engine's radius getter (vt+0x2A0) answers it for a town of a player
+   faction and 2500 when it is not above 1. The engine works it out when a piece is placed or taken down and reads it back at a load; a town
+   founded for a kept row gets the row's. 1 = written, 0 = not a player faction's town (its copy's size: BdTownSizeLay), -1 = a fault */
+const size_t kTownReach = 0x51C;
+int BdTownSetReachPod(void* t, float r)
+{
+    __try
+    {
+        void* f = ((BdTownGetFn)((*(void***)t)[kVtTownFaction / 8]))(t);
+        if (f == 0 || *(void* const*)((const char*)f + 0x250) == 0) return 0;
+        *(float*)((char*)t + kTownReach) = r;
+        return 1;
+    }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 int BdTownSetPublicPod(void* t, int v)
@@ -27708,7 +29945,11 @@ std::string InsideFollowReportToken()
    teardown (0x92CFF0, its second half), so each one in the host's old store moves with it (its own record too, the same way); the
    group moves only when every part in the moved records belongs to it (coopbuild::FloorStoreGroupStep) - no part is left in the new
    store whose owner still names the old one. Sign highlights (the old store's second list +0x88, added by 0x9331D0) are not re-added:
-   a group holding one is not moved (logged). MAIN THREAD; the buffers are this road's own */
+   a group holding one is not moved (logged). A finished turret's record - or, for a turret inside or on a house, the house's - also
+   holds its GUN's parts, which are in no model list (coopbuild::FloorStoreGunParts): the gun's loaded step 0x43B010 (1.0.68 0x43B3B0)
+   adds them, its teardown 0x435F40 (0x4362E0) takes them out again through the turret's +0x1F8, so they move with the turret like its
+   models; they are read from the gun itself (TurretGunOf: the turret's +0x440, whose +0x128 names the turret). MAIN THREAD; the
+   buffers are this road's own */
 static unsigned long long kFsRemoveRva = 0; static AddrReg kFsRemoveRva_reg("TownFloorStoreRemove", &kFsRemoveRva);   /* Steam_1.0.65 0x92CFF0, 1.0.68 0x92DEC0: (store, building) - its record, its sign highlights, its parts in its host's record */
 static unsigned long long kFsAddRva = 0;    static AddrReg kFsAddRva_reg("TownFloorStoreAddPart", &kFsAddRva);       /* Steam_1.0.65 0x92E760, 1.0.68 0x92F630: (store, building, part, floor 0-3) */
 typedef void (*FsRemoveFn)(void* store, void* b);
@@ -27718,13 +29959,16 @@ const size_t kFsMapBucketCount = 0x20, kFsMapSize = 0x28, kFsMapBuckets = 0x40; 
 const size_t kFsNodeKey = 0x10, kFsNodeFloors = 0x18, kFsNodeFloorStride = 0x18, kFsNodeByte = 0x78;   /* a record: key, four {parts, count, cap}, floor byte */
 const size_t kFsSignList = 0x88, kFsSignCount = 0x90;   /* the store's second list: {building, highlight} pairs (0x9331D0 / 0x92CFF0) */
 const size_t kMlCountA = 0x20, kMlArrA = 0x28, kMlPartA = 0x20, kMlCountB = 0x08, kMlArrB = 0x10, kMlPartB = 0x08;   /* a model list's two arrays, as 0x92CFF0 reads them */
-const int kFsFloors = 4, kFsObjCap = kBdInteriorCap + 1, kFsPartCap = 2048, kFsOwnCap = 4096;
+const size_t kGunShotN = 0xA8, kGunShots = 0xB0, kGunDrawn = 0x100, kGunSlack = 0x108;   /* a gun: its shown shots (count, array), its string drawn and slack (0x43B010 / 0x435F40; the same on 1.0.68) */
+const int kFsFloors = 4, kFsObjCap = kBdInteriorCap + 1, kFsPartCap = 2048, kFsOwnCap = 4096, kFsGunCap = 1024;
 struct FsObj { void* o; int hasRec; int byte; int first; int n[kFsFloors]; };
-struct FsPlan { int readOk, capped, newHolds, unknown, signs, objN, parts, foreign, hostParts; };
+struct FsPlan { int readOk, capped, newHolds, unknown, signs, objN, parts, foreign, hostParts, turrets, gunParts; };   /* turrets: in the group, finished or not; gunParts: the records' parts that are their guns' */
 FsObj g_fsObjs[kFsObjCap];
 void* g_fsParts[kFsPartCap];
 void* g_fsOwn[kFsOwnCap];
-int g_fsObjN = 0, g_fsOwnN = 0;
+void* g_fsGun[kFsGunCap];
+int g_fsObjN = 0, g_fsOwnN = 0, g_fsGunN = 0;
+long long g_fsTurretsMoved = 0, g_fsGunPartsMoved = 0, g_fsTurretsNot = 0;
 long long g_fsMoved = 0, g_fsInsideMoved = 0, g_fsPartsMoved = 0, g_fsSame = 0, g_fsNoModels = 0, g_fsNoStore = 0, g_fsSkipped = 0, g_fsSkipSigns = 0,
           g_fsSkipUnknown = 0, g_fsReadFault = 0, g_fsApplyFault = 0, g_fsNoAddr = 0, g_fsOffMain = 0, g_fsLines = 0;
 /* the record of o in store s, or 0 (buckets[bucket count] is the first node of the one list every node hangs on, as 0x930510 walks
@@ -27754,6 +29998,26 @@ int FsOwnAdd(const char* m)
     for (unsigned i = 0; ab != 0 && i < nb; ++i) { if (g_fsOwnN >= kFsOwnCap) return 0; g_fsOwn[g_fsOwnN++] = *(void* const*)(ab[i] + kMlPartB); }
     return 1;
 }
+/* everything piece x can have in a record - its models, its interior's, its gun's parts - each read from x's own fields, onto the owned
+   lists; 0 = a list is full. A turret whose gun does not name it back adds none: its gun's parts stay unknown. Faults reach the
+   caller's guard */
+int FsOwnPiece(void* x, FsPlan* p)
+{
+    if (FsOwnAdd(*(const char* const*)((char*)x + kBModels)) == 0) return 0;
+    const char* in = *(const char* const*)((char*)x + kBInterior);
+    if (in != 0 && FsOwnAdd(*(const char* const*)(in + kInModels)) == 0) return 0;
+    char cls[64];
+    BdClassOf(x, cls, (int)sizeof cls);
+    if (coopbuild::FloorStoreHasGun(cls) == 0) return 1;
+    ++p->turrets;
+    const char* g = (const char*)TurretGunOf(x);
+    if (g == 0) return 1;
+    const int n = coopbuild::FloorStoreGunParts(*(const unsigned*)(g + kGunShotN), *(void* const* const*)(g + kGunShots), *(void* const*)(g + kGunDrawn),
+                                                *(void* const*)(g + kGunSlack), g_fsGun + g_fsGunN, kFsGunCap - g_fsGunN);
+    if (n < 0) return 0;
+    g_fsGunN += n;
+    return 1;
+}
 /* b's +0x1F8 and whether its model list is made: 1 = read, 0 = a fault */
 int FsHostPod(void* b, char** store, int* models)
 {
@@ -27765,14 +30029,12 @@ int FsHostPod(void* b, char** store, int* models)
 void FsPlanPod(void* b, char* oldS, char* newS, int nIn, FsPlan* p)
 {
     std::memset(p, 0, sizeof *p);
-    g_fsObjN = 0; g_fsOwnN = 0;
+    g_fsObjN = 0; g_fsOwnN = 0; g_fsGunN = 0;
     int partN = 0;
     __try
     {
         g_fsObjs[g_fsObjN++].o = b;
-        if (FsOwnAdd(*(const char* const*)((char*)b + kBModels)) == 0) p->capped = 1;
-        const char* in = *(const char* const*)((char*)b + kBInterior);
-        if (in != 0 && FsOwnAdd(*(const char* const*)(in + kInModels)) == 0) p->capped = 1;
+        if (FsOwnPiece(b, p) == 0) p->capped = 1;
         for (int i = 0; i < nIn; ++i)
         {
             char* x = (char*)g_inPcs[i];
@@ -27780,7 +30042,7 @@ void FsPlanPod(void* b, char* oldS, char* newS, int nIn, FsPlan* p)
             const int st = coopbuild::FloorStoreInsideStep(xm != 0 ? 1 : 0, (unsigned long long)*(char**)(x + kBFloorStore), (unsigned long long)oldS, (unsigned long long)newS);
             if (st == coopbuild::kFsInsideForeign) { ++p->foreign; continue; }
             if (st == coopbuild::kFsInsideNone) continue;
-            if (FsOwnAdd(xm) == 0) p->capped = 1;
+            if (FsOwnPiece(x, p) == 0) p->capped = 1;
             if (st != coopbuild::kFsInsideMove) continue;
             if (g_fsObjN < kFsObjCap) g_fsObjs[g_fsObjN++].o = x; else p->capped = 1;
         }
@@ -27805,9 +30067,9 @@ void FsPlanPod(void* b, char* oldS, char* newS, int nIn, FsPlan* p)
                         void* part = arr[i];
                         g_fsParts[partN++] = part;
                         ++o->n[f];
-                        int own = 0;
-                        for (int j = 0; j < g_fsOwnN && own == 0; ++j) if (g_fsOwn[j] == part) own = 1;
-                        if (own == 0) ++p->unknown;
+                        const int whose = coopbuild::FloorStorePartOf(part, g_fsOwn, g_fsOwnN, g_fsGun, g_fsGunN);
+                        if (whose == coopbuild::kFsPartUnknown) ++p->unknown;
+                        if (whose == coopbuild::kFsPartGun) ++p->gunParts;
                     }
                 }
             }
@@ -27863,7 +30125,8 @@ int FsApplyPod(char* oldS, char* newS, FsRemoveFn rm, FsAddFn add)
     __except (EXCEPTION_EXECUTE_HANDLER) { return step; }
 }
 std::string BdFloorStoreReportText();
-/* one line per move or refusal (capped): the host's key, old / new town, its parts per floor, the inside pieces and their parts */
+/* one line per move or refusal (capped): the host's key, old / new town, its parts per floor, the inside pieces and their parts, the
+   turrets among them and their guns' parts */
 void FsLine(void* b, char* oldS, void* t, const char* what, const FsPlan* p)
 {
     int sw_qd = kLogGateDrop;   /* T-1546 d */
@@ -27876,12 +30139,12 @@ void FsLine(void* b, char* oldS, void* t, const char* what, const FsPlan* p)
     const FsObj* h = &g_fsObjs[0];
     char line[1100];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] floor store key=%.63s '%.60s' -> '%.60s': %s; host record %s, parts per floor %d/%d/%d/%d,"
-                " floor byte %d; inside pieces moving with it %d (their parts %d), in a third store %d; parts not of the group %d; sign highlights %d;%s",
+                " floor byte %d; inside pieces moving with it %d (their parts %d), in a third store %d; parts not of the group %d; sign highlights %d; turrets %d (gun parts %d);%s",
                 hk[0] != 0 ? hk : "(no key)", oldS != 0 ? BdTownName(oldS - kTownFloorStore).c_str() : "none", BdTownName(t).c_str(), what,
                 (have != 0 && p->readOk != 0 && h->hasRec != 0) ? "yes" : "none", have != 0 ? h->n[0] : 0, have != 0 ? h->n[1] : 0,
                 have != 0 ? h->n[2] : 0, have != 0 ? h->n[3] : 0, have != 0 ? h->byte : -1,
                 p != 0 ? p->objN - 1 : 0, p != 0 ? p->parts - p->hostParts : 0, p != 0 ? p->foreign : 0, p != 0 ? p->unknown : 0, p != 0 ? p->signs : 0,
-                BdFloorStoreReportText().c_str());
+                p != 0 ? p->turrets : 0, p != 0 ? p->gunParts : 0, BdFloorStoreReportText().c_str());
     RateLogOut(sw_qd, line);
 }
 /* after b's town words were copied to t (BdBuildingSetTownPod, written): its floor-store records follow it to t's store, with the nIn
@@ -27909,6 +30172,7 @@ void BdFloorStoreFollow(void* b, void* t, int nIn)
         if (g == coopbuild::kFsGroupFault) ++g_fsReadFault;
         if (g == coopbuild::kFsGroupSigns) ++g_fsSkipSigns;
         if (g == coopbuild::kFsGroupUnknownPart) ++g_fsSkipUnknown;
+        g_fsTurretsNot += p.turrets;
         FsLine(b, oldS, t, (std::string("NOT moved (left as it was): ") + coopbuild::FloorStoreGroupWord(g)).c_str(), &p);
         return;
     }
@@ -27927,15 +30191,18 @@ void BdFloorStoreFollow(void* b, void* t, int nIn)
     ++g_fsMoved;
     g_fsInsideMoved += p.objN - 1;
     g_fsPartsMoved += p.parts;
+    g_fsTurretsMoved += p.turrets;
+    g_fsGunPartsMoved += p.gunParts;
     FsLine(b, oldS, t, "moved", &p);
 }
-/* the BUILD report's floor-store token */
+/* the BUILD report's floor-store tokens */
 std::string BdFloorStoreReportText()
 {
-    char b[400];
-    _snprintf_s(b, sizeof(b), _TRUNCATE, " floorStore[moved,insideMoved,parts,same,noModels,noStore,skipped,signs,unknownPart,readFault,applyFault,noAddr,offMain]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld",
+    char b[500];
+    _snprintf_s(b, sizeof(b), _TRUNCATE, " floorStore[moved,insideMoved,parts,same,noModels,noStore,skipped,signs,unknownPart,readFault,applyFault,noAddr,offMain]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                " floorStoreTurrets[moved,gunParts,notMoved]=%lld,%lld,%lld",
                 g_fsMoved, g_fsInsideMoved, g_fsPartsMoved, g_fsSame, g_fsNoModels, g_fsNoStore, g_fsSkipped, g_fsSkipSigns, g_fsSkipUnknown, g_fsReadFault,
-                g_fsApplyFault, g_fsNoAddr, g_fsOffMain);
+                g_fsApplyFault, g_fsNoAddr, g_fsOffMain, g_fsTurretsMoved, g_fsGunPartsMoved, g_fsTurretsNot);
     return std::string(b);
 }
 /* ---- T-1427 (owner decision 1782): EVERY BUILDING'S TOWN ON EACH GAME, LOG ONLY ----
@@ -28139,6 +30406,30 @@ std::string BdRoofReportText()
     return std::string(b);
 }
 void TlOwnCarrySet(void* b, void* from, void* to, int setResult, int wordsChanged);   /* T-1455 (below, beside TlOwnTownAt): a town change owes the own-piece check */
+/* T-1724: 1 = moved to town t, nothing of b would be left in another town's floor store (BdFloorStoreFollow would move it, or there is
+   nothing to move); 0 = it would, *why says it. A town the engine finds without a building it destroys (0x547E60 -> 0x92A4F0), and a
+   piece moved away with its floor parts left behind would point into the freed store. Reads only (the plan's buffers). MAIN THREAD */
+int BdFloorStoreCanFollow(void* b, void* t, std::string* why)
+{
+    if (b == 0 || t == 0) { *why = "its town did not read"; return 0; }
+    char* const newS = (char*)t + kTownFloorStore;
+    char* oldS = 0;
+    int models = 0;
+    if (FsHostPod(b, &oldS, &models) == 0) { *why = "its floor store did not read"; return 0; }
+    if (coopbuild::FloorStoreStep(models, (unsigned long long)oldS, (unsigned long long)newS) != coopbuild::kFsMove) return 1;
+    if (BdOnMain() == 0) { *why = "not on the main thread"; return 0; }
+    if (kFsRemoveRva == 0 || kFsAddRva == 0) { *why = "TownFloorStoreRemove / TownFloorStoreAddPart is not in the address table"; return 0; }
+    int listed = -1, complete = 0;
+    const int nIn = BdInsidePieces(b, &listed, &complete);
+    FsPlan p;
+    FsPlanPod(b, oldS, newS, nIn, &p);
+    const int g = coopbuild::FloorStoreGroupStep(p.readOk, p.capped, p.newHolds, p.unknown, p.signs);
+    if (g == coopbuild::kFsGroupGo) return 1;
+    char n[80];
+    _snprintf_s(n, sizeof(n), _TRUNCATE, " (parts not of the group %d, signs %d, turrets %d)", p.unknown, p.signs, p.turrets);
+    *why = std::string(coopbuild::FloorStoreGroupWord(g)) + n;
+    return 0;
+}
 int BdBuildingSetTownPod(void* b, void* t, int* cycle = 0)
 {
     if (cycle != 0) *cycle = piecerec::kCycleNone;
@@ -28249,9 +30540,20 @@ float BdTownCentreDistXZ(void* t, const float* pos)
 }
 /* MAIN THREAD (T-923 review MED 3, decision 967 a): the player towns standing here, each asked the engine's own inside test
    (TownContainsPoint 0x925E80 at the scale 1.0, its own row): ownInside = the spot is in one of this game's player's own towns (1),
-   in none (0), or one of them did not read (-1); mate = the current teammate's town whose FIXED zone holds the spot (T-940 step 4:
-   buildnear::kZoneRadius of its SHOW row's anchor, nearest anchor first; whose by BdTownMateSlot: the SHOW row's owner first, the
+   in none (0), or one of them did not read (-1); mate = the current teammate's town whose zone holds the spot (T-940 step 4:
+   buildnear::kZoneRadius of its own centre, the nearest first; whose by BdTownMateSlot: the SHOW row's owner first, the
    faction second); mateInside = its zone. asked = how many teammate factions this game knows (0 = no team: nothing walked). */
+/* T-1724, MAIN THREAD: the placement's answer `t` (its handle words h) when that outpost's row is marked: the town of the outpost it
+   stands in for, when that one stands here and the caller keeps it (onebase::PickStay); else t itself */
+void* BdTownPickJoined(void* t, const int* h, const float* pos)
+{
+    if (t == 0 || g_tlMarks.empty()) return t;
+    const unsigned id = TlTeamIdOfTownWords(h), into = TlResolve(id);
+    if (into == id) return t;
+    int w[5] = { 0, 0, 0, 0, 0 };
+    void* y = TlTownOfId(into, KeptMySlot(), w, 0);
+    return onebase::PickStay(1, y != 0 ? 1 : 0, y != 0 ? BdTownDistXZ(y, pos) : -1.0f) != 0 ? y : t;
+}
 void BdTownPickMates(const float* pos, BdTownPickAns* a)
 {
     a->ownInside = 0; a->mate = 0; a->mateD = -1.0f; a->mateSlot = -1; a->mateInside = 0; a->mateSrc = 0; a->asked = 0; a->mateAnchorD = -1.0f;
@@ -28274,15 +30576,17 @@ void BdTownPickMates(const float* pos, BdTownPickAns* a)
         int src = 0;
         const int k = BdTownMateSlot(f, h, &src);
         if (k < 0) continue;
-        /* T-940 step 4 (decision 973's rings replaced, owner 1107 b): the teammate's town takes the piece when the spot is inside the
-           teammate's FIXED zone - buildnear::kZoneRadius of the outpost's anchor (its SHOW row); a town no SHOW row names has no anchor
-           and is not taken */
+        /* T-940 step 4 (decision 973's rings replaced, owner 1107 b), T-1724: the teammate's town takes the piece when the spot is within
+           buildnear::kZoneRadius of the town's own centre, as the engine measures this player's own - the fixed anchor is for
+           strangers; a town no SHOW row names is not taken */
         const float ad = BdShownAnchorDist(h, pos);
-        const int zone = buildnear::MateZoneFixed(ad);
-        if (zone != buildnear::kZoneInside) continue;
+        if (ad < 0.0f) continue;
         const float dx = tp[0] - pos[0], dz = tp[2] - pos[2];
-        const float d = std::sqrt(dx * dx + dz * dz);   /* the town's own centre: what the caller's 5000 keep test measures */
-        if (a->mate == 0 || ad < a->mateAnchorD)
+        const float d = std::sqrt(dx * dx + dz * dz);   /* the town's own centre: what the caller's 5000 keep test measures too */
+        const int zone = buildnear::MateZoneFixed(d);
+        if (zone != buildnear::kZoneInside) continue;
+        if (BdTownPickJoined(towns[i], h, pos) != towns[i]) continue;   /* T-1724: it stands in for an outpost that takes the piece itself */
+        if (a->mate == 0 || d < a->mateD)
         { a->mate = towns[i]; a->mateD = d; a->mateSlot = k; a->mateInside = zone; a->mateSrc = src; a->mateAnchorD = ad; }
     }
 }
@@ -28302,6 +30606,10 @@ void* BdTownPickRedirect(void* list, const float* pos, void* faction, void* left
     ::InterlockedIncrement64(&g_tpCalls);
     if (BdOnMain() == 0) { ::InterlockedIncrement64(&g_tpOffMain); return own; }
     if (faction == 0 || faction != (void*)LocalPlayerFaction()) { ++g_tpNotMine; return own; }
+    {   /* T-1724: the engine's pick is an outpost that stands in for another one - that one takes the piece */
+        float op[3]; int oh[5]; void* of = 0;
+        if (own != 0 && BdTownReadPod(own, op, oh, &of) != 0) own = BdTownPickJoined(own, oh, pos);
+    }
     {   /* T-940 step 3: inside one of this player's own fixed zones the piece joins that outpost */
         void* z = BdTownPickZone(pos, own, 1);
         if (z != 0) return z;
@@ -28325,7 +30633,7 @@ void* BdTownPickRedirect(void* list, const float* pos, void* faction, void* left
                 const std::string won = (own != 0) ? BdTownName(own) : std::string("none");
                 const std::string wmn = BdTownName(a.mate);
                 char wl[500];
-                _snprintf_s(wl, sizeof(wl), _TRUNCATE, "[BUILD] placement town NOT redirected: teammate town '%.80s' (the spot inside its fixed zone) is %.0f from the spot - past the confirm's 5000 keep range or unread, where the confirm drops it and goes on to this player's building within 2500, then may found 'Your Outpost'; the engine's own answer '%.80s' stands; townPickMatePast=%lld (said once)",
+                _snprintf_s(wl, sizeof(wl), _TRUNCATE, "[BUILD] placement town NOT redirected: teammate town '%.80s' (the spot inside its zone) is %.0f from the spot - past the confirm's 5000 keep range or unread, where the confirm drops it and goes on to this player's building within 2500, then may found 'Your Outpost'; the engine's own answer '%.80s' stands; townPickMatePast=%lld (said once)",
                             wmn.c_str(), a.mateD, won.c_str(), g_tpMatePast);
                 BdLogCapped(wl);
             }
@@ -28337,7 +30645,7 @@ void* BdTownPickRedirect(void* list, const float* pos, void* faction, void* left
     const std::string on = (own != 0) ? BdTownName(own) : std::string("none");
     const std::string mn = BdTownName(a.mate);
     char line[400];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] placement town: own='%.80s' dist=%.0f (the spot is in no own town) -> teammate town '%.80s' (slot%d, by %s) dist=%.0f - the spot is inside its fixed zone (%.0f from its anchor); townPickRedirected=%lld",
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] placement town: own='%.80s' dist=%.0f (the spot is in no own town) -> teammate town '%.80s' (slot%d, by %s) dist=%.0f - the spot is inside its zone (%.0f from its first anchor); townPickRedirected=%lld",
                 on.c_str(), a.ownD, mn.c_str(), a.mateSlot, a.mateSrc == 1 ? "its SHOW row" : "its faction", a.mateD, a.mateAnchorD, g_tpRedirected);
     BdLogCapped(line);
     return a.mate;
@@ -28735,6 +31043,9 @@ void BuildTownsNote(const char* p, size_t n)
     g_tlRsArmed.clear();   /* T-1158 step 6 (run T1835): new rows make every release wait's arm stale - each arms again once settled */
     for (size_t i = 0; i < rows.size(); ++i)
     {
+        /* T-1724: a row the world server sends is to be founded here: its keys are looked for again, also those settled earlier in this
+           world - an outpost given back once its team ended (its pieces were settled in another outpost, or while it still stood) */
+        for (size_t k = 0; k < rows[i].keys.size(); ++k) { g_townLoadedDone.erase(rows[i].keys[k]); g_townLoadedMiss.erase(rows[i].keys[k]); }
         g_townRows.push_back(rows[i]);
         _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] outpost row %u: slot %d '%.80s' at (%.1f, %.1f, %.1f), %u kept piece(s)", (unsigned)(g_townRows.size() - 1), rows[i].owner,
                     rows[i].name.c_str(), rows[i].pos[0], rows[i].pos[1], rows[i].pos[2], (unsigned)rows[i].keys.size());
@@ -28754,6 +31065,7 @@ std::set<std::string> g_townTeamWaitSaid;   /* MAIN THREAD: the outposts (owner 
 int BdKeptTownGate(size_t idx, ::Faction* fac)
 {
     if (idx >= g_townRows.size()) return townkeep::kTeamGateWait;
+    if (onebase::ListRowStands(g_tlMarks, g_townRows[idx].id) == 0) return townkeep::kTeamGateWait;   /* T-1724: it stands in for another outpost - no game founds or takes a town for it (the list without it is on its way) */
     const int owner = g_townRows[idx].owner;
     const int me = KeptMySlot();
     const int ownFac = (fac != 0 && fac == LocalPlayerFaction()) ? 1 : 0;
@@ -28765,6 +31077,7 @@ void BdKeptTownGateNote(size_t idx, int gate)
 {
     if (idx >= g_townRows.size()) return;
     const townkeep::TownRow& t = g_townRows[idx];
+    if (onebase::ListRowStands(g_tlMarks, t.id) == 0) return;   /* T-1724: it stands in for another outpost - not held by the team table */
     if (gate == townkeep::kTeamGateTown) { g_townNotMateSaid.erase(t.owner); return; }
     char line[400];
     if (gate == townkeep::kTeamGateWait)
@@ -28796,6 +31109,7 @@ std::map<std::string, size_t>::const_iterator BdTownKeyOf(const std::string& k);
 int BdHandTownKindPod(const int* hand, void* fac, void** town);                    /* below, beside the every-town list */
 float BdTownRadiusPod(void* t);
 int BdTownDeadPod(void* t);
+bool BdShowTracked(const int* h);                                                  /* below, with the SHOW code */
 const int kKtHowDuplicate = 6;
 const char* BdKtHowName(int how)
 {
@@ -28821,10 +31135,10 @@ void BdKtTallyFresh()
         g_ktTally[r].fac = (mySlot >= 0 && g_townRows[r].owner == mySlot) ? (void*)LocalPlayerFaction() : (void*)OwnerFactionForSlot(g_townRows[r].owner, false);
         if (g_ktTally[r].fac == 0) g_ktTally[r].unread = 1;
     }
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();   /* taken before the list: a zone deactivation frees what the list names */
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     if (n < 0 || trunc != 0) for (size_t r = 0; r < g_ktTally.size(); ++r) g_ktTally[r].unread = 1;
     std::map<void*, std::vector<townkeep::OwnPiece> > facPieces;   /* each row owner's faction: its loaded top-level pieces' town words and spots */
     for (int i = 0; i < n; ++i)
@@ -29018,6 +31332,11 @@ void* BdKeptTownForKey(const std::string& pieceKey, ::Faction* fac)
         BdTownOwedMark(idx, chosen);   /* T-1442 step 4: taken - its other loaded pieces linked at the next drain */
         if (how == townkeep::kChoseLinks) ++g_ktChosenLinks; else { ++g_ktChosenRadius; ++g_townStanding; }
         const townkeep::TownCand& pc = cand[(size_t)pick];
+        if (townstandin::KeptNameDue(fac == LocalPlayerFaction() ? 1 : 0, BdShowTracked(pc.hand) ? 1 : 0, BdTownName(chosen), t.name) != 0)
+        {
+            const std::string keptName(t.name);
+            BdTownSetNamePod(chosen, &keptName);
+        }
         BdKtKnownNote(chosen, how, pc.links);
         _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] outpost '%.80s' of slot %d: town %s - %s (%d of its %d loaded kept piece(s) and %d of its player's loaded pieces link to it; radius %.0f; %.0f units off the kept spot) - taken, none founded; chosenByLinks=%lld chosenByRadius=%lld",
                     t.name.c_str(), t.owner, BdKtHowName(how), BdTownText(chosen).c_str(), pc.links, ty != 0 ? ty->loaded : 0, pc.owned, townkeep::ChooseRadius(pc, coverR),
@@ -29057,12 +31376,13 @@ void* BdKeptTownForKey(const std::string& pieceKey, ::Faction* fac)
     float lp[3]; int h[5]; void* f0 = 0;
     BdTownReadPod(town, lp, h, &f0);
     const int facOk = (f0 == (void*)fac) ? 1 : BdTownSetFactionPod(town, (void*)fac);
+    const int reach = (facOk != 0 && townkeep::RadiusSaid(t.radius)) ? BdTownSetReachPod(town, t.radius) : 0;
     g_townLive[idx] = town; ++g_townFounded;
     BdTownOwedMark(idx, town);   /* T-1442 step 4: founded - its other loaded pieces linked at the next drain */
     BdKtKnownNote(town, townkeep::kChoseFound, 0);
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] outpost FOUNDED for slot %d: %s (kept '%.80s' at (%.1f, %.1f, %.1f)%s%s) - its %u kept piece(s) are linked to it as they are laid; founded=%lld",
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] outpost FOUNDED for slot %d: %s (kept '%.80s' at (%.1f, %.1f, %.1f)%s%s) - its %u kept piece(s) are linked to it as they are laid; founded=%lld; radius %.0f (kept %.0f, reach %s)",
                 t.owner, BdTownText(town).c_str(), t.name.c_str(), t.pos[0], t.pos[1], t.pos[2], named != 0 ? "" : "; the name write FAULTED", facOk != 0 ? "" : "; the faction write FAULTED",
-                (unsigned)t.keys.size(), g_townFounded);
+                (unsigned)t.keys.size(), g_townFounded, BdTownRadiusPod(town), t.radius, reach == 1 ? "written" : reach == 0 ? "not written" : "write FAULTED");
     BdKeptLog(line);
     return town;
 }
@@ -29184,11 +31504,7 @@ int BdKeptTownPlace(const keptwire::Row& w, void* b, ::Faction* fac, int madeHer
    interior) is not looked for here. MAIN THREAD (BuildCopyDrain) */
 DWORD g_townLoadedAt = 0;
 size_t g_townLoadedCursor = 0;   /* reset with each new town list; the walk reads every loaded piece and keeps no cursor */
-std::set<std::string> g_townLoadedDone;   /* MAIN THREAD: outpost keys whose piece was settled here (BdKeptTownPlaceKey non-zero) - not looked for again this world */
-/* MAIN THREAD: looks after which an open outpost key's area had its buildings loaded here (ZoneLoadedSectorTri) and the key was still not
-   settled. At kTownLoadedMissMax the key is settled too (its piece is gone, inside a building, or cannot be linked), so the 5 s walk stops
-   once nothing more can come of it. At most kTownLinksPerLook pieces are linked a look; the rest at the next one. */
-std::map<std::string, int> g_townLoadedMiss;
+/* at most this many pieces are linked a look; the rest at the next one */
 long long g_townLoadedGaveUp = 0;
 const int kTownLoadedMissMax = 6;
 const int kTownLinksPerLook = 16;
@@ -29218,6 +31534,18 @@ std::map<std::string, size_t>::const_iterator BdTownKeyOf(const std::string& k)
 }
 void BdKtRepairStep(const std::vector<int>& gates, int mySlot);   /* below, beside BdShowLinked */
 void BdKtKnownGoneStep();
+/* 1 = the building records of the area a kept outpost's key names were laid on this load and link (g_pcaDone): that area's walk has
+   registered its pieces before it, so a town founded for one of them is reported with its key, and the world server knows the outpost
+   by that key (townkeep.h ReplaceSlotTowns - the founded town has a new handle, and one with no key is a new outpost to it). THE WAIT
+   ENDS with the last page of the world server's record list, complete or not (or the area's own catch-up); a lost link ends no wait, but no outpost is founded
+   without a link (KeptMySlot), and the next link sends its list again. An area left has no piece here to found by */
+int BdKeyAreaLaid(const std::string& key)
+{
+    int sx = -1, sy = -1;
+    if (BoxKeySector(key.c_str(), &sx, &sy) == 0) return 0;
+    const int c = coopbuild::BuildZoneSectorIndex(sx, sy);
+    return (c >= 0 && c < coopbuild::kBuildZoneSectorCells && g_pcaDone[c] != 0) ? 1 : 0;
+}
 void BdTownsLoadedTick()
 {
     if (g_townRows.empty() || kBdTownListRva == 0 || EngineWritesBlocked()) return;
@@ -29252,10 +31580,10 @@ void BdTownsLoadedTick()
         if (facs[r] != 0) anyFac = 1;
     }
     if (anyFac == 0) return;
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();   /* taken before the list: a zone deactivation frees what the list names */
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     std::set<std::string> tried;   /* the keys a piece was linked for this look */
     int links = 0, capped = 0;
     for (int i = 0; i < n; ++i)
@@ -29281,6 +31609,7 @@ void BdTownsLoadedTick()
         int lc = 0, ld = 0, lx = 0;
         if (!BdReadState(b, &lp, &ln, &lc, &ld, &lx) || ld != 0) continue;   /* unreadable, or being dismantled */
         const std::string key = ki->first;
+        if (BdKeyAreaLaid(key) == 0) continue;   /* its area's records are not laid yet: no town founded or taken for it, and the look does not count */
         if (links >= kTownLinksPerLook) { capped = 1; break; }   /* enough links for one frame: the rest at the next look */
         ++links;
         tried.insert(key);
@@ -29288,15 +31617,18 @@ void BdTownsLoadedTick()
         if (BdKeptTownPlaceKey(-1, key, b, fac) != 0) g_townLoadedDone.insert(key);   /* linked, already in it, or inside a building: settled for this world */
         g_townRoad = kTownRoadLay;
     }
-    /* a look counts against an open key only when its area's buildings are all loaded here and the look covered it: a capped look covers
-       the keys it linked, a whole look (no cap, an untruncated list) every key. Keys of an owner with no faction here wait for it. */
+    /* a look counts against an open key only when its area's buildings are all loaded here, that area's building records were laid with no
+       make of the key's piece still waiting, and the look covered it: a capped look covers the keys it linked, a whole look (no cap, an
+       untruncated list) every key. Keys of an owner with no faction here wait for it. */
     for (std::map<std::string, size_t>::const_iterator ki = g_townKeyIdx.begin(); ki != g_townKeyIdx.end(); ++ki)
     {
         if (ki->second >= g_townRows.size() || g_townFailed.count(ki->second) != 0 || g_townLoadedDone.count(ki->first) != 0) continue;
         if (facs[ki->second] == 0) continue;
         if (capped != 0 ? tried.count(ki->first) == 0 : trunc != 0) continue;
         int sx = -1, sy = -1;
-        if (BoxKeySector(ki->first.c_str(), &sx, &sy) == 0 || ZoneLoadedSectorTri(sx, sy) != 1) continue;   /* its area is not loaded here: its piece may still come */
+        if (BoxKeySector(ki->first.c_str(), &sx, &sy) == 0) continue;
+        const int makeWaits = (g_pcaLookAgain.count(piecerec::MakePieceRecId(ki->first)) != 0 || BdPlacePending(ki->first) != 0) ? 1 : 0;
+        if (townkeep::KeyLookCounts(ZoneLoadedSectorTri(sx, sy), BdKeyAreaLaid(ki->first), makeWaits) == 0) continue;   /* its piece may still come */
         int& miss = g_townLoadedMiss[ki->first];
         ++miss;
         if (miss < kTownLoadedMissMax) continue;
@@ -29339,10 +31671,10 @@ void BdTownsOwedTick()
     int capped = 0, links = 0;
     if (!facOf.empty())
     {
-        static void* list[4096];
+        static BuildingList list;
         int zones = 0, trunc = 0;
         const long long gen0 = BoxWalkGen();
-        const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+        const int n = LoadedBuildings(&list, &zones, &trunc);
         g_townOwedIn = 1;
         for (int i = 0; i < n; ++i)
         {
@@ -29413,11 +31745,11 @@ int g_townKeysAnyUnread = 1;
 bool g_townKeysWalked = false;
 DWORD g_townKeysAt = 0;
 const DWORD kTownKeysWalkMs = 20000;
-/* a SAY is marked read whole only once this game has been looking at the world it loaded (StoreWorldGenNow) for kTownWholeAfterMs: a
-   town list read just after a load may not hold every town yet, and the world server clears a player's outposts on empty SAYs read whole */
+/* g_townWorldAt: this game's first look at the world it loaded (StoreWorldGenNow). kTownNamesWaitMs: how long after it that world's
+   outpost report waits at most for the names the world server holds (BdOwnNamesFromServer) - nothing else about the report waits */
 long g_townWorldGen = -1;
 DWORD g_townWorldAt = 0;
-const DWORD kTownWholeAfterMs = 120000;
+const DWORD kTownNamesWaitMs = 120000;
 /* the registry row a loaded piece's key names: the exact key, else the one row key within the drift window (two: none) */
 std::map<std::string, BdReg>::const_iterator BdTownRegRowOf(const std::string& k)
 {
@@ -29447,10 +31779,10 @@ void BdTownKeysWalk(DWORD now, const std::set<void*>& myTowns)
     g_townKeysAt = now;
     ::Faction* mine = LocalPlayerFaction();
     if (mine == 0) return;
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();   /* taken before the list: a zone deactivation frees what the list names */
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     std::map<void*, BdTownKeys> by;
     for (std::set<void*>::const_iterator t = myTowns.begin(); t != myTowns.end(); ++t) by[*t];   /* a town walked with no piece seen has an empty list */
     std::set<std::string> seen;   /* the registry keys of own pieces this walk saw */
@@ -29713,7 +32045,7 @@ int BdTownCopyLoadWatched()
 int BdTownCopyAt(const int* h, const float* lp) { return baseshow::CopyAt(g_townCopyList, h, lp); }
 /* T-1580 piece 6 (design B, baseshow.h LoadNameStep / LoadNameTake): AFTER A LOAD THE WORLD SERVER NAMES THIS GAME'S OWN OUTPOSTS.
    MAIN THREAD, from the outpost report's look (BdTownsSayTick, after its engine-write and copy-list checks). 1 = the report may go;
-   0 = held (this world's own rows of this link have not come yet, within kTownWholeAfterMs of the world's first look). The rows held
+   0 = held (this world's own rows of this link have not come yet, within kTownNamesWaitMs of the world's first look). The rows held
    are the world server's latest (it sends a SHOW whenever a game's outposts change), so a reload on the same link uses them at once.
    Within the wait each look names the own towns found since (g_onNamedTowns: each town once per world) */
 long g_onNamedWorld = -1, g_onHeldWorld = -1;   /* the world (StoreWorldGenNow) whose own outposts were named (or whose wait ran out); whose hold was logged */
@@ -29741,7 +32073,7 @@ void* BdOwnRowTown(const baseshow::ShowRow& r, void* const* towns, int n, void* 
 }
 int BdOwnNamesFromServer(long world, unsigned long sinceWorldMs, void* const* towns, int n, void* mine, int slot)
 {
-    const int step = baseshow::LoadNameStep(g_onNamedWorld == world ? 1 : 0, g_tlOwnRowsLink == StoreLinkGen() ? 1 : 0, sinceWorldMs, (unsigned long)kTownWholeAfterMs);
+    const int step = baseshow::LoadNameStep(g_onNamedWorld == world ? 1 : 0, g_tlOwnRowsLink == StoreLinkGen() ? 1 : 0, sinceWorldMs, (unsigned long)kTownNamesWaitMs);
     char line[500];
     if (step == baseshow::kLoadNameDone) return 1;
     if (step == baseshow::kLoadNameWait)
@@ -29751,7 +32083,7 @@ int BdOwnNamesFromServer(long world, unsigned long sinceWorldMs, void* const* to
         {
             g_onHeldWorld = world;
             _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] this player's outposts not reported yet: waiting for their names from the world server after the load (up to %lu s); reportsHeld=%lld",
-                        (unsigned long)(kTownWholeAfterMs / 1000), g_onHeld);
+                        (unsigned long)(kTownNamesWaitMs / 1000), g_onHeld);
             DebugLog(line);
         }
         return 0;
@@ -29761,7 +32093,7 @@ int BdOwnNamesFromServer(long world, unsigned long sinceWorldMs, void* const* to
     {
         ++g_onGaveUp;
         _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] no outpost names came from the world server within %lu s of the load - this player's outposts are reported under the names they carry here; namesWaitGivenUp=%lld",
-                    (unsigned long)(kTownWholeAfterMs / 1000), g_onGaveUp);
+                    (unsigned long)(kTownNamesWaitMs / 1000), g_onGaveUp);
         DebugLog(line);
         return 1;
     }
@@ -29821,7 +32153,7 @@ void BdTownsSayTick()
     if (BdOwnNamesFromServer(worldGen, (unsigned long)(now - g_townWorldAt), towns, n, (void*)mine, slot) == 0) return;   /* a world's first report waits for its own outposts' names from the world server */
     std::vector<townkeep::TownRow> rows;
     std::vector<void*> rowTown;   /* each row's town */
-    int whole = (n < kTownWalkCap && now - g_townWorldAt >= kTownWholeAfterMs) ? 1 : 0;   /* a walk that reached its cap may have left towns out */
+    int whole = townkeep::TownListWhole(n, kTownWalkCap);   /* the load has finished (EngineWritesBlocked above); a town that does not read below makes it 0 */
     for (int i = 0; i < n; ++i)
     {
         townkeep::TownRow t;
@@ -29840,7 +32172,7 @@ void BdTownsSayTick()
             }
             continue;
         }
-        if (rows.size() >= townkeep::kMaxTownsPerSlot) { whole = 0; continue; }
+        if (rows.size() >= townkeep::kMaxTownsHeld) { whole = 0; continue; }
         t.name = townkeep::NameFit(BdTownName(towns[i]));
         t.level = BdTownLevelPod(towns[i]);   /* T-811: the size level - a teammate's game draws this outpost with the icon of it */
         t.pub = BdTownPublicPod(towns[i]);   /* T-1580: open to public (its checkbox); -1 unread = not said - a change is a new SAY at this look */
@@ -29942,6 +32274,7 @@ int BdZoneAnchors(buildnear::ZoneAnchor* out, int cap, int* ownRows, int tableKn
         buildnear::ZoneAnchor& a = out[n++];
         a.owner = g_showRows[i].owner; a.id = g_showRows[i].id; a.x = g_showRows[i].anchor[0]; a.z = g_showRows[i].anchor[1];
         a.rel = buildnear::ZoneRelOf(0, tableKnown, tableKnown != 0 ? PolicyTeammateSlotIsMate(a.owner) : 0);
+        if (a.rel == buildnear::kRelMate) { a.x = g_showRows[i].pos[0]; a.z = g_showRows[i].pos[2]; }   /* T-1724: a teammate's outpost by its centre now, as the placement measures it (BdTownPickMates) */
     }
     return n;
 }
@@ -29977,6 +32310,12 @@ void* BdOwnZoneTown(const float* pos, unsigned* id)
     const int k = buildnear::OwnZoneAt(an, n, pos[0], pos[2]);
     if (k < 0) return 0;
     *id = an[k].id;
+    if (TlResolve(*id) != *id)
+    {   /* T-1724: that outpost stands in for another one - that one's town, when it stands here */
+        int w[5] = { 0, 0, 0, 0, 0 };
+        void* y = TlTownOfId(TlResolve(*id), KeptMySlot(), w, 0);
+        if (y != 0) { *id = TlResolve(*id); return y; }
+    }
     return BdShowTownByHand(g_tlOwnRows[(size_t)k].hand);
 }
 void TlOwnRowsEvent(const std::vector<baseshow::ShowRow>& rows);   /* T-1332: below, with the own-piece check - a SHOW's own rows changed */
@@ -29994,6 +32333,7 @@ void BuildShowNote(const char* p, size_t n)
         return;
     }
     {   /* T-1047 step 5: this player's own outposts name its towns by id; every other row is a copy to make */
+        onebase::MarksOf(rows, &g_tlMarks);   /* T-1724: every row's, before anything below asks for a town */
         std::vector<baseshow::ShowRow> own, copies;
         for (size_t i = 0; i < rows.size(); ++i) (rows[i].kind == baseshow::kShowOwn ? own : copies).push_back(rows[i]);
         const int ownEvent = baseshow::OwnRowsChanged(g_tlOwnRows, own, g_tlOwnRowsLink != StoreLinkGen() ? 1 : 0);   /* T-1332 */
@@ -30330,9 +32670,9 @@ void BdTownWake()
    (T-1001 F1054, BdInsideFollow) */
 int BdShowLinked(void* t, int* unread)
 {
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     *unread = (n < 0 || trunc != 0) ? 1 : 0;
     float tp[3]; int th[5]; void* tf = 0;
     if (BdTownReadPod(t, tp, th, &tf) == 0) { *unread = 1; return 0; }
@@ -30483,6 +32823,214 @@ void BdShowKeysNote(unsigned flags, std::vector<townkeep::TownRow>* rows)
 const size_t kTownListAllN = 0x58, kTownListAllArr = 0x60, kTownListWild = 0x180F8, kFactionPlayerIf = 0x250;   /* kTownState: above */
 const int kTownStateDead = 8, kVtTownBusy = 0x270, kVtTownRadius = 0x2A0;
 const int kPutBackCap = 4096, kShowExclCap = 256;
+/* ---- A TEAMMATE'S OUTPOST IN A SAVE STAYS THEIRS AT ITS LOAD (townstandin.h) ----
+   TownListLoadStates(TownList*, the save's records, import): the engine's read of every town's record, before the players, squads and
+   raids are read and before its clean-up 0x929FB0, which removes a player's town inside the radius of another town of this player.
+   Around it each player outpost whose record names a stand-in (coop-p<n>) goes to that stand-in, made when the directory lacks it:
+   before the read at a load, after it at an import. The clean-up looks at this player's towns only, so such an outpost neither
+   removes one of this player's nor is removed. It is put on the player-town list, where a founded one stands and where the kept
+   rows and the SHOW rows look for theirs (the clean-up lists this player's own towns only). Then every live town of this player's
+   is put on that list too (BdLoadOwnTowns): the clean-up passes over a town that is on it, so none of two that stand close is
+   removed. The engine calls the clean-up directly after this function returns (0x373DC0 at a load, 0x3788F0 at an import). */
+static unsigned long long kBdTownStatesRva = 0; static AddrReg kBdTownStatesRva_reg("TownListLoadStates", &kBdTownStatesRva);   /* Steam_1.0.65 0x372190, 1.0.68 0x3722D0 (hooked); optional:loadtown - not found, only this is off */
+typedef void (*BdTownStatesFn)(void* list, void* save, char imported);
+BdTownStatesFn orig_townStates = 0;
+const size_t kTownInstance = 0x350;        /* Town: its instance id, the "instance" of its save record (std::string) */
+const size_t kRecordStrings = 0x138;       /* GameData: its text fields */
+const size_t kTownListPlayerCap = 0x74;    /* TownList: room of the player-town array (count +0x70, array +0x78) */
+const int kRecordTownState = 0x5E;         /* the save's record type of a town's state */
+long long g_ltRight = 0, g_ltMade = 0, g_ltFailed = 0, g_ltOwnNumber = 0, g_ltKeptClose = 0;
+struct BdLoadTown { void* town; int slot; ::Faction* fac; std::string was; BdLoadTown() : town(0), slot(-1), fac(0) {} };
+int BdSaveFieldPod(const void* rec, const char* key, char* out, size_t cap)
+{
+    __try { return townstandin::FieldOfMap((const char*)rec + kRecordStrings, key, out, cap); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return -1; }
+}
+/* the town of an instance id on the every-town list, as the engine's own read finds it; 0 none or a fault */
+void* BdTownOfInstancePod(const void* list, const char* inst)
+{
+    __try
+    {
+        const unsigned n = *(const unsigned*)((const char*)list + kTownListAllN);
+        void* const* arr = *(void* const* const*)((const char*)list + kTownListAllArr);
+        if (arr == 0) return 0;
+        for (unsigned i = 0; i < n; ++i)
+            if (arr[i] != 0 && townstandin::StrIs((const char*)arr[i] + kTownInstance, inst) != 0) return arr[i];
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* town t on the player-town list: 1 added, 0 on it already, -1 not added. A full array is replaced by one of twice the room, as the
+   engine's own add does (0x287C40), from the C runtime heap the game and the mod share. MAIN THREAD */
+int BdPlayerTownAddPod(void* list, void* t)
+{
+    __try
+    {
+        unsigned* pn = (unsigned*)((char*)list + kTownListPlayerN);
+        unsigned* pc = (unsigned*)((char*)list + kTownListPlayerCap);
+        void*** pa = (void***)((char*)list + kTownListPlayerArr);
+        const unsigned n = *pn;
+        if (n > *pc || (n > 0 && *pa == 0)) return -1;
+        for (unsigned i = 0; i < n; ++i) if ((*pa)[i] == t) return 0;
+        if (n >= *pc || *pa == 0)
+        {
+            const unsigned room = n < 5 ? 10 : n * 2;
+            void** a = new (std::nothrow) void*[room];
+            if (a == 0) return -1;
+            for (unsigned i = 0; i < n; ++i) a[i] = (*pa)[i];
+            void** const old = *pa;
+            *pa = a;
+            *pc = room;
+            delete[] old;
+        }
+        (*pa)[n] = t;
+        *pn = n + 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+std::string BdLoadTownCounts()
+{
+    char b[170];
+    _snprintf_s(b, sizeof(b), _TRUNCATE, "loadTowns[right,made,failed,ownNumber,keptClose]=%lld,%lld,%lld,%lld,%lld", g_ltRight, g_ltMade, g_ltFailed, g_ltOwnNumber, g_ltKeptClose);
+    return std::string(b);
+}
+void BdLoadTownsBefore(void* list, void* save, int imported, std::vector<BdLoadTown>* out)
+{
+    if (list == 0 || save == 0) return;
+    lektor< ::GameData*> recs;
+    ((::GameDataContainer*)save)->listRecordsOfType(recs, (itemType)kRecordTownState);
+    const int me = BdOnMain() != 0 ? StoreOwnSideSlot() : -1;   /* this game's number in THIS world; one held in another world is not known here */
+    for (uint32_t i = 0; i < recs.size(); ++i)
+    {
+        const void* rec = recs[i];
+        char owner[96], inst[512];
+        if (rec == 0 || BdSaveFieldPod(rec, "faction", owner, sizeof(owner)) != 1) continue;
+        const std::string sid(owner);
+        const int named = coopslot::StandInSlotOfId(sid);
+        if (named < 0 || BdSaveFieldPod(rec, "instance", inst, sizeof(inst)) != 1) continue;
+        void* t = BdTownOfInstancePod(list, inst);
+        float p[3]; int h[5]; void* f = 0;
+        if (t == 0 || BdTownReadPod(t, p, h, &f) == 0) continue;
+        int slot = -1;
+        const int v = townstandin::Judge(sid, StandInRecordFaction(named) != 0, me, IsPlayerFaction((::Faction*)f) ? 1 : 0, &slot);
+        if (v == townstandin::kLeave) continue;
+        if (v == townstandin::kOwnNumber)
+        {
+            ++g_ltOwnNumber;
+            DebugLog("[KEPT] an outpost in the save names this game's own number (" + sid + "): left to the game - " + BdTownText(t) + "; " + BdLoadTownCounts());
+            continue;
+        }
+        std::string detail;
+        if (v == townstandin::kMake)
+        {
+            if (BdOnMain() == 0) detail = "the load runs off the main thread";
+            else if (MakeLoadStandIn(slot, &detail) == 1) ++g_ltMade;
+        }
+        BdLoadTown lt;
+        lt.town = t; lt.slot = slot; lt.fac = StandInRecordFaction(slot);
+        if (lt.fac == 0)
+        {
+            ++g_ltFailed;
+            ErrorLog("[KEPT] outpost in the save of player " + std::to_string((long long)slot) + " becomes THIS PLAYER'S: no stand-in for it (" + detail + ") - " + BdTownText(t) + "; " + BdLoadTownCounts());
+            continue;
+        }
+        lt.was = ((::Faction*)f)->getName();
+        out->push_back(lt);
+        if (townstandin::GiveBefore(imported) != 0) BdTownSetFactionPod(t, (void*)lt.fac);   /* judged after the engine's read */
+    }
+}
+/* this player's live towns on the every-town list, with their centres and radii, into out (room for cap; out 0: counted only). The
+   number, -1 a fault */
+int BdOwnTownsPod(const void* list, townstandin::OwnTown* out, int cap)
+{
+    __try
+    {
+        const unsigned n = *(const unsigned*)((const char*)list + kTownListAllN);
+        void* const* arr = *(void* const* const*)((const char*)list + kTownListAllArr);
+        if (n > 0 && arr == 0) return -1;
+        int k = 0;
+        for (unsigned i = 0; i < n; ++i)
+        {
+            void* t = arr[i];
+            if (t == 0) continue;
+            const char* f = (const char*)((BdTownGetFn)(*(void***)t)[kVtTownFaction / 8])(t);
+            if (townstandin::OwnListed((f != 0 && *(void* const*)(f + kFactionPlayerIf) != 0) ? 1 : 0, *(const int*)((const char*)t + kTownState), kTownStateDead) == 0) continue;
+            if (out != 0)
+            {
+                if (k >= cap) break;
+                out[k].town = t;
+                out[k].x = *(const float*)((const char*)t + kObjPos);
+                out[k].z = *(const float*)((const char*)t + kObjPos + 8);
+                out[k].r = BdTownRadiusPod(t);
+            }
+            ++k;
+        }
+        return k;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* every live town of this player's put on the player-town list before the clean-up looks at them */
+void BdLoadOwnTowns(void* list, int imported)
+{
+    const std::string at = imported != 0 ? "import" : "load";
+    std::vector<townstandin::OwnTown> own;
+    int n = BdOwnTownsPod(list, 0, 0);
+    if (n > 0) { own.resize((size_t)n); n = BdOwnTownsPod(list, &own[0], n); }
+    if (n < 0) { ErrorLog("[KEPT] this player's outposts are not put on the outpost list at the " + at + ": the town list did not read; " + BdLoadTownCounts()); return; }
+    own.resize((size_t)n);
+    long long close = 0, notAdded = 0;
+    void* first = 0;
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        const int listed = BdPlayerTownAddPod(list, own[i].town);
+        if (listed < 0) ++notAdded;
+        else if (listed == 1 && townstandin::InsideOther(own, i) != 0) { ++close; if (first == 0) first = own[i].town; }
+    }
+    g_ltKeptClose += close;
+    if (close > 0)
+        DebugLog("[KEPT] " + std::to_string(close) + " of this player's outposts stand inside the radius of another of them at the " + at + ": all kept, none removed as a duplicate - the first: "
+                 + BdTownText(first) + "; " + BdLoadTownCounts());
+    if (notAdded > 0)
+        ErrorLog("[KEPT] " + std::to_string(notAdded) + " of this player's outposts NOT put on the outpost list at the " + at + ": the game may remove one as a duplicate; " + BdLoadTownCounts());
+}
+void BdLoadTownsAfter(void* list, int imported, const std::vector<BdLoadTown>& rows)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        const BdLoadTown& lt = rows[i];
+        float p[3]; int h[5]; void* f = 0;
+        int ok = (BdTownReadPod(lt.town, p, h, &f) != 0 && f == (void*)lt.fac) ? 1 : 0;
+        if (ok == 0) ok = (BdTownSetFactionPod(lt.town, (void*)lt.fac) != 0 && BdTownReadPod(lt.town, p, h, &f) != 0 && f == (void*)lt.fac) ? 1 : 0;
+        const std::string who = std::to_string((long long)lt.slot);
+        if (ok == 0)
+        {
+            ++g_ltFailed;
+            ErrorLog("[KEPT] outpost in the save of player " + who + " becomes THIS PLAYER'S: the write of its faction failed - " + BdTownText(lt.town) + "; " + BdLoadTownCounts());
+            continue;
+        }
+        const int listed = BdPlayerTownAddPod(list, lt.town);
+        ++g_ltRight;
+        const std::string line = "[KEPT] outpost in the save stays player " + who + "'s at the " + (imported != 0 ? "import" : "load") + ": " + BdTownText(lt.town) + ", faction '" + lt.was
+            + "' (this player's, as the game makes it) -> '" + lt.fac->getName() + "'; on the outpost list: " + (listed < 0 ? "NOT ADDED" : listed == 0 ? "already" : "added") + "; " + BdLoadTownCounts();
+        if (listed < 0) ErrorLog(line); else DebugLog(line);
+    }
+    if (list != 0) BdLoadOwnTowns(list, imported);   /* after the rows: a teammate's town is not this player's now */
+}
+void detour_townStates(void* list, void* save, char imported)
+{
+    std::vector<BdLoadTown> rows;
+    BdLoadTownsBefore(list, save, imported != 0 ? 1 : 0, &rows);
+    orig_townStates(list, save, imported);
+    BdLoadTownsAfter(list, imported != 0 ? 1 : 0, rows);
+}
+int BdInstallLoadTowns(uintptr_t base)
+{
+    const int hk = BdHook(base, kBdTownStatesRva, (void*)&detour_townStates, (void**)&orig_townStates);
+    const std::string msg = std::string("[BUILD] town-load hook: TownListLoadStates ") + HkWord(hk) + " (a teammate's outpost in a save stays theirs when it is loaded)";
+    if (hk == 1) DebugLog(msg); else ErrorLog(msg);
+    return hk;
+}
 typedef float (*BdTownRadiusFn)(void* town);
 /* a town's own radius (vt+0x2A0 - the radius the engine's duplicate-town cleanup 0x929FB0 measures a same-faction town's
    distance with, decomp_929fb0:118; TownContainsPoint's too); -1 = a fault */
@@ -30684,10 +33232,21 @@ int BdEveryTownPod(void** out, int cap)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
+/* a world town's placed key as a record carries it (zones.cpp TownPlacedRead, cooptv::TvKey) and its position; 0 = its id or its place
+   did not read, or the id is over-long. MAIN THREAD */
+int BdWorldTownKey(void* t, std::string* key, float* x, float* z)
+{
+    std::string repl, fac;
+    float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+    if (t == 0 || !TownPlacedRead(t, key, &repl, &fac, &tx, &ty, &tz)) return 0;
+    if (x != 0) *x = tx;
+    if (z != 0) *z = tz;
+    return (piecerec::PrTownSidOk(*key) != 0 && piecerec::PrTownKeyPlaced(*key) != 0) ? 1 : 0;
+}
 /* T-1427 fold 1 (owner request 2026-11-18): THE TOWN BUILDING b STANDS IN, AS ITS RECORD CARRIES IT - read from its own town words
    (+0x1D8, what the engine set; never the engine's name lookup, which gives a building in 'Nowhere' the nearest town's name): the
-   wilderness town -> kPtfNowhere; a world town -> kPtfWorld with its game-data stringID (GameData +0x58 through RootObjectBase::data
-   +0x40, as a building's own key reads it - BdSidOf); a player's town -> kPtfOutpost with id 0 (the outpost id road names it);
+   wilderness town -> kPtfNowhere; a world town -> kPtfWorld with its placed key (zones.cpp TownPlacedRead: its own record's stringID,
+   never an applied version's, and its place); a player's town -> kPtfOutpost with id 0 (the outpost id road names it);
    no or a dead town -> kPtfNone. Returns 1 read, -1 not read. MAIN THREAD */
 int BdBuildingTownFactPod(void* b, piecerec::PieceTownFact* f)
 {
@@ -30701,11 +33260,8 @@ int BdBuildingTownFactPod(void* b, piecerec::PieceTownFact* f)
     if (kind == 1) { f->kind = piecerec::kPtfNowhere; return 1; }
     if (kind == 2) { f->kind = piecerec::kPtfOutpost; return 1; }
     if (kind != 3) return 1;
-    char sid[96];
-    sid[0] = 0;
-    BdSidOf(t, sid, (int)sizeof sid);
-    const std::string s(sid);
-    if (piecerec::PrTownSidOk(s) == 0) return -1;   /* an unreadable or over-long id: not said (never a guess) */
+    std::string s;
+    if (BdWorldTownKey(t, &s, 0, 0) == 0) return -1;   /* an unreadable or over-long id, or no place: not said (never a guess) */
     f->kind = piecerec::kPtfWorld;
     f->sid = s;
     return 1;
@@ -30721,12 +33277,12 @@ int BdTownListAllCountPod()
 const int kWorldTownsSane = 1 << 20;   /* past it the count is not a town count (a bad read): not read */
 long long g_tfWorldReads = 0, g_tfWorldUnread = 0;
 int g_tfWorldTownsN = -1;   /* the world towns the last read found */
-/* T-1427 fold 2 (re-review SHOULD 1): EVERY live world town and its stringID - the buffer sized from the list's real count (no cap: the
+/* T-1427 fold 2 (re-review SHOULD 1): EVERY live world town, its placed key, position and radius - the buffer sized from the list's real count (no cap: the
    builder's own walk, BdBuildingTownFactPod, sees every town, so the joiner's must too). The count of towns, or -1 not read */
-int BdWorldTownIds(std::vector<void*>* towns, std::vector<std::string>* sids)
+int BdWorldTownIds(std::vector<void*>* towns, std::vector<piecerec::WorldTownAt>* at)
 {
     towns->clear();
-    sids->clear();
+    at->clear();
     ++g_tfWorldReads;
     const int na = BdTownListAllCountPod();
     if (na < 0 || na > kWorldTownsSane) { ++g_tfWorldUnread; return -1; }
@@ -30735,53 +33291,108 @@ int BdWorldTownIds(std::vector<void*>* towns, std::vector<std::string>* sids)
     const int n = BdWorldTownsPod(&(*towns)[0], na);   /* the world towns are a part of the every-town list: na always holds them */
     if (n < 0) { towns->clear(); ++g_tfWorldUnread; return -1; }
     towns->resize((size_t)n);
-    sids->reserve((size_t)n);
+    at->reserve((size_t)n);
     for (int i = 0; i < n; ++i)
     {
-        char sid[96];
-        sid[0] = 0;
-        BdSidOf((*towns)[(size_t)i], sid, (int)sizeof sid);
-        sids->push_back(std::string(sid));
+        piecerec::WorldTownAt w;   /* one that does not read keeps an empty name: no record names it */
+        void* t = (*towns)[(size_t)i];
+        if (BdWorldTownKey(t, &w.key, &w.x, &w.z) != 0) { w.name = piecerec::PrTownKeyName(w.key); w.r = BdTownRadiusPod(t); }
+        else w.key.clear();
+        at->push_back(w);
     }
     g_tfWorldTownsN = n;
     return n;
 }
-/* T-1427 fold 2 (re-review NIT): during one look (TlTick's record walk) the world towns' ids are read ONCE, at the first fact that
-   needs them, and dropped when the look ends (no town is made or ended inside it: main thread, the walk relinks pieces only) */
+/* T-1427 fold 2 (re-review NIT): during one look (TlTick's record walk, the own-piece check, a drain of records or of writes) the world towns' ids are read ONCE, at the first fact that
+   needs them, and dropped when the look ends (no town is made or ended inside it: main thread, the walk relinks pieces only). A look inside a look is part of it */
 int g_tfLookOn = 0, g_tfLookN = -2;   /* -2: not read this look */
 std::vector<void*> g_tfLookTowns;
-std::vector<std::string> g_tfLookSids;
-void TlFactLookBegin() { g_tfLookOn = 1; g_tfLookN = -2; g_tfLookTowns.clear(); g_tfLookSids.clear(); }
-void TlFactLookEnd() { g_tfLookOn = 0; g_tfLookN = -2; g_tfLookTowns.clear(); g_tfLookSids.clear(); }
-/* T-1427 fold 1: this game's town for a world-town / 'Nowhere' fact - the one live world town whose stringID it is (none, or two:
-   0 and counted - never a guess), or the wilderness town. Fold 2: every world town looked at (coopbuild::WorldTownPick) */
-void* TlFactTownHere(const piecerec::PieceTownFact& f)
+std::vector<piecerec::WorldTownAt> g_tfLookAt;
+void TlFactLookBegin() { if (g_tfLookOn++ != 0) return; g_tfLookN = -2; g_tfLookTowns.clear(); g_tfLookAt.clear(); }
+void TlFactLookEnd() { if (--g_tfLookOn != 0) return; g_tfLookN = -2; g_tfLookTowns.clear(); g_tfLookAt.clear(); }
+TlFactLook::TlFactLook() : on(BdOnMain() != 0 ? 1 : 0) { if (on != 0) TlFactLookBegin(); }
+TlFactLook::~TlFactLook() { if (on != 0) TlFactLookEnd(); }
+/* the piece `key`: which town its record's world town is here, and by which rule - one line per piece and answer (the first
+   kTfPickLineCap, then every 100th), every look counted (g_tfPick by piecerec::kWo*) */
+long long g_tfPick[piecerec::kWoMax + 1] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+long long g_tfPickLines = 0;
+const long long kTfPickLineCap = 80;
+const size_t kTfPickSaidCap = 4096;
+std::map<std::string, std::string> g_tfPickSaid;   /* piece key -> the answer said last (this world) */
+void TlFactPickSay(const std::string& key, const std::string& want, int how, int hits, const piecerec::WorldTownAt* at, int spotKnown, float x, float z)
+{
+    if (how >= 0 && how <= piecerec::kWoMax) ++g_tfPick[how];
+    const std::string sig = want + (char)('0' + how) + (at != 0 ? at->key : std::string());
+    std::map<std::string, std::string>::iterator s = g_tfPickSaid.find(key);
+    if (s != g_tfPickSaid.end()) { if (s->second == sig) return; s->second = sig; }
+    else if (g_tfPickSaid.size() < kTfPickSaidCap) g_tfPickSaid[key] = sig;
+    else return;
+    if (++g_tfPickLines > kTfPickLineCap && g_tfPickLines % 100 != 0) return;
+    char spot[64], to[200];
+    if (spotKnown != 0) _snprintf_s(spot, sizeof(spot), _TRUNCATE, "%.1f,%.1f", x, z); else _snprintf_s(spot, sizeof(spot), _TRUNCATE, "not known");
+    if (at != 0)
+    {
+        const float dx = at->x - x, dz = at->z - z;
+        _snprintf_s(to, sizeof(to), _TRUNCATE, "%.90s (%.0f from the piece, radius %.0f)", at->key.c_str(), spotKnown != 0 ? std::sqrt(dx * dx + dz * dz) : -1.0f, at->r);
+    }
+    else _snprintf_s(to, sizeof(to), _TRUNCATE, "none");
+    char line[640];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] piece-town key=%.63s at %s: its record names %.90s%s -> %s - %s; towns of that id here=%d line#%lld",
+                key.c_str(), spot, want.c_str(), piecerec::PrTownKeyPlaced(want) != 0 ? "" : " (no place)", to, piecerec::WorldTownHowWord(how), hits, g_tfPickLines);
+    DebugLog(line);
+}
+/* this game's town for the world-town / 'Nowhere' fact on the record of the piece `key`: the live world town it names
+   (piecerec::WorldTownOf over every world town, the piece's spot from its key), or the wilderness town; 0 = none here (counted).
+   *townKey (may be 0): the world town's placed key */
+void* TlFactTownFind(const piecerec::PieceTownFact& f, const std::string& key, std::string* townKey)
 {
     if (f.kind == piecerec::kPtfNowhere) return BdWildTownPod();
     if (f.kind != piecerec::kPtfWorld) return 0;
     std::vector<void*> ownTowns;
-    std::vector<std::string> ownSids;
+    std::vector<piecerec::WorldTownAt> ownAt;
     const std::vector<void*>* towns = &ownTowns;
-    const std::vector<std::string>* sids = &ownSids;
+    const std::vector<piecerec::WorldTownAt>* all = &ownAt;
     int n = 0;
     if (g_tfLookOn != 0)
     {
-        if (g_tfLookN == -2) g_tfLookN = BdWorldTownIds(&g_tfLookTowns, &g_tfLookSids);
-        n = g_tfLookN; towns = &g_tfLookTowns; sids = &g_tfLookSids;
+        if (g_tfLookN == -2) g_tfLookN = BdWorldTownIds(&g_tfLookTowns, &g_tfLookAt);
+        n = g_tfLookN; towns = &g_tfLookTowns; all = &g_tfLookAt;
     }
-    else n = BdWorldTownIds(&ownTowns, &ownSids);
+    else n = BdWorldTownIds(&ownTowns, &ownAt);
     if (n < 0) { ++g_tfUnread; return 0; }   /* the lists did not read: not a missing town */
-    int hits = 0;
-    const int at = coopbuild::WorldTownPick(*sids, f.sid, &hits);
-    if (at >= 0 && (size_t)at < towns->size()) return (*towns)[(size_t)at];
-    if (hits == 0) ++g_tfWorldMissing; else ++g_tfWorldTwice;
+    float px = 0.0f, pz = 0.0f;
+    const int spot = piecerec::PieceRecPosOf(piecerec::MakePieceRecId(key), &px, 0, &pz);
+    int hits = 0, how = piecerec::kWoNone;
+    const int at = piecerec::WorldTownOf(*all, f.sid, spot, px, pz, &how, &hits);
+    const int ok = (at >= 0 && (size_t)at < towns->size()) ? 1 : 0;
+    TlFactPickSay(key, f.sid, how, hits, ok != 0 ? &(*all)[(size_t)at] : 0, spot, px, pz);
+    if (ok != 0)
+    {
+        if (townKey != 0) *townKey = (*all)[(size_t)at].key;
+        return (*towns)[(size_t)at];
+    }
+    if (how == piecerec::kWoNoSpot) ++g_tfWorldTwice; else ++g_tfWorldMissing;
     return 0;
+}
+void* TlFactTownHere(const piecerec::PieceTownFact& f, const std::string& key) { return TlFactTownFind(f, key, 0); }
+/* THE PLACE PUT ON a world-town fact that names its town by id alone (a record written before the place was carried): the town it is
+   here. 1 = put; 0 = it has one, is no world town, or its town is not found here (it goes on as it is) */
+long long g_tfPlaced = 0, g_tfPlaceMarked = 0, g_tfNowhereHeld = 0, g_tfOwnMoved = 0, g_tfOwnUnresolved = 0;
+std::map<std::string, std::pair<unsigned, int> > g_tfPlaceAsked;   /* key -> the stored generation last marked over, the marks (piecerec::PieceTownPlaceDue; this world) */
+int TlFactPlace(const std::string& key, piecerec::PieceTownFact* f)
+{
+    if (f->kind != piecerec::kPtfWorld || piecerec::PrTownKeyPlaced(f->sid) != 0) return 0;
+    std::string k;
+    if (TlFactTownFind(*f, key, &k) == 0 || k.empty()) return 0;
+    f->sid = k;
+    ++g_tfPlaced;
+    return 1;
 }
 void* TlRecordFactTown(const std::string& key)
 {
     std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
     if (k == g_pcrKept.end() || (k->second.h.flags & piecerec::kPrFlagRemoved) != 0) return 0;
-    return TlFactTownHere(piecerec::PieceTownFactOf(k->second.b.live));
+    return TlFactTownHere(piecerec::PieceTownFactOf(k->second.b.live), key);
 }
 /* T-1078 (owner 1475 b): THE [BUILD] town mismatch LINE - a piece of this player's own base (owner = this game's player faction)
    whose town is not one of its owner's own towns: the engine's town lookup (the name the game shows; a piece whose own town link
@@ -30900,9 +33511,9 @@ void BdTwmCheckNow(int site)
     BdTwmWorldStep();
     if (g_twmLoadDue != 0) { g_twmLoadDue = 0; site = 0; }   /* the first check of a world */
     ++g_twmChecks;
-    static void* list[4096];
+    static BuildingList list;
     const long long gen0 = BoxWalkGen();
-    const int n = LoadedBuildings(list, 4096);
+    const int n = LoadedBuildings(&list);
     for (int i = 0; i < n; ++i)
     {
         if (BoxWalkGen() != gen0) break;   /* the loaded set changed under the walk: the next check */
@@ -31004,13 +33615,14 @@ void* BdShowPutBackTownPod(void* b, void* const* excl, int nExcl, int* wild, voi
     return BdShowPutBackAtPod(b != 0 ? (const float*)((const char*)b + kObjPos) : 0, excl, nExcl, wild, keepFaction);
 }
 /* the put-back's exclusions: `also` (the going town, when not 0) and every shown base's town standing here. -1 = more than cap (none
-   is put back: a shown town could be chosen) */
-int BdShowExclTowns(void** out, int cap, void* also)
+   is put back: a shown town could be chosen). strangersOnly 1: a teammate's base is not left out (T-1304) */
+int BdShowExclTowns(void** out, int cap, void* also, int strangersOnly = 0)
 {
     int k = 0;
     if (also != 0) out[k++] = also;
     for (size_t i = 0; i < g_shown.size(); ++i)
     {
+        if (strangersOnly != 0 && g_shown[i].kind == baseshow::kShowMate) continue;
         void* t = BdShowTownByHand(g_shown[i].hand);
         if (t == 0 || t == also) continue;
         if (k >= cap) return -1;
@@ -31018,6 +33630,7 @@ int BdShowExclTowns(void** out, int cap, void* also)
     }
     return k;
 }
+int BdJoinedHeld(const std::string& key, void* b, void* t);   /* T-1724: below, with the record links */
 /* a copy taken out of a shown town, put back in the town BdShowPutBackTownPod chooses (BdBuildingSetTownPod); 1 = done */
 int BdShowPutBackCopy(void* b, const std::string& regKey, const char* why, void* const* excl, int nExcl)
 {
@@ -31025,6 +33638,7 @@ int BdShowPutBackCopy(void* b, const std::string& regKey, const char* why, void*
     int wild = 0;
     void* t = BdShowPutBackTownPod(b, excl, nExcl, &wild);
     if (t == 0) { ++g_slFault; return 0; }
+    if (BdJoinedHeld(regKey, b, t) != 0) return 0;   /* T-1724: its town stays standing with it */
     const int set = BdBuildingSetTownPod(b, t);
     if (set == 0) { ++g_slFault; return 0; }
     if (set < 0) return 0;
@@ -31066,10 +33680,10 @@ int BdShowUnlinkTown(const baseshow::Shown& s, int* budget, const char* why)
     if (BdTownReadPod(t, tp, th, &tf) == 0) return 0;
     static void* excl[kShowExclCap];
     const int nExcl = BdShowExclTowns(excl, kShowExclCap, t);
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     int left = 0;
     for (int i = 0; i < n; ++i)
     {
@@ -31117,6 +33731,7 @@ DWORD g_tlAt = 0;
 std::map<std::string, unsigned> g_tlMarked;   /* piece key -> the link a write was marked for (the owner's game; kept while that write is owed or sent) */
 /* T-1158 step 6 (TlRestoredTick): a piece this game rebuilt from its own record this world -> the outpost id its record named at the
    rebuild (0 = not read yet), until it stands in that outpost here (or names none, or is gone) */
+std::set<std::string> g_tlPicked;   /* T-1304: own pieces loaded into a town the engine picked itself (BdOwnPickNote), until their record was asked (TlOwnOutOfOther) */
 std::map<std::string, unsigned> g_tlRestored;
 long long g_tlRsLinked = 0, g_tlRsSettled = 0, g_tlRsNoLink = 0, g_tlRsMarkHeld = 0, g_tlRsReleased = 0;
 /* outpost id -> this game's whole-SAY count when its waiting pieces were first seen with their kept row settled and no town of it
@@ -31177,10 +33792,12 @@ struct TlPassTally
     long long checked, frames;
     long long eOwnLive, eMate, eOtherCopy, eNone, eWorld, eUnread;                      /* where each looked-at piece stood */
     long long moved, putBack, kept, noRecord, unresolved, restored, unread, teamNotHeld, handUnread, refused;
+    long long joined;                                                                    /* T-1724: of moved, out of an outpost that stands in for another one */
     unsigned unresId; int unresRowIn, unresOwnerBad;                                     /* the first unresolved look's outpost id */
     char outsideTown[64];                                                                /* the first look's town that was not its own live outpost */
 };
 TlPassTally g_tlPass;
+long long g_tlOwnJoined = 0;   /* T-1724: own pieces moved into the outpost theirs stands in for, this launch */
 long long g_tlPassN = 0, g_tlPassNotable = 0, g_tlPassQuiet = 0, g_tlPassLines = 0;
 const long long kTlPassLineCap = 20, kTlPassLineEvery = 25;
 void TlPassEngine(int engine, void* b)
@@ -31202,6 +33819,12 @@ void TlPassEnd()
     const TlPassTally p = g_tlPass;
     std::memset(&g_tlPass, 0, sizeof(g_tlPass));
     if (p.checked == 0 && p.teamNotHeld == 0 && p.handUnread == 0) return;   /* no own piece in the areas checked */
+    if (p.joined != 0)
+    {   /* T-1724: one total per pass */
+        char jl[240];
+        _snprintf_s(jl, sizeof(jl), _TRUNCATE, "[TOWNLINK] own-joined pass: %lld of this player's piece(s) moved to the outpost theirs stands in for (%lld looked at); townLinkOwnJoined=%lld", p.joined, p.checked, g_tlOwnJoined);
+        DebugLog(std::string(jl));
+    }
     ++g_tlPassN;
     const long long outside = p.eMate + p.eOtherCopy + p.eNone + p.eWorld + p.eUnread;
     if (outside == 0 && p.moved == 0 && p.putBack == 0 && p.noRecord == 0 && p.unresolved == 0 && p.restored == 0 && p.unread == 0
@@ -31430,6 +34053,11 @@ std::vector<baseshow::IdTown> TlIdTowns(int mySlot)
             baseshow::IdTown t;
             t.id = g_tlOwnRows[i].id; t.owner = g_tlOwnRows[i].owner; t.team = 1;
             for (int j = 0; j < 5; ++j) t.hand[j] = g_tlOwnRows[i].hand[j];
+            if (g_tlOwnRows[i].into != 0 && townkeep::HandKnown(t.hand))
+            {   /* T-1724: a joined outpost may be taken out already - its handle counts only for a town standing on its spot */
+                const float d = BdTownDistXZ(BdShowTownByHand(t.hand), g_tlOwnRows[i].pos);
+                if (d < 0.0f || d > townkeep::OneBaseRadius(g_tlOwnRows[i].radius)) for (int j = 0; j < 5; ++j) t.hand[j] = 0;
+            }
             v.push_back(t);
         }
     for (size_t i = 0; i < g_shown.size(); ++i)
@@ -31460,8 +34088,10 @@ unsigned TlHandSeedTownId(const int* w, int owner)
 }
 /* this game's town for a record's link - its own outpost (by its said words) or the copy shown for it, not one going - whose owner
    is the record's owner or a teammate of it (fold 1: baseshow::TownOfIdFor; *ownerBad = 1 when the id names an outpost of another
-   player only), with its words into words[5]; 0 = none here. TlTownOfIdIn: the same from a town table already built (TlIdTowns) */
-void* TlTownOfIdIn(const std::vector<baseshow::IdTown>& v, unsigned id, int recordOwner, int* words, int* ownerBad)
+   player only), with its words into words[5]; 0 = none here. TlTownOfIdIn: the same from a town table already built (TlIdTowns).
+   T-1724: the id is RESOLVED first (an outpost that stands in for another one is that one's town); that town not standing here, the
+   id's own */
+void* TlTownOfIdRaw(const std::vector<baseshow::IdTown>& v, unsigned id, int recordOwner, int* words, int* ownerBad)
 {
     if (ownerBad != 0) *ownerBad = 0;
     if (id == 0) return 0;
@@ -31479,9 +34109,91 @@ void* TlTownOfIdIn(const std::vector<baseshow::IdTown>& v, unsigned id, int reco
     }
     return 0;
 }
+void* TlTownOfIdIn(const std::vector<baseshow::IdTown>& v, unsigned id, int recordOwner, int* words, int* ownerBad)
+{
+    const unsigned into = TlResolve(id);
+    if (into != id)
+    {
+        void* t = TlTownOfIdRaw(v, into, recordOwner, words, ownerBad);
+        if (t != 0) return t;
+    }
+    return TlTownOfIdRaw(v, id, recordOwner, words, ownerBad);
+}
 void* TlTownOfId(unsigned id, int recordOwner, int* words, int* ownerBad)
 {
     return TlTownOfIdIn(TlIdTowns(KeptMySlot()), id, recordOwner, words, ownerBad);
+}
+/* ---- T-1724: A PIECE THAT CANNOT LEAVE ITS JOINED OUTPOST YET ----
+   A piece's floor parts live in the floor store of the town its models were made in (F1265) and move with it (BdFloorStoreFollow) -
+   but not when one of them has a SIGN HIGHLIGHT: for a building whose data says "is sign" the engine makes a glowing second model
+   (0x9331D0, material SignHighlight) and lists it in the town's store (+0x88) as long as the building's models stand (0x92CFF0, only
+   at their teardown 0x561F10) - no timer; a sign on a house holds the house too. A joined outpost is about to be taken out, by this mod
+   or by the engine once no building names it, so such a piece stays in it (and with it the outpost). It is asked again at the looks
+   that follow, and it moves when its models are made again - its area's next load, or a rebuild: BdJoinedAtModels gives it the other
+   outpost's town just before, so its parts are made in that one's store. MAIN THREAD */
+std::set<std::string> g_jnHeld;   /* the pieces held now, by key; this world only */
+long long g_jnHeldN = 0, g_jnAtModels = 0;
+/* 1 = piece b stands in a joined outpost and its floor parts could not go with it to town t: not moved now (said once while held) */
+int BdJoinedHeld(const std::string& key, void* b, void* t)
+{
+    if (g_tlMarks.empty()) return 0;
+    int bh[5];
+    if (BdBuildingTownHandPod(b, bh) == 0) return 0;   /* the mover reads it too and says so */
+    const unsigned id = TlIdOfTownWords(bh);
+    std::string why;
+    if (id == 0 || TlResolve(id) == id || BdFloorStoreCanFollow(b, t, &why) != 0) { g_jnHeld.erase(key); return 0; }
+    if (g_jnHeld.size() >= kTlMapCap || !g_jnHeld.insert(key).second) return 1;
+    ++g_jnHeldN;
+    char line[640];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] joined outpost: piece key=%.63s STAYS in '%.60s' (outpost id %u) for now, not moved to '%.60s' - its floor parts cannot go with it: %.160s; asked again at later looks, moved when its models are made again (its area's next load); joinedHeld=%lld",
+                key.c_str(), BdTownName(BdBuildingTownPod(b)).c_str(), id, BdTownName(t).c_str(), why.c_str(), g_jnHeldN);
+    DebugLog(std::string(line));
+    return 1;
+}
+void TlCycleAfter(const std::string& key, const PcrKept& k, int cycle, int liveFollows);   /* below */
+/* before the engine makes b's models (detour_createPhys): a top-level piece whose town words name a joined outpost gets the words of
+   the outpost it stands in for, when that one stands here - createPhysical then takes that town's floor store. The pieces inside it
+   get them too (BdBuildingSetTownPod); an area's load makes a house's models before those of anything in it (0x5467E0 makes an inside
+   piece's only once its host has its own), and with one inside whose models are made already it waits for the look, since those parts
+   lie in the old store. A power piece changes its grid here as at a relink: setPowerOn 0x2973B0 works by the piece's hand and town and
+   skips the models when there are none (0x29A9D0) */
+void BdJoinedAtModels(void* b)
+{
+    if (b == 0 || BdOnMain() == 0 || g_tlMarks.empty() || EngineWritesBlocked() || g_showSaveHeld != 0 || BdShowSavePending() != 0) return;
+    char* store = 0;
+    int models = 0, bh[5];
+    if (FsHostPod(b, &store, &models) == 0 || models != 0 || BdBuildingTopLevelPod(b) != 1 || BdBuildingTownHandPod(b, bh) == 0) return;
+    const std::vector<baseshow::IdTown> towns = TlIdTowns(KeptMySlot());
+    const unsigned id = baseshow::IdOfHand(towns, bh, 0), into = TlResolve(id);
+    if (into == id) return;
+    int owner = -1;
+    for (size_t i = 0; i < towns.size() && owner < 0; ++i) if (towns[i].id == id) owner = towns[i].owner;
+    int w[5] = { 0, 0, 0, 0, 0 }, bad = 0;
+    void* y = TlTownOfIdRaw(towns, into, owner, w, &bad);
+    if (y == 0 || BdTownDeadPod(y) != 0 || townkeep::HandSame(w, bh)) return;
+    int listed = -1, complete = 0, cycle = piecerec::kCycleNone;
+    const int nIn = BdInsidePieces(b, &listed, &complete);
+    for (int i = 0; i < nIn; ++i) if (FsHostPod(g_inPcs[i], &store, &models) == 0 || models != 0) return;
+    void* cur = BdBuildingTownPod(b);
+    const std::string was = cur != 0 ? BdTownName(cur) : std::string("none");
+    if (BdBuildingSetTownPod(b, y, &cycle) != 1) return;
+    ++g_jnAtModels;
+    const int say = (g_jnAtModels <= 20 || g_jnAtModels % 100 == 0) ? 1 : 0;
+    if (say == 0 && cycle == piecerec::kCycleNone) return;
+    char key[kKeyCap], cls[64];
+    key[0] = 0;
+    if (ObjectPositionKey(b, key, kKeyCap, "", 3, 1) == 0) key[0] = 0;
+    if (cycle != piecerec::kCycleNone && key[0] != 0)
+    {
+        std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+        if (k != g_pcrKept.end() && (k->second.h.flags & piecerec::kPrFlagRemoved) == 0) TlCycleAfter(key, k->second, cycle, 0);
+    }
+    if (say == 0) return;
+    BdClassOf(b, cls, (int)sizeof cls);
+    char line[500];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] joined outpost: piece key=%.63s (%.40s, pieces inside %d) moved from '%.60s' (outpost id %u) to '%.60s' (outpost id %u) just before its models were made; joinedAtModels=%lld",
+                key[0] != 0 ? key : "(no key)", cls, nIn, was.c_str(), id, BdTownName(y).c_str(), into, g_jnAtModels);
+    DebugLog(std::string(line));
 }
 /* the outpost id a kept record names for a key (0 = no record, a removal mark, or no link known) */
 unsigned TlRecordLinkOf(const std::string& key)
@@ -31520,9 +34232,10 @@ struct TlRelinkOps : baseshow::RelinkOps
     void CycleAfter(int cycle) { TlCycleAfter(key, k, cycle, liveFollows); }
 };
 /* the relink: kRelinkDone, kRelinkFailed (counted refused; the cycle reported) or kRelinkSkipped (this copy failed before and nothing
-   changed since: counted) */
+   changed since: counted; T-1724: or it cannot leave its joined outpost yet - BdJoinedHeld, asked again at the next look) */
 int TlRelink(const std::string& key, void* b, void* t, const PcrKept& k, const int* from, const int* to, int liveFollows)
 {
+    if (BdJoinedHeld(key, b, t) != 0) return baseshow::kRelinkSkipped;
     TlRelinkOps ops(b, t, key, k, liveFollows);
     const int r = baseshow::RelinkPiece(&ops, &g_tlFails, kTlMapCap, key, k.h.generation, from, to, &g_tlFailSkip);
     BdCopyTownJudge(key, t, "the [TOWNLINK] record link", r == baseshow::kRelinkDone ? coopbuild::kSwDone : coopbuild::kSwRefused, 0);   /* T-1427 part 2 / fold 1: its creation town against the builder's; a refused or skipped link stays owed */
@@ -31562,7 +34275,7 @@ void TlShowYield(const std::string& key, int by)
     std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
     const piecerec::PieceTownFact f = (k != g_pcrKept.end()) ? piecerec::PieceTownFactOf(k->second.b.live) : piecerec::PieceTownFact();
     char line[360];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "[SHOW] copy key=%.63s: its record names its town (%s %u%s%.60s) - the [SHOW] link step defers to the record link; showLinkYield=%lld showFactYield=%lld",
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[SHOW] copy key=%.63s: its record names its town (%s %u%s%.90s) - the [SHOW] link step defers to the record link; showLinkYield=%lld showFactYield=%lld",
                 key.c_str(), piecerec::PieceTownFactWord(f.kind), f.id, f.sid.empty() ? "" : " ", f.sid.c_str(), g_tlShowLinkYield, g_tlShowFactYield);
     DebugLog(line);
 }
@@ -31585,7 +34298,8 @@ void TlFactMark(const std::string& id, const std::string& key, void* b, const Pc
     const int writerNow = PcrWriterNow(id, w) != 0 ? 1 : 0;
     if (piecerec::PieceTownFactMarkDue(1, writerNow, 0u, eng, keptF, marked) == 0)
     {
-        if (writerNow == 0 && piecerec::PieceTownFactSame(eng, keptF) == 0 && piecerec::PieceTownFactSame(eng, marked) == 0)
+        if (piecerec::PieceTownNowhereOverKnown(eng, keptF) != 0) { ++g_tfNowhereHeld; return; }   /* the record's town stands (TlOwnOutOfOther moves the piece once that town is here) */
+        if (writerNow == 0 && piecerec::PieceTownFactMarkDue(1, 1, 0u, eng, keptF, marked) != 0)
         {
             ++g_tfMarkHeld;
             int hx = -1, hy = -1;
@@ -31599,11 +34313,27 @@ void TlFactMark(const std::string& id, const std::string& key, void* b, const Pc
     if (const int sw_qd = QuietLogDecide(&s_rlTlLines, "[TOWNLINK] own key", 0, 0))
     {
         ++g_tlLines;
-        char line[360];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] own key=%.63s: the engine has it in %s %.60s, its record says %s %.60s - write marked; townFactMarked=%lld",
+        char line[480];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] own key=%.63s: the engine has it in %s %.90s, its record says %s %.90s - write marked; townFactMarked=%lld",
                     key.c_str(), piecerec::PieceTownFactWord(eng.kind), eng.sid.c_str(), piecerec::PieceTownFactWord(keptF.kind), keptF.sid.c_str(), g_tfMarkedN);
         RateLogOut(sw_qd, line);
     }
+}
+/* another player's piece this game runs, whose record names its world town by id alone (found here): one write marked, which carries the
+   place (PcrTownFill -> TlFactPlace; piecerec::PieceTownPlaceDue: once a stored generation, never a loop) */
+void TlFactPlaceMark(const std::string& key, const PcrKept& k, const piecerec::PieceTownFact& fact)
+{
+    if (piecerec::PrTownKeyPlaced(fact.sid) != 0 || BdCopyWriterHere(key) == 0) return;
+    if (PwLiveLanded(piecerec::MakePieceRecId(key), key) == 0) return;   /* the piece does not show its record's LIVE values yet: a write now would carry the area save's - the next look asks again */
+    PcrW* w = PcrWOf(key);
+    if (w == 0 || w->removed != 0) return;
+    const std::map<std::string, std::pair<unsigned, int> >::iterator a = g_tfPlaceAsked.find(key);
+    const int asked = a != g_tfPlaceAsked.end() ? a->second.second : 0;
+    if (piecerec::PieceTownPlaceDue(1, fact, 1, (w->marked != 0 || !w->fly.empty()) ? 1 : 0, asked, a != g_tfPlaceAsked.end() ? a->second.first : 0u, k.h.generation) == 0) return;
+    g_tfPlaceAsked[key] = std::make_pair((unsigned)k.h.generation, asked + 1);
+    ++g_tfPlaceMarked;
+    w->liveHolder = 1;   /* written over its kept record, this game its writer (PcrWriteOne) */
+    PcrMarkW(*w, key, piecerec::kPeLive);
 }
 /* T-1442 step 4: which road called TlApplyPiece - the K2 drain (a record came), the 5 s look (the backstop) or the owed pass at an
    outpost copy's founding (TlOwedTick); set around the look's and the pass's walks. MAIN THREAD */
@@ -31638,9 +34368,10 @@ int TlApplyPiece(const std::string& key, void* b, const PcrKept& k, int mySlot, 
         if (link != 0) t = TlTownOfId(link, k.h.ownerSlot, words, &ownerBad);
         else
         {
-            t = TlFactTownHere(fact);
+            t = TlFactTownHere(fact, key);
             float tp[3]; void* tf = 0;
             if (t != 0 && BdTownReadPod(t, tp, words, &tf) == 0) t = 0;
+            if (t != 0 && linkRoad != 0 && fact.kind == piecerec::kPtfWorld) TlFactPlaceMark(key, k, fact);
         }
         if (ownerBad != 0) { if (linkRoad != 0) { ++g_tlOwnerBad; return 0; } t = 0; }   /* fold 1: the id names another player's outpost - never linked into it */
         if (t != 0 && BdBuildingTownHandPod(b, bh) == 0) { if (linkRoad != 0) { ++g_tlRefused; return 0; } t = 0; }
@@ -31670,8 +34401,8 @@ int TlApplyPiece(const std::string& key, void* b, const PcrKept& k, int mySlot, 
     if (g_tlLines < kTlLineCap || g_tlApplied % 100 == 0)
     {
         ++g_tlLines;
-        char line[560];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] key=%.63s outpost id %u -> %u%s%.60s (town '%.60s' -> '%.60s', words %d/%d/%d/%d/%d) owner slot %d record gen %u writer slot %d%s; townLinkApplied=%lld townLinkAtFound=%lld townLinkBackstop=%lld",
+        char line[640];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] key=%.63s outpost id %u -> %u%s%.90s (town '%.60s' -> '%.60s', words %d/%d/%d/%d/%d) owner slot %d record gen %u writer slot %d%s; townLinkApplied=%lld townLinkAtFound=%lld townLinkBackstop=%lld",
                     key.c_str(), from, link, byFact != 0 ? " - by its record's town fact: " : "", byFact != 0 ? (fact.kind == piecerec::kPtfWorld ? fact.sid.c_str() : "'Nowhere'") : "",
                     was.c_str(), BdTownName(t).c_str(), words[0], words[1], words[2], words[3], words[4], k.h.ownerSlot, k.h.generation, k.h.writerSlot,
                     backstop != 0 ? " - by the 5 s look (backstop: its outpost was owed since the last look)" : g_tlRoad == kTlRoadFound ? " - at its outpost copy's founding" : "", g_tlApplied, g_tlLinkAtFound, g_tlLinkBackstop);
@@ -31737,7 +34468,8 @@ void TlOwnMark(const std::string& id, const std::string& key, void* b, const Pcr
     if (baseshow::OwnStepDue(TlOwnTeamHeld(), BdBuildingTopLevelPod(b)) == 0) return;   /* fold 2: a teammate's outpost cannot be told from a stranger's */
     int bh[5];
     if (BdBuildingTownHandPod(b, bh) == 0) return;
-    const unsigned engineId = TlTeamIdOfTownWords(bh);
+    const unsigned kept = piecerec::PieceTownOf(k.b.live);
+    const unsigned engineId = onebase::LinkFor(g_tlMarks, kept, TlTeamIdOfTownWords(bh));   /* T-1724: in the outpost its record's stands in for - the record is not written again */
     PcrW* w = PcrWOf(key);
     if (w == 0 || w->removed != 0) return;
     std::map<std::string, unsigned>::iterator m = g_tlMarked.find(key);
@@ -31747,7 +34479,7 @@ void TlOwnMark(const std::string& id, const std::string& key, void* b, const Pcr
         markedId = piecerec::PieceTownMarkStands(m->second, w->marked, w->fly.empty() ? 0 : 1);
         if (markedId == 0) { g_tlMarked.erase(m); m = g_tlMarked.end(); ++g_tlMarkDropped; }   /* its write was answered or lost */
     }
-    const unsigned kept = piecerec::PieceTownOf(k.b.live);
+    if (kept != 0 && g_tlPicked.count(key) != 0) { ++g_tlRsMarkHeld; return; }   /* T-1304: the engine's own pick at a load; the record's outpost does not stand here yet - its link is kept */
     std::map<std::string, std::pair<unsigned, int> >::iterator dr = g_tlRsDropped.find(key);
     if (dr != g_tlRsDropped.end())
     {   /* T-1158 step 6 (D3): a released rebuilt piece whose record may still name its dead outpost - a save of it is marked only
@@ -31812,7 +34544,8 @@ void TlOwnMark(const std::string& id, const std::string& key, void* b, const Pcr
    copy left out and this player's own towns kept (BdShowPutBackTownPod; none: the wilderness town). T-1332: a piece whose town words
    name no live town of this player and no teammate's outpost - the wilderness town (another game's save guard put its copy there and
    this game's load kept those words), a dead town, a world town - is moved to the town of its record's link when that stands here;
-   with no such town (no link, or its outpost has no town here) nothing moves. A live own town or a teammate's outpost keeps the
+   with no such town (no link, or its outpost has no town here) nothing moves. A record that names a world town counts the same where the
+   engine has the piece in no live town (piecerec::PieceOwnOutLink): it is moved to that world town. A live own town or a teammate's outpost keeps the
    engine's link (kTlOwn's purpose: the record trails the engine there), and a rebuilt piece waiting for its outpost is left to
    T-1158 step 6 (g_tlRestored). The relink is TlRelink's, as for copies (its power cycle reported). 1 = moved */
 int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std::vector<baseshow::IdTown>& towns)
@@ -31838,9 +34571,34 @@ int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std
     const unsigned link = piecerec::PieceTownOf(k.b.live);
     int words[5] = { 0, 0, 0, 0, 0 }, ownerBad = 0, wild = 0, putBack = 0;
     void* t = TlTownOfIdIn(towns, link, k.h.ownerSlot, words, &ownerBad);
+    const piecerec::PieceTownFact fact = piecerec::PieceTownFactOf(k.b.live);
+    const unsigned stepLink = piecerec::PieceOwnOutLink(link, fact, engine);
+    const int byFact = (link == 0 && stepLink != 0) ? 1 : 0;   /* the record names a world town */
+    if (byFact != 0)
+    {
+        t = TlFactTownHere(fact, key);
+        float wp[3]; void* wf = 0;
+        if (t != 0 && BdTownReadPod(t, wp, words, &wf) == 0) t = 0;
+    }
     if (t != 0 && BdTownDeadPod(t) != 0) t = 0;   /* T-1332: a dead town of that outpost is no town to move to */
     const int inThat = (t != 0 && townkeep::HandSame(words, bh)) ? 1 : 0;
-    const int step = piecerec::PieceOwnOutStep((k.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0, 1, engine, g_tlRestored.count(key) != 0 ? 1 : 0, link, t != 0 ? 1 : 0, inThat);
+    const int step0 = piecerec::PieceOwnOutStep((k.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0, 1, engine, g_tlRestored.count(key) != 0 ? 1 : 0, stepLink, t != 0 ? 1 : 0, inThat);
+    int step = piecerec::PieceOwnPickedStep(step0, g_tlPicked.count(key) != 0 ? 1 : 0, stepLink, t != 0 ? 1 : 0, inThat);   /* T-1304 */
+    unsigned joinedOf = 0, joinedTo = 0;   /* T-1724: it stands in outpost joinedOf, which stands in for joinedTo - moved there when that one's town stands here (onebase::JoinedMoveStep) */
+    if (engine == piecerec::kOeOwnLive || engine == piecerec::kOeMate)
+    {
+        const unsigned eid = baseshow::IdOfHand(towns, bh, 1), into = TlResolve(eid);
+        if (into != eid)
+        {
+            int yw[5] = { 0, 0, 0, 0, 0 }, yBad = 0;
+            void* y = TlTownOfIdRaw(towns, into, k.h.ownerSlot, yw, &yBad);
+            if (y != 0 && BdTownDeadPod(y) != 0) y = 0;
+            const int js = onebase::JoinedMoveStep(step, engine, 1, y != 0 ? 1 : 0, (y != 0 && townkeep::HandSame(yw, bh)) ? 1 : 0);
+            if (js != step) { step = js; t = y; for (int j = 0; j < 5; ++j) words[j] = yw[j]; joinedOf = eid; joinedTo = into; }
+        }
+    }
+    if (step == piecerec::kOoKeep || step == piecerec::kOoSame || step == piecerec::kOoNoRecord) g_tlPicked.erase(key);   /* its record was asked: the town stands */
+    if (step0 == piecerec::kOoKeep && step == piecerec::kOoUnresolved) { TlRestoredNote(key); g_tlPicked.erase(key); }   /* T-1304: it waits as a rebuilt piece does (TlRestoredTick): linked once that outpost stands, released when it does not come back */
     if (step == piecerec::kOoKeep)
     {
         ++g_tlOwnKeptLive;
@@ -31863,6 +34621,7 @@ int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std
     if (step == piecerec::kOoNoRecord) { ++g_tlOwnNoRecord; ++g_tlPass.noRecord; return 0; }
     if (step == piecerec::kOoRestored) { ++g_tlOwnRestoredSkip; ++g_tlPass.restored; return 0; }
     if (step == piecerec::kOoUnread) { ++g_tlOwnUnread; ++g_tlRefused; ++g_tlPass.unread; return 0; }
+    if (step == piecerec::kOoUnresolved && byFact != 0) { ++g_tfOwnUnresolved; ++g_tlPass.noRecord; return 0; }   /* its world town does not stand here: nothing moves, the record stands ([TOWNLINK] piece-town says it) */
     if (step == piecerec::kOoUnresolved)
     {
         ++g_tlOwnRecUnresolved;
@@ -31899,15 +34658,39 @@ int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std
     }
     void* cur = BdBuildingTownPod(b);
     const std::string was = cur != 0 ? BdTownName(cur) : std::string("none");
+    if (BdJoinedHeld(key, b, t) != 0) return 0;   /* T-1724: it said its own line; not a refused move */
     if (TlRelink(key, b, t, k, bh, words, 0) != baseshow::kRelinkDone) { ++g_tlPass.refused; return 0; }   /* fold 2: a failed copy's cycle reported in it */
     if (putBack != 0) ++g_tlPass.putBack; else ++g_tlPass.moved;   /* T-1485: the pass summary */
-    char line[480];
+    g_tlPicked.erase(key);
+    char line[600];
+    if (joinedTo != 0)
+    {   /* T-1724 */
+        ++g_tlOwnJoined; ++g_tlPass.joined;
+        if (g_tlOwnJoined <= kTlOwnKeptLineCap || g_tlOwnJoined % 100 == 0)
+        {
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] own-joined key=%.63s stood in '%.60s' (outpost id %u, which stands in for outpost id %u) - moved to '%.60s' (words %d/%d/%d); its record keeps outpost id %u; townLinkOwnJoined=%lld",
+                        key.c_str(), was.c_str(), joinedOf, joinedTo, BdTownName(t).c_str(), words[0], words[1], words[2], link, g_tlOwnJoined);
+            DebugLog(line);
+        }
+        return 1;
+    }
     if (engine == piecerec::kOeOtherCopy)
     {
         ++g_tlOwnMoved;
         _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] own key=%.63s was linked into another player's copy '%.60s' (not a teammate's) - moved to '%.60s'%s; townLinkOwnMoved=%lld",
                     key.c_str(), was.c_str(), BdTownName(t).c_str(), wild != 0 ? " (the wilderness town)" : "", g_tlOwnMoved);
         DebugLog(line);
+        return 1;
+    }
+    if (byFact != 0)
+    {
+        ++g_tfOwnMoved;
+        if (g_tfOwnMoved <= kTlOwnKeptLineCap || g_tfOwnMoved % 100 == 0)
+        {
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] own-moved key=%.63s stood in '%.60s' (%s, words %d/%d/%d) - moved to its record's world town %.90s '%.60s' (words %d/%d/%d); townFactOwnMoved=%lld",
+                        key.c_str(), was.c_str(), piecerec::PieceOwnEngineName(engine), bh[0], bh[1], bh[2], fact.sid.c_str(), BdTownName(t).c_str(), words[0], words[1], words[2], g_tfOwnMoved);
+            DebugLog(line);
+        }
         return 1;
     }
     ++g_tlOwnRecMoved;
@@ -31968,8 +34751,8 @@ void TlNoteTakeOut(const baseshow::Shown& s, void* t)
     if (t == 0) return;   /* a going base too: a re-found marks its old copy going before it is taken out */
     if (baseshow::NoteBeforeTakeOut(s, s.kind == baseshow::kShowOther ? BdTownDiscoveredPod(t) : -1, &g_tlDiscovered) != 0) { ++g_tlNotedAtTakeOut; g_tlDiscDirty = 1; }
 }
-/* T-947 (decision 968 a): this player's standing with player `owner` - the name tag's level (RelationsTagLevel: the worse of both
-   directions, the team folded in; the owner's stand-in by its slot, StandInForSlot) and *mate = the team table names the two
+/* T-947 (decision 968 a): this player's standing with player `owner` - the name tag's level (RelationsTagLevel: the stance
+   in effect, the teams folded in; the owner's stand-in by its slot, StandInForSlot) and *mate = the team table names the two
    teammates (TeamSameAnyThread, the index of the table the name tags read). Kept per slot until a standing with this player's
    faction moves (RelationsPlayerPairEpoch - the event that recolours the name tags), the team table changes (TeamTableNo) or a
    stand-in appears (StandInRegistrations); a level not read is not kept (asked again next time). MAIN THREAD.
@@ -32015,7 +34798,9 @@ void TlHideApply(baseshow::Shown* s, void* t, int madeNow)
 {
     if (s == 0 || t == 0) return;
     const int disc = BdTownDiscoveredPod(t);
-    const int remembered = (s->id != 0 && g_tlDiscovered.count(s->id) != 0) ? 1 : 0;
+    int remembered = (s->id != 0 && g_tlDiscovered.count(s->id) != 0) ? 1 : 0;
+    for (onebase::Marks::const_iterator m = g_tlMarks.begin(); m != g_tlMarks.end() && remembered == 0; ++m)
+        if (m->second == s->id && g_tlDiscovered.count(m->first) != 0) remembered = 1;   /* T-1724: an outpost that stands in for this one was found: the same base */
     int mate = 0, theirsIn = 0;
     const int standing = BdShowStanding(s->owner, &mate, &theirsIn);
     const int hl = baseshow::HideLevel(baseshow::ReceivedLevel(standing, theirsIn), mate);
@@ -32083,6 +34868,7 @@ void TlOwnCheckTick(int mySlot)
     }
     if (baseshow::OwnCheckAreasDue(&g_tlOwn, TeamTableKnown() ? 1 : 0) == 0) return;
     const std::vector<baseshow::IdTown> towns = TlIdTowns(mySlot);
+    const TlFactLook factLook;
     int writes = 0;
     ++g_tlPass.frames;   /* T-1485: a pass spread over frames is one summary (TlPassEnd, when its areas are done) */
     for (std::map<std::string, PcrKept>::const_iterator it = g_pcrKept.begin(); it != g_pcrKept.end(); ++it)
@@ -32109,22 +34895,30 @@ void TlOwnCheckTick(int mySlot)
    A game killed before Kenshi saved reloads without the outpost it founded; each of its pieces is rebuilt from its own record (the
    restore road, BdCopyMake: made with town 0) and its record still names the outpost by the world server's id. The world server keeps
    that outpost's row while live pieces name its id (townkeep.h LostWhileLinked) and sends it back on this game's LIST. THE ORDER, as
-   the roads run it: the rebuild comes first (at the area's load); the LIST only after this game's first whole SAY (BuildTownsNote,
-   120 s in the world at least); then the kept-outpost look (BdTownsLoadedTick -> BdKeptTownForKey) takes or founds the town at the
-   row's centre and links the pieces the row's keys name; this game's next SAY names that town, the world server gives it back the
+   the roads run it: the LIST answers this game's first whole SAY (BuildTownsNote), which goes at the first look after the load, so it
+   can come before the rebuild (at the area's load) or after it; with both in, the kept-outpost look (BdTownsLoadedTick ->
+   BdKeptTownForKey) takes or founds the town at the row's centre and links the pieces the row's keys name; this game's next SAY names that town, the world server gives it back the
    same outpost id (ReplaceSlotTowns: its centre), and the SHOW's own rows name the town by that id (g_tlOwnRows). THEN this look links
    every rebuilt piece whose record names that id and that stands in no outpost of that id here - the pieces the row's keys did not
    name (built after the last SAY, a cut list) too - by the record's id alone (TlTownOfId), never by distance. Until it is settled a
    rebuilt piece's record keeps its link (TlOwnMark, PcrTownFill), so the engine's own pick for a townless piece never moves the
    record, and with it the world server's count, off the lost outpost. Settled (dropped from g_tlRestored): linked here, already in
-   that outpost, inside a building, its record naming no outpost, or the piece removed. This world only. MAIN THREAD ---- */
+   that outpost, inside a building, its record naming no outpost, or the piece removed. This world only. MAIN THREAD. T-1304: a loaded
+   piece the engine put in a town of its own picking while its record's outpost does not stand here waits the same way ---- */
 void TlRestoredNote(const std::string& key)
 {
     if (g_tlRestored.size() >= kTlMapCap && g_tlRestored.count(key) == 0) return;
     g_tlRestored[key] = TlRecordLinkOf(key);   /* 0: its record is not read here yet - read at the look */
     g_tlRsDropped.erase(key);   /* D3: rebuilt again - it waits again, its record's link held */
 }
-int TlRestoredWaits(const std::string& key) { return g_tlRestored.count(key) != 0 ? 1 : 0; }
+/* T-1304: or a loaded piece whose town the engine picked itself while its record names an outpost - its record keeps that link the same way */
+int TlRestoredWaits(const std::string& key) { return (g_tlRestored.count(key) != 0 || (g_tlPicked.count(key) != 0 && TlRecordLinkOf(key) != 0)) ? 1 : 0; }
+void TlPickedNote(const std::string& key, int picked)
+{
+    if (picked == 0) g_tlPicked.erase(key);
+    else if (g_tlPicked.size() < kTlMapCap) g_tlPicked.insert(key);
+}
+int TlPickedAny() { return g_tlPicked.empty() ? 0 : 1; }
 /* the look (every kTlLookMs, TlTick): at most kTownLinksPerLook relinks, the rest at the next look; one line per outpost id that had a
    rebuilt piece linked or found already in it this look. One town table a look (TlIdTowns); an id found with no town here is not
    looked for again that look. Review fold: a loaded waiting piece whose outpost has no town here leaves the wait once the kept row
@@ -32149,6 +34943,11 @@ void TlRestoredTick(int mySlot)
         { g_tlRestored.erase(it++); continue; }   /* removed since: nothing to link */
         if (k == g_pcrKept.end()) { ++it; continue; }   /* its record is not here yet */
         if (it->second == 0) it->second = piecerec::PieceTownOf(k->second.b.live);
+        if (it->second == 0 && piecerec::PieceTownFactOf(k->second.b.live).kind == piecerec::kPtfWorld)
+        {   /* its record names a world town: it waits for no outpost, so its area's own-piece check is owed now */
+            int hx = -1, hy = -1;
+            if (BoxKeySector(key.c_str(), &hx, &hy) != 0) TlOwnTownArea(hx, hy, "a rebuilt piece whose record names a world town", 0);
+        }
         if (it->second == 0) { ++g_tlRsNoLink; g_tlRestored.erase(it++); continue; }   /* its record names no outpost: the engine's own link stands, written as any other */
         int tv = 0;
         void* b = BdFindPiece(key, row->second, &tv);
@@ -32158,7 +34957,7 @@ void TlRestoredTick(int mySlot)
         if (top < 0 || BdBuildingTownHandPod(b, bh) == 0) { ++it; continue; }   /* a fault: the next look */
         const unsigned id = it->second;
         if (top == 0) { ++g_tlRsSettled; g_tlRestored.erase(it++); continue; }   /* inside a building: its host's town */
-        if (baseshow::IdOfHand(towns, bh, 1) == id)
+        if (baseshow::IdOfHand(towns, bh, 1) == id && TlResolve(id) == id)
         {   /* in its outpost already (the kept look linked it by the row's keys) */
             ++g_tlRsSettled; ++already[id];
             if (townOf.count(id) == 0) townOf[id] = BdTownName(BdBuildingTownPod(b));
@@ -32168,6 +34967,14 @@ void TlRestoredTick(int mySlot)
         }
         int words[5] = { 0, 0, 0, 0, 0 }, ownerBad = 0;
         void* t = noTown.count(id) != 0 ? 0 : TlTownOfIdIn(towns, id, mySlot, words, &ownerBad);
+        if (t != 0 && townkeep::HandSame(words, bh))
+        {   /* T-1724: in the outpost its record's stands in for already (or in its own, that one not standing here) */
+            ++g_tlRsSettled; ++already[id];
+            if (townOf.count(id) == 0) townOf[id] = BdTownName(t);
+            g_tlRsArmed.erase(id);
+            g_tlRestored.erase(it++);
+            continue;
+        }
         if (t == 0)
         {   /* that outpost's town does not stand here (yet): the LIST, its founding, the SAY and the SHOW come first */
             noTown.insert(id);
@@ -32214,6 +35021,7 @@ void TlRestoredTick(int mySlot)
             if (open[ki->second] != 0) settled = 0;
         }
         if (rowFor == 0) settled = (anyOpen == 0) ? 1 : 0;
+        if (TlResolve(w->first) != w->first) { g_tlRsArmed.erase(w->first); continue; }   /* T-1724: no list brings that outpost back while it stands in for another one - its pieces wait for that one's town, never released */
         std::map<unsigned, long long>::iterator a = g_tlRsArmed.find(w->first);
         const int step = townkeep::RestoredWaitStep(0, settled, g_townSaysWhole, g_townSaysHeard, a != g_tlRsArmed.end() ? a->second : -1);
         if (step == townkeep::kRsArm) { if (g_tlRsArmed.size() < kTlMapCap) g_tlRsArmed[w->first] = g_townSaysWhole; continue; }
@@ -32256,10 +35064,8 @@ void BuildTownsMapEvent()
    timer: nothing runs while the three numbers stand still. MAIN THREAD (TlTick, every ready frame).
    T-947 fold 1: the epoch moves at any standing of this player's faction (NPC fights too), so the step runs only for the owners
    whose hide level changed since their bases were last stepped here (baseshow::StandingStepOwners over g_tlStandHl); a team table
-   change asks every owner again (TeamTableNo is a key of each owner's standing row). Not seen by any of the three numbers: the
-   team fold (relations.cpp TeamFoldTheirs - another player's side towards this player's TEAMMATES) moving alone - a write between
-   two other players' factions moves no counter; the name tags share that blind spot; the next move of any of the three, or the
-   next apply, takes it */
+   change asks every owner again (TeamTableNo is a key of each owner's standing row). Another player's side towards this
+   player's TEAMMATES counts in the stance in effect, whose write moves the epoch */
 long long g_tlStandEpoch = -1; long g_tlStandTeamNo = -1; unsigned g_tlStandReg = 0; int g_tlStandSeen = 0;
 std::map<int, int> g_tlStandHl;   /* T-947 fold 1: owner -> the hide level its bases were last stepped with by the event */
 void TlStandingTick()
@@ -32321,7 +35127,7 @@ void TlOwedMark(unsigned id)
 struct TlOwedOps
 {
     int mySlot;
-    unsigned LinkOf(const PcrKept& k) const { return piecerec::PieceTownOf(k.b.live); }
+    unsigned LinkOf(const PcrKept& k) const { return TlResolve(piecerec::PieceTownOf(k.b.live)); }   /* T-1724: the records of the outposts joined into an owed one too */
     int Apply(const std::string& recId, const PcrKept& k)
     {
         void* b = TlRecordPiece(recId, k, mySlot);
@@ -32358,6 +35164,7 @@ void TlOwedTick(int mySlot)
 
    here linked by its record (at most kTownLinksPerLook relinks a look; the rest at the next). Fold 2: the own pieces are not looked
    at here - TlOwnCheckTick, on events */
+void TlJoinedTick(int mySlot);   /* T-1724: below, after the duplicate towns' removal */
 void TlTick()
 {
     const int ready = (!EngineWritesBlocked() && BdOnMain() != 0 && g_showSaveHeld == 0 && BdShowSavePending() == 0) ? 1 : 0;
@@ -32369,9 +35176,11 @@ void TlTick()
     if ((plan & baseshow::kTickOwnCheck) != 0 && !g_tlOwed.empty()) TlOwedTick(KeptMySlot());   /* T-1442 step 4: a copy founded or taken - its pieces linked now */
     if ((plan & baseshow::kTickLook) == 0) return;
     g_tlAt = now;
+    BdMountLook();   /* every game, a lone one too: the turrets and lights that stand on no wall although their row names one */
     const int mySlot = KeptMySlot();
     if (mySlot < 0) return;
     TlRestoredTick(mySlot);   /* T-1158 step 6: this game's rebuilt pieces into the outposts the world server sent back */
+    TlJoinedTick(mySlot);     /* T-1724: the own pieces of joined outposts moved, the emptied outposts taken out */
     BdCopyTownSweep();        /* T-1427 fold 1: a copy gone before its town was compared leaves the table */
     for (size_t i = 0; i < g_shown.size(); ++i)
     {   /* T-947 (T1925 fix 1): a teammate's copy too - a name mark the apply could not set is set at the next look */
@@ -32400,13 +35209,16 @@ void TlForgetWorld()
 {
     g_tlMarked.clear();
     g_tfMarked.clear();                         /* T-1427 fold 1: the town-fact marks were this world's */
+    g_tfPlaceAsked.clear(); g_tfPickSaid.clear();   /* the places asked for and the town answers said were this world's */
     g_tlShowYieldSaid.clear();                  /* T-1427 fold 2: the [SHOW] deferrals said were this world's */
     BdCopyTownForgetWorld();                    /* T-1427 fold 1: the copies awaiting their builder's town were this world's */
+    g_tlPicked.clear();                         /* T-1304: this world's loads */
     g_tlRestored.clear();                       /* T-1158 step 6: the rebuilt pieces waiting for their outposts were this world's */
     g_tlRsArmed.clear();
     g_tlRsDropped.clear();                      /* D3: the released pieces were this world's */
     g_tlRsDropHeldAreas.clear();
     g_tlMarkHeldAreas.clear();                  /* T-1332 fold 1: this world's held areas */
+    g_jnHeld.clear();                           /* T-1724: the pieces held in a joined outpost were this world's */
     g_tlAt = 0;
     g_tlOwed.clear(); g_tlOwedSince.clear(); g_tlOwedLook.clear();   /* T-1442 step 4: the owed outpost ids were this world's copies */
     g_tlFails.clear();                          /* fold 2: the failed copies were this world's pieces */
@@ -32474,6 +35286,14 @@ void TlBldState(const std::string& key, void* b)
                 key.c_str(), k != g_pcrKept.end() ? "kept" : "none", link, lt != 0 ? "yes" : (ownerBad != 0 ? "refused: another player's outpost" : "none"), lt != 0 ? BdTownName(lt).c_str() : "", bh[0], bh[1], bh[2], bh[3], bh[4],
                 hr != 0 ? "" : " (unread)", TlIdOfTownWords(bh), cur != 0 ? BdTownName(cur).c_str() : "none", b != 0 ? BdBuildingTopLevelPod(b) : -1);
     DebugLog(line);
+    {   /* the piece's town and its record's as a record names them: a world town by its id and place */
+        piecerec::PieceTownFact eng, rec;
+        const int er = (b != 0) ? BdBuildingTownFactPod(b, &eng) : 0;
+        if (k != g_pcrKept.end()) rec = piecerec::PieceTownFactOf(k->second.b.live);
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] bldstate town key=%.63s engine=%s %.90s record=%s %.90s", key.c_str(),
+                    er == 1 ? piecerec::PieceTownFactWord(eng.kind) : "(unread)", eng.sid.c_str(), piecerec::PieceTownFactWord(rec.kind), rec.sid.c_str());
+        DebugLog(line);
+    }
     /* T-1001 (TEST-ONLY read, owner's lead 2026-11-08 "the owner isn't on stopping things from working"): whose the piece is on this
        game - the engine owner faction of the piece (whose slot that faction stands in for; -1 = no player slot), the record's owner and
        writer slots, and the town it stands in with that town's faction - so a read after the host leaves shows whether any of it is
@@ -32552,11 +35372,26 @@ void BdShowLinkTick()
         _snprintf_s(pre, sizeof(pre), _TRUNCATE, "%d|", sh.owner);
         for (size_t k = 0; k < ks.size(); ++k) base.insert(std::make_pair(std::string(pre) + ks[k], s));   /* the first base naming a key keeps it */
     }
+    for (size_t r = 0; r < g_showRows.size(); ++r)
+    {   /* T-1724: the pieces of an outpost that stands in for a shown one belong in that one's copy (over the outpost's own base, while it still stands) */
+        const baseshow::ShowRow& row = g_showRows[r];
+        if (row.into == 0 || row.owner < 0 || row.owner == mySlot) continue;
+        int at = -1;
+        for (size_t s = 0; s < g_shown.size() && at < 0; ++s) if (g_shown[s].id == row.into && g_shown[s].going == 0 && town[s] != 0) at = (int)s;
+        const int kr = at >= 0 ? baseshow::KeyRowOfRow(row, g_showKeyRows) : -1;
+        if (kr < 0) continue;
+        ::Faction* fac = OwnerFactionForSlot(row.owner, false);
+        if (fac != 0) slotOfFac[(void*)fac] = row.owner;
+        char pre[24];
+        _snprintf_s(pre, sizeof(pre), _TRUNCATE, "%d|", row.owner);
+        const std::vector<std::string>& ks = g_showKeyRows[(size_t)kr].keys;
+        for (size_t k = 0; k < ks.size(); ++k) base[std::string(pre) + ks[k]] = (size_t)at;
+    }
     if (slotOfFac.empty()) return;
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();   /* taken before the list: a zone deactivation frees what the list names */
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     long long already = 0, noTown = 0, inside = 0, engineLeft = 0;
     int writes = 0, capped = 0;
     static void* excl[kShowExclCap];
@@ -32621,6 +35456,7 @@ void BdShowLinkTick()
         void* t = town[row];
         void* cur = BdBuildingTownPod(b);
         const std::string was = cur != 0 ? BdTownName(cur) : std::string("none");
+        if (BdJoinedHeld(r->first, b, t) != 0) continue;   /* T-1724 */
         const int set = BdBuildingSetTownPod(b, t);
         if (set == 0) { ++g_slFault; BdCopyTownJudge(r->first, t, "the [SHOW] link step", coopbuild::kSwFault, 0); continue; }   /* T-1427 fold 1: owed, tried again at the next step */
         if (set < 0) { ++inside; BdCopyTownJudge(r->first, t, "the [SHOW] link step", coopbuild::kSwInside, 0); continue; }
@@ -32937,6 +35773,15 @@ int BdShowMoveCopy(void* t, int step, int ours, const baseshow::ShowRow& row, ::
 }
 /* the held list applied to this world: the mod's own bases standing untracked taken up, bases whose row went taken out (kept and tried
    again while they cannot be), each row's town kept, taken or founded, faction and name set */
+/* T-1724: 1 = shown base s is the copy of row's outpost - its id, or (a copy taken up after a load, no id yet) its owner and centre */
+int BdShownIsRow(const baseshow::Shown& s, const baseshow::ShowRow& row)
+{
+    if (s.owner != row.owner) return 0;
+    if (s.id != 0) return s.id == row.id ? 1 : 0;
+    return keptwire::NearXZ(s.pos[0], s.pos[2], row.pos[0], row.pos[2], baseshow::kSameBaseRadius) ? 1 : 0;
+}
+std::set<unsigned> g_showJoinedOwed;   /* the joined outposts whose copy here had its pieces sent on already (this world, g_showJoinedGen) */
+long g_showJoinedGen = -1;
 void BdShowApply()
 {
     const long gen = StoreWorldGenNow();
@@ -32982,10 +35827,11 @@ void BdShowApply()
     /* 1. the mod's own bases standing here untracked (a reload, or a save that held them) - once a SHOW came. T-924: a town on this
        game's copy list (its handle, at its listed centre) is taken up as that slot's copy whatever its faction or name (BdTownCopyReclaim
        writes the stand-in faction and the label again); a town known only by its mark is taken up once this world's kept list is in.
-       No list row is dropped here (T-924 fold: an older save reloaded can still hold its copy) */
+       No list row is dropped here (T-924 fold: an older save reloaded can still hold its copy). A stand-in's town with no label (one a
+       load gave back to its owner) is the mod's own too, unless a kept outpost may be it (baseshow::LeftoverMark) */
+    const int markOk = (g_townRowsGen >= 0 && g_townRowsGen == KeptWorldGen()) ? 1 : 0;   /* this world's kept list is in */
     if (g_showIn > 0)
     {
-        const int markOk = (g_townRowsGen >= 0 && g_townRowsGen == KeptWorldGen()) ? 1 : 0;
         void* towns[kTownWalkCap];
         const int n = BdPlayerTownsPod(towns, kTownWalkCap);
         std::vector<baseshow::CopyRow> marked;   /* towns taken up by their mark: noted after the walk */
@@ -32993,17 +35839,18 @@ void BdShowApply()
         {
             float lp[3]; int h[5]; void* f = 0;
             if (BdTownReadPod(towns[i], lp, h, &f) == 0) continue;
-            const int li = BdTownCopyAt(h, lp);
+            const int li = baseshow::CopyOf(g_townCopyList, h, lp, f != 0 ? StandInRecordSlot((::Faction*)f) : -1);
             if (f == 0 || !townkeep::HandKnown(h) || BdShowTracked(h)) continue;
             int nearKept = 0;
             for (size_t r = 0; r < g_townRows.size() && nearKept == 0; ++r) nearKept = townkeep::TownStands(lp, g_townRows[r]);
             const int slot = StandInRecordSlot((::Faction*)f);
             const int takeSlot = baseshow::TakeUpSlot(li >= 0 ? g_townCopyList[(size_t)li].owner : -1, mySlot, markOk, slot,
-                                                      baseshow::LabelForm(BdTownName(towns[i])) ? 1 : 0, nearKept);
+                                                      baseshow::LabelForm(BdTownName(towns[i])) ? 1 : 0, nearKept, baseshow::InKeptReach(lp, g_townRows));
             if (takeSlot < 0) continue;
             if (li >= 0 && BdTownCopyReclaim(towns[i], f, (size_t)li) == 0) continue;   /* no stand-in for its slot now: still listed, never said */
             baseshow::Shown s;
             s.owner = takeSlot;
+            s.kind = (mySlot >= 0 && TeamSameAnyThread(mySlot, takeSlot)) ? baseshow::kShowMate : baseshow::kShowOther;   /* T-1304: until its row says it; no team table yet: a stranger's */
             for (int j = 0; j < 3; ++j) s.pos[j] = lp[j];
             for (int j = 0; j < 5; ++j) s.hand[j] = h[j];
             if (li >= 0) for (int j = 0; j < 5; ++j) s.ownerHand[j] = g_townCopyList[(size_t)li].ownerHand[j];
@@ -33021,33 +35868,75 @@ void BdShowApply()
         }
         for (size_t m = 0; m < marked.size(); ++m) if (BdTownCopyNote(marked[m], 0) != 0) copyChanged = 1;
     }
+    /* T-1724: the rows applied - one whose outpost stands in for another one is never founded; its copy is kept until that one's town
+       stands here, then its row counts as gone (onebase::ShowRowStep) */
+    std::vector<baseshow::ShowRow> rows;
+    std::vector<size_t> joinedRows;   /* the rows left out, by their place in g_showRows */
+    int joinedWait = 0;
+    for (size_t r = 0; r < g_showRows.size(); ++r)
+    {
+        const baseshow::ShowRow& row = g_showRows[r];
+        int stay = 0, copy = 0;
+        if (row.into != 0)
+        {
+            int w[5] = { 0, 0, 0, 0, 0 };
+            stay = TlTownOfId(row.into, row.owner, w, 0) != 0 ? 1 : 0;
+            for (size_t i = 0; i < g_shown.size() && copy == 0; ++i) if (BdShownIsRow(g_shown[i], row) && BdShowTownByHand(g_shown[i].hand) != 0) copy = 1;
+        }
+        if (onebase::ShowRowStep(row.into != 0 ? 1 : 0, stay, copy) != 0) { rows.push_back(row); if (row.into != 0) ++joinedWait; }
+        else joinedRows.push_back(r);
+    }
     std::vector<int> rowTo;
     std::vector<size_t> gone;
     baseshow::ApplyPlan plan;   /* T-924: the owner's handle, a shared key, then distance; founding and take-outs wait for the SHOW KEYS */
-    baseshow::PlanApply(g_shown, g_showRows, g_showKeyRows, g_showKeysSinceShow, (unsigned long)(now - g_showInAt), &plan);
+    baseshow::PlanApply(g_shown, rows, g_showKeyRows, g_showKeysSinceShow, (unsigned long)(now - g_showInAt), &plan);
     rowTo.swap(plan.rowTo);
     gone.swap(plan.gone);
     std::vector<baseshow::Shown> next;
     for (size_t i = 0; i < plan.held.size(); ++i) { next.push_back(g_shown[plan.held[i]]); keysWait = 1; }   /* T-924 fold: its owner's SHOW KEYS first */
     const bool removeOk = baseshow::RemoveAllowed(g_showFlags);
-    int waiting = 0, unlinkMore = 0;
+    int waiting = joinedWait, unlinkMore = 0;   /* T-1724: a joined outpost's copy waits for the other one's town */
     int unlinkBudget = kTownLinksPerLook;   /* review fold 5: the put-backs one apply makes; the rest at the next drain */
     for (size_t i = 0; i < gone.size(); ++i)
     {
         baseshow::Shown s = g_shown[gone[i]];
         if (!removeOk) { next.push_back(s); continue; }   /* the list was cut: a missing row is not a removed one */
         g_tmRefoundPending.erase(BdTmBaseKey(s.owner, s.ownerHand, s.pos));   /* its row went: no re-found waits for it */
+        int joined = -1;   /* T-1724: its outpost stands in for this one's (its place in g_showRows) */
+        for (size_t j = 0; j < joinedRows.size() && joined < 0; ++j) if (BdShownIsRow(s, g_showRows[joinedRows[j]])) joined = (int)joinedRows[j];
+        if (joined >= 0)
+        {
+            const baseshow::ShowRow& jr = g_showRows[(size_t)joined];
+            if (g_showJoinedGen != gen) { g_showJoinedGen = gen; g_showJoinedOwed.clear(); }
+            if (g_showJoinedOwed.insert(jr.id).second)
+            {   /* its pieces are linked into the other outpost's town first (TlOwedTick, this player's own by TlJoinedTick); taken out at the next apply */
+                TlOwedMark(jr.into);
+                char jl[300];
+                _snprintf_s(jl, sizeof(jl), _TRUNCATE, "[SHOW] copy of slot %d outpost id %u: it stands in for outpost id %u, whose town stands here - its pieces go there, then this copy is taken out", jr.owner, jr.id, jr.into);
+                DebugLog(jl);
+                next.push_back(s); ++waiting;
+                continue;
+            }
+            s.ours = 1;   /* the town of an outpost a reset kept too: no list holds that outpost any more */
+        }
         if (s.ours == 0) continue;                         /* a town that stood already (a kept outpost's): not this mod's to take out */
         s.going = 1;
+        void* const goneTown = joined >= 0 ? BdShowTownByHand(s.hand) : 0;
         /* owner 936: the copies this game linked to it go back first, so it can be taken out (else tried again) */
         if (BdShowUnlinkTown(s, &unlinkBudget, "its row went") < 0) { next.push_back(s); ++waiting; unlinkMore = 1; continue; }   /* more copies: the next drain, then taken out */
-        if (BdShowTakeOut(&s, "its row went") == 0) { next.push_back(s); ++waiting; }   /* still standing: kept, tried again */
+        if (goneTown != 0)
+        {   /* T-1724: a piece that cannot leave it yet (BdJoinedHeld says it once), or one of this player's not moved yet: asked again, no line */
+            int unread = 0;
+            if (BdShowLinked(goneTown, &unread) != 0 || unread != 0) { next.push_back(s); ++waiting; continue; }
+        }
+        if (BdShowTakeOut(&s, joined >= 0 ? "its outpost stands in for another one" : "its row went") == 0) { next.push_back(s); ++waiting; }   /* still standing: kept, tried again */
+        else if (goneTown != 0) BdTownLiveDrop(goneTown);   /* T-1724: it stands for no kept outpost any longer */
     }
     void* towns[kTownWalkCap];
     const int n = BdPlayerTownsPod(towns, kTownWalkCap);   /* read after the take-outs: no town taken out above is in it */
-    for (size_t r = 0; r < g_showRows.size(); ++r)
+    for (size_t r = 0; r < rows.size(); ++r)
     {
-        const baseshow::ShowRow& row = g_showRows[r];
+        const baseshow::ShowRow& row = rows[r];
         if (row.owner == mySlot) continue;
         ::Faction* fac = OwnerFactionForSlot(row.owner, true);
         if (fac == 0)
@@ -33075,9 +35964,38 @@ void BdShowApply()
                 float lp[3]; int h[5]; void* f = 0;
                 if (BdTownReadPod(towns[i], lp, h, &f) != 0 && f == (void*)fac && keptwire::NearXZ(lp[0], lp[2], row.pos[0], row.pos[2], baseshow::kSameBaseRadius) != 0) standing = towns[i];
             }
+        int keptStand = 0;   /* 1 = standing is a kept outpost's town off the row's centre */
+        if (own == 0 && standing == 0 && markOk != 0 && plan.rowWait[r] == 0)
+        {   /* before a copy is founded: the outpost's own kept town, its centre moved since (baseshow::KeptStandFor) */
+            std::vector<baseshow::StandSpot> spots;
+            std::vector<void*> spotTown;
+            for (int i = 0; i < n; ++i)
+            {
+                baseshow::StandSpot sp; int h[5]; void* f = 0;
+                if (towns[i] == 0 || BdTownReadPod(towns[i], sp.pos, h, &f) == 0 || f != (void*)fac || BdShowTracked(h)) continue;
+                int taken = 0;   /* by a row before this one in this apply */
+                for (size_t k = 0; k < next.size() && taken == 0; ++k) taken = (townkeep::HandKnown(h) && townkeep::HandSame(next[k].hand, h)) ? 1 : 0;
+                if (taken != 0) continue;
+                spots.push_back(sp);
+                spotTown.push_back(towns[i]);
+            }
+            const int at = baseshow::KeptStandFor(spots, rows, r, g_townRows);
+            if (at >= 0) { standing = spotTown[(size_t)at]; keptStand = 1; }
+        }
         const int step = baseshow::RowStep(own != 0 ? 1 : 0, standing != 0 ? 1 : 0, kBdTownFoundRva != 0 ? 1 : 0);
         void* t = 0;
-        if (step == baseshow::kRowKeep) t = own;
+        if (step == baseshow::kRowKeep)
+        {
+            t = own;
+            float kp[3] = { 0.0f, 0.0f, 0.0f }; int kh[5]; void* kf = 0;
+            if (s.oursDue != 0 && markOk != 0 && BdTownReadPod(t, kp, kh, &kf) != 0)
+            {   /* taken before the kept list was in: whose it is judged now, as a town with no label (the label on it is this apply's own) */
+                int nearKept = 0;
+                for (size_t k = 0; k < g_townRows.size() && nearKept == 0; ++k) nearKept = townkeep::TownStands(kp, g_townRows[k]);
+                s.ours = baseshow::LeftoverMark(StandInRecordSlot((::Faction*)kf), 0, nearKept, baseshow::InKeptReach(kp, g_townRows));
+                s.oursDue = 0;
+            }
+        }
         else if (step == baseshow::kRowTake)
         {   /* a town of the stand-in at the centre: the mod's own when it carries the mark, else a kept outpost's */
             t = standing;
@@ -33085,13 +36003,26 @@ void BdShowApply()
             float lp[3] = { 0.0f, 0.0f, 0.0f }; int h[5]; void* f = 0;
             if (BdTownReadPod(t, lp, h, &f) != 1) nearKept = 1;   /* an unreadable town is never taken as the mod's own: it is left standing */
             for (size_t k = 0; k < g_townRows.size() && nearKept == 0; ++k) nearKept = townkeep::TownStands(lp, g_townRows[k]);
-            s.ours = baseshow::LeftoverMark(StandInRecordSlot(fac), baseshow::LabelForm(BdTownName(t)) ? 1 : 0, nearKept);
+            s.ours = baseshow::LeftoverMark(StandInRecordSlot(fac), baseshow::LabelForm(BdTownName(t)) ? 1 : 0, nearKept, markOk != 0 ? baseshow::InKeptReach(lp, g_townRows) : 1);
+            s.oursDue = (markOk == 0 && s.ours == 0) ? 1 : 0;
+            if (keptStand != 0) s.ours = 0;
             ++g_showTaken;
         }
         else if (step == baseshow::kRowFound)
         {
             if (plan.rowWait[r] != 0)
             { ++g_showFoundWait; keysWait = 1; continue; }   /* T-924: its SHOW KEYS first - a moved outpost is matched to its copy, not founded again */
+            if (rowTo[r] < 0 && markOk == 0)
+            {   /* a loaded town of its owner's stand-in within the outpost's reach: the kept list first - it is then taken up and matched, not founded beside */
+                int loaded = 0;
+                for (int i = 0; i < n && loaded == 0; ++i)
+                {
+                    float wp[3]; int wh[5]; void* wf = 0;
+                    if (towns[i] != 0 && BdTownReadPod(towns[i], wp, wh, &wf) != 0 && wf == (void*)fac && !BdShowTracked(wh)
+                        && keptwire::NearXZ(wp[0], wp[2], row.pos[0], row.pos[2], baseshow::Reach(row.radius)) != 0) loaded = 1;
+                }
+                if (baseshow::LoadedWait(loaded, markOk, (unsigned long)(now - g_showInAt)) != 0) { ++g_showFoundWait; keysWait = 1; continue; }
+            }
             t = BdTownFoundPod(row.pos);
             if (t == 0) { ++g_showFoundFail; continue; }
             s.ours = 1;
@@ -33335,23 +36266,30 @@ const float* detour_mapMarkerColour(void* item)
     if (g_markColourReading == 0) ++g_markColoured;
     return g_bdMarkRgba[baseshow::ColourOfStanding(level, mate)];
 }
-/* T-1635: 1 = the building a createBuilding call makes is a player's (this game's or another's): by the call's owner, its saved state's
-   owner, or the owner of the building it goes into or is a door of; 0 = the world's. A call that names none of them is the world's: the
-   foliage routine 0x6D20C0 (an area's scattered world objects) is one, and it passes the wilderness town itself, so it never asks the pick */
-int BdCreateForPlayer(const BdPickCap* c)
+/* T-1635 / T-1304: whose building a createBuilding call makes (baseshow::kPickWorld, kPickMine, kPickOther), asked before the building
+   stands: by its saved state's owner id - an area file's owners are translated for this game before it loads (store.cpp
+   TranslateZoneOwners), so this player's pieces carry the shared player faction's id and another player's its stand-in's -, else by the
+   call's owner, or the owner of the building it goes into or is a door of. A call that names none of them is the world's: the foliage
+   routine 0x6D20C0 (an area's scattered world objects) is one, and it passes the wilderness town itself, so it never asks the pick */
+int BdCreateWhose(const BdPickCap* c)
 {
     char sid[96];
-    if (BdSavedOwnerOfCreate(c->save, sid, (int)sizeof sid) != 0)
+    int named = 0, saved = baseshow::kPickWorld;
+    if (BdSavedOwnerOfCreate(c->save, sid, (int)sizeof sid) != 0 && sid[0] != 0)
     {
         const std::string s(sid);
-        if (s == coopslot::kPlayerSidShared || coopslot::IsLegacyPeerId(s) || coopslot::StandInSlotOfId(s) >= 0) return 1;
+        named = 1;
+        saved = baseshow::PickSavedWhose(s == coopslot::kPlayerSidShared ? 1 : 0, coopslot::IsLegacyPeerId(s) ? 1 : 0, coopslot::StandInSlotOfId(s), StoreOwnSideSlot());
     }
     void* host = 0;
     int form = 0;
     BdHostFormPod(c->furnitureOf, c->indoorsOf, &host, &form);
     void* const of[3] = { c->owner, host != 0 ? BdOwnerPod(host) : 0, c->doorOf != 0 ? BdOwnerPod(c->doorOf) : 0 };
-    for (int i = 0; i < 3; ++i) if (BdOwnerIsPlayerSide(of[i]) != 0) return 1;
-    return 0;
+    void* const mine = (void*)LocalPlayerFaction();
+    int live[3];
+    for (int i = 0; i < 3; ++i)
+        live[i] = (of[i] != 0 && of[i] == mine) ? baseshow::kPickMine : (BdOwnerIsPlayerSide(of[i]) != 0 ? baseshow::kPickOther : baseshow::kPickWorld);
+    return baseshow::PickWhose(named, saved, live, 3);
 }
 /* T-1635: baseshow::AreaNearStep's two distances read from the every-town list as the engine's own step reads them (no player faction's
    town, straight distance from its own position call to the spot). *world = the nearest town not in excl. 1 read, 0 = the list did not read or a fault */
@@ -33398,10 +36336,66 @@ int BdCreateLoneHouse(const BdPickCap* c)
    (2) after a wilderness answer, in any area, the nearest non-player town within 10,000 for a record with an inside: the world's own
    generation makes such houses with no host (0x582970 passes no town), so the answer is given here (baseshow::AreaNearStep) - the nearest
    world town, or the wilderness town kept (g_areaWildOnce). Doors and furniture run that step too and take their host's town after it:
-   left as they are. Every other caller of the pick, the unfiltered pick's own answer (an area loaded from a save: the owner's game counts
-   its outpost there too), a player's building and a call off the main thread keep the engine's answer. */
+   left as they are.
+   T-1304: this player's own building (BdCreateWhose) never ends in the copy of a player who is no teammate by either answer, with the
+   filter on or off - BdAreaPickOwn gives it. A teammate's copy the pick itself answers (its area holds the spot) keeps the engine's
+   answer, the nearest-town step leaves every copy out; the own-piece check then asks the building's record
+   (piecerec::PieceOwnPickedStep): one naming this player's own outpost brings it home, one naming the teammate's leaves it there. The
+   unfiltered pick is the one an area loaded from a file asks for a building whose town is not one of this game's: another game's area file names that game's copy of this player's outpost. Every other caller of the pick, the unfiltered
+   pick's own answer for the world's building (the owner's game counts its outpost there too), another player's building and a call off
+   the main thread keep the engine's answer. */
 long long g_areaPickMoved = 0, g_areaPickNear = 0, g_areaPickLeft = 0;
-volatile LONG g_areaPickOffMain = 0;   /* filtered picks of a createBuilding off the main thread: not looked at */
+long long g_ownPickHome = 0, g_ownPickWild = 0, g_ownPickLeft = 0;   /* T-1304: own buildings given this player's own town / the wilderness town; left to the engine because a list, a town or the hook was missing */
+volatile LONG g_areaPickOffMain = 0;   /* a createBuilding's picks off the main thread: not looked at */
+/* T-1304, MAIN THREAD: the town for this player's own building when the pick answered t - the copy g_shown[at], or (at -1) the wilderness
+   town for a building made on its own whose record has an inside (baseshow::AreaPickOwnAnswer) */
+void* BdAreaPickOwn(BdPickCap* c, const float* pos, int worldOnly, void* t, int at)
+{
+    c->ownPicked = 1;
+    const int picked = at < 0 ? baseshow::kCopyNone : g_shown[(size_t)at].kind == baseshow::kShowMate ? baseshow::kCopyMate : baseshow::kCopyStranger;
+    if (picked == baseshow::kCopyMate) return t;   /* AreaPickOwnAnswer's kOwnEngine, without the reads below */
+    static void* excl[kShowExclCap];
+    const int nExcl = BdShowExclTowns(excl, kShowExclCap, at >= 0 ? t : 0, at >= 0 ? 1 : 0);   /* the pick made again leaves the strangers' copies out, the nearest-town step every copy; -1: more copies than the list holds - no pick made again, no distances */
+    void* home = 0;
+    int nearRead = 0;
+    float copyD2 = -1.0f, worldD2 = -1.0f;
+    ::Faction* const mine = LocalPlayerFaction();
+    if (at >= 0 && worldOnly == 0 && nExcl >= 0 && mine != 0)
+    {
+        int w = 0;
+        float p[3] = { 0.0f, 0.0f, 0.0f }; int h[5] = { 0, 0, 0, 0, 0 }; void* f = 0;
+        void* const again = BdShowPutBackAtPod(pos, excl, nExcl, &w, (void*)mine);
+        if (again != 0 && w == 0 && BdTownReadPod(again, p, h, &f) != 0 && f == (void*)mine) home = again;
+    }
+    if (at < 0 && nExcl >= 0)
+    {
+        void* world = 0;
+        nearRead = BdNearTownsPod(c->havePos != 0 ? c->pos : pos, excl, nExcl, &copyD2, &worldD2, &world);
+    }
+    const int a = baseshow::AreaPickOwnAnswer(picked, worldOnly, home != 0 ? 1 : 0, at < 0 ? 1 : 0, nearRead, copyD2, worldD2);
+    if (a == baseshow::kOwnEngine) return t;
+    void* const to = (a == baseshow::kOwnHome) ? home : BdWildTownPod();
+    if (to == 0) { ++g_ownPickLeft; return t; }
+    if (a == baseshow::kOwnWild)
+    {
+        if (g_hkTownWild == 1) g_areaWildOnce = 1; else ++g_ownPickLeft;   /* the step after the pick would look for the nearest town, a copy included */
+        ++g_ownPickWild;
+    }
+    else ++g_ownPickHome;
+    const long long nth = g_ownPickHome + g_ownPickWild;
+    if (nth <= 20 || nth % 100 == 0)
+    {
+        char was[160], line[600];
+        if (at >= 0)
+            _snprintf_s(was, sizeof(was), _TRUNCATE, "the copy of outpost id %u of slot %d", g_shown[(size_t)at].id, g_shown[(size_t)at].owner);
+        else
+            _snprintf_s(was, sizeof(was), _TRUNCATE, "no town, then the nearest within 10,000 (%s, squared distance %.0f)", nearRead != 0 ? "another player's copy" : "the distances did not read", copyD2);
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[SHOW] an own building at (%.1f, %.1f) is given no town this game has (fromSave=%d filter=%d): the engine's pick is %s - it joins '%.80s'%s instead; ownPick[home,wild,left]=%lld,%lld,%lld (the first 20, then every 100th)",
+                    pos[0], pos[2], c->save != 0 ? 1 : 0, worldOnly, was, BdTownName(to).c_str(), a == baseshow::kOwnWild ? " (the wilderness town)" : "", g_ownPickHome, g_ownPickWild, g_ownPickLeft);
+        DebugLog(line);
+    }
+    return to;
+}
 void* detour_townAreaAt(void* list, const float* pos, char worldOnly)
 {
     const uintptr_t ret = (uintptr_t)_ReturnAddress();
@@ -33410,13 +36404,15 @@ void* detour_townAreaAt(void* list, const float* pos, char worldOnly)
     if (t == 0 || g_pickTls == TLS_OUT_OF_INDEXES) return t;
     const BdPickCap* c = (const BdPickCap*)::TlsGetValue(g_pickTls);
     if (c == 0) return t;
-    if (BdOnMain() == 0) { if (worldOnly != 0) ::InterlockedIncrement(&g_areaPickOffMain); return t; }
+    if (BdOnMain() == 0) { ::InterlockedIncrement(&g_areaPickOffMain); return t; }
     g_areaWildOnce = 0;
     if (g_shown.empty()) return t;
-    const int idx = (worldOnly != 0) ? BdShowIndexOf(t) : -1;
+    const int idx = BdShowIndexOf(t);
     int wild = (idx < 0 && t == BdWildTownPod()) ? 1 : 0;
     if (idx < 0 && (wild == 0 || BdCreateLoneHouse(c) == 0)) return t;
-    if (baseshow::AreaPickLeavesCopy(1, 1, 1, BdCreateForPlayer(c)) == 0) return t;
+    const int whose = BdCreateWhose(c);
+    if (baseshow::AreaPickLeavesCopy((idx < 0 || worldOnly != 0) ? 1 : 0, 1, 1, whose) == 0) return t;   /* idx < 0: the step after the pick has no filter of its own */
+    if (whose == baseshow::kPickMine) return BdAreaPickOwn((BdPickCap*)c, pos, worldOnly != 0 ? 1 : 0, t, idx);   /* T-1304 */
     static void* excl[kShowExclCap];
     const int nExcl = BdShowExclTowns(excl, kShowExclCap, idx >= 0 ? t : 0);
     void* w = (nExcl < 0) ? 0 : (idx >= 0 ? BdShowPutBackAtPod(pos, excl, nExcl, &wild) : t);
@@ -33690,10 +36686,10 @@ int BdKtSquareLoaded(float cx, float cz, float half)
    (BdTownsLoadedTick, after its engine-write check) */
 int BdKtMergeRow(size_t r, ::Faction* fac, const std::vector<townkeep::TownCand>& dups, void* keepT)
 {
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
     const long long gen0 = BoxWalkGen();
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     int moved = 0;
     char line[600];
     for (int i = 0; i < n && moved < kTownLinksPerLook; ++i)
@@ -33711,7 +36707,7 @@ int BdKtMergeRow(size_t r, ::Faction* fac, const std::vector<townkeep::TownCand>
         if (ObjectPositionKey(b, k, kKeyCap, "", 3, 1) == 0) continue;
         std::map<std::string, size_t>::const_iterator ki = BdTownKeyOf(std::string(k));
         if (ki == g_townKeyIdx.end() || ki->second != r) continue;   /* only this outpost's kept pieces */
-        if (BdBuildingSetTownPod(b, keepT) != 1) continue;
+        if (BdJoinedHeld(std::string(k), b, keepT) != 0 || BdBuildingSetTownPod(b, keepT) != 1) continue;   /* T-1724: one that cannot leave a joined outpost yet stays */
         ++moved;
         ++g_ktDupMerged;
         if (g_ktDupMerged <= 40 || g_ktDupMerged % 100 == 0)
@@ -33788,6 +36784,87 @@ int BdKtDupRemove(size_t r, void* t)
                 row.name.c_str(), row.owner, kWhy[why], BdTownText(t).c_str(), linked, keys, signs, g_ktDupHeld);
     if (why == kWhyFaulted) ErrorLog(line); else DebugLog(std::string(line));
     return 0;
+}
+/* ---- T-1724: THE JOINED OUTPOSTS ON THIS GAME (onebase.h), every 5 s look (TlTick) ----
+   1. When an outpost's mark, or the standing of the outpost it stands in for, changed: the own-piece check is owed for every applied
+      area (TlOwnOutOfOther moves this player's own pieces), and the owed pass for the outpost that stays (the other players' pieces).
+   2. Each marked outpost of THIS player whose town still stands is taken out once empty (onebase::RetireStep): no area being loaded;
+      no loaded piece names it; the areas around it loaded (onebase::JoinedAroundHalf: at most one area each way); its model-piece
+      store empty; the other outpost standing here; no raid under way or waiting aimed at it. Its reason to stay is
+      said once per reason. The world server keeps its row while live pieces name it. MAIN THREAD */
+std::set<std::pair<unsigned, unsigned> > g_jnStay;   /* (joined outpost, the outpost it stands in for) whose town stood here at the last look */
+std::map<unsigned, std::set<int> > g_jnSaid;         /* joined outpost -> the reasons said */
+long g_jnGen = -1;
+long long g_jnRetired = 0;
+void TlJoinedRetire(const baseshow::ShowRow& row, int stay)
+{
+    if (!townkeep::HandKnown(row.hand)) return;
+    void* t = BdShowTownByHand(row.hand);
+    float p[3]; int h[5]; void* f = 0;
+    if (t == 0 || BdTownDeadPod(t) != 0 || BdTownReadPod(t, p, h, &f) == 0 || f != (void*)LocalPlayerFaction() || BdOtRetiredHand(h) || BdTownCopyAt(h, p) >= 0) return;
+    const float off = BdTownDistXZ(t, row.pos);
+    if (off < 0.0f || off > townkeep::OneBaseRadius(row.radius)) return;   /* another town under that handle */
+    int chosen = 0;
+    for (std::map<size_t, void*>::const_iterator c = g_townLive.begin(); c != g_townLive.end(); ++c)
+        if (c->second == t && c->first < g_townRows.size() && onebase::ListRowStands(g_tlMarks, g_townRows[c->first].id) != 0) chosen = 1;   /* the town of a kept outpost that stands for itself */
+    const int settled = ZonesLoadField() == 0 ? 1 : 0;
+    int around = 0;
+    if (stay != 0 && chosen == 0 && settled != 0)
+    {
+        const float half = onebase::JoinedAroundHalf(BdTownRadiusPod(t));
+        around = (half < 0.0f) ? -1 : BdKtSquareLoaded(p[0], p[2], half);
+    }
+    int unread = 0;
+    const int linked = (stay != 0 && chosen == 0 && settled != 0 && around == 1) ? BdShowLinked(t, &unread) : 0;
+    unsigned long long keys = 0, signs = 0;
+    const int storeRead = BdTownStoreReadPod(t, &keys, &signs);
+    int why = onebase::RetireStep(stay, unread, linked, baseshow::StoreKeep(storeRead, keys, signs), chosen, settled, around, kBdTownDestroyRva != 0 ? 1 : 0, TownGenRaidOnOutpost(row.id));
+    char line[800];
+    const std::string text = BdTownText(t);
+    if (why == onebase::kRetireYes)
+    {
+        if (BdTownDestroyPod(t) != 0)
+        {
+            ++g_jnRetired;
+            BdTownLiveDrop(t);
+            for (size_t i = 0; i < g_ktKnown.size(); ++i) if (townkeep::HandSame(g_ktKnown[i].hand, h)) g_ktKnown[i].removed = 1;
+            g_jnSaid.erase(row.id);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] joined outpost TAKEN OUT: this player's outpost id %u stands in for outpost id %u and no piece names its town any longer: %s; joinedTakenOut=%lld", row.id, row.into, text.c_str(), g_jnRetired);
+            DebugLog(std::string(line));
+            return;
+        }
+        why = onebase::kRetireFault;
+    }
+    int sx = -1, sy = -1;
+    if (why == townkeep::kRemoveLinked && townwake::SectorOfXZ(p[0], p[2], &sx, &sy) != 0) TlOwnTownArea(sx, sy, "pieces left in a joined outpost", 0);   /* checked again: a piece placed there since */
+    if (!g_jnSaid[row.id].insert(why).second) return;
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] joined outpost STAYS for now (%s): this player's outpost id %u stands in for outpost id %u: %s; linked=%d pieces=%llu signPairs=%llu",
+                onebase::RetireText(why), row.id, row.into, text.c_str(), linked, keys, signs);
+    if (why == onebase::kRetireFault) ErrorLog(line); else DebugLog(std::string(line));
+}
+void TlJoinedTick(int mySlot)
+{
+    const long gen = StoreWorldGenNow();
+    if (gen != g_jnGen) { g_jnGen = gen; g_jnStay.clear(); g_jnSaid.clear(); }
+    if (g_tlMarks.empty()) { g_jnStay.clear(); g_jnSaid.clear(); return; }
+    if (g_tlOwnRowsLink != StoreLinkGen()) return;   /* the world server's rows of this link first */
+    const std::vector<baseshow::IdTown> towns = TlIdTowns(mySlot);
+    std::set<std::pair<unsigned, unsigned> > now;
+    int fresh = 0;
+    for (onebase::Marks::const_iterator m = g_tlMarks.begin(); m != g_tlMarks.end(); ++m)
+    {
+        int w[5] = { 0, 0, 0, 0, 0 }, bad = 0;
+        void* y = TlTownOfIdRaw(towns, m->second, mySlot, w, &bad);   /* a stranger's: none */
+        if (y == 0 || BdTownDeadPod(y) != 0) continue;
+        now.insert(*m);
+        if (g_jnStay.count(*m) == 0) { fresh = 1; TlOwedMark(m->second); }
+    }
+    g_jnStay.swap(now);
+    if (fresh != 0)
+        for (int c = 0; c < coopbuild::kBuildZoneSectorCells; ++c) if (g_pcaDone[c] != 0) baseshow::OwnCheckAreaApplied(&g_tlOwn, c);
+    if (StoreRecordListWhole() == 0) return;   /* the piece records are not all here yet: one that names a joined outpost could be missing */
+    for (size_t i = 0; i < g_tlOwnRows.size(); ++i)
+        if (g_tlOwnRows[i].into != 0) TlJoinedRetire(g_tlOwnRows[i], g_jnStay.count(std::make_pair(g_tlOwnRows[i].id, g_tlOwnRows[i].into)) != 0 ? 1 : 0);
 }
 void BdKtRepairStep(const std::vector<int>& gates, int mySlot)
 {
@@ -33992,9 +37069,24 @@ std::string BdOutpostList()
         float p[3]; int h[5]; void* f = 0;
         BdTownReadPod(towns[i], p, h, &f);
         char line[1300];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] outposttest list town %d of %d: %s own=%d registered pieces linked=%d%s%s%s", i + 1, n, BdTownText(towns[i]).c_str(),
-                    (f != 0 && f == (void*)mine) ? 1 : 0, linked, keys.empty() ? "" : " keys:", keys.c_str(), BdTownSizeText(towns[i]).c_str());
+        int idOwner = -1;   /* T-1724: its outpost id, the outpost it stands in for, whose it is, the loaded pieces naming it */
+        const unsigned id = TlIdOfTownWords(h);
+        for (size_t v = 0; v < g_tlOwnRows.size(); ++v) if (id != 0 && g_tlOwnRows[v].id == id) idOwner = g_tlOwnRows[v].owner;
+        for (size_t v = 0; v < g_shown.size() && idOwner < 0; ++v) if (id != 0 && g_shown[v].id == id) idOwner = g_shown[v].owner;
+        int unread = 0;
+        const int naming = BdShowLinked(towns[i], &unread);
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] outposttest list town %d of %d: %s outpost id=%u into=%u owner slot=%d loaded pieces naming it=%d%s own=%d registered pieces linked=%d%s%s%s", i + 1, n, BdTownText(towns[i]).c_str(),
+                    id, TlResolve(id) != id ? TlResolve(id) : 0u, idOwner, naming, unread != 0 ? "(not all read)" : "", (f != 0 && f == (void*)mine) ? 1 : 0, linked, keys.empty() ? "" : " keys:", keys.c_str(), BdTownSizeText(towns[i]).c_str());
         DebugLog(line);
+    }
+    for (onebase::Marks::const_iterator m = g_tlMarks.begin(); m != g_tlMarks.end(); ++m)
+    {   /* T-1724: a joined outpost with no town here is on no line above */
+        int w[5] = { 0, 0, 0, 0, 0 };
+        const std::vector<baseshow::IdTown> v = TlIdTowns(KeptMySlot());
+        char jl[200];
+        _snprintf_s(jl, sizeof(jl), _TRUNCATE, "[BUILD] outposttest list joined: outpost id=%u into=%u its own town here=%d the other's town here=%d", m->first, m->second,
+                    TlTownOfIdRaw(v, m->first, KeptMySlot(), w, 0) != 0 ? 1 : 0, TlTownOfIdRaw(v, m->second, KeptMySlot(), w, 0) != 0 ? 1 : 0);
+        DebugLog(jl);
     }
     char sum[400];
     _snprintf_s(sum, sizeof(sum), _TRUNCATE, "[BUILD] outposttest list: %d player town(s); kept outpost rows held %u; founded=%lld standing=%lld linked=%lld foundFail=%lld said=%lld teamWait=%lld notMate=%lld",
@@ -34074,7 +37166,7 @@ std::string OutpostTestCommand(const std::string& arg)
     std::vector<std::string> tok;
     std::string s;
     while (is >> s) tok.push_back(s);
-    const char* usage = "error outposttest: usage outposttest found <name> [dx dz] | refound <name> <dx> <dz> | link <key-substring> | rename <old> <new> | public <name> 0|1 | list";
+    const char* usage = "error outposttest: usage outposttest found <name> [dx dz] | foundown <dx> <dz> | refound <name> <dx> <dz> | link <key-substring> | rename <old> <new> | public <name> 0|1 | list";
     if (tok.empty()) return usage;
     if (tok[0] == "list" && tok.size() == 1) return BdOutpostList();
     if (tok[0] == "rename") return tok.size() == 3 ? BdOutpostRename(tok[1], tok[2]) : "error outposttest rename: usage outposttest rename <old> <new> (one word each)";
@@ -34103,6 +37195,16 @@ std::string OutpostTestCommand(const std::string& arg)
         g_otName = name; g_otDx = (float)a; g_otDz = (float)b;
         ::InterlockedExchange(&g_otPending, 3);
         return "ok outposttest refound armed: '" + name + "' by " + tok[tok.size() - 2] + " " + tok[tok.size() - 1];
+    }
+    if (tok[0] == "foundown")
+    {   /* T-1724: `found relink` under a fixed name, both offsets required */
+        char* e1 = 0; char* e2 = 0;
+        if (tok.size() != 3) return usage;
+        const double a = std::strtod(tok[1].c_str(), &e1), b = std::strtod(tok[2].c_str(), &e2);
+        if (e1 == 0 || *e1 != 0 || e2 == 0 || *e2 != 0) return usage;
+        g_otName = "foundown"; g_otDx = (float)a; g_otDz = (float)b; g_otRelink = 1;
+        ::InterlockedExchange(&g_otPending, 1);
+        return "ok outposttest foundown armed: by " + tok[1] + " " + tok[2] + " (with the founding's relink)";
     }
     if (tok[0] == "found" && tok.size() >= 2)
     {   /* T-1332 (T2330 LEG G): `found relink <name> [dx dz]` - a first name word exactly "relink" asks for the engine founding's relink too */
@@ -34274,9 +37376,9 @@ void BdOutpostRefound(::Faction* mine)
     void* nt = BdTownFoundPod(pos);
     if (nt == 0) { ErrorLog("[OUTPOSTTEST] refound FAILED: TownFoundPlayer is missing from the address table, FAULTED or returned none - the old town is left as it was"); return; }
     const int namedOk = BdTownSetNamePod(nt, &name);
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
-    const int ln = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int ln = LoadedBuildings(&list, &zones, &trunc);
     std::set<void*> pieces;
     int wordsHit = 0, lookupHit = 0, unread = (ln < 0 || trunc != 0) ? 1 : 0;
     for (int i = 0; i < ln; ++i)
@@ -34581,6 +37683,13 @@ static unsigned long long kBdPrevRotateRva = 0;  static AddrReg kBdPrevRotateRva
 typedef float* (*BdWallEndFn)(void* w, float* out);
 typedef void (*BdPrevRotateFn)(void* p, float degrees);
 const size_t kPrevOrient = 0x118;   /* the preview's orientation (Ogre::Quaternion w, x, y, z) */
+/* TEST-ONLY `buildtest mount`: the engine's finder of a building's free mount nearest a line (registry, kind of mount, line, the building's hand,
+   nobody's hand, largest squared distance), and what the preview's own snap (0x4DCD10) reads from it. The row is optional: without it only the lever is off */
+static unsigned long long kBdMountNodeRva = 0; static AddrReg kBdMountNodeRva_reg("MountNodeNearest", &kBdMountNodeRva);
+typedef void* (*BdMountNodeFn)(void* registry, int kind, const float* line, const void* hand, const void* nobody, float maxSq);
+typedef void* (*BdNodeReadFn)(void* node, float* out);
+typedef int (*BdNodeFloorFn)(void* node);
+typedef char (*BdPrevAskFn)(void* p);
 typedef void* (*BdPrevCreateFn)(void* list, void* gd);
 typedef void (*BdPrevDestroyFn)(void* list, void* p);
 typedef void (*BdPrevMoveFn)(void* p, const float* pos);
@@ -34640,6 +37749,12 @@ void* BdZoneCopyTown(int owner, unsigned id, float ax, float az)
             void* tf = 0;
             if (BdTownReadPod(t, tp, th, &tf) == 0 || tf == 0) continue;
             return t;
+        }
+        if (r.into != 0)
+        {   /* T-1724: it stands in for another outpost - that one's town answers for its zone */
+            int w[5] = { 0, 0, 0, 0, 0 };
+            void* y = TlTownOfId(r.into, owner, w, 0);
+            if (y != 0) return y;
         }
     }
     return 0;
@@ -34994,6 +38109,7 @@ void* BdWildTownPod()
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 long long g_ctRule[5] = { 0, 0, 0, 0, 0 };   /* copies made per rule (coopbuild::kCt*) */
+long long g_ctWorldGone = 0;     /* coopbuild::CopyTownWorldGone */
 long long g_ctRecordWaits = 0;   /* T-1391 fix attempt 2 (coopbuild::CopyTownRecordWaits) */
 long long g_ctNoWild = 0, g_ctOverrode = 0, g_ctOverrideFault = 0, g_ctLines = 0, g_ctGone = 0, g_ctWorld = 0;
 long long g_ctJudge[coopbuild::kCjMax + 1] = { 0, 0, 0, 0, 0, 0 };   /* T-1427 fold 1: comparisons per coopbuild::kCj* */
@@ -35142,7 +38258,7 @@ void BdCopyTownJudge(const std::string& key, void* builderTown, const char* road
     int sw_qd = kLogGateDrop;   /* T-1546 d */
     if ((sw_qd = QuietLogDecide(&s_rlCtLines, "[TOWNSTORE] copy key", 0, 0)) == kLogGateDrop && step == coopbuild::kCjMatch) return;   /* a DIFFER is always said */
     ++g_ctLines;
-    char line[900];
+    char line[1300];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNSTORE] copy key=%.63s: the builder's town '%.60s' (%s) against its creation town '%.60s' (rule: %s; made: %s): %s;%s",
                 key.c_str(), BdTownName(builderTown).c_str(), road, mk.name.c_str(), coopbuild::CopyTownRuleWord(mk.rule),
                 mk.made == coopbuild::kCmTook ? "the given town taken" : mk.made == coopbuild::kCmWritten ? "the engine overrode it, the given town written"
@@ -35152,15 +38268,19 @@ void BdCopyTownJudge(const std::string& key, void* builderTown, const char* road
 }
 std::string BdCopyTownReportText()
 {
-    char b[600];
+    char b[1100];
     _snprintf_s(b, sizeof(b), _TRUNCATE, " copyTown[nowhere,record,named,namedArea,near,noWild,engineOverrode,overrideFault,waiting,gone]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                 " copyJudge[match,switched,owedRefused,owedFault,owedInside,ownNotSwitched]=%lld,%lld,%lld,%lld,%lld,%lld"
                 " townFact[marked,markHeld,applied,noTownHere,worldMissing,worldTwice,unread]=%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                " townFact2[showFactYield,worldReads,worldTowns,worldUnread]=%lld,%lld,%d,%lld",
+                " townFact2[showFactYield,worldReads,worldTowns,worldUnread]=%lld,%lld,%d,%lld"
+                " townFactPick[none,place,only,holds,nearest,moved,gone,noSpot]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                " townPlace[put,marked,nowhereHeld,ownMoved,ownUnresolved,copyWorldGone]=%lld,%lld,%lld,%lld,%lld,%lld",
                 g_ctRule[0], g_ctRule[1], g_ctRule[2], g_ctRule[3], g_ctRule[4], g_ctNoWild, g_ctOverrode, g_ctOverrideFault, (long long)g_ctMade.size(), g_ctGone,
                 g_ctJudge[0], g_ctJudge[1], g_ctJudge[2], g_ctJudge[3], g_ctJudge[4], g_ctJudge[5],
                 g_tfMarkedN, g_tfMarkHeld, g_tfApplied, g_tfNoTownHere, g_tfWorldMissing, g_tfWorldTwice, g_tfUnread,
-                g_tlShowFactYield, g_tfWorldReads, g_tfWorldTownsN, g_tfWorldUnread);
+                g_tlShowFactYield, g_tfWorldReads, g_tfWorldTownsN, g_tfWorldUnread,
+                g_tfPick[0], g_tfPick[1], g_tfPick[2], g_tfPick[3], g_tfPick[4], g_tfPick[5], g_tfPick[6], g_tfPick[7],
+                g_tfPlaced, g_tfPlaceMarked, g_tfNowhereHeld, g_tfOwnMoved, g_tfOwnUnresolved, g_ctWorldGone);
     return std::string(b);
 }
 const size_t kPrevListPlacedArr = 0x10;   /* the build list's placed previews' array (its count is kPrevListPlacedN) */
@@ -35304,14 +38424,17 @@ void BdLeaveStrangerTown(void* b, void* t, const int* th, void* tf)
 /* T-923 fold 3 LOW B, MAIN THREAD: the commit's (and the lever's) hand-over decided from the town the outdoor piece ACTUALLY got - its own
    town handle words (Building +0x1D8) matched among the player towns - not from createBuilding's argument: a current teammate's town
    hands it (BdHandToTownOwner); another player's town moves it (BdLeaveStrangerTown); its own, a world town or none: kept. Handle words
-   that name no town at all (type 0xB) - not seen, kept as a guard - fall back to the argument argTown (already re-checked at the commit). */
-int BdHandByActualTown(void* b, void* argTown, int* why, int posOk, void** handTown)
+   that name no town at all (type 0xB) - not seen, kept as a guard - fall back to the argument argTown (already re-checked at the commit).
+   wallSays 1: the wall the piece is mounted on already decided whose it is - it is handed to no town's owner and stays in a teammate's
+   town; only another player's town, no teammate's, is left (BdLeaveStrangerTown). */
+int BdHandByActualTown(void* b, void* argTown, int* why, int posOk, void** handTown, int wallSays)
 {
     *why = coopown::kHoNoHost;
     *handTown = 0;
     int bh[5];
     if (b == 0 || BdBuildingTopLevelPod(b) != 1 || BdBuildingTownHandPod(b, bh) == 0) return -1;
     void* t = (bh[0] == 0xB) ? argTown : BdShowTownByHand(bh);   /* a player town (own, a teammate's, a stand-in's); 0 = none or a world town */
+    if (t == 0 && wallSays != 0) return -1;
     if (t == 0)
     {
         /* handle words that name no player town: kept with this player; counted, and said once with the piece's key and the town the
@@ -35338,6 +38461,12 @@ int BdHandByActualTown(void* b, void* argTown, int* why, int posOk, void** handT
     int th[5];
     void* tf = 0;
     if (BdTownReadPod(t, tp, th, &tf) == 0 || tf == 0 || tf == (void*)LocalPlayerFaction()) return -1;
+    if (wallSays != 0)
+    {
+        int src = 0;
+        if (BdTownMateSlot(tf, th, &src) < 0) BdLeaveStrangerTown(b, t, th, tf);
+        return -1;
+    }
     const int k = BdHandToTownOwner(b, t, why, posOk, handTown);
     if (k >= 0 || *handTown != 0) return k;   /* handed, or a teammate's town whose hand-over failed (logged by BdOnNewPiece) */
     BdLeaveStrangerTown(b, t, th, tf);
@@ -35381,6 +38510,7 @@ struct BdCursorRead
     /* T-1240 `commit` */
     int commit;            /* asked */
     int reason;            /* buildnear::ClickRefusal's answer (kClickOk = the click's placing road) */
+    int dryRan;            /* `ringcheck`: 1 = ClickRefusal was asked of the tested preview WITHOUT the click (reason holds it) */
     int placing;           /* 1 once vt+0xC0 was called: the preview is the engine's (never destroyed by the lever) */
     int committed;         /* 1 = PlacementCommit returned */
     const char* commitWhy; /* the lever's own reason it stopped before the commit (0 = none) */
@@ -35772,6 +38902,18 @@ void BdCursorLinePlacePod(void* list, BdCursorRead* r)
     r->lastN = g_commitLastN;
     r->placedAfter = *(const unsigned*)((const char*)list + kPrevListPlacedN);
 }
+#ifdef SW_DEV_BUILD
+/* `ringpiece`: the engine's pull taken, as a player's click takes it - the preview is clicked where the engine put it, however far that is
+   from the piece's corner (its x / z become the asked spot, so the plain by-position check and the confirm's steps see the spot the preview
+   stands on), and the game's own click checks decide; 0 only when the spot does not read. POD, inside BdCursorPod's __try. */
+static int BdRingSnapTake(BdCursorRead* r)
+{
+    if (ringgeom::SnapSpotReads(r->prevAtRead, r->prevAt) == 0) return 0;
+    r->movePos[0] = r->prevAt[0];
+    r->movePos[2] = r->prevAt[2];
+    return 1;
+}
+#endif
 /* No std::string here (C2712). */
 void BdCursorPod(void* gd, const float* pos, int haveChar, BdCursorRead* r, int commit, int chain, float chainYaw)
 {
@@ -35835,7 +38977,45 @@ void BdCursorPod(void* gd, const float* pos, int haveChar, BdCursorRead* r, int 
         r->ySource = buildnear::CursorPieceY(haveChar, pos[1], r->atBuilding != 0 ? 1 : 0, r->groundY, &r->movePos[1]);
         r->groundUsed = (r->ySource == buildnear::kPieceYGround) ? 1 : 0;
         ((BdPrevMoveFn)vt[kVtPrevMove / 8])(r->p, r->movePos);
-        if (chain != 0)
+#ifdef SW_DEV_BUILD
+        if (g_btMountWall != 0)
+        {   /* TEST-ONLY `mount`: the game puts a turret's preview on the mount nearest the line from the camera through the mouse (0x4DCD10), and no lever
+               points the mouse. The same finder is asked with a line straight down through the wall's middle; what it finds is set on the preview as
+               the game sets it, and the preview's own move does the rest */
+            const char* const wh = (const char*)g_btMountWall + 0x58;   /* the wall's own hand */
+            r->lineWhy = "an address row of the mount lever is missing";
+            /* the lever asks the finder itself, so it first asks what the game's step asks before it: whether this wall's owner lets the piece on */
+            const int may = PolicyMountWallAsk(BdOwnerPod(g_btMountWall));
+            if (may != 1) r->lineWhy = (may == 0) ? "REFUSED by the game's own test of the wall's owner: not this player's wall, nor a teammate's" : "the game's own test of the wall's owner could not be asked";
+            else if (kBdMountNodeRva != 0 && kBdBldRegistryRva != 0 && kBdPrevRotateRva != 0)
+            {
+                r->lineWhy = "only a turret's preview is put on a mount by this lever";
+                if (((BdPrevAskFn)vt[0x108 / 8])(r->p) != 0)   /* the record's 'gun turret' */
+                {
+                    const float down[6] = { pos[0] + g_btMountDx, g_btMountY + 500.0f, pos[2] + g_btMountDz, 0.0f, -1.0f, 0.0f };   /* a line: its start, its direction */
+                    const unsigned long long nobody[4] = { *(const unsigned long long*)wh, 0xBull, 0ull, 0ull };   /* a mount on nobody's hand is free */
+                    void* const node = ((BdMountNodeFn)(base + (uintptr_t)kBdMountNodeRva))(*(void* const*)(base + (uintptr_t)kBdBldRegistryRva), 3, down, wh, nobody, 1.0e6f);
+                    r->lineWhy = "no free mount of that wall";
+                    if (node != 0)
+                    {
+                        void** const nvt = *(void***)node;
+                        float turn[4], at[3];
+                        ((BdNodeReadFn)nvt[0xC0 / 8])(node, turn);
+                        ((BdNodeReadFn)nvt[0x40 / 8])(node, at);
+                        *((char*)r->p + 0x48) = 1;
+                        *(void**)((char*)r->p + kPrevHostLoop) = g_btMountWall;
+                        *(int*)((char*)r->p + 0x98) = (g_btMountFloor >= 0) ? g_btMountFloor : ((BdNodeFloorFn)nvt[0x60 / 8])(node);   /* above 0 the preview's move names the wall as the house too */
+                        ((BdPrevRotateFn)(base + (uintptr_t)kBdPrevRotateRva))(r->p, BdQuatYawDeg(turn) + 180.0f - BdQuatYawDeg((const float*)((const char*)r->p + kPrevOrient)));
+                        r->movePos[0] = at[0]; r->movePos[1] = at[1]; r->movePos[2] = at[2];
+                        ((BdPrevMoveFn)vt[kVtPrevMove / 8])(r->p, r->movePos);
+                        r->lineWhy = (*(void* const*)((const char*)r->p + kPrevHostLoop) == g_btMountWall) ? 0 : "the mouse stands on another mount, which took the preview";
+                    }
+                }
+            }
+        }
+#endif
+        if (g_btRingOn != 0) chainYaw = g_btRingYaw;   /* `ringpiece`, `ringcheck`: the same turn, to the piece's heading (a players' build: never) */
+        if (chain != 0 || g_btRingOn != 0)
         {   /* T-1408 chain fold (T2540 VACUOUS, F1240): turned AFTER the move. Turned before it (T2535, T2540) the placed wall faced back toward
                the first wall's spot whatever the turn (preview yaw 0 and -180 both gave heading -180; Inferred: the move or a later step
                re-faces a wall preview). Turned as a player's rotate key turns it (0x4D44F0), by the shortest angle to the line's heading */
@@ -35878,8 +39058,14 @@ void BdCursorPod(void* gd, const float* pos, int haveChar, BdCursorRead* r, int 
         if (commit != 0 && r->lineWhy != 0) r->commitWhy = r->lineWhy;   /* T-1506: no line of exactly n pieces - not clicked */
         else if (commit != 0 && chain != 0 && (r->chainRot != 1 || buildnear::ChainForward(r->yawAfter, chainYaw) == 0))
             r->commitWhy = "chain: the preview's heading after the turn is not the line's (it would not run forward) - not clicked";   /* T-1408 chain fold */
+        else if (commit != 0 && g_btRingOn != 0 && (r->chainRot != 1 || buildnear::ChainForward(r->yawAfter, chainYaw) == 0))
+            r->commitWhy = "ringpiece: the preview's heading after the turn is not the piece's - not clicked";
         else if (commit != 0 && chain != 0 && buildnear::ChainSpotAt(r->prevAtRead, r->prevAt, r->movePos, kBtChainSpotTol) == 0)
             r->commitWhy = "chain: the preview's start is not within kBtChainSpotTol of the named wall's free end (or its position does not read) - not clicked";   /* T-1408 fold 4 */
+#ifdef SW_DEV_BUILD
+        else if (commit != 0 && g_btRingOn != 0 && BdRingSnapTake(r) == 0)
+            r->commitWhy = "ringpiece: the preview's spot does not read (its scene node) - not clicked";
+#endif
         else if (commit != 0 && chain == 0 && buildnear::ChainSpotAt(r->prevAtRead, r->prevAt, r->movePos, kBtChainSpotTol) == 0)
         {   /* T-1408 fold 12 (F1383): the engine's own preview test moved the preview off the asked spot (T2583 / T2589: a wall asked at a
                wall's free end was put on that wall's spot) - never clicked there: a wall on an existing wall's spot is not what was asked.
@@ -35890,6 +39076,14 @@ void BdCursorPod(void* gd, const float* pos, int haveChar, BdCursorRead* r, int 
                 _snprintf_s(g_btAbsWhy, sizeof(g_btAbsWhy), _TRUNCATE, "error buildtest: abs: the engine moved the preview off the asked spot to (%.1f,%.1f) - more than %.1f away; not clicked",
                             r->prevAt[0], r->prevAt[2], kBtChainSpotTol);
             r->commitWhy = g_btAbsWhy;
+        }
+        else if (commit == 0 && g_btRingDry != 0)
+        {   /* `ringcheck`: the click's own checks asked of the tested preview, nothing clicked - every fact BdClickAsk reads is the preview's
+               own or PlayerInterface+0x298 (none is list+0x18, which only the click's first branch sets); destroyed below */
+            BdClickCtx cx;
+            cx.p = r->p; cx.pi = pi;
+            r->reason = buildnear::ClickRefusal(&BdClickAsk, &cx);
+            r->dryRan = 1;
         }
         else if (commit != 0)
         {   /* T-1240: the game's own click and commit, in their order (decomp_4e1d50.txt, decomp_4d6810.txt; Read) */
@@ -35916,7 +39110,7 @@ void BdCursorPod(void* gd, const float* pos, int haveChar, BdCursorRead* r, int 
                     r->stage = 8;
                     r->placing = 1;
                     ((BdPrevTestFn)(*(void***)r->p)[kVtPrevPlace / 8])(r->p);   /* the click's placing call (LAB_1404e2b46) */
-                    if (chain != 0) r->yawPlaced = BdQuatYawDeg((const float*)((const char*)r->p + kPrevOrient));   /* chain fold: still the turn's? */
+                    if (chain != 0 || g_btRingOn != 0) r->yawPlaced = BdQuatYawDeg((const float*)((const char*)r->p + kPrevOrient));   /* chain fold: still the turn's? */
                     r->placedN = *(const unsigned*)((const char*)list + kPrevListPlacedN);
                     void* const* arr = *(void* const* const*)((const char*)list + kPrevListPlacedArr);
                     if (r->placedN != 1 || arr == 0 || arr[0] != r->p) r->commitWhy = "after the placing call the build list does not hold exactly this preview - not committed (the preview is left to the engine)";
@@ -35924,7 +39118,7 @@ void BdCursorPod(void* gd, const float* pos, int haveChar, BdCursorRead* r, int 
                     {
                         r->stage = 10;
                         BdConfirmStepsPod(list, r->p, r->movePos, r);   /* T-1122 (effort cursorjoin): the confirm 0x4DA6F0's own steps first */
-                        if (chain != 0) r->yawConfirm = BdQuatYawDeg((const float*)((const char*)r->p + kPrevOrient));   /* chain fold */
+                        if (chain != 0 || g_btRingOn != 0) r->yawConfirm = BdQuatYawDeg((const float*)((const char*)r->p + kPrevOrient));   /* chain fold */
                         std::memcpy(r->boxC, (const char*)r->p + kPrevAabb, 12);   /* the placed box, read before the commit destroys the preview */
                         std::memcpy(r->boxH, (const char*)r->p + kPrevAabb + 12, 12);
                         r->boxRead = 1;
@@ -36346,7 +39540,137 @@ void BdTestCursor()
         if (g_btChain == 0) g_btChainOriginOk = 0;   /* a plain commit starts a new line: the next `chain last` takes its origin from it */
     }
     if (g_btChain != 0) BdCursorChainLine(ch, chainKey, r, placed);
+#ifdef SW_DEV_BUILD
+    if (g_btRingOn != 0)
+    {   /* one line per ring piece - asked, turned, placed (a refusal or fault has logged its own cursor line above) */
+        float ps[3] = { 0.0f, 0.0f, 0.0f }, pe[3] = { 0.0f, 0.0f, 0.0f };
+        const int ends = placed != 0 ? BdWallEndsPod(placed, ps, pe) : 0;
+        const float len = ends != 0 ? (float)std::sqrt((pe[0] - ps[0]) * (pe[0] - ps[0]) + (pe[2] - ps[2]) * (pe[2] - ps[2])) : -1.0f;
+        const float snap = ringgeom::SnapDistance(r.prevAtRead, r.prevAt, pos);   /* the engine's pull, logged only */
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringpiece '%.80s' k=%d of %d centre=(%.1f,%.1f) side=%.1f gate=%.1f gap=%.1f asked=(%.1f,%.1f) snapTo=(%.1f,%.1f) snap=%.2f yaw=%.1f turned=%d yawAfter=%.1f yawPlaced=%.1f %s key=%.80s start=(%.1f,%.1f) end=(%.1f,%.1f) length=%.1f%s%s",
+                    g_btArg.c_str(), g_btRingK, g_btRingN, g_btRingCx, g_btRingCz, g_btRingSide, g_btRingGate, g_btRingGap, pos[0], pos[2], r.prevAt[0], r.prevAt[2], snap,
+                    g_btRingYaw, r.chainRot, r.yawAfter, r.yawPlaced, placed != 0 ? "PLACED" : "NOT placed", placed != 0 ? g_btChainLast.c_str() : "-",
+                    ps[0], ps[2], pe[0], pe[2], len, r.commitWhy != 0 ? " why=" : "", r.commitWhy != 0 ? r.commitWhy : "");
+        DebugLog(line);
+        g_btRingOn = 0;
+    }
+#endif
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `buildtest ringcheck`: the dry run. First every centre of the grid reads the ground height (GroundTerrainHeightAt) at its six
+   spots (ringgeom::FlatSpot - the four corners and the gate's two ends); a centre with a height that could not be read gets its line at
+   once, 'NO-GROUND', and is skipped. The rest are then asked FLATTEST FIRST (ringgeom::FlatOrder - the spread of the six heights only orders
+   the centres; none is refused for it): each asks its pieces in the order 1, 2, 3, then the gate 0, stopping at its first piece that does
+   not pass, and gets one line naming its rank, its heights and its spread. The first centre whose four pieces all pass is CHOSEN, else
+   NONE. A piece passes only when its preview was turned to its heading and the click's checks answered kClickOk. A lever refusal or a fault
+   stops the scan (the cursor is not left to chance). */
+void BdTestRingCheck()
+{
+    const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
+    const unsigned long long rGet = Rva("GdcGetData"), rCont = Rva("GdContainer");
+    std::string why;
+    void* gdW = 0; void* gdG = 0;
+    int typeW = -1, typeG = -1;
+    const int n = ringgeom::ScanCount(kBtRingScanRings);
+    if (rGet == 0 || rCont == 0) why = "GdcGetData / GdContainer missing from the address table";
+    else if ((gdW = BdGetData(base + (uintptr_t)rGet, base + (uintptr_t)rCont, &g_btRingWallSid)) == 0) why = "no GameData record with stringID '" + g_btRingWallSid + "'";
+    else if ((gdG = BdGetData(base + (uintptr_t)rGet, base + (uintptr_t)rCont, &g_btRingGateSid)) == 0) why = "no GameData record with stringID '" + g_btRingGateSid + "'";
+    else if (BdIntAt(gdW, kGdType, &typeW) == 0 || typeW != 0 || BdIntAt(gdG, kGdType, &typeG) == 0 || typeG != 0) why = "the wall or the gate record is not a BUILDING";
+    else if (n < 1) why = "no centres to scan";
+    if (!why.empty()) { DebugLog("[BUILD] buildtest ringcheck FAILED: " + why + " - nothing chosen"); return; }
+    ::Faction* mine = LocalPlayerFaction();
+    float cp[3] = { 0.0f, 0.0f, 0.0f };
+    const int haveY = (mine != 0 && BdFindMyCharPos(mine, cp)) ? 1 : 0;
+    const int order[ringgeom::kGatedPieces] = { 1, 2, 3, 0 };
+    char line[1200];
+    std::vector<float> cdx(n, 0.0f), cdz(n, 0.0f), spread(n, 0.0f);
+    std::vector<int> readable(n, 0), rank(n, 0);
+    std::vector<std::string> ground(n);
+    g_btRingChosenOk = 0;
+    g_btCursorPreview = 0;
+    for (int i = 0; i < n; ++i)   /* pass 1: every centre's six ground heights */
+    {
+        float dx = 0.0f, dz = 0.0f;
+        if (ringgeom::ScanOffset(i, kBtRingScanRings, g_btRcStep, &dx, &dz) == 0) continue;
+        cdx[i] = dx; cdz[i] = dz;
+        const float cx = g_btRcCx + dx, cz = g_btRcCz + dz;
+        std::string per = " ground C0,C1,C2,C3,gateStart,gateEnd=";
+        int hRead = 1;
+        float hts[ringgeom::kFlatSpots];
+        for (int s = 0; s < ringgeom::kFlatSpots; ++s)
+        {
+            float fx = 0.0f, fz = 0.0f;
+            hts[s] = 0.0f;
+            ringgeom::FlatSpot(cx, cz, g_btRcSide, g_btRcGate, g_btRcGap, s, &fx, &fz);
+            char hv[40];
+            if (GroundTerrainHeightAt(fx, fz, &hts[s]) == 1) _snprintf_s(hv, sizeof(hv), _TRUNCATE, "%s%.1f", s != 0 ? "," : "", hts[s]);
+            else { hRead = 0; _snprintf_s(hv, sizeof(hv), _TRUNCATE, "%s?", s != 0 ? "," : ""); }
+            per += hv;
+        }
+        readable[i] = hRead;
+        spread[i] = ringgeom::HeightSpread(hts, ringgeom::kFlatSpots);
+        ground[i] = per;
+        if (hRead == 0)
+        {
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringcheck centre %d of %d (%.1f,%.1f) offset=(%.1f,%.1f):%s NO-GROUND(a height could not be read) - skipped",
+                        i + 1, n, cx, cz, dx, dz, per.c_str());
+            DebugLog(line);
+        }
+    }
+    const int m = ringgeom::FlatOrder(&spread[0], &readable[0], n, &rank[0]);
+    if (m > 0)
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringcheck ORDER %d of %d centres readable, asked flattest first: spread %.1f (centre %d) .. %.1f (centre %d)",
+                    m, n, spread[rank[0]], rank[0] + 1, spread[rank[m - 1]], rank[m - 1] + 1);
+    else _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringcheck ORDER 0 of %d centres readable", n);
+    DebugLog(line);
+    int tried = 0, stop = 0, okI = -1;
+    for (int r = 0; r < m && okI < 0 && stop == 0; ++r)   /* pass 2: the game's own checks, flattest centre first */
+    {
+        const int i = rank[r];
+        const float cx = g_btRcCx + cdx[i], cz = g_btRcCz + cdz[i];
+        std::string per = ground[i];
+        int all = 1;
+        {
+            char sl[60];
+            _snprintf_s(sl, sizeof(sl), _TRUNCATE, " spread=%.1f", spread[i]);
+            per += sl;
+        }
+        for (int j = 0; j < ringgeom::kGatedPieces && all != 0; ++j)
+        {
+            const int k = order[j];
+            float sx = 0.0f, sz = 0.0f, hd = 0.0f;
+            ringgeom::GatedGapPiece(cx, cz, g_btRcSide, g_btRcGate, g_btRcGap, k, &sx, &sz, &hd);
+            const float pos[3] = { sx, haveY ? cp[1] : 0.0f, sz };
+            BdCursorRead r2;
+            g_btRingOn = 1; g_btRingYaw = hd; g_btRingDry = 1;
+            BdCursorPod(k == 0 ? gdG : gdW, pos, haveY, &r2, 0, 0, hd);
+            g_btRingDry = 0; g_btRingOn = 0;
+            char one[300];
+            if (r2.refused != 0) { _snprintf_s(one, sizeof(one), _TRUNCATE, " k%d=NOT-RUN(%s)", k, r2.refused); all = 0; stop = 1; }
+            else if (r2.faulted != 0) { _snprintf_s(one, sizeof(one), _TRUNCATE, " k%d=FAULTED(stage %d, preview %s)", k, r2.stage, r2.destroyed ? "destroyed" : "NOT destroyed"); all = 0; stop = 1; }
+            else if (r2.dryRan == 0) { _snprintf_s(one, sizeof(one), _TRUNCATE, " k%d=NOT-ASKED", k); all = 0; stop = 1; }
+            else if (r2.chainRot != 1 || buildnear::ChainForward(r2.yawAfter, hd) == 0)
+            { _snprintf_s(one, sizeof(one), _TRUNCATE, " k%d=TURN-MISSED(turned=%d yaw=%.1f yawAfter=%.1f)", k, r2.chainRot, hd, r2.yawAfter); all = 0; }
+            else if (r2.reason != buildnear::kClickOk)
+            { _snprintf_s(one, sizeof(one), _TRUNCATE, " k%d=REFUSED(check %d \"%s\" at %.1f,%.1f)", k, r2.reason, buildnear::ClickRefusalText(r2.reason), sx, sz); all = 0; }
+            else _snprintf_s(one, sizeof(one), _TRUNCATE, " k%d=pass(at %.1f,%.1f valid=%d)", k, sx, sz, r2.valid);
+            per += one;
+        }
+        ++tried;
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringcheck centre %d of %d rank %d of %d (%.1f,%.1f) offset=(%.1f,%.1f):%s%s",
+                    i + 1, n, r + 1, m, cx, cz, cdx[i], cdz[i], per.c_str(), all != 0 ? " ALL PASS" : "");
+        DebugLog(line);
+        if (all != 0) { okI = i; g_btRingChosenOk = 1; g_btRingChosenX = cx; g_btRingChosenZ = cz; }
+    }
+    if (okI >= 0)
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringcheck CHOSEN centre=(%.1f,%.1f) offset=(%.1f,%.1f) spread=%.1f rank %d of %d readable (%d centres) side=%.1f gate=%.1f gap=%.1f step=%.1f wall='%.80s' gateSid='%.80s'",
+                    g_btRingChosenX, g_btRingChosenZ, cdx[okI], cdz[okI], spread[okI], tried, m, n, g_btRcSide, g_btRcGate, g_btRcGap, g_btRcStep, g_btRingWallSid.c_str(), g_btRingGateSid.c_str());
+    else
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] buildtest ringcheck NONE after %d of %d readable (%d centres) around (%.1f,%.1f) step=%.1f%s - nothing chosen",
+                    tried, m, n, g_btRcCx, g_btRcCz, g_btRcStep, stop != 0 ? " (stopped: a piece could not be asked)" : "");
+    DebugLog(line);
+}
+#endif
 void BdKeptPendDone(BdPending& p)
 {
     std::map<unsigned, BdKeptLoc>::iterator it = g_kept.find((unsigned)p.keptRow);
@@ -36414,14 +39738,14 @@ int BdKeptWallGroupRead(void* live, const std::string& lk, int* grouped, int* al
     if (rec == 0 || BoxKeySector(lk.c_str(), &sx, &sy) == 0) return 0;
     void* mine = (void*)LocalPlayerFaction();
     if (mine == 0) return 0;
-    static void* list[4096];
+    static BuildingList list;
     const long long gen0 = BoxWalkGen();
     int all = 1;
     for (int dx = -1; dx <= 1; ++dx)
         for (int dy = -1; dy <= 1; ++dy)
         {
             int trunc = 0;
-            const int m = LoadedBuildingsInSector(sx + dx, sy + dy, list, 4096, &trunc);
+            const int m = LoadedBuildingsInSector(sx + dx, sy + dy, &list, &trunc);
             if (m < 0 || trunc != 0) all = 0;   /* a list that could not be read whole may miss a member */
             for (int i = 0; i < m; ++i)
             {
@@ -36517,6 +39841,30 @@ void BdKeptPieceWork(const keptwire::Row& w, BdKeptLoc& L, int mySlot, int sx, i
     void* live = ObjectByPositionKey(w.p.key.c_str());
     int lv = ObjectByPositionKeyVerdict();
     if (furn != 0 && live == 0) live = BdFindInHostNear(host, w.p.key.c_str(), &lv);
+    const int deadPassed = (furn != 0 && live == 0 && lv == kObjKeyNone) ? g_bdPiecesNote.dead : 0;   /* dead entries the search passed over */
+    if (furn != 0 && live == 0 && lv == kObjKeyNone)
+    {   /* not in the house: the restore road's own questions (BdCopyOneBody) - the body standing loose at the place, else a place whose own
+           area is not loaded here or that another row's piece takes; then, over dead entries, the world's word on the piece */
+        int sv = 0;
+        live = BdLooseAt(w.p.key, w.p.key, host, &sv);
+        if (live == 0 && sv != kObjKeyNone)
+        {
+            lv = sv;
+            if (sv == kBdLooseHeld && L.saidWait != 2) ++g_looseHeld;
+        }
+        const int dp = (live == 0 && lv == kObjKeyNone && deadPassed > 0) ? BdDeadPassCheck(w.p.key, w.p.tmpl, 0u, 1, host) : coopbuild::kBdpGo;
+        if (dp != coopbuild::kBdpGo)
+        {
+            if (L.saidWait != 4)
+            {
+                L.saidWait = 4; ++g_deadHeld;
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] row %u piece key=%.63s: not in its house, held by %s - looked at again every %u safe points", w.row, w.p.key.c_str(), coopbuild::BuildDeadPassWord(dp), kRetryGap);
+                BdKeptLog(line);
+            }
+            L.nextLook = g_drainNo + kRetryGap;
+            return;
+        }
+    }
     if (live == 0 && lv != kObjKeyNone)
     {
         if (L.saidWait != 2) { L.saidWait = 2; _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] row %u piece match key=%.63s: %s - nothing made, searched again every %u safe points", w.row, w.p.key.c_str(), BdVerdictWord(lv), kRetryGap); BdKeptLog(line); }
@@ -36563,9 +39911,7 @@ void BdKeptPieceWork(const keptwire::Row& w, BdKeptLoc& L, int mySlot, int sx, i
     if (BdKeptInputs(w, furn, hostPos, hostQ, pos, rot) == 0) { L.nextLook = g_drainNo + kRetryGap; return; }   /* no ground height there yet */
     if (w.p.ownerSlot == mySlot)   /* the overlap check runs once the piece stands (BdKeptPendDone for this player's own, below for another's) */
     {
-        for (size_t j = 0; j < g_pend.size(); ++j) if (g_pend[j].m.key == w.p.key) { L.nextLook = g_drainNo + kRetryGap; return; }
-        for (size_t j = 0; j < g_wait.size(); ++j) if (g_wait[j].m.key == w.p.key) { L.nextLook = g_drainNo + kRetryGap; return; }
-        if ((int)(g_pend.size() + g_wait.size()) >= kPendCap) { L.nextLook = g_drainNo + kRetryGap; return; }
+        if (g_pend.Has(w.p.key) || g_wait.Has(w.p.key)) { L.nextLook = g_drainNo + kRetryGap; return; }
         int keptComplete = (w.p.complete != 0) ? 1 : 0;
         if (keptComplete == 0)
         {   /* a kept row from a save made by a game that held only copies records a wall as a blueprint (wall copies were never finished
@@ -36597,8 +39943,9 @@ void BdKeptPieceWork(const keptwire::Row& w, BdKeptLoc& L, int mySlot, int sx, i
             char hk[kKeyCap];
             hk[0] = 0;
             if (ObjectPositionKey(host, hk, kKeyCap, "", 3, 0) == 0) { L.nextLook = g_drainNo + kRetryGap; return; }
-            p.m.hostKey = hk; p.m.hostForm = coopbuild::kBuildHostPlain; p.m.floor = w.p.floor; p.m.outside = 0;
+            p.m.hostKey = hk; p.m.hostForm = coopbuild::kBuildHostPlain; p.m.floor = w.p.floor; p.m.outside = (unsigned char)BdMadeOutside(host);
         }
+        else p.m.mountKey = BdRecordWall(w.p.key);
         p.tries = 0; p.waitLogged = 0; p.nextTry = 0; p.hostLogged = 0; p.slotWaitCounted = 0;
         p.restore = 1; p.rsOutcome = 0;
         p.rsHasState = 1;
@@ -36619,9 +39966,26 @@ void BdKeptPieceWork(const keptwire::Row& w, BdKeptLoc& L, int mySlot, int sx, i
         L.nextLook = g_drainNo + kRetryGap;
         return;
     }
+    void* wall = 0;
+    const std::string wk = (furn != 0) ? std::string() : BdRecordWall(w.p.key);
+    if (!wk.empty())
+    {   /* a turret or a light: made on its wall, once that stands; without it, above the ground as read */
+        BdPending q;
+        std::string now;
+        float wy[3];
+        const int word = BdMountWallFind(q, wk, &wall, &now);
+        if (word == placeinput::kMwWait) { L.nextLook = g_drainNo + kRetryGap; return; }
+        if (word != placeinput::kMwStands || !BdCopyF((const char*)wall + kObjPos, wy, 3))
+        {
+            wall = 0;
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[KEPT] row %u piece key=%.63s: the wall it was mounted on is gone, %.63s - made untied at its own height %.1f", w.row, w.p.key.c_str(), wk.c_str(), w.p.pos[1]);
+            BdKeptLog(line);
+        }
+        else pos[1] = placeinput::MountInputY(w.p.pos[1], wy[1]);
+    }
     void* const town = (furn != 0) ? 0 : BdKeptTownFor(w, to);   /* its outpost first: taken or founded before the piece is made; none for a furniture row (it stands inside a building and keeps its host's town; a town founded for it would have no member, and the engine's player-town refresh destroys such a town) */
     const char* cwhy = 0;
-    void* b = BdKeptCreate(w, furn, host, pos, rot, (void*)to, town, &cwhy);
+    void* b = BdKeptCreate(w, furn, host, pos, rot, (void*)to, town, &cwhy, wall);
     if (b == 0)
     {
         ++g_keptRefused;
@@ -36646,9 +40010,10 @@ void BdKeptPieceWork(const keptwire::Row& w, BdKeptLoc& L, int mySlot, int sx, i
     const int k2ok = ObjectPositionKey(b, k2, kKeyCap, "", 3, 0);
     const int keySame = (k2ok != 0 && poskey::KeysSamePiece(w.p.key.c_str(), k2) != 0) ? 1 : 0;   /* the row's key (wire form) and the made piece's 64-byte key: one piece when their wire forms match */
     if (keySame == 0) ++g_copyKeyMismatch;
-    BdOnNewPiece(b, 2, pos, rot, furn != 0 ? 3 : 1, furn != 0 ? host : 0, coopbuild::kBuildHostPlain, w.p.floor, 0, w.p.ownerSlot, 0);
+    BdOnNewPiece(b, 2, pos, rot, furn != 0 ? 3 : 1, furn != 0 ? host : 0, coopbuild::kBuildHostPlain, w.p.floor, furn != 0 ? BdMadeOutside(host) : 0, w.p.ownerSlot, 0);
     ItFurnMarkStale(2);
     ++g_keptMade;
+    if (deadPassed > 0) ++g_deadMade;
     _snprintf_s(line, sizeof(line), _TRUNCATE, "made as the player's own (owner '%.60s'), handed to it (owed until its game confirms)%s%.63s",
                 BdFactionName(BdOwnerPod(b)).c_str(), keySame != 0 ? "" : " KEY MISMATCH live=", keySame != 0 ? "" : (k2ok != 0 ? k2 : "?"));
     BdKeptPieceLaid(w, L, keptwire::kHowMade, k2ok != 0 ? std::string(k2) : w.p.key, line);
@@ -36865,7 +40230,7 @@ void BdKeptOwner(const keptwire::Row& w, BdKeptLoc& L)
         int c = 0, d = 0, x = 0;
         BdReadState(live, &p, &n, &c, &d, &x);
         BdReg& nr = BdRegisterOwnLive(live, lk, in, rq, p, n, c, x, furn != 0 ? 0 : 1);
-        if (furn != 0) { char hk[kKeyCap]; hk[0] = 0; if (ObjectPositionKey(host, hk, kKeyCap, "", 3, 0) != 0) nr.hostKey = hk; nr.hostForm = coopbuild::kBuildHostPlain; nr.floor = w.p.floor; nr.outside = 0; }
+        if (furn != 0) { char hk[kKeyCap]; hk[0] = 0; if (ObjectPositionKey(host, hk, kKeyCap, "", 3, 0) != 0) nr.hostKey = hk; nr.hostForm = coopbuild::kBuildHostPlain; nr.floor = w.p.floor; nr.outside = BdByteAtOr0(live, kBOutsideFurn) != 0 ? 1 : 0; }
         g_rsOwePlace.push_back(lk);
     }
     if (!g_keptRuinPart.empty() && lk.find(g_keptRuinPart) != std::string::npos && BdKeptRuinLever(w, live, lk) == 0) { L.nextLook = g_drainNo + kRetryGap; return; }   /* T-36 TEST-ONLY */
@@ -37146,6 +40511,778 @@ void BdCopyDismantledHere(const std::string& key, BdReg& r, int doorsOwed, int m
     if (doorsOwed != 0) BdCopyDmKeyNote(key);   /* T-1615 review fold 3 */
     ++g_dmCopyRemoved;
 }
+/* ==== AN ADMIN DELETES A BUILDING (common/admindelete.h): what this game reads of it, the judgement, the removal ==== */
+const size_t kChStandsIn = 0x80, kChDead = 0x5BC, kChUseKind = 0x2F8, kChUseHand = 0x300;   /* Character: the building he stands in (a hand), dead, 1 a bed / 2 a cage, that piece's hand */
+/* one character, guarded: *in = the building he stands in, *use = the bed or cage he lies in (0 none). 1 read, 0 dead, -1 faulted */
+static int BdCharPlacePod(const void* c, const hand** in, const hand** use)
+{
+    *in = 0; *use = 0;
+    __try
+    {
+        if (*((const unsigned char*)c + kChDead) != 0) return 0;
+        *in = (const hand*)((const char*)c + kChStandsIn);
+        if (*(const int*)((const char*)c + kChUseKind) != 0) *use = (const hand*)((const char*)c + kChUseHand);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static void* BdHandBuilding(const hand* h) { void* b = 0; return (h != 0 && BdTdLookupPod(h, 0, &b) != 0) ? b : 0; }
+/* how many living characters are in building b: standing in it, or in one of its beds or cages (b itself a bed or cage too); one that
+   cannot be read counts as inside; -1 = the list of characters could not be read */
+static int BdLivingInside(void* b)
+{
+    if (coop::GameWorldPtr() == 0) return -1;
+    const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+    if (all.size() > 20000) return -1;
+    int n = 0;
+    for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        const hand* in = 0; const hand* use = 0;
+        const int read = (*it != 0) ? BdCharPlacePod((const void*)*it, &in, &use) : 0;
+        if (read < 0) { ++n; continue; }
+        if (read == 0) continue;
+        if (BdHandBuilding(in) == b) { ++n; continue; }
+        void* pc = BdHandBuilding(use);
+        if (pc == 0) continue;
+        if (pc == b || BdHandBuilding((const hand*)((const char*)pc + kChStandsIn)) == b) ++n;   /* a piece names the building it stands in at the same place */
+    }
+    return n;
+}
+/* players' characters inside building b by the word of the games that run them (PlayersInsideKeys: this game's own and the others') */
+static int BdPlayersSaidInside(void* b)
+{
+    char k[kKeyCap];
+    k[0] = 0;
+    if (b == 0 || ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0 || k[0] == 0) return 0;
+    std::vector<std::string> keys;
+    (void)PlayersInsideKeys(&keys);
+    int n = 0;
+    for (size_t i = 0; i < keys.size(); ++i) if (keys[i] == k) ++n;
+    return n;
+}
+/* an order on a player's piece may still be carried out: it did not wait out a long load, and the piece's owner is the one it had */
+static int BdAdminAskStands(const BdDmAsk& q, int ownerSlot)
+{
+    return (!admintool::DeleteStale(q.at, ::GetTickCount()) && admindelete::OwnerStands(q.owner, ownerSlot) != 0) ? 1 : 0;
+}
+/* a town building of area c: 1 = a player owns it (a live row, or a stored purchase), 0 = nobody bought it, -1 = the area's purchases
+   are not all applied here yet */
+static int TbBoughtHere(const std::string& key, int c)
+{
+    const std::string pid = piecerec::MakePieceRecId(key);
+    std::map<std::string, BdReg>::iterator row = g_reg.find(key);
+    if (row == g_reg.end()) row = BdRowByLiveKey(key);
+    if (row != g_reg.end() && row->second.removed == 0) return 1;
+    const std::map<std::string, PcrKept>::const_iterator p = g_pcrKept.find(pid);
+    if (p != g_pcrKept.end() && (p->second.h.flags & piecerec::kPrFlagRemoved) == 0) return 1;
+    if (c < 0 || c >= 64 * 64 || g_pcaDone[c] == 0 || g_houseOwed.count(key) != 0 || g_pcaLookAgain.count(pid) != 0 || BdPlacePending(key) != 0) return -1;
+    return 0;
+}
+/* b as the deletable rule wants it (admindelete::DeletableKind); *row = its live row's key, "" none */
+static void BdAdminFacts(void* b, const std::string& key, admindelete::Facts* f, std::string* row)
+{
+    *f = admindelete::Facts();
+    row->clear();
+    std::map<std::string, BdReg>::iterator it = g_reg.find(key);
+    if (it == g_reg.end()) it = BdRowByLiveKey(key);
+    if (it != g_reg.end() && it->second.removed == 0) { f->row = 1; *row = it->first; }
+    char cls[64];
+    cls[0] = 0;
+    BdClassOf(b, cls, (int)sizeof cls);
+    f->top = (BdBuildingTopLevelPod(b) == 1) ? 1 : 0;
+    f->door = (cls[0] == 0 || std::strcmp(cls, ".?AVDoorStuff@@") == 0) ? 1 : 0;   /* a class that cannot be read is not deleted */
+    f->wall = (std::strcmp(cls, ".?AVWallBuilding@@") == 0) ? 1 : 0;
+    f->gate = (std::strcmp(cls, ".?AVGatewayBuilding@@") == 0) ? 1 : 0;
+    f->interior = (BdPtrAt(b, kBInterior) != 0) ? 1 : 0;
+    f->townOwned = TbTownOwned(b);
+}
+static const char* BdAdminCodeWord(int code)
+{
+    return code == admintool::kDoneOk ? "ok" : (code == admintool::kDoneInside ? "someone is inside" : (code == admintool::kDoneWall ? "the wall's joined pieces are not all loaded" : "not possible here now"));
+}
+static int BdAdminWallWhole(void* b)
+{
+    void* lead = 0;
+    int listed = -1, resolved = 0;
+    return (BdWallGroupWholePod(b, &lead, &listed, &resolved) == 1) ? 1 : 0;
+}
+/* the judgement on a standing building this game writes. wallWhole: 1 no wall or a whole one, 0 not all its pieces are loaded, -1 a whole wall this game may not take down */
+static int BdAdminJudge(void* b, const std::string& key, int town, int wallWhole)
+{
+    admindelete::Facts f;
+    std::string row;
+    BdAdminFacts(b, key, &f, &row);
+    const int kind = admindelete::DeletableKind(f);
+    const int may = (wallWhole >= 0 && kind == (town != 0 ? admindelete::kKindTown : admindelete::kKindPlayer)) ? 1 : 0;
+    const int living = BdLivingInside(b), players = BdPlayersSaidInside(b);
+    return admindelete::JudgeHere(1, 1, may, players > 0 ? players : living, wallWhole != 0 ? 1 : 0);
+}
+/* THE ENGINE'S OWN DELETE STEPS, read from the Level Editor's delete (LevelEditorDeleteSelected; the function itself works on the
+   editor's own window object, so it is never called): the building leaves the walking map, its inside is unloaded, taken apart and
+   emptied of furniture, then GameWorld::destroy. The four call targets come from that function's bytes, checked first. */
+typedef void (*BdRmTwoFn)(void* a, void* b);
+typedef void (*BdRmStepFn)(void* a, int v);
+typedef void* (*BdRmAskFn)(void* b);   /* the building as a wall / as a gate, 0 = it is none */
+struct BdRmFns { void* const* walkMap; BdRmTwoFn takeOut; BdRmStepFn toggle, teardown, clearFurniture; };
+static uintptr_t BdRmCallTo(const unsigned char* at) { return (at[0] == 0xE8) ? (uintptr_t)(at + 5) + (intptr_t)*(const int*)(at + 1) : 0; }
+static int BdRmFnsPod(BdRmFns* f)
+{
+    if (kBdEditorDeleteRva == 0) return 0;
+    __try
+    {
+        const unsigned char* p = (const unsigned char*)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kBdEditorDeleteRva);
+        if (p[0x62] != 0x48 || p[0x63] != 0x8B || p[0x64] != 0x0D || p[0x69] != 0x48 || p[0x6A] != 0x8B || p[0x6B] != 0xD3) return 0;
+        if (p[0x71] != 0x48 || p[0x72] != 0x8B || p[0x73] != 0x8B || *(const unsigned int*)(p + 0x74) != 0x1F0u) return 0;
+        if (p[0x9B] != 0x48 || p[0x9C] != 0x8B || p[0x9D] != 0x89 || *(const unsigned int*)(p + 0x9E) != 0xD8u) return 0;
+        f->walkMap = (void* const*)((uintptr_t)(p + 0x69) + (intptr_t)*(const int*)(p + 0x65));
+        f->takeOut = (BdRmTwoFn)BdRmCallTo(p + 0x6C);
+        f->toggle = (BdRmStepFn)BdRmCallTo(p + 0x7F);
+        f->teardown = (BdRmStepFn)BdRmCallTo(p + 0x8D);
+        f->clearFurniture = (BdRmStepFn)BdRmCallTo(p + 0xA2);
+        return (f->takeOut != 0 && f->toggle != 0 && f->teardown != 0 && f->clearFurniture != 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* steps: 1 = the walking map and the inside first, 0 = the destroy alone (asked again after 'not now'). 1 destroyed, 0 not now, -1 faulted */
+static int BdTownRemovePod(void* b, const BdRmFns* f, int steps)
+{
+    __try
+    {
+        if (steps != 0)
+        {
+            if (*f->walkMap != 0) f->takeOut(*f->walkMap, b);
+            void** vt = *(void***)b;
+            char* in = *(char**)((char*)b + kBInterior);
+            if (in != 0 && ((BdRmAskFn)vt[0x2C8 / 8])(b) == 0 && ((BdRmAskFn)vt[0x3D8 / 8])(b) == 0)
+            {
+                f->toggle(in, 0);
+                f->teardown(in, 1);
+                void* furn = *(void**)(in + 0xD8);
+                if (furn != 0) f->clearFurniture(furn, 0);
+            }
+        }
+        return (coop::GameWorldPtr() != 0 && coop::GameWorldPtr()->destroy((::RootObject*)b, false, "Level Editor")) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+const DWORD kTbRmLookMs = 2000, kTbRmAgainMs = 5000;   /* a deleted building's key looked at again; the engine asked again after 'not now' */
+const int kTbRmFaults = 3;                               /* faults in one load, then the building is left */
+const int kTbRmBusyLooks = 50;                           /* looks (100 ms apart) the removal waits for the engine's AI thread to be idle, then it goes on */
+#ifdef SW_DEV_BUILD
+static DWORD g_tbRmHoldMs = 0;   /* TEST-ONLY `admindelete hold <ms>`: a stored order waits this long (from when it came) before its answer */
+static DWORD g_tbRmHoldUntil = 0;   /* TEST-ONLY `admindelete hold <ms> removal`: no deleted building is taken down here before this tick (0 = none) */
+#endif
+static void TbRemoveLook();
+void TbRemoveDrain()
+{
+    if (g_tbRm.empty()) { if (g_tbWaitN != 0) TbWaitsShow(); return; }
+    if (EngineWritesBlocked()) return;
+    TbRemoveLook();
+    TbWaitsShow();
+}
+/* the records of what stood inside a deleted building go: once, by the list its first removal call left on the area's holder */
+static void TbRemoveInsideGone(TbRm& r, const std::string& key, const char* did, int hold)
+{
+    int boxes = 0, recs = 0;
+    for (size_t p = 0; p < r.inside.size(); ++p)
+    {
+        coop::BoxRecPieceRemoved(r.inside[p]); coop::BoxRecPieceRemoved(r.inside[p], 1); ++boxes;
+        const std::string rid = bldgrec::MakeBldgRecId(r.inside[p]);
+        std::map<std::string, TbKept>::iterator pr = g_tb.find(rid);
+        if (rid.empty() || pr == g_tb.end() || pr->second.have == 0) continue;
+        if (StoreSendBldgGone(rid)) { ++recs; ++g_tbRemovedSent; }
+        g_tbOwnGen.erase(rid);
+        g_tb.erase(pr);
+    }
+    for (size_t p = 0; p < r.doors.size(); ++p) DoorsRecPieceDismantled(&r.doors[p], 0, 1, 1);
+    TbLine("removal of " + r.id + " key='" + key + "' run (" + did + ", hold=" + TbNum(hold) + "): " + TbNum((long long)r.inside.size()) + " piece(s) inside, box records asked gone="
+           + TbNum(boxes) + ", machine records removed=" + TbNum(recs) + ", door lists=" + TbNum((long long)r.doors.size()));
+    r.inside.clear(); r.doors.clear();
+}
+/* MAIN THREAD, the K2 safe point: the town buildings whose record says removed. The game that carries the order out answers it here, the
+   building standing; every game takes it down here when the record comes with its order ended. The holder of the area also removes the
+   records of what stood inside (box, door and machine records), so nothing waits for a piece that is gone; a trader's stock stays with
+   the trader. */
+static void TbRemoveLook()
+{
+    const DWORD now = ::GetTickCount();
+    std::vector<std::string> keys;
+    for (std::map<std::string, TbRm>::const_iterator it = g_tbRm.begin(); it != g_tbRm.end(); ++it)
+        if (it->second.lookAt == 0 || (long)(now - it->second.lookAt) >= 0) keys.push_back(it->first);
+    const unsigned long long loaded = keys.empty() ? 0 : LoadedBuildingsStamp();   /* read before any search: a building that comes later makes the next one differ */
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        std::map<std::string, TbRm>::iterator it = g_tbRm.find(keys[i]);
+        if (it == g_tbRm.end()) continue;
+        const std::string key = keys[i], id = it->second.id;
+        std::map<std::string, TbKept>::const_iterator k = g_tb.find(id);
+        if (k == g_tb.end() || k->second.have == 0 || bldgrec::BgRemovedFlag(k->second.r.flags) == 0) { g_tbRm.erase(it); TbAdminAnswer(id, admintool::kDoneFailed); continue; }
+        TbRm& r = it->second;
+        r.lookAt = now + kTbRmLookMs;
+        if (r.lookAt == 0) r.lookAt = 1;
+        if (r.refused != 0) continue;
+        int ordered = 0, late = 0;
+        DWORD orderAt = 0;
+        for (size_t a = 0; a < g_tbAdmJobs.size(); ++a)
+        {
+            if (g_tbAdmJobs[a].id != id) continue;
+            ordered = 1; orderAt = g_tbAdmJobs[a].at;
+            if (admintool::DeleteStale(orderAt, now)) late = 1;
+        }
+        if (bldgrec::BgOrderLets(k->second.r.flags, ordered) == 0) continue;   /* another game's order, or one of this game's that ended: the world server ends it by the next record */
+        if (late != 0 && r.calls == 0) { TbRemoveRefuse(r, id, key, admintool::kDoneFailed, "the order is too old"); continue; }
+#ifdef SW_DEV_BUILD
+        if (ordered != 0 && r.calls == 0 && g_tbRmHoldMs != 0 && (DWORD)(now - orderAt) < g_tbRmHoldMs) { r.lookAt = (now + 100) | 1; continue; }
+#endif
+        if (r.goneAt != 0 && r.goneAt == loaded && ordered == 0 && r.calls == 0) continue;   /* not found last time, and no building came or went since */
+        r.goneAt = 0;
+        void* b = ObjectByPositionKey(key.c_str());
+        const int sought = ObjectByPositionKeyVerdict();
+        if (b != r.waits) r.waits = 0;
+        if (b == 0 && sought != kObjKeyNone)
+        {   /* the search did not end, or two buildings answer: nothing is known to be gone */
+            if (r.unsureSaid == 0) { r.unsureSaid = 1; TbLine("record " + id + " key='" + key + "' says removed - whether the building stands here is not known (search " + TbNum(sought) + "), looked at again"); }
+            continue;
+        }
+        if (b == 0)
+        {
+            if (!r.inside.empty() || !r.doors.empty()) TbRemoveInsideGone(r, key, "gone after a fault", TbHoldOfArea(r.area, 0));
+            if (r.calls > 0) { r.calls = 0; ++g_tbRmDone; TbLine("REMOVED " + id + " key='" + key + "' - the building is gone here; removed=" + TbNum(g_tbRmDone)); }
+            else if (r.goneSaid == 0) TbLine("removed " + id + " key='" + key + "' - the building does not stand here");
+            r.goneSaid = 1;
+            r.goneAt = loaded;
+            TbAdminAnswer(id, admintool::kDoneOk);
+            continue;
+        }
+        const int bought = TbBoughtHere(key, r.area);
+        if (bought < 0 && ordered == 0) continue;   /* the area's purchases first */
+        const int owned = (bought != 0) ? 0 : TbTownOwned(b);
+        r.waits = (owned == 1 && bldgrec::BgOrderOpen(k->second.r.flags) == 0) ? b : 0;
+        if (bldgrec::BgRemovedTakesDown(k->second.r.flags, owned) == 0)
+        {
+            if (r.keptSaid == 0) { r.keptSaid = 1; ++g_tbRmBought; TbLine("record " + id + " key='" + key + "' says removed, but " + (owned == 0 ? "a player owns the building now" : "its owner could not be read") + " - left standing"); }
+            TbRemoveRefuse(r, id, key, admintool::kDoneFailed, "no town owns it now");
+            continue;
+        }
+        if (r.faults >= kTbRmFaults || (r.calls > 0 && (DWORD)(now - r.calledAt) < kTbRmAgainMs)) { if (r.calls > 0) r.lookAt = now + 250; if (r.lookAt == 0) r.lookAt = 1; continue; }
+        BdRmFns fns;
+        if (BdRmFnsPod(&fns) == 0)
+        {
+            r.faults = kTbRmFaults; ++g_tbRmFault;
+            TbLine("removal of " + id + " key='" + key + "' NOT made: the engine's delete steps are not the known ones");
+            TbRemoveRefuse(r, id, key, admintool::kDoneFailed, "the engine's delete steps are not the known ones");
+            continue;
+        }
+        if (r.calls == 0)
+        {   /* nobody is caught inside: looked at right before the removal, on every game */
+            const int players = BdPlayersSaidInside(b), living = BdLivingInside(b);
+            r.waitFrom = admindelete::PeopleSince(r.waitFrom, players, living, now);
+            if (r.waitFrom == 0) r.waitSaid = 0;
+            const int go = admindelete::PeopleRule(ordered, players, living, r.waitFrom != 0 ? (unsigned)(now - r.waitFrom) : 0u);
+            if (go == admindelete::kPeopleRefuse) { TbRemoveRefuse(r, id, key, (players > 0 || living > 0) ? admintool::kDoneInside : admintool::kDoneFailed, "someone is inside"); continue; }
+            if (go == admindelete::kPeopleWait)
+            {
+                if (r.waitSaid == 0) { r.waitSaid = 1; TbLine("removal of " + id + " key='" + key + "' waits: people inside here (players' " + TbNum(players) + ", living " + TbNum(living) + ")"); }
+                continue;
+            }
+            const int step = admindelete::RemoveStep(ordered, bldgrec::BgOrderOpen(k->second.r.flags), TbHoldOfArea(r.area, 0));
+            if (step == admindelete::kRemoveAnswer)
+            {   /* the building stands until the deletion comes back final: a world server that dies, or this game leaving, before that leaves it standing on every game */
+                TbLine("delete building key='" + key + "': nothing stops it here - answered done, it is taken down when the world server has made that final");
+                TbAdminAnswer(id, admintool::kDoneOk);
+                continue;
+            }
+            if (step == admindelete::kRemoveWait) continue;
+#ifdef SW_DEV_BUILD
+            if (g_tbRmHoldUntil != 0 && (long)(now - g_tbRmHoldUntil) < 0) { r.lookAt = (now + 100) | 1; continue; }
+#endif
+            if (AiWorkerBusyNow() == 1 && r.busy < kTbRmBusyLooks) { ++r.busy; r.lookAt = (now + 100) | 1; continue; }
+        }
+        const int first = (r.calls == 0) ? 1 : 0;
+        const int hold = TbHoldOfArea(r.area, 0);
+        if (hold < 0) continue;   /* a call again after a fault waits for the holder too */
+        if (first != 0)
+        {   /* what stands inside, by key, read before it goes: the holder removes its records, every game drops its lost writes */
+            DoorsPieceKeys dk;
+            r.inside.clear(); r.doors.clear();
+            if (hold == 1 && DoorsRecPieceKeysRead(b, &dk, 1) > 0) r.doors.push_back(dk);
+            std::vector<unsigned int> ids((size_t)kBdInteriorCap * 5, 0u);
+            int listed = 0, trunc = 0, torn = 0;
+            const int n = InteriorPieceIds(b, &ids[0], kBdInteriorCap, &listed, &trunc, &torn);
+            for (int p = 0; p < n; ++p)
+            {
+                void* pc = BdTdResolve(&ids[(size_t)p * 5]);
+                char pk[kKeyCap];
+                pk[0] = 0;
+                if (pc == 0 || ObjectPositionKey(pc, pk, kKeyCap, "", 3, 0) == 0 || pk[0] == 0) continue;
+                TbLostDrop(bldgrec::MakeBldgRecId(pk));
+                if (hold != 1) continue;
+                r.inside.push_back(std::string(pk));
+                if (DoorsRecPieceKeysRead(pc, &dk, 1) > 0) r.doors.push_back(dk);
+            }
+        }
+        ++g_bdAdmRemove;
+        const int did = BdTownRemovePod(b, &fns, first);
+        --g_bdAdmRemove;
+        ++r.calls; r.calledAt = now; r.lookAt = now + 250; if (r.lookAt == 0) r.lookAt = 1;
+        r.goneSaid = 0;
+        if (did < 0)
+        {
+            ++r.faults; ++g_tbRmFault;
+            TbLine("removal of " + id + " key='" + key + "' FAULTED; removeFaults=" + TbNum(g_tbRmFault));
+            continue;
+        }
+        if (did == 0) { ++g_tbRmNotNow; TbLine("removal of " + id + " key='" + key + "': the engine answered 'not now' - looked at again; notNow=" + TbNum(g_tbRmNotNow)); }
+        if (first != 0 || !r.inside.empty() || !r.doors.empty()) TbRemoveInsideGone(r, key, did == 1 ? "destroyed" : "not now", hold);
+    }
+}
+/* admin.cpp's kOpDeleteBuilding, MAIN THREAD at the K2 safe point: an answer now (admintool::DoneCode), or -1 = AdminDeleteAnswer brings it */
+int BdAdminDelete(unsigned job, const std::string& key, int town, unsigned owner, unsigned long at)
+{
+    if (job == 0 || key.empty() || EngineWritesBlocked() || admintool::DeleteStale((unsigned)at, ::GetTickCount())) return admintool::kDoneFailed;
+    if (town == 0)
+    {   /* a player's piece: the writer's dismantle road judges it and takes it down (BdDismantleAskDrain, the next safe point) */
+        if (g_dmAskIn.size() >= 32) return admintool::kDoneFailed;
+        BdDmAsk q;
+        q.key = key; q.slot = MySlotForWire(); q.job = job; q.owner = owner; q.at = at;
+        g_dmAskIn.push_back(q);
+        return -1;
+    }
+    const std::string id = bldgrec::MakeBldgRecId(key);
+    const int area = bldgrec::BgKeyArea(key), hold = TbHoldOfArea(area, 0);
+    void* b = ObjectByPositionKey(key.c_str());
+    const int mine = (hold == 1 && g_tbLaid[area] != 0) ? 1 : 0;
+    {   /* deleted already (its order is done): it goes when nobody is inside any more, whatever stands here now */
+        const std::map<std::string, TbKept>::const_iterator d = g_tb.find(id);
+        if (!id.empty() && d != g_tb.end() && d->second.have != 0 && bldgrec::BgRemovedFlag(d->second.r.flags) != 0 && bldgrec::BgOrderOpen(d->second.r.flags) == 0
+            && TbBoughtHere(key, area) != 1)
+        {
+            TbLine("delete building key='" + key + "' job=" + TbNum((long long)job) + ": its record says removed already" + (b != 0 ? " - it still stands here and goes when it can" : ""));
+            if (mine != 0) TbRemoveQueue(key, id, "asked again");
+            return admintool::kDoneOk;
+        }
+    }
+    /* what would stop the removal after the record is written is looked at before */
+    BdRmFns fns;
+    const std::map<std::string, TbRm>::const_iterator old = g_tbRm.find(key);
+    const int can = (mine != 0 && BdRmFnsPod(&fns) != 0 && TbBoughtHere(key, area) == 0 && (old == g_tbRm.end() || (old->second.refused == 0 && old->second.faults < kTbRmFaults))) ? 1 : 0;
+    const int code = (b != 0 && can != 0 && !id.empty()) ? BdAdminJudge(b, key, 1, 1) : admintool::kDoneFailed;
+    if (code != admintool::kDoneOk)
+    {
+        TbLine("delete building key='" + key + "' job=" + TbNum((long long)job) + " NOT done: " + BdAdminCodeWord(code) + " (here=" + (b != 0 ? "1" : "0") + " hold=" + TbNum(hold) + " laid=" + (mine != 0 ? "1" : "0") + " possible=" + (can != 0 ? "1" : "0") + ")");
+        return code;
+    }
+    std::map<std::string, TbKept>::const_iterator k = g_tb.find(id);
+    const int have = (k != g_tb.end() && k->second.have != 0) ? 1 : 0;
+    TbAdmJob j;
+    j.job = job; j.id = id; j.at = at;
+    if (have != 0 && bldgrec::BgRemovedFlag(k->second.r.flags) != 0)
+    {   /* another order for it is open here: that one's end answers both */
+        g_tbAdmJobs.push_back(j);
+        TbRemoveQueue(key, id, "asked again");
+        return -1;
+    }
+    bldgrec::BldgRec rec;
+    if (have != 0) rec = k->second.r;
+    else if (TbLive(b, key, &rec) == 0) rec = bldgrec::BldgRec();
+    rec.key = key;
+    rec.flags |= bldgrec::kBgFlagsDelete;
+    if (TbSend(id, rec, have == 0 ? 1 : 0, "(an admin deleted the building)") == 0) return admintool::kDoneFailed;
+    j.wrote = 1;
+    g_tbAdmJobs.push_back(j);
+    return -1;
+}
+/* ---- the Level Editor window's selected building ---- */
+static std::string g_admPick;            /* a ruin picked by a click (the engine's own click passes one with an inside by); "" = the engine's selection */
+static void* g_admPickSel = 0;           /* the engine's selection when it was picked */
+static void* g_admSelLast = 0;           /* the engine's selection at the last look */
+static int g_admDown = 0;                /* the game's 'left button is down' byte at the last look */
+static void* BdAdminSelected()
+{
+    const char* pi = (const char*)BdPlayerIfacePod();
+    return pi != 0 ? BdHandBuilding((const hand*)(pi + 0x248)) : 0;   /* PlayerInterface: the selected object's hand */
+}
+/* the building a click on b means (admindelete::ClickMeans), by the engine's own link from a door to its building; 0 = none */
+static void* BdAdminMeans(void* b)
+{
+    char cls[64];
+    cls[0] = 0;
+    if (b == 0) return 0;
+    BdClassOf(b, cls, (int)sizeof cls);
+    const int door = (std::strcmp(cls, ".?AVDoorStuff@@") == 0) ? 1 : 0;
+    void* parent = 0;
+    int index = -1;
+    const int lists = (door != 0) ? DoorsDoorOfParent(b, &parent, &index) : 0;
+    const int m = admindelete::ClickMeans(door, lists);
+    return m == admindelete::kClickItself ? b : (m == admindelete::kClickParent ? parent : 0);
+}
+/* the building whose box the mouse ray enters first, when it is a ruin with an inside; its key, "" = none */
+static std::string BdRuinUnderMouse()
+{
+    float o[3], d[3];
+    if (PingMouseRay(o, d) != 1) return std::string();
+    static BuildingList list;
+    int zones = 0, trunc = 0;
+    const int n = LoadedBuildings(&list, &zones, &trunc);
+    void* best = 0;
+    float bestT = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        void* b = list[i];
+        float bx[6] = { 0, 0, 0, 0, 0, 0 };
+        int loading = 0;
+        float t = 0.0f;
+        if (b == 0 || BdBoxPod(b, bx, &loading) == 0 || admindelete::RayBox(o, d, bx, bx + 3, &t) == 0) continue;
+        if (best != 0 && t >= bestT) continue;
+        if (BdBuildingTopLevelPod(b) != 1) continue;
+        best = b; bestT = t;
+    }
+    if (best == 0 || BdByteAtOr0(best, kBDestroyed) == 0 || BdPtrAt(best, kBInterior) == 0) return std::string();
+    char k[kKeyCap];
+    k[0] = 0;
+    return ObjectPositionKey(best, k, kKeyCap, "", 3, 0) != 0 ? std::string(k) : std::string();
+}
+void BdAdminSelReset() { g_admPick.clear(); g_admPickSel = 0; g_admSelLast = BdAdminSelected(); g_admDown = 0; }
+/* one line per building a click chose: by which road, and the building a clicked door belongs to */
+static void BdAdminClickSay(const char* road, void* b, const std::string& picked)
+{
+    char k[kKeyCap];
+    k[0] = 0;
+    if (b != 0 && ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0) k[0] = 0;
+    std::string of;
+    void* const means = BdAdminMeans(b);
+    if (means != b)
+    {
+        char k2[kKeyCap];
+        k2[0] = 0;
+        if (means != 0 && ObjectPositionKey(means, k2, kKeyCap, "", 3, 0) == 0) k2[0] = 0;
+        of = (means != 0) ? std::string(" - a door of key='") + k2 + "'" : std::string(" - a door no building lists");
+    }
+    DebugLog(std::string("[EDITOR] a click chose key='") + (b != 0 ? std::string(k) : picked) + "' by " + road + of);
+}
+void BdAdminSelTick(int overWidget)
+{
+    void* const sel = BdAdminSelected();
+    const unsigned long long rDown = Rva("InputLeftDownFlag");
+    const int down = (rDown != 0 && BdByteAtOr0((const void*)::GetModuleHandleA(0), (size_t)rDown) != 0) ? 1 : 0;
+    if (!g_admPick.empty() && sel != 0 && sel != g_admPickSel) g_admPick.clear();   /* the engine's click took another building */
+    if (sel != 0 && sel != g_admSelLast) BdAdminClickSay("the game's own click", sel, std::string());
+    if (g_admDown != 0 && down == 0 && overWidget == 0)
+    {
+        g_admPick.clear();
+        if (sel == 0 || sel == g_admSelLast) { g_admPick = BdRuinUnderMouse(); g_admPickSel = sel; }
+        if (!g_admPick.empty()) BdAdminClickSay("the mod's ruin pick", 0, g_admPick);
+    }
+    g_admDown = down;
+    g_admSelLast = sel;
+}
+int BdAdminDescribe(void* b, std::string* key, int* town, std::string* label);
+int BdAdminSelGet(std::string* key, int* town, std::string* label)
+{
+    key->clear(); label->clear(); *town = 0;
+    void* b = g_admPick.empty() ? BdAdminMeans(BdAdminSelected()) : ObjectByPositionKey(g_admPick.c_str());
+    if (b == 0) return 0;
+    return BdAdminDescribe(b, key, town, label);
+}
+/* building b for the window: 1 = an admin may delete it (its key, whose it is, "<name> (<owner or town>)") */
+int BdAdminDescribe(void* b, std::string* key, int* town, std::string* label)
+{
+    char k[kKeyCap];
+    k[0] = 0;
+    if (ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0 || k[0] == 0) return 0;
+    admindelete::Facts f;
+    std::string row, who;
+    BdAdminFacts(b, std::string(k), &f, &row);
+    const int kind = admindelete::DeletableKind(f);
+    if (kind == admindelete::kKindNone) return 0;
+    if (kind == admindelete::kKindPlayer)
+    {
+        const BdReg& r = g_reg[row];
+        const int slot = (r.own != 0 && r.via != 3) ? StoreMySlot() : r.ownerSlot;
+        if (StoreRosterNameOf(slot, &who) != 1 || who.empty()) who = BdFactionName(BdOwnerPod(b));
+        *key = row;
+    }
+    else { who = BdTownName(BdBuildingTownPod(b)); *key = std::string(k); }
+    char name[96];
+    name[0] = 0;
+    void* gd = BdPtrAt(b, kObjData);
+    if (gd != 0) BdStrPod((const char*)gd + kGdName, name, (int)sizeof name);
+    *town = (kind == admindelete::kKindTown) ? 1 : 0;
+    *label = coopprof::EditorBuildingLabel(std::string(name), who);
+    if (label->empty()) { key->clear(); return 0; }
+    return 1;
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (DEV build), MAIN THREAD: the deletable building of kind `town` that stands by itself (no furniture) nearest this game's lead character (key "" = nearest, else
+   the one of that key - of a player's pieces, furniture inside a house too, the nearest one whose key holds that text; *at = it; people "occupied" / "empty": only one with / without somebody living inside; "player": with a player's character inside): 1 found - its key, "<name> (<owner or town>)", distance and how many living characters are inside */
+static int BdAdminTestFind(const std::string& want, int town, const std::string& people, std::string* key, std::string* label, float* dist, int* insideN, void** at0 = 0)
+{
+    float at[3] = { 0.0f, 0.0f, 0.0f };
+    if (BdFindMyCharPos(LocalPlayerFaction(), at) == 0) return 0;
+    static BuildingList list;
+    int zones = 0, trunc = 0, found = 0;
+    const int byRow = (!want.empty() && town == 0) ? 1 : 0;   /* the walk over the loaded buildings lists no furniture inside a house: the rows of the players' pieces do */
+    std::vector<void*> rows;
+    if (byRow != 0)
+        for (std::map<std::string, BdReg>::const_iterator r = g_reg.begin(); r != g_reg.end(); ++r)
+        {
+            int v = 0;
+            if (r->second.removed != 0 || r->first.find(want) == std::string::npos) continue;
+            void* const pc = BdFindPiece(r->first, r->second, &v);
+            if (pc != 0) rows.push_back(pc);
+        }
+    const int n = (byRow != 0) ? (int)rows.size() : LoadedBuildings(&list, &zones, &trunc);
+    for (int i = 0; i < n; ++i)
+    {
+        void* b = (byRow != 0) ? rows[(size_t)i] : list[i];
+        float p[3];
+        if (b == 0 || BdCopyF((const char*)b + kObjPos, p, 3) == 0) continue;
+        const float dx = p[0] - at[0], dz = p[2] - at[2], d = std::sqrt(dx * dx + dz * dz);
+        if (found != 0 && d >= *dist) continue;
+        std::string k, l;
+        int t = 0;
+        if ((byRow == 0 && BdBuildingTopLevelPod(b) != 1) || BdAdminDescribe(b, &k, &t, &l) == 0 || t != town || (!want.empty() && (byRow != 0 ? k.find(want) == std::string::npos : k != want))) continue;
+        const int in = BdLivingInside(b);
+        if ((people == "occupied" && in <= 0) || (people == "empty" && in != 0) || (people == "player" && BdPlayersSaidInside(b) <= 0)) continue;
+        found = 1; *key = k; *label = l; *dist = d; *insideN = in;
+        if (at0 != 0) *at0 = b;
+    }
+    return found;
+}
+std::string BdAdminDeleteCommand(const std::string& args)
+{
+    std::istringstream is(args);
+    std::string which, kind, people;
+    is >> which >> kind >> people;
+    if (which == "hold")
+    {   /* this game's next stored orders wait <ms> from when they came before they are answered (0 = at once); `removal`: no deleted building is taken down here for <ms> from now */
+        if (people == "removal")
+        {
+            const int ms = std::atoi(kind.c_str());
+            g_tbRmHoldUntil = ms > 0 ? ((::GetTickCount() + (DWORD)ms) | 1) : 0;
+            DebugLog("[EDITOR] (TEST) admindelete hold: no deleted building is taken down here for " + TbNum((long long)ms) + " ms");
+            return "ok admindelete hold " + kind + " removal";
+        }
+        g_tbRmHoldMs = (DWORD)std::atoi(kind.c_str());
+        DebugLog("[EDITOR] (TEST) admindelete hold: an order here waits " + TbNum((long long)g_tbRmHoldMs) + " ms before its answer");
+        return "ok admindelete hold " + kind;
+    }
+    const int town = (kind == "own") ? 0 : 1;
+    if ((which != "nearest" && which.compare(0, 4, "key:") != 0) || (!kind.empty() && kind != "own" && kind != "town")
+        || (!people.empty() && people != "occupied" && people != "empty" && people != "player")) return "error admindelete nearest|key:<key> [town|own] [occupied|empty|player] | hold <ms> [removal]";
+    std::string key = (which == "nearest") ? std::string() : which.substr(4), label;
+    float dist = 0.0f;
+    int insideN = 0;
+    const std::string want = key;
+    if (BdAdminTestFind(want, town, people, &key, &label, &dist, &insideN) == 0)
+    {
+        DebugLog("[EDITOR] (TEST) admindelete " + args + ": no such deletable building loaded here");
+        if (which == "nearest") return "error admindelete no deletable building here";
+        label = "?";   /* a named key is asked all the same: the refusal is the world server's or the other game's */
+    }
+    DebugLog("[EDITOR] (TEST) admindelete " + args + ": asks for key='" + key + "' " + label + " distance " + TbNum((long long)dist) + " living inside " + TbNum(insideN));
+    AdminDeleteAsk(key, town, "the test command");
+    return "ok admindelete asked " + key;
+}
+std::string BdTownNearCommand(const std::string& args)
+{
+    std::string key, label;
+    float dist = 0.0f;
+    int insideN = 0;
+    std::istringstream is(args);
+    std::string kind, people;
+    is >> kind >> people;
+    std::string want;
+    if (kind.compare(0, 4, "key:") == 0) { want = kind.substr(4); kind = people; people.clear(); is >> people; }
+    const int town = (kind == "own") ? 0 : 1;
+    if ((!kind.empty() && kind != "own" && kind != "town") || (!people.empty() && people != "occupied" && people != "empty" && people != "player")) return "error buildingnear [key:<key>] [town|own] [occupied|empty|player]";
+    const int ok = BdAdminTestFind(want, town, people, &key, &label, &dist, &insideN);
+    const std::string s = (ok != 0) ? "key='" + key + "' " + label + " distance " + TbNum((long long)dist) + " living inside " + TbNum(insideN) : std::string("none loaded here");
+    DebugLog("[EDITOR] (TEST) buildingnear " + (want.empty() ? std::string() : "key:" + want + " ") + std::string(town != 0 ? "town" : "own") + (people.empty() ? std::string() : " " + people) + ": " + s);
+    return (ok != 0 ? "ok buildingnear " : "error buildingnear ") + s;
+}
+/* the building `args` name (nearest|key:<key> [town|own] [occupied|empty]): its key, label and box (centre, half size); 1 found */
+static int BdTestBuilding(const std::string& args, std::string* key, std::string* label, float* box)
+{
+    std::istringstream is(args);
+    std::string which, kind, people;
+    is >> which >> kind >> people;
+    if (which != "nearest" && which.compare(0, 4, "key:") != 0) return 0;
+    float dist = 0.0f;
+    int insideN = 0, loading = 0;
+    void* b = 0;
+    if (BdAdminTestFind(which == "nearest" ? std::string() : which.substr(4), kind == "own" ? 0 : 1, people, key, label, &dist, &insideN, &b) == 0) return 0;
+    return (b != 0 && BdBoxPod(b, box, &loading) != 0) ? 1 : 0;
+}
+/* TEST-ONLY `buildingenter`: where a character stands in the middle of the named building's lowest floor */
+int BdBuildingFloorSpot(const std::string& args, float* at, std::string* key)
+{
+    float bx[6] = { 0, 0, 0, 0, 0, 0 };
+    std::string label;
+    if (BdTestBuilding(args, key, &label, bx) == 0) return 0;
+    at[0] = bx[0]; at[1] = bx[1] - bx[4] + 2.0f; at[2] = bx[2];
+    return 1;
+}
+/* TEST-ONLY `buildingclick`: one left click of the game's own on a building in the world. The camera is aimed at its middle - with the
+   last word `door` at its first door, seen from the door's side, with `wall` at its middle, seen from the side away from that door; the
+   aimed point's spot on the screen is put into the game's mouse position, and its 'left button is down' byte is held for some frames - the engine
+   then picks and selects as for a player's click. The mouse state's three places come from the address tables: refused when one is missing. */
+int FocusCameraPod(float x, float y, float z);                                   /* handoff.cpp */
+int CameraTurnPod(const float* q, float zoom);                                   /* handoff.cpp */
+int UiTestMouseTo(int x, int y, int* w, int* h, std::string* over);              /* ui.cpp */
+static unsigned long long kMsDown = 0; static AddrReg kMsDown_reg("InputLeftDownFlag", &kMsDown);       /* byte: the left button is down (speech.cpp reads it too) */
+static unsigned long long kMsAt = 0; static AddrReg kMsAt_reg("InputMouseAt", &kMsAt);                  /* four floats: the mouse as fractions of the screen x, y, then in pixels x, y - the engine's mouse move makes the first two from the last two (1.0.65 0x82930D, 1.0.68 0x829EBD) */
+static unsigned long long kMsOverUi = 0; static AddrReg kMsOverUi_reg("InputMouseOverGui", &kMsOverUi);   /* byte: a window is under the mouse, set at the end of the same routine (+0xFE on both versions) */
+struct BdClickTest { int step, frame, views; float yaw; DWORD at, seen, still; std::string key; float p[3], ms[4]; BdClickTest() : step(0), frame(0), views(0), yaw(0.0f), at(0), seen(0), still(0) { p[0] = p[1] = p[2] = 0.0f; ms[0] = ms[1] = ms[2] = ms[3] = 0.0f; } };
+static BdClickTest g_clickTest;
+static int BdClickMousePod(const float* ms, int down, int* overUi)
+{
+    __try
+    {
+        char* m = (char*)::GetModuleHandleA(0);
+        for (int i = 0; i < 4; ++i) ((float*)(m + kMsAt))[i] = ms[i];
+        if (*overUi < 0) *overUi = *(unsigned char*)(m + kMsOverUi);
+        *(unsigned char*)(m + kMsOverUi) = 0;
+        if (down >= 0) *(unsigned char*)(m + kMsDown) = (unsigned char)down;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the camera turned for a click on building key's door (door 1) or away from it (door 0: from high up and further off, so that the click
+   comes in through the roof), the heading (yaw) and the point aimed at (p in: the building's middle); 1 = done, 0 = the building has no
+   door that reads, or the camera was not turned */
+static int BdClickTurn(float yaw, int door)
+{
+    float q[4];
+    camturn::QuatFromYawPitch(camturn::NormYaw(yaw), door != 0 ? 40.0f : 60.0f, q);
+    return CameraTurnPod(q, door != 0 ? -250.0f : -400.0f) == 1 ? 1 : 0;
+}
+static int BdClickDoorView(const std::string& key, int door, float* p, float* yaw)
+{
+    void* const d = DoorsKeptDoorAt(ObjectByPositionKey(key.c_str()), 0);
+    float at[3] = { 0.0f, 0.0f, 0.0f }, bx[6] = { 0, 0, 0, 0, 0, 0 };
+    int loading = 0;
+    if (d == 0 || BdCopyF((const char*)d + kObjPos, at, 3) == 0) return 0;
+    if (BdBoxPod(d, bx, &loading) != 0 && loading == 0 && bx[3] > 0.0f && bx[4] > 0.0f && std::fabs(bx[0] - at[0]) < 60.0f && std::fabs(bx[1] - at[1]) < 60.0f && std::fabs(bx[2] - at[2]) < 60.0f)
+        for (int i = 0; i < 3; ++i) at[i] = bx[i];
+    else at[1] += 9.0f;   /* half a door's height over its foot */
+    const float dx = p[0] - at[0], dz = p[2] - at[2];   /* from the door to the building's middle */
+    *yaw = (float)(std::atan2((double)(door != 0 ? dx : -dx), (double)(door != 0 ? dz : -dz)) * 180.0 / camturn::kPi);
+    if (door != 0) for (int i = 0; i < 3; ++i) p[i] = at[i];
+    return BdClickTurn(*yaw, door);
+}
+/* the building whose box the mouse ray enters first, a door meaning its building; "" = none */
+static std::string BdClickFront()
+{
+    float o[3], d[3];
+    if (PingMouseRay(o, d) != 1) return std::string();
+    static BuildingList list;
+    int zones = 0, trunc = 0;
+    const int n = LoadedBuildings(&list, &zones, &trunc);
+    void* best = 0;
+    float bestT = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        float bx[6] = { 0, 0, 0, 0, 0, 0 }, t = 0.0f;
+        int loading = 0;
+        if (list[i] == 0 || BdBoxPod(list[i], bx, &loading) == 0 || admindelete::RayBox(o, d, bx, bx + 3, &t) == 0 || (best != 0 && t >= bestT)) continue;
+        best = list[i]; bestT = t;
+    }
+    char k[kKeyCap];
+    k[0] = 0;
+    best = BdAdminMeans(best);
+    return (best != 0 && ObjectPositionKey(best, k, kKeyCap, "", 3, 0) != 0) ? std::string(k) : std::string();
+}
+/* TEST-ONLY `admintest selected <key>`: ok = the Level Editor window's building is exactly that one */
+std::string BdAdminSelectedIs(const std::string& key)
+{
+    std::string k, label;
+    int town = 0;
+    const int got = BdAdminSelGet(&k, &town, &label), same = (got != 0 && g_clickTest.step == 0 && k == key) ? 1 : 0;
+    DebugLog("[EDITOR] (TEST) selected key='" + key + "': the window's building is " + (got != 0 ? "'" + k + "' " + label : std::string("none")) + (same != 0 ? " - the one asked" : " - NOT the one asked"));
+    return same != 0 ? "ok admintest selected " + key : "error admintest selected: the window holds " + (got != 0 ? k : std::string("none"));
+}
+/* TEST-ONLY `admintest spot <key>`, read-only: does the building of that whole key stand here (a building of its own, no furniture) */
+std::string BdAdminSpot(const std::string& key)
+{
+    const int area = bldgrec::BgKeyArea(key);
+    const int loaded = (area >= 0 && ZoneLoadedSectorTri(area / 64, area % 64) == 1) ? 1 : 0;
+    void* const b = ObjectByPositionKey(key.c_str());
+    const int v = ObjectByPositionKeyVerdict();
+    const std::string s = (b != 0) ? std::string("STANDS here") : (loaded == 0 ? std::string("not known - its area is not loaded here") : (v == kObjKeyNone ? std::string("does not stand here (its area is loaded)") : "not known (search " + TbNum(v) + ")"));
+    DebugLog("[EDITOR] (TEST) spot key='" + key + "': " + s);
+    return (b != 0 || (loaded != 0 && v == kObjKeyNone) ? "ok admintest spot: " : "error admintest spot: ") + s;
+}
+std::string BdBuildingClickCommand(const std::string& line)
+{
+    std::string args = line, part;
+    const size_t sp = args.find_last_of(' ');
+    if (sp != std::string::npos && (args.substr(sp + 1) == "door" || args.substr(sp + 1) == "wall")) { part = args.substr(sp + 1); args.erase(sp); }
+    if (kMsDown == 0 || kMsAt == 0 || kMsOverUi == 0) return "error buildingclick: an address of the mouse state is missing";
+    if (g_clickTest.step != 0) return "error buildingclick: one is running";
+    float bx[6] = { 0, 0, 0, 0, 0, 0 };
+    std::string label;
+    BdClickTest c;
+    if (BdTestBuilding(args, &c.key, &label, bx) == 0) { DebugLog("[EDITOR] (TEST) buildingclick " + args + ": no such building here"); return "error buildingclick no such building here"; }
+    c.p[0] = bx[0]; c.p[1] = bx[1]; c.p[2] = bx[2];
+    if (!part.empty() && BdClickDoorView(c.key, part == "door" ? 1 : 0, c.p, &c.yaw) == 0) { DebugLog("[EDITOR] (TEST) buildingclick " + line + ": key='" + c.key + "' has no door to aim by, or the camera was not turned"); return "error buildingclick: no door to aim by"; }
+    const int cam = FocusCameraPod(c.p[0], c.p[1], c.p[2]);
+    c.views = (part == "wall") ? 4 : 0;   /* `wall`: another building in front of it - looked at from the next side, four sides in all */
+    c.step = 1; c.at = ::GetTickCount();
+    g_clickTest = c;
+    DebugLog("[EDITOR] (TEST) buildingclick " + line + ": key='" + c.key + "' " + label + " - camera " + (cam == 1 ? "aimed" : "NOT aimed") + ", the click follows");
+    return "ok buildingclick " + c.key;
+}
+void BdBuildingClickTick()
+{
+    BdClickTest& c = g_clickTest;
+    if (c.step == 0) return;
+    const DWORD now = ::GetTickCount();
+    const std::string head = "[EDITOR] (TEST) buildingclick key='" + c.key + "'";
+    if (c.step == 1)
+    {
+        /* clicked only once the camera stands still: the aimed point stayed at one spot of the screen for a second (at most 12 s) */
+        if ((DWORD)(now - c.at) < 2000 || (DWORD)(now - c.seen) < 100) return;
+        c.seen = now;
+        float sx = 0, sy = 0, vx = 0, vy = 0, vz = 0;
+        int w = 0, h = 0;
+        std::string over;
+        const int on = TagsScreenSpot(c.p[0], c.p[1], c.p[2], &sx, &sy, &vx, &vy, &vz);
+        if (on != 1 || UiTestMouseTo((int)sx, (int)sy, &w, &h, &over) == 0 || w <= 0 || h <= 0) { if ((DWORD)(now - c.at) < 12000) return; c.step = 0; DebugLog(head + " NOT clicked: the point aimed at is not on the screen (" + TbNum(on) + ")"); return; }
+        if (std::fabs(sx - c.ms[2]) > 2.0f || std::fabs(sy - c.ms[3]) > 2.0f) { c.ms[2] = sx; c.ms[3] = sy; c.still = now; if ((DWORD)(now - c.at) < 12000) return; }
+        if ((DWORD)(now - c.still) < 1000 && (DWORD)(now - c.at) < 12000) return;
+        if (!over.empty()) { c.step = 0; DebugLog(head + " NOT clicked: at " + TbNum((long long)sx) + "," + TbNum((long long)sy) + " the window part '" + over + "' covers it - turn the camera"); return; }
+        c.ms[0] = sx / (float)w; c.ms[1] = sy / (float)h; c.ms[2] = sx; c.ms[3] = sy;
+        c.step = 2; c.frame = 0;
+    }
+    if (c.step == 2)
+    {   /* the mouse is there for some frames, then the button is down, then up */
+        ++c.frame;
+        int overUi = -1;
+        const int ok = BdClickMousePod(c.ms, c.frame < 10 ? -1 : (c.frame < 16 ? 1 : 0), &overUi);
+        if (ok == 0) { c.step = 0; DebugLog(head + " NOT clicked: the mouse state could not be written"); return; }
+        if (c.frame == 10) DebugLog(head + " pressed at " + TbNum((long long)c.ms[2]) + "," + TbNum((long long)c.ms[3]));
+        if (c.frame == 5)
+        {   /* what stands in front there, before the button goes down */
+            const std::string front = BdClickFront();
+            if (front != c.key)
+            {
+                DebugLog(head + " in front at " + TbNum((long long)c.ms[2]) + "," + TbNum((long long)c.ms[3]) + ": '" + front + "'" + (c.views > 1 ? " - not clicked from this side" : " - clicked all the same"));
+                if (c.views > 0 && --c.views > 0 && BdClickTurn(c.yaw + 90.0f, 0) != 0) { c.yaw += 90.0f; c.at = now; c.still = now; c.step = 1; return; }
+            }
+        }
+        if (c.frame == 1) DebugLog(head + " mouse at " + TbNum((long long)c.ms[2]) + "," + TbNum((long long)c.ms[3]) + " (over the interface before: " + TbNum(overUi) + ")");
+        if (c.frame >= 20) { c.step = 3; c.at = now; }
+        return;
+    }
+    if ((DWORD)(now - c.at) < 1000) return;
+    c.step = 0;
+    std::string key, label;
+    int town = 0;
+    const int got = BdAdminSelGet(&key, &town, &label);
+    DebugLog(head + " done: the window's building is " + (got != 0 ? "key='" + key + "' " + label + (key == c.key ? " - the one clicked" : " - ANOTHER one") + (g_admPick.empty() ? ", by the game's own click" : ", by the mod's ruin pick") : std::string("none")));
+}
+#endif
 /* T-1615 re-check fold B (write first, apply on acceptance), MAIN THREAD: a member's dismantle of a copy this game writes waits here,
    keyed by the piece record's id, from the removal marks' write until the world server has answered every one of them - the piece's
    own and its mounted pieces' (third re-check fold 6: rows hosted on it, written together) - by RECORD_SEQ (PcrEcho: stored) or
@@ -37161,6 +41298,7 @@ struct BdCopyDmPend
     std::vector<int> state;                      /* per id: 0 unanswered, 1 stored, 2 refused */
     std::vector<std::string> askKeys;            /* every asker's key and slot (fold 2) */
     std::vector<int> askers;
+    std::vector<unsigned> jobs;                  /* the admins' 'Delete building' orders waiting with it */
     int ownerSlot;
     std::string leadKey;                         /* wall re-check 5: a joined wall's lead's row, read at the ask */
     BdCopyDmPend() : ownerSlot(-1) {}
@@ -37171,6 +41309,7 @@ static std::vector<std::string> g_copyDmReady;                  /* fold 1: all m
 static std::set<std::string> g_copyDmLate;                      /* last re-check fold 4: marks of a group settled as refused that were in flight then - their late answer is counted */
 long long g_dmCopyPending = 0, g_dmCopyPendRepeat = 0, g_dmCopyPendFull = 0, g_dmCopyMarkTaken = 0, g_dmCopyMarkRefused = 0, g_dmCopyGoneAtAnswer = 0,
           g_dmCopyBlockedQueued = 0, g_dmCopyMountedMarks = 0, g_dmCopyMountedRefused = 0, g_dmCopyMarkStranded = 0, g_dmCopyMarkUnmade = 0;
+static int g_dmAdmAsk = 0;   /* 1 while the drain decides an admin's 'Delete building': a furnished house has more pieces than a member's dismantle takes */
 /* fold 6: the rows mounted on (hosted by) the copy at rowKey - copies of the same owner, each with its placement number. 1 = every one
    may take a removal mark (out: their row keys); 0 = one is not the owner's copy or has no placement number (the dismantle is refused) */
 static int BdCopyDmMounted(const std::string& rowKey, const BdReg& host, int ownerSlot, std::vector<std::string>& out)
@@ -37181,7 +41320,7 @@ static int BdCopyDmMounted(const std::string& rowKey, const BdReg& host, int own
         const BdReg& mr = m->second;
         if (m->first == rowKey || mr.removed != 0 || mr.hostKey.empty()) continue;
         if (mr.hostKey != rowKey && (host.liveKey.empty() || mr.hostKey != host.liveKey)) continue;
-        if (mr.via != 3 || mr.own != 0 || mr.ownerSlot != ownerSlot || mr.nonce == 0 || out.size() >= 32) return 0;
+        if (mr.via != 3 || mr.own != 0 || mr.ownerSlot != ownerSlot || mr.nonce == 0 || out.size() >= (g_dmAdmAsk != 0 ? (size_t)512 : (size_t)32)) return 0;
         out.push_back(m->first);
     }
     return 1;
@@ -37243,6 +41382,7 @@ static void BdCopyDmMarkUndo(const std::string& id)
         PcrW& w = wi->second;
         w.removed = 0; w.rmOwner = -1; w.marked = 0; w.retryWait = 0; w.seedWait = 0; w.confirm = 0; w.waitEv = 0; w.recheck = 0; w.held = 0;
     }
+    g_pcrTook.erase(id);   /* nothing was taken down: the piece stands */
     int sx = 0, sy = 0;
     if (piecerec::PieceRecIdParse(id, &sx, &sy, 0, 0, 0, 0) == 0) return;
     std::map<int, std::set<std::string> >::iterator wa = g_pcrWatch.find(sy * 64 + sx);
@@ -37537,9 +41677,11 @@ static void BdCopyDmFinish(const std::string& mainId, int refused)
     {
         const int wScope = (!p.sections.empty()) ? BdDmWallCopyScope(BdWallLeadOf(piece), p) : -1;   /* T-1615 (owner 2147): a joined wall - its lead's drops stay this game's own until the group is down */
         g_bdCopyDmSlot = p.ownerSlot;   /* T-1615 review fold 1: the copy's refund / spill is this game's own drop */
+        if (!p.jobs.empty()) { float z0 = 0.0f; BdMatsSumZero(piece, 1, &z0); ++g_bdAdmRemove; }   /* an admin deletes it: no materials back, nothing dropped */
         if (BdConfirmDismantlePod(piece) == 0) v = coopbuild::kBuildDmFaulted;   /* the panel's own dismantle: mounted buildings go with it */
         else { float p1 = 0, n1 = 0; int c1 = 0, x1 = 0; BdReadState(piece, &p1, &n1, &c1, &d1, &x1); }
         g_bdCopyDmSlot = -1;
+        if (!p.jobs.empty()) --g_bdAdmRemove;
         if (v == coopbuild::kBuildDmDone && p.sections.empty()) BdCopyDismantledHere(p.rowKey, it->second, 1, 1);   /* its row, box record and door records */
         if (wScope >= 0 && v != coopbuild::kBuildDmDone) BdDmWallKeysTake(g_dmWallScope[(size_t)wScope]);
         if (wScope >= 0 && (v != coopbuild::kBuildDmDone || BdDmWallCopyStep(g_dmWallScope[(size_t)wScope]) != 0))
@@ -37575,6 +41717,8 @@ static void BdCopyDmFinish(const std::string& mainId, int refused)
         const int ask = p.askers[i];
         if (ask >= 0 && ask != me && net::BuildSlotTarget(ask) == ask && coopbuild::BuildEncodable(a) && net::SendBuildToSlot(a, ask)) ++sentN;   /* the asker by its own slot only; never this game's own kept ask */
     }
+    for (size_t i = 0; i < p.jobs.size(); ++i)   /* marks stored and the copy gone already: deleted all the same */
+        AdminDeleteAnswer(p.jobs[i], (v == coopbuild::kBuildDmDone || (markTaken != 0 && v == coopbuild::kBuildDmGone)) ? admintool::kDoneOk : admintool::kDoneFailed);
     char line[480];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] DISMANTLE_ASK key=%.63s on a copy of slot%d this game writes: its removal mark%s %s - verdict %d%s; mounted=%u; isDismantled %d->%d; askers=%u answered=%d (this game's own kept ask not sent); dmCopyMarkTaken=%lld dmCopyMarkRefused=%lld dmCopyRemoved=%lld",
                 p.rowKey.c_str(), p.ownerSlot, p.ids.size() > 1 ? "s" : "", markTaken != 0 ? "STORED by the world server" : "REFUSED by the world server (nothing dismantled; the marks dropped)", v,
@@ -37649,7 +41793,7 @@ void BdDismantleAskDrain()
            owner's game would its own; the asker must share the PIECE OWNER's team (this game itself when it kept its own ask) */
         const int copyW = (it != g_reg.end() && it->second.via == 3 && it->second.own == 0) ? BdCopyWriterHere(rowKey) : 0;
         const int ownerSlot = (copyW != 0) ? it->second.ownerSlot : me;
-        const int member = coopbuild::BuildDismantleAskMember(from, ownerSlot, (from >= 0 && ownerSlot >= 0 && TeamSameAnyThread(ownerSlot, from)) ? 1 : 0);
+        const int member = coopbuild::BuildDismantleAskMember(from, ownerSlot, (from >= 0 && ownerSlot >= 0 && TeamSameAnyThread(ownerSlot, from)) ? 1 : 0) != 0 || in[i].job != 0 ? 1 : 0;   /* an admin's order needs no team: the world server checked the admin */
         void* b = 0;
         int tv = 0;
         if (it != g_reg.end()) b = BdFindPiece(rowKey, it->second, &tv);
@@ -37668,12 +41812,25 @@ void BdDismantleAskDrain()
         std::vector<std::string> wsec;   /* T-1615 (owner 2147): a joined wall is taken whole - its other sections */
         std::string wlead;               /* and its lead's row (re-check 5) */
         if (b != 0 && wall != 0 && (own != 0 || copyOwned != 0) && BdDmWallGroup(b, copyOwned != 0 ? 1 : 0, ownerSlot, rowKey, wsec, &wlead) != 0) wall = 0;
+        if (in[i].job != 0)
+        {   /* an admin's 'Delete building': its own checks, furniture and research benches go with it */
+            const int code = (BdAdminAskStands(in[i], ownerSlot) != 0 && b != 0 && d0 == 0 && (own != 0 || copyOwned != 0)) ? BdAdminJudge(b, rowKey, 0, wall != 0 ? (BdAdminWallWhole(b) != 0 ? -1 : 0) : 1) : admintool::kDoneFailed;
+            if (code != admintool::kDoneOk)
+            {
+                BdLogCapped((std::string("[BUILD] delete building key=") + rowKey.substr(0, 63) + " job=" + TbNum((long long)in[i].job) + " NOT done: " + BdAdminCodeWord(code)
+                             + " (here=" + (b != 0 ? "1" : "0") + " own=" + (own != 0 ? "1" : "0") + " copyWritten=" + (copyOwned != 0 ? "1" : "0") + ")").c_str());
+                AdminDeleteAnswer(in[i].job, code);
+                continue;
+            }
+            blocked = 0;
+        }
         int v = coopbuild::BuildDismantleAskVerdict(member, b != 0 ? 1 : 0, (own != 0 || copyOwned != 0) ? 1 : 0, d0, wall, blocked);
         int ret = -1, d1 = d0;
         if (v == coopbuild::kBuildDmDone && copyOwned != 0)
         {   /* T-1615 re-check fold B: write first, apply on acceptance - the removal mark naming the owner is written now; the dismantle,
                its drop and the box / door / mounted records follow only when the world server stores it (BdCopyDmSettle) */
             std::vector<std::string> mk;   /* T-1615 third re-check fold 6: its mounted pieces' marks are written with its own */
+            g_dmAdmAsk = (in[i].job != 0) ? 1 : 0;
             int mOk = BdCopyDmMounted(rowKey, it->second, ownerSlot, mk);
             for (size_t si = 0; mOk != 0 && si < wsec.size(); ++si)
             {   /* T-1615 (owner 2147): every other section of the joined wall, and its mounted pieces, take their marks with the piece's own */
@@ -37683,6 +41840,8 @@ void BdDismantleAskDrain()
                 mk.insert(mk.end(), smk.begin(), smk.end());
             }
             const int pq = (mOk != 0) ? BdCopyDmPendAdd(rowKey, key, from, ownerSlot, mk, wsec) : -2;
+            g_dmAdmAsk = 0;
+            if (pq >= 0 && in[i].job != 0) g_copyDmPend[piecerec::MakePieceRecId(rowKey)].jobs.push_back(in[i].job);   /* answered with its marks (BdCopyDmFinish) */
             if (pq > 0)
             {
                 g_copyDmPend[piecerec::MakePieceRecId(rowKey)].leadKey = wlead;   /* re-check 5 */
@@ -37719,8 +41878,16 @@ void BdDismantleAskDrain()
         }
         if (v == coopbuild::kBuildDmDone)
         {
+            if (in[i].job != 0) { float z0 = 0.0f; BdMatsSumZero(b, 1, &z0); ++g_bdAdmRemove; }   /* an admin deletes it: no materials back, nothing dropped */
             if (BdConfirmDismantlePod(b) == 0) v = coopbuild::kBuildDmFaulted;   /* the panel's own dismantle: mounted buildings go with it */
             else { float p1 = 0, n1 = 0; int c1 = 0, x1 = 0; BdReadState(b, &p1, &n1, &c1, &d1, &x1); }
+            if (in[i].job != 0) --g_bdAdmRemove;
+        }
+        if (in[i].job != 0)
+        {
+            BdLogCapped((std::string("[BUILD] delete building key=") + rowKey.substr(0, 63) + " job=" + TbNum((long long)in[i].job) + (v == coopbuild::kBuildDmDone ? " REMOVED here (this game's own piece)" : " NOT done: ")
+                         + (v == coopbuild::kBuildDmDone ? "" : coopbuild::BuildDmWord(v))).c_str());
+            AdminDeleteAnswer(in[i].job, v == coopbuild::kBuildDmDone ? admintool::kDoneOk : admintool::kDoneFailed);
         }
         if (v == coopbuild::kBuildDmDone) ++g_dmAskDone;
         else if (v == coopbuild::kBuildDmFaulted) ++g_dmAskFaulted;
@@ -37811,6 +41978,7 @@ void BuildCopyDrain()
     FarmDrain();   /* par16: the writer's farm state onto copies, requests run by the writer, the writer's publish */
     PcfDrain();    /* the applied piece records' farm crops onto their farms (engine writes: this safe point) */
     BdDismantleAskDrain();   /* T-805: a teammate's DISMANTLE_ASKs on this game's own pieces */
+    TbRemoveDrain();   /* the town buildings an admin deleted */
     BdHitDrain();   /* the hits queued here, the writers' results and the asks other games sent (this game writing those walls) */
     PowerDrain();   /* P47: the writers' POWER_STATEs onto copies here, the switches asked of this game, the switches this game asks */
     if (g_copyDiagOwed != 0 && !EngineWritesBlocked()) BdCopyListDiagTick();   /* P87 root (step 5): read-only, before any adopt / reconcile / REMOVE below */
@@ -37847,7 +42015,7 @@ void BuildCopyDrain()
                 BdPending p = g_wait[i];
                 p.waitLogged = 0; p.nextTry = 0;
                 g_pend.push_back(p);
-                g_wait.erase(g_wait.begin() + (std::ptrdiff_t)i);
+                g_wait.EraseAt(i);
                 ++g_waitResumed;
             }
             else ++i;
@@ -37864,8 +42032,8 @@ void BuildCopyDrain()
         if (r != 0 && r != 2) BdRestoreDone(g_pend[i]);   /* mmo8a: a restore finished without an outcome gave up - failed */
         if (r != 0 && r != 2) BdRemakeDone(g_pend[i]);   /* a re-make finished without an outcome was refused */
         if (r != 0 && r != 2 && g_pend[i].keptRow >= 0) BdKeptPendDone(g_pend[i]);   /* KEPT: that row's LAID */
-        if (r == 2) { g_wait.push_back(g_pend[i]); g_pend.erase(g_pend.begin() + (std::ptrdiff_t)i); }
-        else if (r != 0) g_pend.erase(g_pend.begin() + (std::ptrdiff_t)i);
+        if (r == 2) { g_wait.push_back(g_pend[i]); g_pend.EraseAt(i); }
+        else if (r != 0) g_pend.EraseAt(i);
         else ++i;
     }
     g_bdKeptDraining = 1;
@@ -37988,8 +42156,7 @@ void BuildForgetWorld()
     g_madeHere.clear();   /* the pieces this game placed belong to the world that is going */
     PcForgetWorld();   /* T-988: the self-check's waiting keys and areas belong to it too */
     TbWorldForget();   /* the town building records' own generations and stay marks belong to the world that is going */
-    g_pcaOwnRowKeys.clear();   /* T-1240: the own pp.build rows read belong to the world that is going */
-    g_deadSets.clear();   /* F1026: a dead-handle set and its first-seen safe point belong to the world that is going - a reload of the same save waits again */
+    g_deadHouseSaid.clear();   /* the houses with dead entries are named again in the next world */
     g_dmOweForgot += (long long)coopbuild::BuildOweRemoveForget(&g_dmOweRemove);   /* par13: a dismantle's owed REMOVE belongs to the world it was made in */
     g_clListPending = 1; g_clHoldT0 = 0; g_clFeedAt = 0;   /* P87 rf1: the next world's copy list is still to be read */
     g_copyList.clear(); g_copyRetire.clear(); g_copyDiagOwed = 0; g_handLoad.clear();   /* T-23 fold 5: the hand-over keys come back with the list; P87 root: the copy list is in pp.build (OwnBuildTeardownFlush wrote it first) and read back at the next load */
@@ -38119,14 +42286,14 @@ void BdOwnerWordIn(const coopbuild::BuildMsg& m, int fromSlot, int fromAddr)
         BdNoteRemovedRecv(m.key, m.nonce);   /* house2 (item 4, fold MED2): the placement(s) this REMOVE ends here, by (key, nonce) */
         g_pendState.erase(m.key);   /* a STATE held for it never lands */
         int dropped = 0;
-        for (size_t i = 0; i < g_pend.size(); )
+        if (g_pend.Has(m.key)) for (size_t i = 0; i < g_pend.size(); )
         {
-            if (g_pend[i].m.key == m.key && coopbuild::BuildRemoveNonceSkip(m.nonce, g_pend[i].m.nonce) == 0) { BdKeptPendDropped(g_pend[i]); BdRemakeDropped(g_pend[i]); g_pend.erase(g_pend.begin() + (std::ptrdiff_t)i); ++dropped; }   /* P87 fold 1 (H2); KEPT: a kept restore hands its claim back */
+            if (g_pend[i].m.key == m.key && coopbuild::BuildRemoveNonceSkip(m.nonce, g_pend[i].m.nonce) == 0) { BdKeptPendDropped(g_pend[i]); BdRemakeDropped(g_pend[i]); g_pend.EraseAt(i); ++dropped; }   /* P87 fold 1 (H2); KEPT: a kept restore hands its claim back */
             else ++i;
         }
-        for (size_t i = 0; i < g_wait.size(); )
+        if (g_wait.Has(m.key)) for (size_t i = 0; i < g_wait.size(); )
         {
-            if (g_wait[i].m.key == m.key && coopbuild::BuildRemoveNonceSkip(m.nonce, g_wait[i].m.nonce) == 0) { BdKeptPendDropped(g_wait[i]); BdRemakeDropped(g_wait[i]); g_wait.erase(g_wait.begin() + (std::ptrdiff_t)i); ++dropped; }   /* P87 fold 1 (H2); KEPT: a kept restore hands its claim back */
+            if (g_wait[i].m.key == m.key && coopbuild::BuildRemoveNonceSkip(m.nonce, g_wait[i].m.nonce) == 0) { BdKeptPendDropped(g_wait[i]); BdRemakeDropped(g_wait[i]); g_wait.EraseAt(i); ++dropped; }   /* P87 fold 1 (H2); KEPT: a kept restore hands its claim back */
             else ++i;
         }
         std::map<std::string, BdReg>::iterator row = g_reg.find(m.key);
@@ -38171,7 +42338,6 @@ void BdOwnerWordIn(const coopbuild::BuildMsg& m, int fromSlot, int fromAddr)
             it->second.deferTries = 0; it->second.completeTries = 0;   /* P15 fold 1 (LOW 4): a newer owner word starts its own bounded retries */
             return;
         }
-        if ((int)g_pendState.size() >= kPendCap) { ++g_stateDropped; return; }
         BdStatePend& s = g_pendState[m.key];
         s.m = m; s.nextTry = 0; s.fromPlace = 0; s.waitLogged = 0; s.deferTries = 0; s.completeTries = 0; s.ruinPutPend = 0; s.ruinPutVal = 0.0f;   /* P15 fold 1 */
         return;
@@ -38183,7 +42349,7 @@ void BdOwnerWordIn(const coopbuild::BuildMsg& m, int fromSlot, int fromAddr)
                  m.key.c_str(), m.sid.c_str(), m.pos[0], m.pos[1], m.pos[2], (int)m.complete, m.progress, m.needed,
                  m.hostKey.empty() ? "-" : m.hostKey.c_str(), (int)m.hostForm, m.floor, fromSlot);
     BdLogCapped(line);
-    for (size_t i = 0; i < g_pend.size(); ++i)
+    if (g_pend.Has(m.key)) for (size_t i = 0; i < g_pend.size(); ++i)
         if (g_pend[i].m.key == m.key)
         {   /* KEPT: a kept restore overwritten hands its claim back; the entry is the other game's PLACE now (a new PLACE's restore state, below) - never made as this game's own; a re-make
                waiting there ends: the PLACE takes the normal road, its duplicate check included */
@@ -38191,20 +42357,13 @@ void BdOwnerWordIn(const coopbuild::BuildMsg& m, int fromSlot, int fromAddr)
             g_pend[i].restore = 0; g_pend[i].rsOutcome = 0; g_pend[i].rsHasState = 0; g_pend[i].st = coopbuild::BuildMsg(); g_pend[i].keptMade = 0;
             return;
         }
-    for (size_t i = 0; i < g_wait.size(); ++i)
+    if (g_wait.Has(m.key)) for (size_t i = 0; i < g_wait.size(); ++i)
         if (g_wait[i].m.key == m.key)
         {   /* KEPT: as above, for an entry waiting */
             ++g_copyDup; BdKeptPendDropped(g_wait[i]); BdRemakeDropped(g_wait[i]); g_wait[i].m = m; g_wait[i].fromSlot = fromAddr;
             g_wait[i].restore = 0; g_wait[i].rsOutcome = 0; g_wait[i].rsHasState = 0; g_wait[i].st = coopbuild::BuildMsg(); g_wait[i].keptMade = 0;
             return;
         }
-    if ((int)(g_pend.size() + g_wait.size()) >= kPendCap)
-    {
-        ++g_pendingDropped;
-        std::sprintf(line, "[BUILD] <- PLACE key=%s DROPPED: %d copies already pending", m.key.c_str(), kPendCap);
-        BdLogCapped(line);
-        return;
-    }
     BdPending p;
     p.m = m;
     p.tries = 0;
@@ -38304,13 +42463,14 @@ void BuildOwnRows(std::vector<coopown::BuildRow>* rows, std::vector<std::string>
     for (size_t t = 0; t < g_tomb.size(); ++t)   /* P87: this world's tombstones - one "~t" row each (a REMOVE and an empty STATE) */
     {
         coopbuild::BuildMsg tm, ts;
-        tm.kind = coopbuild::kBuildRemove; tm.key = g_tomb[t]; tm.reason = coopbuild::kBuildReasonDismantled;
+        tm.kind = coopbuild::kBuildRemove; tm.key = g_tomb[t]; tm.reason = (unsigned char)BdRemovedReason(g_tomb[t]);
         {   /* P87 fold 1: the tail - its placement's nonce and, for layout furniture, its host's key (a row read back without the tail stays without it) */
             std::map<std::string, BdTombInfo>::const_iterator ti = g_tombInfo.find(g_tomb[t]);
             if (ti != g_tombInfo.end() && ti->second.tail != 0)
             {
                 tm.nonce = ti->second.nonce;
-                tm.rmFlags = (unsigned char)(coopbuild::kBuildRmTombTail | (ti->second.furn != 0 ? coopbuild::kBuildRmFurniture : 0));
+                tm.rmFlags = (unsigned char)(coopbuild::kBuildRmTombTail | (ti->second.furn != 0 ? coopbuild::kBuildRmFurniture : 0)
+                                             | (piecerec::PieceTookHas(PcrTookOf(piecerec::MakePieceRecId(g_tomb[t])), ti->second.nonce) != 0 ? coopbuild::kBuildRmOwed : 0));
                 if (ti->second.furn != 0) tm.hostKey = ti->second.hostKey;
             }
         }
@@ -38600,7 +42760,7 @@ void BuildCopyListFromBase(const std::vector<coopown::BuildRow>& rows, const cha
         if (coopbuild::BuildCopyRowIs(rows[i].key))
         {
             coopbuild::BuildCopyRec cr;
-            if (coopbuild::BuildCopyRowRead(rows[i].key, rows[i].place, rows[i].state, &cr)) cl.push_back(cr);
+            if (coopbuild::BuildCopyRowRead(rows[i].key, rows[i].place, rows[i].state, &cr)) { (void)BdWallNotHouse(&cr); cl.push_back(cr); }
             else ++g_clBadRows;
             continue;
         }
@@ -38617,6 +42777,24 @@ void BuildRestoreEdgeDone()
     PcaRestoreEdge();
     if (g_ownRowsHeldNow > 0) BdOwnDirty(1);   /* rows that waited for pp.build to be handed over (BdHouseSettle) */
 }
+/* pp.build's rows as the next write keeps them (store.cpp OwnBuildWrite): the key of each own row whose piece record names another player,
+   added to *retired. An own row standing in the registry is not judged here (PcaOwnRowYield ends it), nor the list's other kinds of row
+   (copies, tombstones, gone markers). */
+void BuildSavedRowsOfOthers(const std::vector<coopown::BuildRow>& base, std::vector<std::string>* retired)
+{
+    for (size_t i = 0; i < base.size(); ++i)
+    {
+        const std::string& key = base[i].key;
+        if (coopbuild::BuildCopyRowIs(key) || g_pcrKept.count(piecerec::MakePieceRecId(key)) == 0) continue;
+        std::map<std::string, BdReg>::const_iterator r = g_reg.find(key);
+        if (r != g_reg.end() && r->second.gen == g_bdGen && r->second.own != 0 && r->second.via != 3) continue;
+        coopbuild::BuildMsg m;
+        if (coopbuild::DecodeBuildSaved(base[i].place.data(), base[i].place.size(), &m) != coopbuild::kBuildDecodeOk || m.kind != coopbuild::kBuildPlace || m.key != key) continue;
+        if (PcaSavedRowGoes(key, m.nonce, "write") == 0) continue;
+        g_pcaPpHeld.erase(key);
+        retired->push_back(key);
+    }
+}
 int BuildRestoreQueue(const std::vector<coopown::BuildRow>& rows)
 {
     int queued = 0;
@@ -38629,10 +42807,11 @@ int BuildRestoreQueue(const std::vector<coopown::BuildRow>& rows)
         coopbuild::BuildMsg m, st;
         const int a = coopbuild::DecodeBuildSaved(rows[i].place.data(), rows[i].place.size(), &m);
         const int s = coopbuild::DecodeBuildSaved(rows[i].state.data(), rows[i].state.size(), &st);
+        if (a == coopbuild::kBuildDecodeOk && m.kind == coopbuild::kBuildPlace) (void)BdWallNotHouse(&m);
         if (coopbuild::BuildCopyRowIs(rows[i].key))
         {   /* P87 root: a copy-list row - read after every own row (BdCopyListLoaded) */
             coopbuild::BuildCopyRec cr;
-            if (coopbuild::BuildCopyRowRead(rows[i].key, rows[i].place, rows[i].state, &cr)) clRows.push_back(cr);
+            if (coopbuild::BuildCopyRowRead(rows[i].key, rows[i].place, rows[i].state, &cr)) { (void)BdWallNotHouse(&cr); clRows.push_back(cr); }
             else
             {
                 ++g_clBadRows;
@@ -38664,13 +42843,18 @@ int BuildRestoreQueue(const std::vector<coopown::BuildRow>& rows)
             BdLogRestore(line);
             continue;
         }
+        if (a == coopbuild::kBuildDecodeOk && m.kind == coopbuild::kBuildPlace && m.key == rows[i].key && PcaSavedRowGoes(m.key, m.nonce, "restore") != 0)
+        {   /* another player's piece: not this game's row, so a copy-list row of the same key is read (a record not here yet: judged at its area) */
+            coopown::BuildRetireNote(&g_ownRetireOwed, m.key, g_bdGen);
+            BdOwnDirty(2);
+            continue;
+        }
         if (s == coopbuild::kBuildDecodeOk && st.kind == coopbuild::kBuildState && st.key == rows[i].key && !st.helpAcks.empty())
         {   /* help1: the confirmation rows come back with the row (a present piece too); fold 3: with its PLACE's nonce - used only for that placement */
             BdAckRestore& ar = g_helpAckRestore[rows[i].key];
             ar.acks = st.helpAcks;
             ar.nonce = (a == coopbuild::kBuildDecodeOk && m.kind == coopbuild::kBuildPlace) ? m.nonce : 0;
         }
-        g_pcaOwnRowKeys.insert(rows[i].key);   /* T-1240: a saved own row of this key (read whole or not): its restore keeps the dead-handle hold */
         if (s == coopbuild::kBuildDecodeOk && st.kind == coopbuild::kBuildState && st.key == rows[i].key && !st.groupLead.empty())
             (void)WgFactPut(rows[i].key, st.groupLead, st.groupIdx);   /* T-1408 fold 13: the owner's group fact back before its area loads */
         if (a != coopbuild::kBuildDecodeOk || m.kind != coopbuild::kBuildPlace || m.key != rows[i].key)
@@ -38681,7 +42865,7 @@ int BuildRestoreQueue(const std::vector<coopown::BuildRow>& rows)
             continue;
         }
         ownKeys.insert(m.key);   /* P87 root */
-        if (!m.hostKey.empty()) g_ppHouse[m.key] = m;   /* read by BdHouseSettle */
+        if (!m.hostKey.empty() || !m.mountKey.empty()) g_ppHouse[m.key] = m;   /* read by BdHouseSettle */
         if (m.nonce != 0) g_placeNonceRestore[m.key] = m.nonce;   /* help1 fold 4 (re-check #1): the placement's nonce, for the row the load scan registers */
         {
             std::map<std::string, BdReg>::iterator er = g_reg.find(m.key);
@@ -38697,20 +42881,10 @@ int BuildRestoreQueue(const std::vector<coopown::BuildRow>& rows)
             }
         }
         m.ownerSlot = coopbuild::kBuildOwnerSender;
-        int dup = 0;
-        for (size_t j = 0; j < g_pend.size(); ++j) if (g_pend[j].m.key == m.key) dup = 1;
-        for (size_t j = 0; j < g_wait.size(); ++j) if (g_wait[j].m.key == m.key) dup = 1;
-        if (dup != 0)
+        if (g_pend.Has(m.key) || g_wait.Has(m.key))
         {
             ++g_rsRefused;
             _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] restore key=%.63s refused (a PLACE for this key is already waiting here) owner=mine", m.key.c_str());
-            BdLogRestore(line);
-            continue;
-        }
-        if ((int)(g_pend.size() + g_wait.size()) >= kPendCap)
-        {
-            ++g_rsFailed;
-            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] restore key=%.63s FAILED: the pending list is full (%d) owner=mine", m.key.c_str(), kPendCap);
             BdLogRestore(line);
             continue;
         }
@@ -38752,8 +42926,9 @@ std::string BuildRestoreText()
                 (long long)g_dmOweRemove.size(), g_dmOweAdded, g_dmOweSent, g_dmOweForgot,
                 g_orChecked, g_orRestored, g_orNotPlayer, g_orMissing, g_orFaulted, g_orOtherPlayer,
                 g_orWorldNode, g_orTeardown, g_orFurnRemoved, g_orFurnKept, g_orHeldMade);
-    char pz[160];   /* T-1525: the present piece with no row - registered and owed, its record applied, or waiting for its area's records */
-    _snprintf_s(pz, sizeof(pz), _TRUNCATE, " buildRestorePresent[registered,record,wait]=%lld,%lld,%lld", g_rsPresentRegistered, g_rsPresentRecord, g_rsPresentWait);
+    char pz[420];   /* T-1525: the present piece with no row - registered and owed, its record applied, or waiting for its area's records; then houses' dead entries */
+    _snprintf_s(pz, sizeof(pz), _TRUNCATE, " buildRestorePresent[registered,record,wait]=%lld,%lld,%lld deadEntries[searches,houses,made,held,waitedMade,placeHeld]=%lld,%lld,%lld,%lld,%lld,%lld",
+                g_rsPresentRegistered, g_rsPresentRecord, g_rsPresentWait, g_deadPassed, g_deadHouses, g_deadMade, g_deadHeld, g_waitedMade, g_looseHeld);
     return std::string(b) + pz + BdP87Text();   /* P87 */
 }
 
@@ -38937,10 +43112,10 @@ std::string BuyHouseCommand(const std::string& argIn)
    the engine's own setFaction. */
 int BdOwnedByCount(void* f, std::string* keys)
 {
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0, c = 0;
     if (f == 0) return 0;
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     for (int i = 0; i < n; ++i)
     {
         if (BdOwnerPod(list[i]) != f) continue;
@@ -39010,9 +43185,9 @@ std::string BuildGiveCommand(const std::string& arg)
     }
     float cp[3];
     if (!BdFindMyCharPos(mine, cp)) return "error buildgive: no own player-faction character with a readable position";
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0, matched = 0;
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     const bool nearest = std::strcmp(what, "nearest") == 0;
     void* best = 0; float bd = 1.0e30f;
     /* T-1218: by key, the ONE loaded building whose key holds the text (the exact key wins: that building, not the nearest copy of
@@ -39066,6 +43241,29 @@ std::string BuildGiveCommand(const std::string& arg)
     DebugLog(std::string("[BUILD] ") + l);
     return std::string(l);
 }
+#ifdef SW_DEV_BUILD
+std::string BdTurretSplitLever(const std::string& arg)   /* TEST-ONLY, MAIN THREAD: `turretsplit` */
+{
+    BdTurretSplitTake();   /* a file armed now is the next launch's */
+    const std::string p = BdTurretSplitPath();
+    if (p.empty()) return "error turretsplit no-folder";
+    if (arg == "status")
+        return "ok turretsplit now='" + g_tsPart + "'" + (U8GetFileAttributes(p.c_str()) != INVALID_FILE_ATTRIBUTES ? " next=armed" : " next=off");
+    if (arg == "disarm")
+    {
+        if (!U8DeleteFile(p.c_str()) && U8GetFileAttributes(p.c_str()) != INVALID_FILE_ATTRIBUTES) return "error turretsplit delete";
+        return "ok turretsplit disarmed";
+    }
+    if (arg.compare(0, 4, "arm ") != 0 || arg.size() < 5 || arg.size() > 4 + 100) return "error turretsplit arm <key part> | disarm | status";
+    const std::string part = arg.substr(4);
+    FILE* const f = U8fopen(p.c_str(), "wb");
+    if (f == 0) return "error turretsplit write";
+    const bool wrote = std::fwrite(part.data(), 1, part.size(), f) == part.size();
+    if (std::fclose(f) != 0 || !wrote) { U8DeleteFile(p.c_str()); return "error turretsplit write"; }
+    DebugLog("[BUILD] TEST turretsplit armed for the next launch: '" + part + "'");
+    return "ok turretsplit armed " + part;
+}
+#endif
 std::string BuildListCommand()
 {
     int n = 0, live = 0;
@@ -39198,9 +43396,10 @@ int BuildRecordedOwnerSlot(const char* key)
    The writer's look and the asker's look (PwLook) run on the main thread only. A detour on the main thread looks at once; the
    engine also runs both steps OFF the main thread (T1323: offMain 5,695,914 against 1 row - the battery charge of the battery bank
    and the loom ran nowhere else), and there the detour gates, counts (offMain) and marks the piece (PwMark: the piece's P7n key
-   and its address as a hint, into a fixed queue under g_pwMarkCs, a piece's own gap-table slot at most once per kPowerMarkGapMs,
-   any slot at most once per half of it - powerwire::PowerMarkPick; the slots are read without the lock and the lock is taken
-   only when a mark is due; while engine writes are blocked - a pause, a load, a teardown - the drain is skipped and nothing is queued,
+   and its address as a hint, into a fixed queue under g_pwMarkCs) only when the main thread does not know the piece yet or it changed
+   since (its switch moved, its owner changed, another object stands at its address: PwKnown, one shared-lock lookup). A known piece is
+   looked at by the round (PwPaceRun): every row about once a second, a crafting bench every 250 ms, a part of them each frame. While
+   engine writes are blocked - a pause, a load, a teardown - the drain is skipped, no row ages and nothing is queued,
    counted blocked). The K2 safe point (PowerDrain -> PwMarkDrain) re-proves each marked piece by key (ObjectByPositionKeyHint: the hint is used only once the resolver's own liveness walk finds it) and
    looks at it. The test lever bldset's power / battery / stock writes, a kept power lay and a switch done for an ask mark their
    piece too, forced past the gap, into a main-thread list the same drain takes (no lock, never dropped).
@@ -39229,18 +43428,21 @@ typedef void (*PwInputsFn)(void* b, float amount);
 PwChargeFn orig_pwCharge = 0;
 PwInputsFn orig_pwInputs = 0;
 int g_hkPwCharge = -2, g_hkPwInputs = -2;
-const DWORD kPwDecideMs = 1000;     /* a row's key, class and writer asked again this often */
+const DWORD kPwDecideMs = 900;      /* a row's key, class and writer asked again this often: a little under the round of looks, so each look finds it due */
 const DWORD kPwRefreshMs = 30000;   /* the writer sends each piece at least this often */
-const DWORD kPwStaleMs = 2000;      /* a pointer not looked at this long (a main-thread detour or the look queue's drain) starts a new row (a world load, a new object) */
-const DWORD kPwForgetMs = 10000;    /* a row not seen this long is dropped */
+const DWORD kPwStaleMs = powerwire::kPowerRowStaleMs;   /* a row's values and published verdict are used while its last look is this fresh, by the looks' clock (PwClock) */
+const DWORD kPwForgetMs = 10000;    /* a published row verdict not renewed this long is dropped; a piece not followed this long starts a new freeze */
 const DWORD kPwAskGapMs = 2000;     /* one ask per piece per this long */
 const DWORD kPwFailGapMs = 1000;    /* a send with no road is tried again after this long */
 const DWORD kPwWaitMs = kPwRefreshMs;   /* a POWER_STATE whose writer's or sender's slot is not known is kept this long (the writer resends within it) */
-const size_t kPwRowCap = 2048, kPwInCap = 512, kPwAskCap = 32;
+const size_t kPwInCap = 16384, kPwAskCap = 32;   /* POWER_STATEs waiting, one per piece; asks waiting for one drain */
+const int kPwApplyPerDrain = 512;   /* POWER_STATEs written in one drain; the rest wait for the next */
+const size_t kPwHintCap = 16384;    /* pieces whose last address is remembered by key */
 volatile LONGLONG g_pwGatedBurn = 0, g_pwGatedCharge = 0;
 volatile LONGLONG g_pwOffMainCharge = 0, g_pwOffMainFuel = 0, g_pwOffMainPub = 0;   /* off-main charge steps, off-main fuel steps, off-main steps the published verdict decided (H-P47a) */
 long long g_pwSent = 0, g_pwSendFail = 0, g_pwRecv = 0, g_pwApplied = 0, g_pwRefused = 0, g_pwNoPiece = 0, g_pwFaulted = 0, g_pwDropped = 0;
 long long g_pwAsks = 0, g_pwAskFail = 0, g_pwUndone = 0, g_pwAskRecv = 0, g_pwAskDone = 0, g_pwAskRefused = 0, g_pwRowFull = 0;
+long long g_pwQuietFound = 0, g_pwPaced = 0, g_pwRowsGone = 0, g_pwApplyLeft = 0, g_pwSwitchKept = 0;   /* pieces found to need no row; looks the round made; rows dropped with their piece; POWER_STATEs left for the next drain; a player's fresh switch kept against one */
 long long g_pwOffNetNotSent = 0, g_pwOffNetNoAsk = 0;   /* sends due for a piece off the power network with no stocks, not made; asks due on one, not made */
 long long g_pwWaitDropped = 0, g_pwAskReadFault = 0;   /* POWER_STATEs dropped after kPwWaitMs with a slot still unknown; asks refused on a faulted read */
 int g_pwSaidFirst = 0, g_pwSaidEvent = 0;   /* [POWER] lines per budget (powerwire::PowerSayKind, kPowerSayCap each per process; the REPORT line is not counted) */
@@ -39261,39 +43463,133 @@ struct PwRow
     DWORD gridAt; int grid;              /* a battery's town grid on-battery flag (+0x470) last read, and when (-1 not read) */
     int barRead;                         /* T-1047 step 2b review fold 4: the last look's read had a production bar (PwRead hasBar) */
     DWORD craftAt; int craftDue;         /* a crafting bench: its craft section last noted (0 never), and a player's change marked since */
+    int area;                            /* the map area its key names (PcrSecOfId), -1 none */
+    int hasIds; unsigned int ids[5];     /* the object's own handle, read at the last look: tells it from another object at the address, and proves it still stands */
     PwRow() : seenAt(0), decidedAt(0), sentAt(0), failAt(0), askAt(0), decided(0), power(0), prod(0), writer(0), slot(-1),
-              ever(0), sOn(0), sGets(0), sN(0), sBat(0.0f), held(0), hOn(0), rec(0), recBase(0), gridAt(0), grid(-1), barRead(0), craftAt(0), craftDue(0) { for (unsigned i = 0; i < powerwire::kPowerMaxStocks; ++i) sStock[i] = 0.0f; }
+              ever(0), sOn(0), sGets(0), sN(0), sBat(0.0f), held(0), hOn(0), rec(0), recBase(0), gridAt(0), grid(-1), barRead(0), craftAt(0), craftDue(0), area(-1), hasIds(0) { std::memset(ids, 0, sizeof ids); for (unsigned i = 0; i < powerwire::kPowerMaxStocks; ++i) sStock[i] = 0.0f; }
 };
-std::map<void*, PwRow> g_pwRows;          /* MAIN THREAD: by the pointer a detour was handed (or the drain resolved) */
+std::map<void*, PwRow> g_pwRows;          /* MAIN THREAD: by the pointer a detour was handed (or the drain resolved); every piece that needs one has one */
+std::set<void*> g_pwBenches;              /* MAIN THREAD: the rows that are crafting benches, looked at more often */
+arealook::AreaBook<void*> g_pwAreaRows;   /* MAIN THREAD: the rows by PwRow::area, so an area that unloads costs its own rows only */
+/* MAIN THREAD: the only places a row's area is set, a row is begun anew, and a row goes */
+void PwRowArea(void* b, PwRow& r, int area) { g_pwAreaRows.Move(b, r.area, area); r.area = area; }
+void PwRowAnew(void* b, PwRow& r) { PwRowArea(b, r, -1); r = PwRow(); }
+void PwRowErase(std::map<void*, PwRow>::iterator it)
+{
+    g_pwAreaRows.Move(it->first, it->second.area, -1);
+    g_pwBenches.erase(it->first);
+    g_pwRows.erase(it);
+}
+/* THE LOOKS' CLOCK, ms: moved on by PowerDrain alone, by the time since its last run but at most powerwire::kPowerStepMaxMs. A row's
+   age counts only time in which it could have been looked at, so neither a pause, a load nor a slow frame makes one old. */
+volatile LONG g_pwClock = 1;
+LONG PwClock() { return ::InterlockedCompareExchange(&g_pwClock, 0, 0); }
+/* ANY THREAD: the piece at address b, its switch and its "use battery" setting as one number (powerwire::PowerPieceMark); 0 = not read */
+LONG64 PwPieceMark(void* b)
+{
+    unsigned int ids[5];
+    BdPowerPod pw;
+    std::memset(&pw, 0, sizeof pw);
+    if (ObjectHandIds(b, ids) == 0 || BdPowerReadPod(b, &pw) == 0) return 0;
+    return (LONG64)powerwire::PowerPieceMark(ids[3], ids[4], pw.on, BdPowerNetPod(b), pw.gets);
+}
+int PwIntPod(const void* b, size_t off, int* v);   /* below */
+/* ANY THREAD: piece b's battery level and, for a production class (prod), its stocks, bar and work state as one number
+   (powerwire::PowerValuesMark); 0 = not read */
+LONG64 PwPieceVals(void* b, int prod)
+{
+    BdPowerPod pw;
+    std::memset(&pw, 0, sizeof pw);
+    if (BdPowerReadPod(b, &pw) == 0) return 0;
+    float stock[powerwire::kPowerMaxStocks];
+    float bar = 0.0f;
+    int hasBar = 0, n = 0, state = 0;
+    if (prod != 0)
+    {
+        int cnt = -1;
+        if (BdProdReadPod(b, &bar, &hasBar, stock, (int)powerwire::kPowerMaxStocks, &cnt) == 0) return 0;
+        if (cnt > 0 && cnt <= (int)powerwire::kPowerMaxStocks) n = cnt;
+        if (hasBar != 0 && PwIntPod(b, kBdProdState, &state) == 0) state = 0;
+    }
+    return (LONG64)powerwire::PowerValuesMark(pw.battery, stock, n, hasBar, bar, state);
+}
 /* H-P47a: each power piece's writer verdict as the main thread decided it (PwRowFor: ProdWriterDecide), published for an engine step
    OFF the main thread, where the owner check cannot answer for a player's piece (ProdStepWriterHere -> none) and the live owner read
    cannot be made. The map's shape (insert, erase) changes on the main thread only, under g_pwPubLock taken exclusive with a TRY,
    never waited for (a refused try is counted pubBusy and made again at the piece's next look, the next 5 s sweep or the next drain);
    a held entry's verdict and look time are written by the main thread alone with interlocked stores, under no lock. An off-main step
    takes the lock shared, finds the piece (no allocation) and reads both. A verdict is honoured only while its row is live (looked at
-   within kPwStaleMs: powerwire::PowerStepSource), so an address a new object takes is never judged by the old piece's verdict. */
-struct PwPub { LONG writer; LONG at; PwPub() : writer(0), at(0) {} };
+   within kPwStaleMs: powerwire::PowerStepSource), so an address a new object takes is never judged by the old piece's verdict for long.
+   The entry also says what the main thread knows of the piece (kind: powerwire::kPowerPub*) and the piece and switch it was said of
+   (mark: PwPieceMark), so an engine step can tell that there is nothing new to look at. vals = the row's values at that look
+   (PwPieceVals; prod: whether they hold a production class's), so a step can tell that they moved. `at` is on the looks' clock. */
+struct PwPub { LONG64 mark; LONG64 vals; LONG writer; LONG at; LONG kind; LONG prod; PwPub() : mark(0), vals(0), writer(0), at(0), kind(powerwire::kPowerPubAsk), prod(0) {} };
 std::map<void*, PwPub> g_pwPub;
 SRWLOCK g_pwPubLock = SRWLOCK_INIT;
 int g_pwPubClearOwed = 0;      /* MAIN THREAD: a world teardown's clear that found the lock busy, made by the next PowerDrain */
 long long g_pwPubBusy = 0;     /* MAIN THREAD: tries of g_pwPubLock refused (each made again later) */
-/* MAIN THREAD: piece b's verdict published with its look time now; a piece not yet held is inserted only when the verdict names a writer */
-void PwPublish(void* b, int writer, DWORD now)
+/* MAIN THREAD: what is known of piece b published with its look time now (kind, mark, vals, prod: PwPub) */
+void PwPublish(void* b, int writer, int kind, LONG64 mark, LONG64 vals = 0, int prod = 0)
 {
+    const LONG at = PwClock();
     std::map<void*, PwPub>::iterator it = g_pwPub.find(b);   /* only this thread changes the shape: found without the lock */
     if (it != g_pwPub.end())
     {
+        ::InterlockedExchange64(&it->second.mark, mark);
+        ::InterlockedExchange64(&it->second.vals, vals);
+        ::InterlockedExchange(&it->second.prod, (LONG)prod);
         ::InterlockedExchange(&it->second.writer, (LONG)writer);
-        ::InterlockedExchange(&it->second.at, (LONG)now);
+        ::InterlockedExchange(&it->second.at, at);
+        ::InterlockedExchange(&it->second.kind, (LONG)kind);
         return;
     }
-    if (writer == coopfarm::kProdWriterNone) return;
     if (::TryAcquireSRWLockExclusive(&g_pwPubLock) == 0) { ++g_pwPubBusy; return; }   /* the piece's next look publishes it */
     PwPub& p = g_pwPub[b];
-    p.writer = (LONG)writer; p.at = (LONG)now;
+    p.mark = mark; p.vals = vals; p.writer = (LONG)writer; p.at = at; p.kind = (LONG)kind; p.prod = (LONG)prod;
     ::ReleaseSRWLockExclusive(&g_pwPubLock);
 }
-/* ANY THREAD: piece b's published verdict; 1 = one is held (*writer, *age = ms since the main thread last looked at the piece) */
+/* ANY THREAD: piece b's owner changed, or the mod wrote it - what is known of it no longer stands (its next engine step has it looked at) */
+void PwPubAskAgain(void* b)
+{
+    if (b == 0) return;
+    ::AcquireSRWLockShared(&g_pwPubLock);
+    std::map<void*, PwPub>::iterator it = g_pwPub.find(b);
+    if (it != g_pwPub.end()) ::InterlockedExchange(&it->second.kind, (LONG)powerwire::kPowerPubAsk);
+    ::ReleaseSRWLockShared(&g_pwPubLock);
+}
+/* ANY THREAD: 1 = piece b, as it stands now (mark), is known and the answer still stands (*kind which: powerwire::kPowerPub*); 2 = it was
+   known and changed, or a stock of its row ran out; 3 = its row's values moved and are due for a look (powerwire::PowerValuesDue); 0 = not
+   known */
+int PwKnown(void* b, LONG64 mark, int* kind)
+{
+    int res = 0, prod = 0;
+    unsigned int age = 0;
+    LONG64 vals = 0;
+    *kind = powerwire::kPowerPubAsk;
+    ::AcquireSRWLockShared(&g_pwPubLock);
+    std::map<void*, PwPub>::iterator it = g_pwPub.find(b);
+    if (it != g_pwPub.end())
+    {
+        const int k = (int)::InterlockedCompareExchange(&it->second.kind, 0, 0);
+        const LONG64 m = ::InterlockedCompareExchange64(&it->second.mark, 0, 0);
+        const LONG at = ::InterlockedCompareExchange(&it->second.at, 0, 0);
+        age = (unsigned int)((DWORD)PwClock() - (DWORD)at);
+        if (k == powerwire::kPowerPubAsk || mark == 0 || m != mark) res = 2;
+        else if (powerwire::PowerPubStands(k, age) != 0)
+        {
+            res = 1; *kind = k;
+            if (k == powerwire::kPowerPubRow) { vals = ::InterlockedCompareExchange64(&it->second.vals, 0, 0); prod = (int)::InterlockedCompareExchange(&it->second.prod, 0, 0); }
+        }
+    }
+    ::ReleaseSRWLockShared(&g_pwPubLock);
+    if (vals != 0)
+    {
+        const int due = powerwire::PowerValuesDue((unsigned long long)vals, (unsigned long long)PwPieceVals(b, prod), age);
+        if (due != 0) { res = (due == 2) ? 2 : 3; *kind = powerwire::kPowerPubAsk; }
+    }
+    return res;
+}
+/* ANY THREAD: piece b's published verdict; 1 = one is held (*writer, *age = ms of the looks' clock since the main thread last looked at the piece) */
 int PwPublished(void* b, int* writer, unsigned int* age)
 {
     int have = 0;
@@ -39303,7 +43599,7 @@ int PwPublished(void* b, int* writer, unsigned int* age)
     {
         *writer = (int)::InterlockedCompareExchange(&it->second.writer, 0, 0);
         const DWORD at = (DWORD)::InterlockedCompareExchange(&it->second.at, 0, 0);
-        *age = (unsigned int)(::GetTickCount() - at);
+        *age = (unsigned int)((DWORD)PwClock() - at);
         have = 1;
     }
     ::ReleaseSRWLockShared(&g_pwPubLock);
@@ -39321,9 +43617,9 @@ int PwStepWriter(void* b, int* fromPub)
     *fromPub = (src == powerwire::kPowerFromPublished) ? 1 : 0;
     return powerwire::PowerStepWriter(src, live, pub);
 }
-/* MAIN THREAD (PowerDrain's 5 s sweep; all = a world teardown): published verdicts not looked at for kPwForgetMs dropped (all: every
+/* MAIN THREAD (PowerDrain's 5 s sweep; all = a world teardown): published answers not renewed for kPwForgetMs dropped (all: every
    one). 0 = the lock was busy - the next round drops them (meanwhile a reader ignores a verdict older than kPwStaleMs) */
-int PwPubSweep(DWORD now, int all)
+int PwPubSweep(int all)
 {
     if (g_pwPub.empty()) return 1;
     if (::TryAcquireSRWLockExclusive(&g_pwPubLock) == 0) { ++g_pwPubBusy; return 0; }
@@ -39331,7 +43627,8 @@ int PwPubSweep(DWORD now, int all)
     else
         for (std::map<void*, PwPub>::iterator it = g_pwPub.begin(); it != g_pwPub.end(); )
         {
-            if ((DWORD)(now - (DWORD)it->second.at) > kPwForgetMs) g_pwPub.erase(it++);
+            const DWORD keep = (it->second.kind == powerwire::kPowerPubQuiet) ? powerwire::kPowerQuietMs + kPwForgetMs : kPwForgetMs;
+            if ((DWORD)PwClock() - (DWORD)it->second.at > keep) g_pwPub.erase(it++);
             else ++it;
         }
     ::ReleaseSRWLockExclusive(&g_pwPubLock);
@@ -39346,22 +43643,19 @@ std::vector<PwAskOut> g_pwAskOut;         /* MAIN THREAD: switches changed here 
 std::map<std::string, void*> g_pwHint;    /* MAIN THREAD: the last piece per key, re-proved on use */
 DWORD g_pwSweepAt = 0;
 /* the look queue: ANY THREAD writes it under g_pwMarkCs (PwMark), the K2 safe point takes it (PwMarkDrain). PODs only. */
-const int kPwMarkCap = 256;         /* marked pieces waiting for one drain; an off-main mark past this is dropped (droppedFull) and comes again after the gap.
+const int kPwMarkCap = 256;         /* marked pieces waiting for one drain; an off-main mark past this is dropped (droppedFull) and comes again at a later step.
                                        While engine writes are blocked the drain is skipped and no off-main mark is queued (counted blocked) */
-const int kPwMarkSlots = 512;       /* the gap table (a power of two); a piece probes powerwire::kPowerMarkProbe slots from its address's hash */
-struct PwMarkRec { void* hint; char key[kKeyCap]; };
-/* written only under g_pwMarkCs; read first without it (aligned, volatile): a torn or stale read only makes a wrong first guess,
-   which the check under the lock corrects - a duplicate mark is one more look, a missed one comes again on a later step */
-struct PwMarkSlot { void* volatile b; volatile DWORD at; };
+const int kPwMarkKept = 64;         /* of those, places only a changed piece takes: a switch finds one while thousands are new or have moving values */
+struct PwMarkRec { void* hint; LONG64 mark; char key[kKeyCap]; };   /* key empty: it did not read */
 PwMarkRec g_pwMarkQ[kPwMarkCap];
-int g_pwMarkN = 0;
-PwMarkSlot g_pwMarkSlot[kPwMarkSlots];
+volatile LONG g_pwMarkN = 0;        /* written under g_pwMarkCs; read without it only to see that the queue is full */
 CRITICAL_SECTION g_pwMarkCs;
 volatile LONG g_pwMarkInit = 0;
 PwMarkRec g_pwMarkTake[kPwMarkCap];   /* MAIN THREAD: PwMarkDrain's copy */
 std::vector<PwMarkRec> g_pwMarkMain;  /* MAIN THREAD: forced marks made on the main thread, taken by the drain; no lock, never dropped */
 volatile LONGLONG g_pwMarked = 0, g_pwMarkFull = 0, g_pwMarkNoKey = 0;
 volatile LONGLONG g_pwMarkBusy = 0, g_pwMarkBlocked = 0;
+volatile LONGLONG g_pwMarkNew = 0, g_pwMarkChanged = 0, g_pwMarkMoved = 0;   /* engine steps on a piece not known yet, on one that changed since its last look, on one whose values moved */
 long long g_pwMarkDrained = 0, g_pwMarkLooked = 0, g_pwMarkStale = 0, g_pwMarkSame = 0;
 /* the main thread only tries the lock: at the K2 safe point the engine holds its worker, which may hold it (busy counts a miss) */
 int PwMarkLock()
@@ -39371,60 +43665,47 @@ int PwMarkLock()
     ::InterlockedIncrement64(&g_pwMarkBusy);
     return 0;
 }
-/* piece b's window of the gap table read into kind / age (powerwire::PowerMarkPick); returns the table index of window slot 0 */
-int PwMarkWindow(void* b, DWORD now, int* kind, unsigned int* age)
-{
-    const uintptr_t p = (uintptr_t)b;
-    const int base = (int)(((p >> 4) ^ (p >> 13)) & (uintptr_t)(kPwMarkSlots - 1));
-    for (int i = 0; i < powerwire::kPowerMarkProbe; ++i)
-    {
-        const PwMarkSlot& s = g_pwMarkSlot[(base + i) & (kPwMarkSlots - 1)];
-        void* const o = s.b;
-        kind[i] = (o == b) ? 1 : (o == 0 ? 0 : 2);
-        age[i] = (unsigned int)(now - s.at);
-    }
-    return base;
-}
-/* ANY THREAD: mark piece b for a look on the main thread. force = a write the mod made (passes the gap). Off the main thread no
-   allocation, and the lock is taken only when the window says a mark is due */
+/* ANY THREAD: mark piece b for a look on the main thread. force 1 = a write the mod made, a player's change or a finished order: always
+   queued. force 0 = an engine step: queued only when the main thread does not know the piece, it changed since, or its values move and its
+   last look is powerwire::kPowerMarkGapMs old (PwKnown) - any other is looked at by the round. Off the main thread no allocation, and the lock is taken only when a mark is due */
 void PwMark(void* b, int force)
 {
     if (b == 0 || ::InterlockedCompareExchange(&g_pwMarkInit, 0, 0) == 0) return;
     PwMarkRec e;
     e.hint = b;
+    e.mark = PwPieceMark(b);
+    e.key[0] = 0;
+    int known = 2;
+    if (force == 0)
+    {
+        int kind = 0;
+        known = PwKnown(b, e.mark, &kind);
+        if (known == 1) return;
+        ::InterlockedIncrement64(known == 2 ? &g_pwMarkChanged : (known == 3 ? &g_pwMarkMoved : &g_pwMarkNew));
+    }
+    else PwPubAskAgain(b);
     if (force != 0 && BdOnMain() != 0)
-    {   /* the main thread's own list: no lock, no slot stamped; an off-main mark of the same piece before the drain is one look */
+    {   /* the main thread's own list: no lock; an off-main mark of the same piece before the drain is one look */
         if (ObjectPositionKey(b, e.key, kKeyCap, "", 3, 0) == 0 || e.key[0] == 0) { ::InterlockedIncrement64(&g_pwMarkNoKey); return; }
         g_pwMarkMain.push_back(e);
         ::InterlockedIncrement64(&g_pwMarked);
         return;
     }
-    int kind[powerwire::kPowerMarkProbe];
-    unsigned int age[powerwire::kPowerMarkProbe];
-    PwMarkWindow(b, ::GetTickCount(), kind, age);
-    if (powerwire::PowerMarkPick(kind, age, powerwire::kPowerMarkProbe, force) < 0) return;   /* not due: no lock taken */
+    const int cap = (known == 2) ? kPwMarkCap : kPwMarkCap - kPwMarkKept;
+    if ((int)g_pwMarkN >= cap) { ::InterlockedIncrement64(&g_pwMarkFull); return; }   /* no key is built for a queue that is full */
     /* EngineWritesBlocked is an any-thread read (store.cpp: interlocked load / teardown depths; GameplayRunning a main-written
        bool, a stale read is one frame late): while it holds, PowerDrain skips the drain, so nothing is queued and no key is read */
-    const int blocked = EngineWritesBlocked() ? 1 : 0;
-    const int hasKey = (blocked == 0 && ObjectPositionKey(b, e.key, kKeyCap, "", 3, 0) != 0 && e.key[0] != 0) ? 1 : 0;
+    if (EngineWritesBlocked()) { ::InterlockedIncrement64(&g_pwMarkBlocked); return; }
+    const int hasKey = (ObjectPositionKey(b, e.key, kKeyCap, "", 3, 0) != 0 && e.key[0] != 0) ? 1 : 0;
+    if (hasKey == 0) e.key[0] = 0;   /* queued all the same: the drain remembers that this piece has no key (kPowerPubMissing) */
     if (PwMarkLock() == 0) return;
-    const DWORD now = ::GetTickCount();   /* under the lock: never earlier than a stamp another thread made before it */
-    const int base = PwMarkWindow(b, now, kind, age);
-    const int pick = powerwire::PowerMarkPick(kind, age, powerwire::kPowerMarkProbe, force);
-    const int out = powerwire::PowerMarkOutcome(blocked, hasKey, g_pwMarkN < kPwMarkCap ? 1 : 0);
-    if (pick >= 0 && out == powerwire::kPowerMarkQueued) g_pwMarkQ[g_pwMarkN++] = e;
-    /* stamped when queued; an unforced mark that is blocked, has no key or finds no room is stamped too, so it is tried again after
-       the gap, not every step */
-    if (pick >= 0 && (out == powerwire::kPowerMarkQueued || force == 0))
-    {
-        PwMarkSlot& s = g_pwMarkSlot[(base + pick) & (kPwMarkSlots - 1)];
-        s.at = now;
-        s.b = b;
-    }
+    int waiting = 0;
+    for (int i = 0; i < (int)g_pwMarkN && waiting == 0; ++i) if (g_pwMarkQ[i].hint == b) waiting = 1;   /* one look answers both */
+    const int out = powerwire::PowerMarkOutcome(0, hasKey, (int)g_pwMarkN < cap ? 1 : 0);
+    if (waiting == 0 && out != powerwire::kPowerMarkFull && (int)g_pwMarkN < cap) { g_pwMarkQ[g_pwMarkN] = e; ++g_pwMarkN; }
     ::LeaveCriticalSection(&g_pwMarkCs);
-    if (pick < 0) return;   /* another thread marked it first */
-    ::InterlockedIncrement64(out == powerwire::kPowerMarkQueued ? &g_pwMarked : (out == powerwire::kPowerMarkBlocked ? &g_pwMarkBlocked
-                             : (out == powerwire::kPowerMarkNoKey ? &g_pwMarkNoKey : &g_pwMarkFull)));
+    if (waiting != 0) return;
+    ::InterlockedIncrement64(out == powerwire::kPowerMarkQueued ? &g_pwMarked : (out == powerwire::kPowerMarkNoKey ? &g_pwMarkNoKey : &g_pwMarkFull));
 }
 /* a [POWER] line on its budget (powerwire::PowerSayKind): first looks / first applies of a player's piece, and changes, each
    kPowerSayCap per process; kPowerSayNone prints nothing */
@@ -39754,8 +44035,7 @@ struct PwDiag
     PwDiag() : writer(0), slot(-1), quietSaid(0), valueHave(0), seenAt(0), frozenAt(0), valueAt(0) {}
 };
 std::map<std::string, PwDiag> g_pwDiag;   /* MAIN THREAD: by piece key */
-const size_t kPwDiagCap = 4096;
-const DWORD kPwDiagPruneMs = 600000;      /* a key not seen this long is dropped when the table is full */
+const DWORD kPwDiagPruneMs = 600000;      /* a key not seen this long is dropped (looked for once a minute, PowerDrain) */
 long long g_pwVerdictChanges = 0, g_pwVerdictOwned = 0, g_pwVerdictFirst = 0, g_pwFrozenStarts = 0, g_pwFrozenQuiet = 0, g_pwDiagFull = 0;
 int g_pwDiagFrozenNow = 0, g_pwDiagQuietNow = 0;   /* PowerDiagToken's last count on the main thread */
 const char* PwDiagWhy(int why)
@@ -39805,8 +44085,6 @@ void PwDiagDecided(void* b, const PwRow& r, DWORD now)
     int had = 1;
     if (it == g_pwDiag.end())
     {
-        if (g_pwDiag.size() >= kPwDiagCap) PwDiagPrune(now);
-        if (g_pwDiag.size() >= kPwDiagCap) { ++g_pwDiagFull; return; }
         it = g_pwDiag.insert(std::make_pair(r.key, PwDiag())).first;
         had = 0;
     }
@@ -39861,37 +44139,52 @@ void PwDiagDecided(void* b, const PwRow& r, DWORD now)
                 p.on, p.gets, p.bat, p.n, p.n > 0 ? p.stock[0] : -1.0f, g_pwFrozenQuiet);
     DebugLog(std::string(line));
 }
-/* MAIN THREAD: the row of a live piece, its key, class and writer asked again every kPwDecideMs; 0 when the table is full */
+/* MAIN THREAD: the row of a live piece, its key, class and writer asked again every kPwDecideMs; 0 = the piece needs none
+   (powerwire::PowerRowQuiet): remembered for powerwire::kPowerQuietMs, and asked again before that when its owner, its switch, its place
+   on the power network or the object at the address changes. There is no other reason for a piece to have no row. */
 void PccRunnerLeft(const std::string& key, void* b);   /* T-1587, below */
 PwRow* PwRowFor(void* b)
 {
     const DWORD now = ::GetTickCount();
+    const LONG64 mark = PwPieceMark(b);
     std::map<void*, PwRow>::iterator it = g_pwRows.find(b);
     if (it == g_pwRows.end())
     {
-        /* no room: the piece gets no decide, so a LIVE apply owed to it (g_pclOwe / g_pclLost) is never queued and the piece stays not
-           landed while the table is full - counted (rowFull), as the owed and dropped sizes are (owing, waitingDropped) */
-        if (g_pwRows.size() >= kPwRowCap) { ++g_pwRowFull; return 0; }
+        int kind = 0;
+        if (PwKnown(b, mark, &kind) == 1 && kind == powerwire::kPowerPubQuiet) return 0;
         it = g_pwRows.insert(std::make_pair(b, PwRow())).first;
     }
     PwRow& r = it->second;
     const std::string ranKey = (r.prod != 0 && r.writer == coopfarm::kProdWriterHere) ? r.key : std::string();   /* T-1587: a bench this game ran */
-    if ((DWORD)(now - r.seenAt) > kPwStaleMs) r = PwRow();
-    r.seenAt = now;
+    unsigned int ids[5];
+    const int idsRead = ObjectHandIds(b, ids);
+    if (idsRead != 0 && r.hasIds != 0 && (ids[3] != r.ids[3] || ids[4] != r.ids[4])) PwRowAnew(b, r);   /* another object stands at this address (a world load, a new building) */
     if (r.decided == 0 || (DWORD)(now - r.decidedAt) >= kPwDecideMs)
     {
         char k[kKeyCap];
         k[0] = 0;
-        if (ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0 || k[0] == 0) { r = PwRow(); r.seenAt = now; }
+        if (ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0 || k[0] == 0) PwRowAnew(b, r);
         else if (r.key != k)
         {
-            r = PwRow(); r.seenAt = now; r.key = k;
+            PwRowAnew(b, r); r.key = k;
             char cls[64];
             BdClassOf(b, cls, (int)sizeof cls);
             r.power = BdIsPowerClass(cls); r.prod = BdIsProdClass(cls);
+            PwRowArea(b, r, PcrSecOfId(piecerec::MakePieceRecId(r.key)));
+            if (r.prod != 0 && CraftBenchIs(b) != 0) g_pwBenches.insert(b); else g_pwBenches.erase(b);
+        }
+        int ownSlot = -1;
+        if (!r.key.empty() && r.prod == 0 && BdPowerNetPod(b) == 0
+            && powerwire::PowerRowQuiet(0, 0, BuildingOwnerClass(b, &ownSlot) == coopown::kOwnNone ? 1 : 0) != 0)
+        {   /* off the network, no production, nobody's: no game sends or writes anything for it */
+            if (!ranKey.empty()) PccRunnerLeft(ranKey, b);
+            PwRowErase(it);
+            PwPublish(b, coopfarm::kProdWriterNone, powerwire::kPowerPubQuiet, mark);
+            ++g_pwQuietFound;
+            return 0;
         }
         /* T-1459: the last values noted here when the writing leaves this game are marked from the piece record's own writer answer at the
-           area-map event (PcrRecheckOnEvents -> PieceRecLiveHandOff), not from this row (a row wiped after kPwStaleMs held no verdict) */
+           area-map event (PcrRecheckOnEvents -> PieceRecLiveHandOff), not from this row (a row begun anew held no verdict) */
         const int wasNotHere = (r.decidedAt != 0 && r.writer != coopfarm::kProdWriterHere) ? 1 : 0;   /* T-1047 step 2b review fold 1: this row had a verdict, not this game */
         r.writer = ProdWriterDecide(b, &r.slot);
         r.decided = 1; r.decidedAt = now;
@@ -39904,8 +44197,30 @@ PwRow* PwRowFor(void* b)
     }
     if (!ranKey.empty() && (r.key != ranKey || r.writer == coopfarm::kProdWriterOther))   /* T-1587: this game no longer runs that bench (a verdict of no writer yet is not a hand-off) */
         PccRunnerLeft(ranKey, b);   /* its running passed to another game, or the object at its place is no longer that bench */
-    PwPublish(b, r.writer, now);   /* H-P47a: the verdict and this look, for the engine's steps off the main thread */
+    r.seenAt = (DWORD)PwClock();
+    if (idsRead != 0) { r.hasIds = 1; std::memcpy(r.ids, ids, sizeof ids); }
+    PwPublish(b, r.writer, powerwire::kPowerPubRow, mark, r.power != 0 ? PwPieceVals(b, r.prod) : 0, r.prod);   /* H-P47a: the verdict and this look, for the engine's steps off the main thread */
     return &r;
+}
+/* MAIN THREAD: a row whose piece is gone, dropped; a bench this game ran ends its running here (T-1587; the area-unload event, PccAreaLeft,
+   normally came first). The iterator is spent. */
+void PwRowDrop(std::map<void*, PwRow>::iterator it)
+{
+    void* const b = it->first;
+    const std::string ran = (it->second.prod != 0 && it->second.writer == coopfarm::kProdWriterHere) ? it->second.key : std::string();
+    PwRowErase(it);
+    if (!ran.empty()) PccRunnerLeft(ran, b);
+}
+/* MAIN THREAD: 1 = the piece this row was made for still stands: the engine's handle table answers with this address for the handle the
+   row keeps, or the address is on the list of loaded buildings. The object itself is not read. */
+int PwRowStands(void* b, const PwRow& r)
+{
+    if (r.hasIds != 0 && (r.ids[3] != 0 || r.ids[4] != 0))
+    {
+        hand h(r.ids[3], r.ids[4], (itemType)r.ids[0], r.ids[1], r.ids[2]);
+        if ((void*)h.asBuilding() == b) return 1;
+    }
+    return ObjectStillActive(b);
 }
 /* MAIN THREAD (PwLook on the game that runs the piece's engine steps): a player's piece's live values noted into its piece record
    (PieceRecLiveNote decides by the band rule whether they are a change to write) */
@@ -40548,13 +44863,27 @@ void PccRunnerLeft(const std::string& key, void* b)
     if (was != 0) g_pccBk.erase(was);
     ::ReleaseSRWLockExclusive(&g_pccLock);
 }
-/* MAIN THREAD (the area-unload event, PieceRecApplyTick): every crafting bench of area c whose row this game keeps - its running here ends */
+/* MAIN THREAD (the area-unload event, PieceRecApplyTick): every crafting bench of area c whose row this game keeps - its running here ends -
+   and every row of the area goes. A piece that still stands (inside a house of the next area, or after a new link while its area is not
+   loaded) gets its row back at its next engine step (PwPubAskAgain). An area without rows costs one look into the table. */
 void PccAreaLeft(int c)
 {
-    std::vector<std::pair<std::string, void*> > left;
-    for (std::map<void*, PwRow>::const_iterator it = g_pwRows.begin(); it != g_pwRows.end(); ++it)
-        if (it->second.prod != 0 && !it->second.key.empty() && PcrSecOfId(piecerec::MakePieceRecId(it->second.key)) == c) left.push_back(std::make_pair(it->second.key, it->first));
-    for (size_t i = 0; i < left.size(); ++i) PccRunnerLeft(left[i].first, left[i].second);
+    std::vector<void*> here;
+    g_pwAreaRows.Of(c, &here);
+    for (size_t i = 0; i < here.size(); ++i)
+    {
+        std::map<void*, PwRow>::const_iterator it = g_pwRows.find(here[i]);
+        if (it == g_pwRows.end() || it->second.prod == 0) continue;
+        const std::string key = it->second.key;
+        PccRunnerLeft(key, here[i]);
+    }
+    for (size_t i = 0; i < here.size(); ++i)
+    {
+        std::map<void*, PwRow>::iterator it = g_pwRows.find(here[i]);
+        if (it == g_pwRows.end()) continue;
+        PwRowErase(it);
+        PwPubAskAgain(here[i]);
+    }
     if (!g_pcsLightKeys.empty()) PccSmithLightAreaLeft(c);   /* T-1559 review fold 1: its benches leave the light round */
 }
 /* MAIN THREAD (PowerForgetWorld): every bench's count and pending finish go with the world */
@@ -40584,12 +44913,14 @@ void PwLook(void* b, PwRow& r)
         if (onNet == 0) { if (r.askAt == 0) { r.askAt = now; ++g_pwOffNetNoAsk; } return; }
         /* a player's piece whose record's LIVE values are not on it yet this load: it shows the area save's switch - never asked from */
         if (r.recBase != 0 && StoreRelayLinked() && PwLiveLanded(r.recId, r.key) == 0) return;
-        if (powerwire::PowerAskDue(r.held, p.on, r.hOn) != 0 && (DWORD)(now - r.askAt) >= kPwAskGapMs && g_pwAskOut.size() < kPwAskCap)
+        if (powerwire::PowerAskDue(r.held, p.on, r.hOn) == 0) return;
+        if ((DWORD)(now - r.askAt) >= kPwAskGapMs && g_pwAskOut.size() < kPwAskCap)
         {
             r.askAt = now;
             PwAskOut a; a.key = r.key; a.slot = r.slot;
             g_pwAskOut.push_back(a);
         }
+        else PwPubAskAgain(b);   /* not yet: the piece's next engine step has it looked at again, so the ask goes out as soon as it may */
         return;
     }
     if (r.writer != coopfarm::kProdWriterHere) return;
@@ -40700,8 +45031,14 @@ void detour_pwCharge(void* b)
         PwMark(b, 0);
         return;
     }
-    PwRow* r = PwRowFor(b);
-    const int writer = (r != 0) ? r->writer : ProdStepWriterHere(b);
+    PwRow* r = 0;
+    int kind = 0, writer = coopfarm::kProdWriterNone;
+    if (PwKnown(b, PwPieceMark(b), &kind) == 1 && kind != powerwire::kPowerPubMissing)
+    {   /* known and unchanged: the round looks at it */
+        std::map<void*, PwRow>::const_iterator k = g_pwRows.find(b);
+        writer = (k != g_pwRows.end()) ? k->second.writer : ProdStepWriterHere(b);
+    }
+    else { r = PwRowFor(b); writer = (r != 0) ? r->writer : ProdStepWriterHere(b); }
     if (powerwire::PowerGateRuns(0, writer) != 0) orig_pwCharge(b); else PwChargeGated(b);
     if (r != 0) PwLook(b, *r);
 }
@@ -40729,18 +45066,36 @@ void detour_pwInputs(void* b, float amount)
 }
 void* PwResolve(const std::string& key)
 {
-    if (g_pwHint.size() > 1024) g_pwHint.clear();
+    if (g_pwHint.size() > kPwHintCap) g_pwHint.clear();
     void*& h = g_pwHint[key];
     h = ObjectByPositionKeyHint(key.c_str(), h);
     if (h == 0) { g_pwHint.erase(key); return 0; }
     return h;
 }
-/* the row of a piece the drain resolved by key (alive now): the detour's next refresh keeps it while the key is the same */
+/* the row of a piece the drain resolved by key (alive now): the detour's next refresh keeps it while the key is the same. A piece that needs
+   no row (powerwire::PowerRowQuiet) gets none here either: what the caller notes in the row handed back then goes nowhere */
 PwRow& PwRowResolved(void* b, const std::string& key, int prod)
 {
-    PwRow& r = g_pwRows[b];
-    if (r.key != key) { r = PwRow(); r.key = key; r.power = 1; r.prod = prod; PwPublish(b, coopfarm::kProdWriterNone, ::GetTickCount()); }   /* H-P47a: another piece at this address - the old verdict withdrawn until PwRowFor decides again */
-    r.seenAt = ::GetTickCount();
+    std::map<void*, PwRow>::iterator it = g_pwRows.find(b);
+    int ownSlot = -1;
+    if (it == g_pwRows.end() && prod == 0 && BdPowerNetPod(b) == 0
+        && powerwire::PowerRowQuiet(0, 0, BuildingOwnerClass(b, &ownSlot) == coopown::kOwnNone ? 1 : 0) != 0)
+    {
+        static PwRow s_none;
+        s_none = PwRow();
+        s_none.key = key;
+        return s_none;
+    }
+    PwRow& r = (it != g_pwRows.end()) ? it->second : g_pwRows[b];
+    if (r.key != key)
+    {
+        PwRowAnew(b, r); r.key = key; r.power = 1; r.prod = prod; PwRowArea(b, r, PcrSecOfId(piecerec::MakePieceRecId(key)));
+        if (prod != 0 && CraftBenchIs(b) != 0) g_pwBenches.insert(b); else g_pwBenches.erase(b);
+        PwPublish(b, coopfarm::kProdWriterNone, powerwire::kPowerPubAsk, 0);   /* H-P47a: another piece at this address - the old verdict withdrawn until PwRowFor decides again */
+    }
+    unsigned int ids[5];
+    if (ObjectHandIds(b, ids) != 0) { r.hasIds = 1; std::memcpy(r.ids, ids, sizeof ids); }
+    r.seenAt = (DWORD)PwClock();
     return r;
 }
 /* T-1429 machine age (H-T1429-machineprog; F1720 / F1721) -> T-1587 rule 14: 1 = the kept record's machine values (a producer's bar and
@@ -41122,8 +45477,57 @@ int PwLiveApply(const std::string& key, const piecerec::PieceLive& lv, int town)
     PwSay(changed != 0 ? powerwire::kPowerSayEvent : powerwire::kPowerSayFirst, line);
     return 1;
 }
-/* K2: each piece an off-main step or a mod write marked, re-proved by key (the hint only once the resolver's liveness walk finds it)
-   and looked at once per drain; a key with no live piece here now is stale (it unloaded, or is gone) */
+/* MAIN THREAD: one row's look, made only while its piece stands; 0 = it did not, and the row is gone, or the piece needs none any more */
+int PwRowLook(void* b)
+{
+    std::map<void*, PwRow>::iterator it = g_pwRows.find(b);
+    if (it == g_pwRows.end()) return 0;
+    if (PwRowStands(b, it->second) == 0) { ++g_pwRowsGone; PwRowDrop(it); return 0; }
+    PwRow* r = PwRowFor(b);
+    if (r == 0) return 0;
+    PwLook(b, *r);
+    return 1;
+}
+/* K2: THE ROUND OF LOOKS. `step` ms of the looks' clock went by: as many rows are looked at as keeps every one to a look per
+   powerwire::kPowerRoundMs, and every crafting bench to one per powerwire::kPowerMarkGapMs, each table gone through in address order from
+   where the last frame stopped. The work a frame does is the rows times the frame's length; a long frame's is spread over the next ones
+   (powerwire::PowerPaceDue). */
+void* g_pwRowAt = 0;
+void* g_pwBenchAt = 0;
+unsigned long long g_pwRowOwed = 0, g_pwBenchOwed = 0;
+int g_pwPaceLast = 0, g_pwPaceMost = 0;   /* the round's looks in the last frame, and the most in one */
+/* the time the looks take, in millionths of a second: the round's, and the marked pieces' */
+struct PwSpent { long long last, highest, total; };
+PwSpent g_pwSpentRound = { 0, 0, 0 }, g_pwSpentMarks = { 0, 0, 0 };
+void PwSpentAdd(PwSpent* s, const LARGE_INTEGER& from, const LARGE_INTEGER& to)
+{
+    static LARGE_INTEGER s_perSec = { 0 };
+    if (s_perSec.QuadPart == 0) ::QueryPerformanceFrequency(&s_perSec);
+    if (s_perSec.QuadPart <= 0) return;
+    s->last = (long long)((to.QuadPart - from.QuadPart) * 1000000 / s_perSec.QuadPart);
+    if (s->last > s->highest) s->highest = s->last;
+    s->total += s->last;
+}
+void PwPaceRun(unsigned int step)
+{
+    const int rows = powerwire::PowerPaceDue((int)g_pwRows.size(), step, powerwire::kPowerRoundMs, powerwire::kPowerRowSpread, &g_pwRowOwed);
+    const int benches = powerwire::PowerPaceDue((int)g_pwBenches.size(), step, powerwire::kPowerMarkGapMs, powerwire::kPowerBenchSpread, &g_pwBenchOwed);
+    g_pwPaceLast = rows + benches;
+    if (g_pwPaceLast > g_pwPaceMost) g_pwPaceMost = g_pwPaceLast;
+    for (int n = rows; n > 0 && !g_pwRows.empty(); --n)
+    {
+        g_pwRowAt = powerwire::PowerPaceNext(g_pwRows, g_pwRowAt)->first;
+        if (PwRowLook(g_pwRowAt) != 0) ++g_pwPaced;
+    }
+    for (int n = benches; n > 0 && !g_pwBenches.empty(); --n)
+    {
+        g_pwBenchAt = *powerwire::PowerPaceNext(g_pwBenches, g_pwBenchAt);
+        if (PwRowLook(g_pwBenchAt) != 0) ++g_pwPaced; else g_pwBenches.erase(g_pwBenchAt);
+    }
+}
+/* K2: each piece an off-main step or a mod write marked, looked at once per drain: through its row when it has one, else re-proved by key (the
+   hint only once the resolver's liveness walk finds it). A key with no live piece here now is stale (it unloaded, is gone, or stands where
+   the resolver does not look) and is remembered as missing for powerwire::kPowerMissingMs, so its steps do not ask every frame */
 void PwMarkDrain()
 {
     if (!g_pclTakeQ.empty())
@@ -41140,6 +45544,7 @@ void PwMarkDrain()
         std::vector<std::string> ready;
         ready.swap(g_pclReady);
         std::set<std::string> doneLive;
+        const TlFactLook factLook;   /* each record's town (TlApplyKey) */
         for (size_t i = 0; i < ready.size(); ++i)
         {
             if (!doneLive.insert(ready[i]).second) continue;
@@ -41172,11 +45577,17 @@ void PwMarkDrain()
         ++g_pwMarkDrained;
         const PwMarkRec& m = (i < n) ? g_pwMarkTake[i] : mine[(size_t)(i - n)];
         const std::string key(m.key);
+        if (key.empty()) { if (g_pwRows.find(m.hint) == g_pwRows.end()) PwPublish(m.hint, coopfarm::kProdWriterNone, powerwire::kPowerPubMissing, m.mark); continue; }
         if (!done.insert(key).second) { ++g_pwMarkSame; continue; }   /* marked twice before one drain: one look */
-        void* b = ObjectByPositionKeyHint(key.c_str(), m.hint);
+        {
+            std::map<void*, PwRow>::const_iterator had = g_pwRows.find(m.hint);
+            if (had != g_pwRows.end() && had->second.key == key && PwRowLook(m.hint) != 0) { ++g_pwMarkLooked; continue; }
+        }
+        void* b = ObjectByPositionKeyKept(key.c_str(), m.hint);
+        if (b != m.hint) PwPublish(m.hint, coopfarm::kProdWriterNone, powerwire::kPowerPubMissing, m.mark);
         if (b == 0) { ++g_pwMarkStale; continue; }
         PwRow* r = PwRowFor(b);
-        if (r == 0) continue;   /* the row table is full: counted as rowFull */
+        if (r == 0) continue;   /* it needs no row */
         PwLook(b, *r);
         ++g_pwMarkLooked;
     }
@@ -41187,12 +45598,15 @@ void PwApplyStates()
     std::map<std::string, PwIn> in;
     in.swap(g_pwIn);
     const DWORD now = ::GetTickCount();
+    int left = kPwApplyPerDrain;
     for (std::map<std::string, PwIn>::const_iterator i = in.begin(); i != in.end(); ++i)
     {
+        if (left <= 0) { g_pwIn[i->first] = i->second; ++g_pwApplyLeft; continue; }   /* a whole base arriving at once: the rest at the next drain */
         const powerwire::PowerMsg& m = i->second.m;
         const int from = i->second.from;
         if (i->second.tried != 0 && (DWORD)(now - i->second.tried) < kPwDecideMs && (DWORD)(now - i->second.at) <= kPwWaitMs)
         {   g_pwIn[i->first] = i->second; continue; }   /* kept and decided less than kPwDecideMs ago: not asked again yet */
+        --left;
         void* b = PwResolve(i->first);
         char line[480];
         if (b == 0) { ++g_pwNoPiece; continue; }   /* not loaded here: the writer sends it again within kPwRefreshMs */
@@ -41225,6 +45639,13 @@ void PwApplyStates()
         if (BdPowerReadPod(b, &v0) == 0) { ++g_pwFaulted; continue; }   /* a faulted read would write its zeroed pause */
         BdPowerPod v = v0;
         v.on = m.on; v.gets = m.gets; v.battery = m.battery;
+        {   /* a player here moved the switch since the writer's last word and no look has asked for it yet: it stays, and the look below asks */
+            std::map<void*, PwRow>::const_iterator fresh = g_pwRows.find(b);
+            if (fresh != g_pwRows.end() && fresh->second.key == i->first && fresh->second.held != 0 && BdPowerNetPod(b) != 0)
+                v.on = powerwire::PowerSwitchToWrite(1, v0.on, fresh->second.hOn, m.on);
+        }
+        const int kept = ((v.on != 0) != (m.on != 0)) ? 1 : 0;
+        if (kept != 0) ++g_pwSwitchKept;
         int called = 0, wrote = 0, barSet = 0;
         const int ok = BdPowerWriteRawPod(b, v, 1, 0, &called);
         const int prod = BdIsProdClass(cls);
@@ -41241,6 +45662,11 @@ void PwApplyStates()
         PwRow& r = PwRowResolved(b, i->first, prod);
         const int firstHere = (r.held == 0) ? 1 : 0;
         r.held = 1; r.hOn = m.on != 0 ? 1 : 0;
+        if (g_pwRows.find(b) != g_pwRows.end())
+        {
+            if (kept != 0) PwLook(b, r);   /* the ask for the kept switch is queued now and sent by this drain (PwSendAsks) */
+            PwMark(b, 1);                  /* a value landed: looked at by the next drain */
+        }
 #ifdef SW_DEV_BUILD
         // PROBE-START: P165
         {
@@ -41844,10 +46270,10 @@ int PwMineStateSkip(void* b, const char* key)
     const std::string k(key);
     const int onRecord = (PwRecRoad(b, k) != 0 && PwLiveRoad(piecerec::MakePieceRecId(k), k) == kPwRoadRecord) ? 1 : 0;
     /* T-1047 step 2b review fold 4: and the record does carry the bar - the piece's row is on the record road, looked at within kPwStaleMs,
-       and its last read had a bar; a bar refused at its read (outOfRange) or a piece with no row (rowFull) keeps MINE_STATE */
+       and its last read had a bar; a bar refused at its read (outOfRange) or a piece with no row keeps MINE_STATE */
     std::map<void*, PwRow>::const_iterator ri = g_pwRows.find(b);
     const int barRead = (ri != g_pwRows.end() && ri->second.key == k && ri->second.rec == kPwRoadRecord && ri->second.barRead != 0
-                         && (DWORD)(::GetTickCount() - ri->second.seenAt) <= kPwStaleMs) ? 1 : 0;
+                         && (DWORD)((DWORD)PwClock() - ri->second.seenAt) <= kPwStaleMs) ? 1 : 0;
     return piecerec::PieceBarStateSkip(carried, onRecord, barRead);
 }
 /* T-1047 step 2b, MAIN THREAD (farm.cpp FarmDrain, K2): 1 = a received MINE_STATE for b at key is dropped - the POWER_STATE receiver's rule
@@ -42196,7 +46622,8 @@ void PowerMarkPiece(void* b)
 /* P47 (H-P47a), MAIN THREAD (BuildForgetWorld): the world's published verdicts dropped; a busy lock leaves it to the next PowerDrain */
 void PowerForgetWorld()
 {
-    if (PwPubSweep(::GetTickCount(), 1) == 0) g_pwPubClearOwed = 1;
+    if (PwPubSweep(1) == 0) g_pwPubClearOwed = 1;
+    g_pwRows.clear(); g_pwBenches.clear(); g_pwAreaRows.rows.clear(); g_pwRowAt = 0; g_pwBenchAt = 0; g_pwHint.clear();   /* the rows are this world's pieces */
     g_pccOwed.clear();   /* T-1192 review fold: the craft parts owed again are this world's */
     g_pcsWait.clear(); ::InterlockedExchange(&g_pcsWaiting, 0);   /* T-1558 review fold 1: the benches waiting for a smith are this world's */
     g_pcsApplied.clear();   /* T-1558 second review fold 2: the hands this game's applies wrote are this world's */
@@ -42246,7 +46673,7 @@ void PowerCompletionPutBack(void* b, int before)
     const int recHave = rec;
     const int have = (rec != 0) ? recHave
                    : ((hasKey != 0 && it != g_pwRows.end() && it->second.held != 0 && it->second.key == k
-                       && (DWORD)(::GetTickCount() - it->second.seenAt) <= kPwStaleMs) ? 1 : 0);   /* a row the look would wipe as stale holds nothing */
+                       && (DWORD)((DWORD)PwClock() - it->second.seenAt) <= kPwStaleMs) ? 1 : 0);   /* a row no look renewed holds nothing */
     const int writerOn = (rec != 0) ? (recLive.on != 0 ? 1 : 0) : ((have != 0) ? it->second.hOn : 0);
     const int put = powerwire::PowerCompletionSwitch(w, have, writerOn, after);
     int last = after, called = 0;
@@ -42281,26 +46708,31 @@ void PowerDrain()
     if ((DWORD)(now - g_pwSweepAt) >= 5000)
     {
         g_pwSweepAt = now;
-        for (std::map<void*, PwRow>::iterator it = g_pwRows.begin(); it != g_pwRows.end(); )
-        {
-            if ((DWORD)(now - it->second.seenAt) > kPwForgetMs)
-            {
-                if (it->second.prod != 0 && it->second.writer == coopfarm::kProdWriterHere && !it->second.key.empty())
-                    PccRunnerLeft(it->second.key, it->first);   /* T-1587: not looked at for 10 s (the area-unload event, PccAreaLeft, normally came first) */
-                g_pwRows.erase(it++);
-            }
-            else ++it;
-        }
-        PwPubSweep(now, 0);   /* H-P47a: the published verdicts of pieces not looked at for kPwForgetMs go with their rows */
+        PwPubSweep(0);   /* H-P47a: the published answers no look renewed for kPwForgetMs; a row itself goes with its piece (PwRowStands, PccAreaLeft), never by time */
+        static DWORD s_diagAt = 0;
+        if ((DWORD)(now - s_diagAt) >= 60000) { s_diagAt = now; PwDiagPrune(now); }
     }
 #ifdef SW_DEV_BUILD
     // PROBE-START: P165
     P165Tick(now);
     // PROBE-END: P165
 #endif
-    if (g_pwPubClearOwed != 0 && PwPubSweep(now, 1) != 0) g_pwPubClearOwed = 0;   /* H-P47a: a world teardown's clear the busy lock refused */
+    if (g_pwPubClearOwed != 0 && PwPubSweep(1) != 0) g_pwPubClearOwed = 0;   /* H-P47a: a world teardown's clear the busy lock refused */
     if (EngineWritesBlocked()) return;   /* the marks queued before wait; PwMark queues none meanwhile (counted blocked) */
+    static DWORD s_ranAt = 0;
+    const DWORD gone = (s_ranAt != 0) ? (DWORD)(now - s_ranAt) : 0;
+    const unsigned int step = (gone < powerwire::kPowerStepMaxMs) ? (unsigned int)gone : powerwire::kPowerStepMaxMs;
+    s_ranAt = now;
+    ::InterlockedExchangeAdd(&g_pwClock, (LONG)step);
+    LARGE_INTEGER t0, t1, t2;
+    t0.QuadPart = 0; t1.QuadPart = 0; t2.QuadPart = 0;
+    ::QueryPerformanceCounter(&t0);
     PwMarkDrain();   /* first: a look on another game's piece may queue an ask PwSendAsks sends below */
+    ::QueryPerformanceCounter(&t1);
+    PwPaceRun(step);
+    ::QueryPerformanceCounter(&t2);
+    PwSpentAdd(&g_pwSpentMarks, t0, t1);
+    PwSpentAdd(&g_pwSpentRound, t1, t2);
     if (!g_craftWait.empty()) CraftLapseSweep(now);   /* T-1192: the asker's lapsed recipe asks */
     if (!g_craftAskIn.empty()) { BdSelfScope cs; CraftDoAsks(); }   /* T-1192: recipes asked of this game */
     if (!g_pccOwed.empty()) { BdSelfScope cr; PwCraftRetry(now); }   /* T-1192 review fold: a faulted craft list applied again */
@@ -42348,7 +46780,20 @@ void ReportPower()
                 (long long)::InterlockedCompareExchange64(&g_pwOffMainPub, 0, 0), g_pwPubBusy,
                 g_pwOffNetSwitch, g_pwOffNetNotSent, g_pwOffNetNoAsk, g_pwOffNetRelink,
                 g_pwVerdictChanges, g_pwVerdictOwned, g_pwVerdictFirst, g_pwFrozenStarts, g_pwFrozenQuiet, g_pwDiagFull, (unsigned int)g_pwDiag.size());
-    DebugLog(std::string(b) + " " + PowerDiagToken() + InsideFollowReportToken());   /* T-1001 (F1054); T-1455 the frozen counts now */
+    unsigned int quiet = 0, missing = 0;
+    for (std::map<void*, PwPub>::const_iterator q = g_pwPub.begin(); q != g_pwPub.end(); ++q)
+    {
+        if (q->second.kind == powerwire::kPowerPubQuiet) ++quiet;
+        else if (q->second.kind == powerwire::kPowerPubMissing) ++missing;
+    }
+    char c[800];
+    _snprintf_s(c, sizeof(c), _TRUNCATE, " rowsNow[rows,benches,quietNoRow,missing]=%u,%u,%u,%u pace[looked,gone,quietFound,newSteps,changedSteps,applyLeft,switchKept]=%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                " movedSteps=%lld looksFrame[last,most]=%d,%d roundUs[last,highest,total]=%lld,%lld,%lld markUs[last,highest,total]=%lld,%lld,%lld",
+                (unsigned int)g_pwRows.size(), (unsigned int)g_pwBenches.size(), quiet, missing, g_pwPaced, g_pwRowsGone, g_pwQuietFound,
+                (long long)::InterlockedCompareExchange64(&g_pwMarkNew, 0, 0), (long long)::InterlockedCompareExchange64(&g_pwMarkChanged, 0, 0),
+                g_pwApplyLeft, g_pwSwitchKept, (long long)::InterlockedCompareExchange64(&g_pwMarkMoved, 0, 0), g_pwPaceLast, g_pwPaceMost,
+                g_pwSpentRound.last, g_pwSpentRound.highest, g_pwSpentRound.total, g_pwSpentMarks.last, g_pwSpentMarks.highest, g_pwSpentMarks.total);
+    DebugLog(std::string(b) + std::string(c) + " " + PowerDiagToken() + InsideFollowReportToken());   /* T-1001 (F1054); T-1455 the frozen counts now */
 }
 /* T-1455 diagnostics: the power pieces frozen here now (another game writes them, looked at within kPwForgetMs), those of them past the
    frozen-too-long rule, and the launch's verdict changes - on the [POWER] REPORT and the [SAVE] hb line (store.cpp HbLineText). The
@@ -42449,8 +46894,8 @@ void ReportBuild()
         _snprintf_s(pl, sizeof(pl), _TRUNCATE, "[BUILD] REPORT placeFromLive[converted,noGround,retried,terrainBelowFloor]=%lld,%lld,%lld,%lld placeOld[converted,kept,noGround,noKeyY]=%lld,%lld,%lld,%lld removeRefusedOtherRow[remove,reconcile]=%lld,%lld",
                     g_placeFromLive, g_placeFromLiveNoGround, g_placeFromLiveRetried, g_placeFromLiveFloor, g_placeOldConverted, g_placeOldKept, g_placeOldNoGround, g_placeOldNoKeyY, g_rmOtherRowRemove, g_rmOtherRowRecon);
         DebugLog(std::string(pl) + BdEngineRemovalReport() + PcReportText() + BdWalkMapHostReportText() + BdFloorStoreReportText() + BdTownStoreReportText() + BdCopyTownReportText() + BdPurchaseHereReportText());   /* T-1430 */   /* T-988: the piece self-check's counts ride this line; T-1372: the engine's removals */
-        _snprintf_s(pl, sizeof(pl), _TRUNCATE, "[BUILD] REPORT threads[orderSeen,orderOffMain,buymeSeen,buymeOffMain]=%lld,%lld,%lld,%lld",
-                    (long long)g_orderSeen, (long long)g_orderOffMain, (long long)g_buymeSeen, (long long)g_buymeOffMain);
+        _snprintf_s(pl, sizeof(pl), _TRUNCATE, "[BUILD] REPORT threads[orderSeen,orderOffMain,buymeSeen,buymeOffMain]=%lld,%lld,%lld,%lld queue[folded,logOnlyLeftOut]=%lld,%lld",
+                    (long long)g_orderSeen, (long long)g_orderOffMain, (long long)g_buymeSeen, (long long)g_buymeOffMain, g_queueFolded, g_queueLogCut);
         DebugLog(std::string(pl) + BdHouseReportText());
     }
     char h[900];   /* house1b (review-house1) */
@@ -42467,7 +46912,7 @@ void ReportBuild()
                 g_hkJob, g_jobBlocked, g_jobKept, g_lateRevivedRefused,
                 (long long)g_pickSeeded, (long long)g_pickOriginal, (long long)g_pickNoPos, (long long)g_pickFault, (long long)g_pickNoKey,
                 (long long)g_pickOffMain, g_hkSwapPick, (long long)g_pickPastEnd);   /* T-906: the building-swap pick's draws, by what decided them */
-    DebugLog(std::string(h) + BdMateDropTokens());   /* T-1128: the teammate's-house removal queue */
+    DebugLog(std::string(h) + BdMateDropTokens() + " wallHanded=" + PcrNum(g_wallHanded));   /* T-1128: the teammate's-house removal queue */
     char p15[700];   /* P15 */
     _snprintf_s(p15, sizeof(p15), _TRUNCATE, "[BUILD] REPORT destroyed[destroySent,repairSent,destroyApplied,repairApplied,destroyAlready,destroyPosted,destroyFaulted,destroyWaitRemove,"
                 "destroySeen,wholeSeen,copyDestroyReverted,copyDestroyWait,repairOrderHelp,repairRefused,repairHelpReset,testDestroy]"
@@ -42504,9 +46949,9 @@ void ReportBuild()
     DebugLog(std::string(hr));
     char dg[400];   /* T-805 */
     _snprintf_s(dg, sizeof(dg), _TRUNCATE, "[BUILD] REPORT dismantleGate[refusedMember,refusedOther,testOrder,askSent,askOffline,askRepeat,ansDone,ansRefused,askRecv,askDone,askRefused,askFaulted,askDropped"
-                ",offMainRefused]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld",
+                ",offMainRefused]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld pickOrderRefused=%ld",
                 g_dismantleRefusedMember, g_dismantleRefusedOther, g_testOrder, g_dmAskSent, g_dmAskOffline, g_dmAskRepeat, g_dmAnsDone, g_dmAnsRefused,
-                g_dmAskRecv, g_dmAskDone, g_dmAskRefused, g_dmAskFaulted, g_dmAskDropped, (long)g_dmOffMainRefused);
+                g_dmAskRecv, g_dmAskDone, g_dmAskRefused, g_dmAskFaulted, g_dmAskDropped, (long)g_dmOffMainRefused, (long)g_pickOrderRefused);
     DebugLog(std::string(dg));
     char dc[520];   /* T-1615 review: the copy road */
     _snprintf_s(dc, sizeof(dc), _TRUNCATE, "[BUILD] REPORT dismantleCopy[askHere,askSent,askOffline,removed,noNumber,engineCopyHere,pending,pendRepeat,pendFull,markTaken,markRefused,goneAtAnswer,wallParked,wallUnparked,blockedQueued,mountedMarks,mountedRefused,markStranded,markUnmade]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld",
@@ -42681,6 +47126,8 @@ void ReportBuild()
         _snprintf_s(pb, sizeof(pb), _TRUNCATE, "[SHOW] REPORT outpostSize[laid,same,notSaid,noGetter,notCopy,faults,lines]=%lld,%lld,%lld,%lld,%lld,%lld,%lld areaPick[moved,near,left,offMain]=%lld,%lld,%lld,%ld",
                     g_sizeLaid, g_sizeSame, g_sizeUnset, g_sizeNoGetter, g_sizeNotCopy, g_sizeFaults, g_sizeLines, g_areaPickMoved, g_areaPickNear, g_areaPickLeft, (long)g_areaPickOffMain);   /* T-1635 */
         DebugLog(std::string(pb));
+        _snprintf_s(pb, sizeof(pb), _TRUNCATE, "[SHOW] REPORT ownPick[home,wild,left]=%lld,%lld,%lld", g_ownPickHome, g_ownPickWild, g_ownPickLeft);   /* T-1304 */
+        DebugLog(std::string(pb));
     }
     {   /* T-924 FOLD 3: the copy list's counters, logged beside the line above (its 1000-byte buffer is near full) */
         const std::string cp = BdTownCopyPath();
@@ -42694,11 +47141,11 @@ void ReportBuild()
         DebugLog(std::string(tc));
     }
     {   /* the kept outposts' town choice, relinks and duplicate repair */
-        char kt[700];
+        char kt[900];
         _snprintf_s(kt, sizeof(kt), _TRUNCATE, "[KEPT] REPORT keptTown[chosenByLinks,chosenByCache,chosenByRadius,foundedNew,foundRefusedUnsure,relinkedDeadLink,relinkSkippedLive,duplicatesMerged,duplicateTownsRemoved,knownTownGone]"
-                    "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld keptTownMore[duplicateRemoveHeld,duplicateRepairUnsure,relinkRefused,duplicatesPending,known,tallyWalks,foundFail,linked]=%lld,%lld,%lld,%u,%u,%lld,%lld,%lld",
+                    "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld keptTownMore[duplicateRemoveHeld,duplicateRepairUnsure,relinkRefused,duplicatesPending,known,tallyWalks,foundFail,linked]=%lld,%lld,%lld,%u,%u,%lld,%lld,%lld %s",
                     g_ktChosenLinks, g_ktChosenCache, g_ktChosenRadius, g_townFounded, g_ktFoundRefusedUnsure, g_ktRelinkedDead, g_ktRelinkSkipLive, g_ktDupMerged, g_ktDupRemoved, g_ktKnownGone,
-                    g_ktDupHeld, g_ktDupUnsure, g_ktRelinkOther, (unsigned)g_ktDupPending.size(), (unsigned)g_ktKnown.size(), g_ktTallyWalks, g_townFoundFail, g_townLinked);
+                    g_ktDupHeld, g_ktDupUnsure, g_ktRelinkOther, (unsigned)g_ktDupPending.size(), (unsigned)g_ktKnown.size(), g_ktTallyWalks, g_townFoundFail, g_townLinked, BdLoadTownCounts().c_str());
         DebugLog(std::string(kt));
     }
     ReportFarm();   /* par16 */
@@ -42715,9 +47162,7 @@ int BuildRowPendingFor(void* b)
     if (b == 0 || ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0) return -1;
     const std::string key(k);
     if (g_pendState.find(key) != g_pendState.end()) return 1;
-    for (size_t i = 0; i < g_pend.size(); ++i) if (g_pend[i].m.key == key) return 1;
-    for (size_t i = 0; i < g_wait.size(); ++i) if (g_wait[i].m.key == key) return 1;
-    return 0;
+    return (g_pend.Has(key) || g_wait.Has(key)) ? 1 : 0;
 }
 /* MAIN THREAD - the build records name a player as the owner of the piece at this P7n key: a live registry row of this world (an own
    piece, or a copy of another player's) not removed or dismantled, this game's own pp.build row waiting to be restored, or a copy-list
@@ -42860,7 +47305,7 @@ static int BdTownSizeFieldsPod(void* t, float* reach, float* size, int* kind, in
     __try
     {
         const char* c = (const char*)t;
-        *reach = *(const float*)(c + 0x51C); *size = *(const float*)(c + 0x520); *kind = *(const int*)(c + kTownState);
+        *reach = *(const float*)(c + kTownReach); *size = *(const float*)(c + 0x520); *kind = *(const int*)(c + kTownState);
         void* f = ((BdTownGetFn)((*(void***)t)[kVtTownFaction / 8]))(t);
         *playerFac = (f == 0) ? -1 : (*(void* const*)((const char*)f + kFactionPlayerIf) != 0 ? 1 : 0);
         return 1;
@@ -43012,9 +47457,9 @@ static void SdOneBuilding(void* b, const char* key, std::vector<coopdump::DumpRo
 void StateDumpBuildingRows(std::vector<coopdump::DumpRow>* bld, std::vector<coopdump::DumpRow>* doors, std::vector<coopdump::DumpRow>* furn,
                            long long* unkeyed, int* walkTruncated, void* const* extra, int nExtra)
 {
-    static void* list[4096];
+    static BuildingList list;
     int zones = 0, trunc = 0;
-    const int n = LoadedBuildings(list, 4096, &zones, &trunc);
+    const int n = LoadedBuildings(&list, &zones, &trunc);
     *walkTruncated = trunc;
     /* T-1429 v2 (F1250: after a relaunch 116 boxes read furniture 1 -> 0 and 199 more furniture lines appeared - the registry route
        below forced 'furniture' and was filled only after the relaunch): every route's pieces - the zone walk, this game's registry
@@ -43067,6 +47512,163 @@ void StateDumpBuildingRows(std::vector<coopdump::DumpRow>* bld, std::vector<coop
         else { ++*unkeyed; continue; }
         SdOneBuilding(b, key.c_str(), bld, doors, furn, StateDumpInsidePod(b) == 1 ? 1 : 0);
     }
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (`powerdump <tag>`): one line for every loaded usable building (statedump.h: the lines' form), read only. MAIN THREAD.
+   The work is spread: a frame lists one area's buildings, or looks at pieces until kPdMsPerFrame is used. A piece is kept between frames
+   as its own hand and found again through the engine, so one that left in between is counted and never touched; a building's inside is
+   listed when the building is looked at. */
+const double kPdMsPerFrame = 1.0;
+const int kPdAreaCap = 32768;       /* buildings of one area; more are counted as cut */
+const int kPdInsideCap = 4096;      /* pieces inside one building; more are counted as cut */
+const int kPdTornTries = 50;        /* insides listed again after an area left while they were read */
+struct PdPiece { unsigned int id[5]; int again; };
+struct PdRun
+{
+    int on;
+    long gen;                                   /* g_bdGen at the start: another one = the world went away */
+    std::string tag;
+    std::vector<std::pair<int, int> > areas;
+    size_t area;
+    std::vector<PdPiece> q;
+    size_t at;
+    std::set<void*> seen;                       /* addresses only, never followed */
+    coopdump::PowerDumpSum s;
+    PdRun() : on(0), gen(0), area(0), at(0) { std::memset(&s, 0, sizeof s); }
+};
+static PdRun g_pd;
+static void PdEnd(const char* ended)
+{
+    g_pd.s.rows = (long long)g_pwRows.size();
+    for (std::map<void*, PwRow>::const_iterator it = g_pwRows.begin(); it != g_pwRows.end(); ++it) if (g_pd.seen.count(it->first) == 0) ++g_pd.s.rowsUnseen;
+    DebugLog(coopdump::PowerDumpTail(g_pd.tag, ended, g_pd.s));
+    g_pd.on = 0;
+}
+static void PdArea(int sx, int sy)
+{
+    static void* list[kPdAreaCap];
+    int cut = 0;
+    const int n = LoadedBuildingsInSector(sx, sy, list, kPdAreaCap, &cut);
+    if (n < 0 || cut != 0) ++g_pd.s.cut;
+    for (int i = 0; i < n; ++i)
+    {
+        PdPiece p;
+        p.again = 0;
+        if (ObjectHandIds(list[i], p.id) == 0 || (p.id[3] == 0 && p.id[4] == 0)) { ++g_pd.s.noHand; continue; }
+        g_pd.q.push_back(p);
+    }
+}
+static void PdLine(void* b, const char* cls)
+{
+    char k[kKeyCap];
+    k[0] = 0;
+    if (ObjectPositionKey(b, k, kKeyCap, "", 3, 1) == 0 || k[0] == 0) { ++g_pd.s.unkeyed; return; }
+    coopdump::PowerDumpVals v;
+    std::memset(&v, 0, sizeof v);
+    v.on = -1; v.gets = -1;
+    BdPowerPod pw;
+    std::memset(&pw, 0, sizeof pw);
+    if (BdPowerReadPod(b, &pw) != 0) { v.on = pw.on != 0 ? 1 : 0; v.gets = pw.gets != 0 ? 1 : 0; v.battery = pw.battery; }
+    else ++g_pd.s.unread;
+    v.net = BdPowerNetPod(b);
+    float g[6] = { 0, 0, 0, 0, 0, 0 };
+    if (BdPowerGridPod(b, 0, g) != 0) { v.gridOk = 1; v.received = g[0]; }
+    v.nStock = -2;
+    if (BdIsProdClass(cls) != 0)
+    {
+        float bar = 0.0f;
+        int hasBar = 0;
+        v.nStock = -1;
+        BdProdReadPod(b, &bar, &hasBar, v.stock, coopdump::kPowerDumpStocks, &v.nStock);
+    }
+    std::map<void*, PwRow>::const_iterator r = g_pwRows.find(b);
+    if (r != g_pwRows.end()) { v.row = 1; v.writer = r->second.writer; }
+    DebugLog("[DUMP] " + g_pd.tag + " usable " + coopdump::DumpEsc(k) + coopdump::PowerDumpFields(cls[0] != 0 ? cls : "?", v));
+    ++g_pd.s.printed;
+}
+static void PdLook(const PdPiece p)
+{
+    if (p.id[0] != 0) return;   /* a building's hand only */
+    hand h(p.id[3], p.id[4], (itemType)p.id[0], p.id[1], p.id[2]);
+    void* const b = (void*)h.asBuilding();
+    unsigned int own[5];
+    if (b == 0 || ObjectHandIds(b, own) == 0 || std::memcmp(own, p.id, sizeof own) != 0) { ++g_pd.s.gone; return; }
+    if (p.again == 0)
+    {
+        if (!g_pd.seen.insert(b).second) return;
+        ++g_pd.s.looked;
+        char cls[64];
+        cls[0] = 0;
+        BdClassOf(b, cls, (int)sizeof cls);
+        if (BdIsPowerClass(cls) != 0) PdLine(b, cls);
+    }
+    static unsigned int ids[kPdInsideCap * 5];
+    int listed = -1, cut = 0, torn = 0;
+    const int m = InteriorPieceIds(b, ids, kPdInsideCap, &listed, &cut, &torn);
+    if (torn != 0)
+    {   /* an area left while it was read: listed again after the others */
+        if (p.again >= kPdTornTries) { ++g_pd.s.torn; return; }
+        PdPiece a = p;
+        ++a.again;
+        g_pd.q.push_back(a);
+        return;
+    }
+    if (cut != 0) ++g_pd.s.cut;
+    for (int i = 0; i < m; ++i)
+    {
+        PdPiece in;
+        in.again = 0;
+        std::memcpy(in.id, ids + (size_t)i * 5, sizeof in.id);
+        if (in.id[0] == 0 && (in.id[3] != 0 || in.id[4] != 0)) g_pd.q.push_back(in);
+    }
+}
+void PowerDumpTick()
+{
+    if (g_pd.on == 0) return;
+    if (g_pd.gen != g_bdGen) { PdEnd("world"); return; }
+    if (EngineWritesBlocked()) return;
+    LARGE_INTEGER hz, t0, t1;
+    ::QueryPerformanceFrequency(&hz);
+    ::QueryPerformanceCounter(&t0);
+    ++g_pd.s.frames;
+    double ms = 0.0;
+    if (g_pd.area < g_pd.areas.size())
+    {
+        const std::pair<int, int> a = g_pd.areas[g_pd.area++];
+        PdArea(a.first, a.second);
+        ::QueryPerformanceCounter(&t1);
+        ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)hz.QuadPart;
+    }
+    else while (g_pd.at < g_pd.q.size() && ms < kPdMsPerFrame)
+    {
+        PdLook(g_pd.q[g_pd.at++]);
+        ::QueryPerformanceCounter(&t1);
+        ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)hz.QuadPart;
+    }
+    if (ms > g_pd.s.worstMs) g_pd.s.worstMs = ms;
+    if (g_pd.area >= g_pd.areas.size() && g_pd.at >= g_pd.q.size()) PdEnd("whole");
+}
+#endif
+std::string PowerDumpCommand(const std::string& tag)
+{
+#ifdef SW_DEV_BUILD
+    if (coopdump::DumpTagOk(tag) == 0) return "error powerdump: usage powerdump <tag> (1-24 of A-Z a-z 0-9 _ -)";
+    if (g_pd.on != 0) return "error powerdump: the dump " + g_pd.tag + " is still running";
+    if (EngineWritesBlocked()) return "error powerdump: a world is loading or leaving - try again";
+    static int ax[4096], ay[4096];   /* the world has 64 x 64 areas */
+    const int n = ActiveZoneSectors(ax, ay, 4096);
+    if (n <= 0) return "error powerdump: no loaded area could be read";
+    g_pd = PdRun();
+    for (int i = 0; i < n; ++i) g_pd.areas.push_back(std::make_pair(ax[i], ay[i]));
+    g_pd.tag = tag;
+    g_pd.gen = g_bdGen;
+    DebugLog(coopdump::PowerDumpHead(tag, n));
+    g_pd.on = 1;
+    return "ok powerdump " + tag + " started, areas=" + coopdump::DumpInt(n) + " - whole when the log has its usable-end line";
+#else
+    (void)tag;
+    return "error powerdump: TEST-ONLY command, DEV build only";
+#endif
 }
 /* T-1429 camp note design (src/common/camplaid.h): A CAMP PIECE MADE AS THE CAMP MAKER 0x92F250 MAKES ONE (decomp_92f250:279-297, Read):
    createBuilding 0x57C1E0 (factory, record, &position, town, the town's owner faction (town vt+0x58), &rotation, cb 0, furnitureOf 0,
@@ -43240,6 +47842,7 @@ int PieceRecTownOwedHere(const std::string& id, piecerec::PieceTownFact* f, int*
     for (int i = 0; i < 5; ++i) cw[i] = w.capWords[i];
     const unsigned idNow = (w.capHave != 0 && w.capOwed != 0) ? TlTeamIdOfTownWords(cw) : 0u;
     *f = piecerec::PieceTownOwedWriteOf(w.capHave, w.capOwed, w.capFact, idNow, kept, owed);
+    f->id = TlResolve(f->id);   /* T-1724: one base, whichever of its joined outposts is named (this, PieceRecTownHere and SavedTownFactHere are compared with each other only) */
     if (*owed != 0) for (int i = 0; i < 5; ++i) words[i] = cw[i];   /* review fold MAJOR 1: the captured town words, compared with the save's */
     return 1;
 }
@@ -43249,11 +47852,12 @@ int PieceRecTownHere(const std::string& id, piecerec::PieceTownFact* f)
     const std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
     if (k == g_pcrKept.end() || (k->second.h.flags & piecerec::kPrFlagRemoved) != 0) return 0;
     *f = piecerec::PieceTownFactOf(k->second.b.live);
+    f->id = TlResolve(f->id);   /* T-1724 */
     return 1;
 }
 /* T-1391 fold (F1754): the town that a town link's words in an area file this game wrote (townTYPE, townC, townCS, townI, townS) name
    HERE, as a piece record names a town - BdBuildingTownFactPod's rule, from the words: the wilderness town -> 'Nowhere'; a world town
-   -> its stringID; a player's town -> an outpost, its id from this game's outpost table (any owner; 0 = not known here); words that name
+   -> its placed key; a player's town -> an outpost, its id from this game's outpost table (any owner; 0 = not known here); words that name
    no town (type 0xB, all four words zero) -> kPtfNone. 1 = named (*f); 0 = not named here (*why: the lists did not read, no live town
    has those words, a world town whose id did not read). Memory reads only. MAIN THREAD. */
 int SavedTownFactHere(const int* hand, piecerec::PieceTownFact* f, std::string* why)
@@ -43265,12 +47869,9 @@ int SavedTownFactHere(const int* hand, piecerec::PieceTownFact* f, std::string* 
     if (kind < 0) { *why = "the town lists did not read"; return 0; }
     if (kind == 0) { *why = "no live town here has its words " + zonekeep::TownHandText(hand); return 0; }
     if (kind == 1) { f->kind = piecerec::kPtfNowhere; return 1; }
-    if (kind == 2) { f->kind = piecerec::kPtfOutpost; f->id = baseshow::IdOfHand(TlIdTowns(KeptMySlot()), hand, 0); return 1; }
-    char sid[96];
-    sid[0] = 0;
-    BdSidOf(t, sid, (int)sizeof sid);
-    const std::string s(sid);
-    if (piecerec::PrTownSidOk(s) == 0) { *why = "a world town whose id did not read"; return 0; }
+    if (kind == 2) { f->kind = piecerec::kPtfOutpost; f->id = TlResolve(baseshow::IdOfHand(TlIdTowns(KeptMySlot()), hand, 0)); return 1; }
+    std::string s;
+    if (BdWorldTownKey(t, &s, 0, 0) == 0) { *why = "a world town whose id or place did not read"; return 0; }
     f->kind = piecerec::kPtfWorld;
     f->sid = s;
     return 1;

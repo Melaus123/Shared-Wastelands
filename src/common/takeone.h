@@ -104,8 +104,9 @@ inline int AccessTakeRuns(int asked, int allowed) { return (asked == 0 || allowe
    protected as an owner present is. mate: the owner's
    slot is this player's current teammate (rule "member"). peerIsPlayer: PolicyPeerIsPlayer (1 = the stand-in is a player
    faction, so `locked` refuses instead of leaning on the engine's lock).
-   DIFFERS FROM PolicyJudge ON PURPOSE: an owner this game cannot read is allowed (counted, kT1GateRunUnread) - PolicyJudge refuses
-   'owner-unreadable', but the gate only refuses a KNOWN other player's box (review item 3). */
+   DIFFERS FROM PolicyJudge ON PURPOSE: an owner this game cannot read is kT1GateRunUnread - PolicyJudge refuses 'owner-unreadable',
+   but the gate only refuses a KNOWN other player's box (review item 3). The hook then asks the box window's decision
+   (GateAfterWindow). */
 const int kT1OwnUnreadable = -1;
 const int kT1OwnNone = 0;
 const int kT1OwnMe = 1;
@@ -129,6 +130,22 @@ inline int GateDecide(int policy, int known, int ownerCls, int thisGameWrites, i
     if (policy == kT1PolicyLocked) return (peerIsPlayer == 1) ? kT1GateRefuse : kT1GateRun;   /* else the engine's own lock */
     return kT1GateRun;
 }
+/* T-1370 (owner 1648): GateDecide's `known` for an owner read from the live box: its class names an owner (or nobody), whatever the age
+   of the area map - the map says which game writes the box, not whose it is. Another player with no slot read is not named: the
+   teammate test needs the slot. */
+inline int OwnerNamed(int ownerCls, int ownerSlot)
+{
+    if (ownerCls == kT1OwnPeer) return (ownerSlot >= 0) ? 1 : 0;
+    return (ownerCls == kT1OwnNone || ownerCls == kT1OwnMe || ownerCls == kT1OwnShared) ? 1 : 0;
+}
+/* T-1370: the gate's answer once the box window has been asked. Only a take the gate knows no owner for (kT1GateRunUnread) follows the
+   window: refused when the window of that box does not open for this game's player (windowRefused: PolicyBoxOpenRefused - the faction
+   the box itself carries, OpenRefuse below), run when it opens - a box whose own faction cannot be read opens, so its take runs.
+   Every other answer stands. */
+inline int GateAfterWindow(int gate, int windowRefused)
+{
+    return (gate == kT1GateRunUnread && windowRefused != 0) ? kT1GateRefuse : gate;
+}
 /* T-1199 fold 1 (HIGH, review): ANOTHER PLAYER'S OWNER FACTION. standIn: IsStandInFaction (the stand-in table, pointer compares);
    recordSlot: StandInRecordSlot when it is not a stand-in (the slot its record id coop-p<n> names; < 0 none) - a saved player's
    faction stays out of the stand-in table until that player is resolved (playerfaction.cpp), so after a load with its owner never
@@ -142,7 +159,7 @@ inline int OtherPlayerOwner(int standIn, int recordSlot, int mySlot)
     return (recordSlot >= 0 && recordSlot != mySlot) ? 1 : 0;
 }
 /* T-1199 fold 1 (design B, manager 2026-11-14; decision 1348 a; owner 1480): THE OPEN OF A BOX OR A MACHINE WITH INVENTORY. Under
-   Owner only ("who may open a player's chests", rulesfile.h) this game's player's character does not open another non-teammate
+   Owner only ("who may use a player's chests, machines and doors", rulesfile.h) this game's player's character does not open another non-teammate
    player's box or machine at all - whether or not its owner is in the world (the loot window is not opened: policy.cpp
    detour_KitShowTrade). policy: the base access option; character: the thing opened is a character (the trade window's own rule,
    swaccess::WindowFor, decides those); worldNode: an ore rock (nobody's, owner 1480); otherPlayer: OtherPlayerOwner; mate: that
@@ -152,15 +169,122 @@ inline int OpenRefuse(int policy, int character, int worldNode, int otherPlayer,
     if (policy != kT1PolicyOwner || character != 0 || worldNode != 0) return 0;
     return (otherPlayer != 0 && mate == 0) ? 1 : 0;
 }
+/* T-1370 (owner 1648): THE ORDER TO PICK, CUT OR FORCE A LOCK (LockOpenTask) under the setting that keeps the box's window shut. The lock's
+   kind: a cage (its record's name says so), a door (its parent building lists it, or the thing ordered is a building with doors: a
+   gate), a chest (any other building with an inventory of its own), else other. A name that cannot be read counts as a cage. */
+const int kT1TaskPickLock = 76, kT1TaskCutLock = 285, kT1TaskForceLock = 286;   /* the menu's Pick Lock, Use Tools, Use Strength */
+inline bool LockOpenTask(int task) { return task == kT1TaskPickLock || task == kT1TaskCutLock || task == kT1TaskForceLock; }
+const int kT1LockOther = 0, kT1LockChest = 1, kT1LockDoor = 2, kT1LockCage = 3;
+inline int LockKindOf(int isDoor, int nameRead, int isCage, int hasInventory)
+{
+    if (nameRead != 0 && isCage != 0) return kT1LockCage;
+    if (isDoor != 0) return kT1LockDoor;
+    if (nameRead == 0) return kT1LockCage;
+    return (hasInventory != 0) ? kT1LockChest : kT1LockOther;
+}
+/* THE ONE PLACE that says which locks a stranger is not ordered to pick: chests, and doors and gates (owner 2248). Cages are not. */
+inline int LockPickProtected(int lockKind) { return (lockKind == kT1LockChest || lockKind == kT1LockDoor) ? 1 : 0; }
+/* windowRefused: PolicyBoxOpenRefused of the ordered thing (a door answers with its building's owner) - 0 for the owner, a teammate, an
+   NPC's or a town's chest or door and every setting but Owner only. 1 = the order is not given. */
+inline int PickOrderRefuse(int task, int lockKind, int windowRefused)
+{
+    return (LockOpenTask(task) && windowRefused != 0 && LockPickProtected(lockKind) != 0) ? 1 : 0;
+}
+/* T-1704 (owner 2251: "make doors and buildings and walls and all owned structures immune to other players damage"): THE ORDER TO SMASH a
+   door or gate - the three tasks the menu words 'Smash' (0x79A730: 123, 226 a door, 290 a gate). windowRefused as in PickOrderRefuse.
+   1 = the order is not given. */
+const int kT1TaskSmash = 123, kT1TaskSmashDoor = 226, kT1TaskSmashGate = 290;
+inline bool SmashTask(int task) { return task == kT1TaskSmash || task == kT1TaskSmashDoor || task == kT1TaskSmashGate; }
+inline int SmashOrderRefuse(int task, int windowRefused) { return (SmashTask(task) && windowRefused != 0) ? 1 : 0; }
+/* every order the setting keeps from a stranger at a lock: the pick-lock three and the smash three */
+inline bool LockOrderTask(int task) { return LockOpenTask(task) || SmashTask(task); }
+inline int LockOrderRefuse(int task, int lockKind, int windowRefused)
+{
+    return (PickOrderRefuse(task, lockKind, windowRefused) != 0 || SmashOrderRefuse(task, windowRefused) != 0) ? 1 : 0;
+}
+/* the right-click menu's list for that thing, in place: every entry LockOrderRefuse would refuse goes, every other keeps its order.
+   Returns the new count; *removed (may be 0) gets how many went. A list that cannot be read (n < 0) is left as it is. */
+inline int FilterForShutLock(int* tasks, int n, int lockKind, int windowRefused, int* removed)
+{
+    if (removed != 0) *removed = 0;
+    if (tasks == 0 || n <= 0) return n < 0 ? n : 0;
+    int w = 0;
+    for (int r = 0; r < n; ++r)
+    {
+        if (LockOrderRefuse(tasks[r], lockKind, windowRefused) != 0) { if (removed != 0) ++*removed; continue; }
+        tasks[w++] = tasks[r];
+    }
+    return w;
+}
+/* T-1704: WHO STRIKES A PIECE, seen from its owner. attacker: there is one (a test command's or a replayed hit's blow has none);
+   attackerPlayer: its faction is a player's (this game's or another player's) - an NPC, a raider, an animal of no player and a hired
+   guard, who keeps a faction of their own, are not; sameOwner: that faction owns the piece; sameTeam: the two players share a team. */
+const int kT1AtkNobody = 0, kT1AtkNpc = 1, kT1AtkOwner = 2, kT1AtkTeammate = 3, kT1AtkStranger = 4;
+inline int AttackerRelation(int attacker, int attackerPlayer, int sameOwner, int sameTeam)
+{
+    if (attacker == 0) return kT1AtkNobody;
+    if (attackerPlayer == 0) return kT1AtkNpc;
+    if (sameOwner != 0) return kT1AtkOwner;
+    return (sameTeam != 0) ? kT1AtkTeammate : kT1AtkStranger;
+}
+/* THE ONE RULE for a blow on a wall, door or gate: under Owner only a player's character outside the owner's team does no damage to a
+   player's piece. Every other setting (Locked down too), attacker and piece: the blow goes on as before. 1 = refused. */
+inline int BlowRefuse(int policy, int relation, int ownerPlayer)
+{
+    return (policy == kT1PolicyOwner && ownerPlayer != 0 && relation == kT1AtkStranger) ? 1 : 0;
+}
+/* the refused blows' lines, one per attacker and piece: 1 = this pair is not in the table (it is put there, the oldest replaced) */
+struct BlowPair { unsigned long long attacker, piece; };
+const int kT1BlowPairs = 64;
+inline int BlowPairFirst(BlowPair* t, int cap, int* next, unsigned long long attacker, unsigned long long piece)
+{
+    for (int i = 0; i < cap; ++i) if (t[i].attacker == attacker && t[i].piece == piece) return 0;
+    t[*next].attacker = attacker; t[*next].piece = piece;
+    *next = (*next + 1) % cap;
+    return 1;
+}
+/* WHOSE the two sides of a blow are, as policy.cpp reads them: mine = this game's player's faction; other = another player's
+   (PolicyOtherPlayerFaction: a stand-in, or a saved player's faction its record names); slot = that other player's slot by the stand-in
+   or the record (-1 unread, not used when mine); sameFaction = one and the same faction. mySlot -1 = this game does not know its slot yet. */
+struct BlowSides
+{
+    int mySlot, sameFaction;
+    int ownerMine, ownerOther, ownerSlot;
+    int atkMine, atkOther, atkSlot;
+};
+inline int BlowOwnerSlot(const BlowSides& s) { return s.ownerMine != 0 ? s.mySlot : s.ownerSlot; }
+inline int BlowAttackerSlot(const BlowSides& s) { return s.atkMine != 0 ? s.mySlot : s.atkSlot; }
+/* the refusal from those: one player's own blow by the faction, by both being this game's player's or by one known slot; a teammate's only
+   by two known slots (teamSame = the team table's answer for them), so with a slot not known a blow between two players is a stranger's,
+   as at the door (DoorOpenRefuse). 1 = refused. */
+inline int BlowSidesRefuse(int policy, const BlowSides& s, int teamSame)
+{
+    const int os = BlowOwnerSlot(s), as = BlowAttackerSlot(s);
+    const int same = (s.sameFaction != 0 || (s.ownerMine != 0 && s.atkMine != 0) || (os >= 0 && os == as)) ? 1 : 0;
+    const int mate = (os >= 0 && as >= 0 && teamSame != 0) ? 1 : 0;
+    const int atkPlayer = (s.atkMine != 0 || s.atkOther != 0) ? 1 : 0;
+    const int ownerPlayer = (s.ownerMine != 0 || s.ownerOther != 0) ? 1 : 0;
+    return BlowRefuse(policy, AttackerRelation(1, atkPlayer, same, mate), ownerPlayer);
+}
+/* IS A DOOR LOCKED, as the engine tests it (DoorStuff::isLocked 0x2EA1E0 and the lock-test open action 0x3370B0): its DoorLock's locked
+   byte is set, neither the lock nor the door is broken, and the lock has a level. No lock object = not locked. read 0 (the door or its
+   lock could not be read) counts as locked. */
+inline int DoorLockShuts(int read, int hasLock, int locked, int lockBroken, int doorBroken, int level)
+{
+    if (read == 0) return 1;
+    return (hasLock != 0 && locked != 0 && lockBroken == 0 && doorBroken == 0 && level > 0) ? 1 : 0;
+}
 /* T-1199 fold 1 (owner 1480: "another player can still use the owner's ... doors"): A DOOR UNDER Owner only. applying: this game's
    door applier (another game's state) or the house-purchase replay is opening it; otherPlayer: OtherPlayerOwner of the door's owner;
    mate: that player is this game's teammate; openerMine: the open is made by THIS game's player - one of its characters' AI open
    actions (the opener's faction is a player faction, the engine's own test in both actions) or its door panel's Open button. Town
    people, raiders, other games' copies and the engine's other door opens (a dialogue, a purchase, a melee bash) are never refused.
-   A picked lock does not change it: the door stays refused to this player (the owner's lock is not the protection under Owner only). */
-inline int DoorOpenRefuse(int policy, int applying, int otherPlayer, int mate, int openerMine)
+   locked: DoorLockShuts at the moment of the open - only a LOCKED door is refused (the owner, 2026-12-25: "for owner only, if the doors
+   aren't locked they should be able to open them"); a door that is merely shut opens as under Everyone. The lock itself stays the
+   owner's: a press of its lock button asks this with locked 1 (doors.cpp detour_lockButton). */
+inline int DoorOpenRefuse(int policy, int applying, int otherPlayer, int mate, int openerMine, int locked)
 {
-    if (applying != 0 || openerMine == 0 || policy != kT1PolicyOwner) return 0;
+    if (applying != 0 || openerMine == 0 || locked == 0 || policy != kT1PolicyOwner) return 0;
     return (otherPlayer != 0 && mate == 0) ? 1 : 0;
 }
 /* the per-door repeat line: the 1st, 2nd, 4th, 8th ... refusal of one door is written (a refused open that repeats every tick shows

@@ -29,6 +29,7 @@
 // by the health readout.
 
 #include "medical.h"
+#include "partlist.h"   // PartsInWireOrder - a body's parts in the order they travel in
 #include "combat.h"   // K2: NoteKnockEdgeAnyThread - the knock edge hand-off to the hit hook
 #include "stats.h"   // S1: the stats counters ride the [MEDICAL] REPORT line
 #include "resurrect.h"   // T-556: the [FALLEN] REPORT line
@@ -47,7 +48,10 @@
 #include "../common/prisonwire.h"   // par6 fold (review-par6 #1): MSG_PRISON kind 4 DEATH - the death request to the owner
 #include "../common/uidslots.h"     // the per-copy word tables' slot bookkeeping (hunger, knocked out, dead)
 #include "../common/corpsedecay.h"   // a copy's dead body is held short of the rot limit
+#include "../common/statepace.h"     // the periodic STATE: which own characters are due, by the clock
 #include "../common/medrebase.h"     // T-1569 D3: the join clock jump re-bases the medical fed-check stamp
+#include "../common/woundlist.h"     // god mode: open wounds stop bleeding
+#include "../common/godhold.h"       // god mode: no health value gets worse
 #include "replicate.h"   // PuppetUidsSnapshot - the copies this game holds
 #include "effect.h"      // EffectKoAwaitingReq: a sneak knockout whose victim's owner applies the knockout
 #include <intrin.h>        // C2-b: _ReturnAddress - which caller is applying the damage
@@ -78,6 +82,7 @@ static unsigned long long kMig3StartKnockoutTimer = 0; static coop::AddrReg kMig
 static unsigned long long kMig3Knockout = 0; static coop::AddrReg kMig3Knockout_reg("MedicalSystem_knockout", &kMig3Knockout);   /* Steam_1.0.65 0x643EF0 */
 static unsigned long long kMig3MedicalUpdate = 0; static coop::AddrReg kMig3MedicalUpdate_reg("MedicalSystem_healthTick", &kMig3MedicalUpdate);   /* Steam_1.0.65 0x651570 */
 static unsigned long long kT540SafeGetUp = 0; static coop::AddrReg kT540SafeGetUp_reg("Character_isItSafeToGetUp", &kT540SafeGetUp);   /* T-540 D1: Steam_1.0.65 0x5C99C0, 1.0.68 0x5CA450 (called only from 0x5CF620's get-up branch) */
+static unsigned long long kStarveRollRva = 0; static coop::AddrReg kStarveRollRva_reg("MedicalSystem_starvationRoll", &kStarveRollRva);   /* Steam_1.0.65 0x643890, 1.0.68 0x644320 */
 #include "../common/kohold.h"   /* T-540 D1: the copy's knockout hold and its 'safe to get up' answer - pure decisions */
 #include "../common/squadevent.h"   /* T-1429 review fold 2: LimbShare - a limb's flesh over its maximum */
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
@@ -89,6 +94,7 @@ static unsigned long long kT540SafeGetUp = 0; static coop::AddrReg kT540SafeGetU
 #include <locale>
 #include <map>   // T-303: the SPAWN deaths still to land
 #include <stdio.h>   /* _snprintf: the [HEAL] playerorder line */
+#include <stdlib.h>   /* atoi: the wound lever's part number */
 #include <string.h>   /* T-540 fold 1 R2: memcpy - a float clock's bits for the compare-exchange */
 #include <set>   // the copies pinned
 #include "playerfaction.h"   /* re-check par6 #1: IsPlayerFaction - an unequip kill only happens to a non-player character */
@@ -101,13 +107,10 @@ namespace {
 // MedicalSystem sits at this offset inside Character (class layout, not an RVA, so it is
 // not subject to the F020 shift).
 const size_t kMedicalOffset = 0x458;
-// H032 (T133 O4 = 2.53): StateTick used to push ONE owned character per second, round-robin - with ~130 owned
-// characters each copy was corrected every 2-3 minutes, and the peer's own bleed-out (H012, ~1.5 pts / 45 s) had that
-// long to drift. Every owned character is now refreshed within kStateRefreshSec (<= 1 KB per STATE; 130 characters =
-// ~26 KB/s on the unreliable channel), capped per tick.
-const int kStateRefreshSec = 5;
-const int kStateMaxPerTick = 40;
-volatile LONG64 g_statePerTick = 0;   // the last tick's batch size (report)
+// The periodic STATE of this game's own characters (StateTick): each one's own due time and the measured gaps between its updates
+// (statepace.h: every character once in kRoundMs, at most kMaxPerStep a step). MAIN THREAD.
+statepace::Round g_stateRound;
+volatile LONG64 g_statePerTick = 0;   // characters the last step with anyone due took (report)
 
 typedef void (*MedUpdateFn)(MedicalSystem*, float);
 MedUpdateFn orig_medicalUpdate = 0;
@@ -225,18 +228,23 @@ template <class S> void SlotClearAll(S* t, int slots)
 // table, MedicalForgetAllCopies) or the character's ownership moves (MedicalForgetCopy). The owning game sends it in the
 // character's STATE (statewire.h kGodBit, spawn.cpp SnapshotState, pushed at once by the job); every other game keeps a row for
 // its copy from that STATE (ApplyOwnerGod), released with the copy. THE GATES - existing detours, lock-free reads:
-//   this game's own god character - medicalUpdate puts back any drop in its hunger; the hit path's applyDamage is skipped (no
+//   this game's own god character - medicalUpdate puts back any drop in its hunger, ends its open wounds and puts back whatever
+//     made its blood or a body part worse, in the engine's medical step or since the last one: a wound, a stump, an untreated limb,
+//     acid, burning (GodMedicalStep); the hit path's applyDamage is skipped (no
 //     damage, and no hit knockout or lost limb, which happen inside it); startKnockoutTimer / knockout are refused; clothing.cpp's
 //     amputate gate refuses it (GodOn);
 //   any god character, own or a copy - peace.cpp: isEnemyOf answers "not an enemy" and the two fight-picking isAllyOf callers "an
 //     ally" when it is the one asked about, on whichever game runs the asker's AI (GodCharacterAnyThread).
-// A copy's damage, knockouts, hunger and limbs already come only from its owner (C2-b, C2, par5, LIMBS), so on the other games only
-// the targeting gate reads the row.
+// A copy's damage, knockouts, hunger and limbs already come only from its owner (C2-b, C2, par5, LIMBS). A replayed blow still opens
+// a wound on it, so a god character's copy gets the same care around its own engine's medical step; between the steps its owner's
+// STATE may write any value.
 volatile LONG g_godOn = 0;   // rows with god mode on: 0 = every gate is one compare
 struct GodSlot
 {
     volatile LONG uid; volatile LONG on;
-    void ClearValues() { if (InterlockedExchange(&on, 0) != 0) InterlockedDecrement(&g_godOn); }
+    const void* volatile keptOf;   // own god character: whose body `kept` is (its MedicalSystem); 0 = none yet
+    godhold::Body kept;            // that body as its last medical step left it; the medical step alone writes it
+    void ClearValues() { if (InterlockedExchange(&on, 0) != 0) InterlockedDecrement(&g_godOn); keptOf = 0; }
 };
 const int kGodSlots = 256;   // power of two
 const int kGodProbe = 64;
@@ -244,6 +252,7 @@ GodSlot g_god[kGodSlots];
 volatile LONG64 g_godDamageSkipped = 0;   // own god character: the hit path's applyDamage skipped
 volatile LONG64 g_godKoRefused     = 0;   // own god character: startKnockoutTimer / knockout refused
 volatile LONG64 g_godHungerHeld    = 0;   // own god character: a drop in hunger put back
+volatile LONG64 g_godBodyHeld      = 0;   // a god character's medical steps (its own, or its copy's) that ended a wound or put back blood or a body part
 volatile LONG64 g_godTableFull     = 0;
 // ANY THREAD: god mode on for uid
 bool GodOnUid(unsigned int uid)
@@ -267,6 +276,7 @@ int GodWrite(unsigned int uid, bool on)
     const int s = SlotClaim(g_god, kGodSlots, kGodProbe, uid);
     if (s < 0) { InterlockedIncrement64(&g_godTableFull); return -1; }
     if (g_god[s].on != 0) return 0;
+    g_god[s].keptOf = 0;   // the values as they are now are the ones held from here on
     InterlockedExchange(&g_god[s].on, 1);
     InterlockedIncrement(&g_godOn);
     return 1;
@@ -349,6 +359,7 @@ const float* HungerOfOwned(unsigned int uid, float* hg)
     return hg;
 }
 
+void GodMedicalStep(MedicalSystem* self, float frameTime, unsigned int uid, bool own);   // below, with the body parts' offsets
 void KoHoldBeforeTick(unsigned int uid, MedicalSystem* self, float frameTime);   // T-540 D1: below, with the owner's knocked-out word
 
 // The detour. MEASURES AND PASSES THROUGH - it must not change a single value, or the
@@ -370,9 +381,9 @@ void detour_medicalUpdate(MedicalSystem* self, float frameTime)
         {
             InterlockedIncrement64(&g_medCallsOurs);   /* O1: the medical detour's thread is not measured to be main */
             if (GodOnUid(uid))
-            {   /* T-1205 /god: no hunger - the engine's tick runs, and any drop in hunger it made is put back */
+            {   /* /god: no hunger and no worse health - the engine's tick runs, and what it took is put back */
                 const float hunger = self->hunger;
-                orig_medicalUpdate(self, frameTime);
+                GodMedicalStep(self, frameTime, uid, true);
                 if (self->hunger < hunger) { self->hunger = hunger; InterlockedIncrement64(&g_godHungerHeld); }
                 return;
             }
@@ -407,6 +418,7 @@ void detour_medicalUpdate(MedicalSystem* self, float frameTime)
             // T-540 D1 (F1882 / F1883): the engine's tick below counts the wake clock down and, at 0, the copy wakes on its own -
             // before its owner. While the owner's word says knocked out, the clock is raised first so this tick leaves it above 0.
             KoHoldBeforeTick(uid, self, frameTime);
+            if (GodOnUid(uid)) { GodMedicalStep(self, frameTime, uid, false); return; }
         }
     }
 
@@ -415,10 +427,11 @@ void detour_medicalUpdate(MedicalSystem* self, float frameTime)
 
 // C2 (read-KO 2026-09-22) - A COPY STARTS A KNOCKOUT CLOCK ONLY WHEN ITS OWNER SAYS IT IS KNOCKED OUT.
 //
-// The copy's wake-up clock is MedicalSystem::knockoutClock (+0xA0; Character+0x4F8). Only two engine functions
-// write it - startKnockoutTimer 0x643D40 and knockout(float) 0x643EF0 (medical.md 'The knockout revert,
-// localised'; both RVAs resolved through Steam_1.0.65.br, MedicalSystem slots 34 and 35) - and
-// reassessCollapseMode keeps the character unconscious while 0 < knockoutClock. On a PUPPET (this game's copy of
+// The copy's wake-up clock is MedicalSystem::knockoutClock (+0xA0; Character+0x4F8). Three engine functions
+// start it - startKnockoutTimer 0x643D40 and knockout(float) 0x643EF0 (medical.md 'The knockout revert,
+// localised'; both RVAs resolved through Steam_1.0.65.br, MedicalSystem slots 34 and 35), gated here, and
+// reassessCollapseMode 0x648890, which writes it itself when the starvation roll says yes (gated at the roll:
+// detour_starvationRoll) - and reassessCollapseMode keeps the character unconscious while 0 < knockoutClock. On a PUPPET (this game's copy of
 // a character the other game drives) the engine's own rolls - a replayed hit among them (T250: the copy went
 // down ~144 ms after a hit its owner only stumbled from) - would start that clock by themselves.
 // So for a puppet these two run ONLY when:
@@ -449,7 +462,8 @@ const int kOwnerKoProbe = 64;     // as the hunger table: a lookup gives up afte
 struct OwnerKoSlot
 {
     volatile LONG uid; volatile LONG ko; volatile LONG prone; volatile LONG held;
-    void ClearValues() { InterlockedExchange(&ko, 0); InterlockedExchange(&prone, 0); InterlockedExchange(&held, 0); }
+    volatile LONG gone;   // the owner's game is gone and the copy was left to this game's engine (CopyKoWordOwnerGone); a new owner's word ends it
+    void ClearValues() { InterlockedExchange(&ko, 0); InterlockedExchange(&prone, 0); InterlockedExchange(&held, 0); InterlockedExchange(&gone, 0); }
 };
 OwnerKoSlot g_ownerKo[kOwnerKoSlots];
 volatile LONG64 g_ownerKoTableFull = 0;
@@ -496,9 +510,15 @@ volatile LONG64 g_puppetKoAllowedOwner    = 0;   // the owner's latest STATE say
 volatile LONG64 g_puppetKoAllowedApplying = 0;   // called from inside ApplyState itself
 volatile LONG64 g_puppetKoRefusedRebuild  = 0;   // crash1c (R2c): refused because a body rebuild is in flight on the copy
 volatile LONG64 g_puppetKoAwaitingOwner   = 0;   // refused too: a sneak knockout's own knockout of a copy whose owner applies it
+// detour_starvationRoll, a yes of the engine's starvation roll on a copy:
+volatile LONG64 g_starveRefused           = 0;   // refused: the owner's latest STATE does not say knocked out
+volatile LONG64 g_starveLetKo             = 0;   // let through: the owner's latest STATE says knocked out
+volatile LONG64 g_starveRefusedRebuild    = 0;   // refused: he says so, but a body rebuild is in flight on the copy
+volatile LONG64 g_starveOwnerGone         = 0;   // let through: the owner's game is gone
+volatile LONG64 g_starveUnsure            = 0;   // let through: 'not mine' was no proof at that moment
 
 // The refusals, for the main thread to log (T-1546 e: a ring of kKoRefusalLog slots the drain empties; a refusal that finds its slot
-// still unread is counted only): uid, which function, its argument, and the clock
+// still unread is counted only): uid, which function (3 = the starvation roll, its argument the hunger), its argument, and the clock
 // as it stood. The engine computes the timer INSIDE these functions (floor 3.0 s) - startKnockoutTimer takes no
 // argument and knockout takes a 0..1 skill - so the timer it would have set does not exist before the call;
 // the argument and the current clock are what a refusal can honestly show.
@@ -509,12 +529,22 @@ KoRefusal g_koRefusal[kKoRefusalLog];
 volatile LONG g_koRefusalTaken  = 0;
 int           g_koRefusalLogged = 0;   // main thread only
 
+void KoRefusalPush(unsigned int uid, int fn, float arg, float timerNow, unsigned int awaitReq)   // ANY THREAD
+{
+    const LONG seq = InterlockedIncrement(&g_koRefusalTaken) - 1;
+    KoRefusal& r = g_koRefusal[(unsigned long)seq % (unsigned long)kKoRefusalLog];
+    if (InterlockedCompareExchange(&r.ready, 2, 0) != 0) return;   /* T-1546 e: a free ring slot (2 = being written, 1 = ready, 0 = free) */
+    r.seq = seq; r.uid = uid; r.fn = fn; r.arg = arg; r.timerNow = timerNow; r.awaitReq = awaitReq;
+    InterlockedExchange(&r.ready, 1);
+}
+
 void NoteOwnerKo(unsigned int uid, bool ko)
 {
     if (uid == 0) return;
     const int at = SlotClaim(g_ownerKo, kOwnerKoSlots, kOwnerKoProbe, uid);
     if (at < 0) { InterlockedIncrement64(&g_ownerKoTableFull); return; }
     InterlockedExchange(&g_ownerKo[at].ko, ko ? 1 : 0);
+    InterlockedExchange(&g_ownerKo[at].gone, 0);
     // T-540 D1: the owner's awake word ends a hold (the next tick raises nothing; the copy's own clock runs out).
     if (!ko && InterlockedCompareExchange(&g_ownerKo[at].held, 0, 1) == 1) KoHoldEnded(uid, 1, 0, (int)g_ownerKo[at].prone);
 }
@@ -656,13 +686,7 @@ bool PuppetKoAllowed(MedicalSystem* self, int fn, float arg, unsigned long long 
     const unsigned int awaitReq = (fn == 2) ? EffectKoAwaitingReq(ret, uid) : 0u;
     if (awaitReq != 0) InterlockedIncrement64(&g_puppetKoAwaitingOwner);
     else InterlockedIncrement64(&g_puppetKoRefused);
-    const LONG seq = InterlockedIncrement(&g_koRefusalTaken) - 1;
-    KoRefusal& r = g_koRefusal[(unsigned long)seq % (unsigned long)kKoRefusalLog];
-    if (InterlockedCompareExchange(&r.ready, 2, 0) == 0)   /* T-1546 e: a free ring slot (2 = being written, 1 = ready, 0 = free) */
-    {
-        r.seq = seq; r.uid = uid; r.fn = fn; r.arg = arg; r.timerNow = self->knockoutClock; r.awaitReq = awaitReq;
-        InterlockedExchange(&r.ready, 1);
-    }
+    KoRefusalPush(uid, fn, arg, self->knockoutClock, awaitReq);
     return false;
 }
 
@@ -699,6 +723,66 @@ void InstallCopyGetupAnswer()
     coop::HookStatus st = coop::AddHook((void*)fn, (void*)&detour_isItSafeToGetUp, (void**)&orig_isItSafeToGetUp);
     DebugLog(std::string("[KOHOLD] isItSafeToGetUp AddHook ") + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
              + " - a copy plays dead while its owner does; its knockout is held while its owner's word says knocked out");
+}
+
+// A COPY COLLAPSES FROM HUNGER ONLY WHEN ITS OWNER'S GAME SAYS SO.
+// The starvation roll 0x643890 (row MedicalSystem_starvationRoll) answers yes always below hunger 0.10, and below a line that falls with
+// toughness whenever the wait drawn at its last yes (nextKnockoutAt) is over. The collapse check 0x648890 takes a yes as a knockout: it
+// sets `unconcious`, writes the wake clock and drops the body itself, through neither function gated above. The roll's yes is refused
+// for a copy, whoever asks (the collapse check, applyDamage, three AI 'is it able' tests, the character panel's text), unless the
+// owner's latest word says knocked out: his clock can touch 0 before his next check renews it, and a STATE that leaves then would let
+// the copy stand up. A clock the copy's roll writes meanwhile lasts until his next STATE: ApplyLatch lays his own over it, and his
+// awake word carries 0. The rest of the collapse check stays the
+// copy's own: it lays the limp body down for the owner's clock, and blood loss and collapsed parts, which carry no clock, it works out
+// from the owner's own blood and wounds. The engine's roll runs first, so its own notes of the last yes (+0x150, +0x158) stay fresh
+// for a character that passes to this game. ANY THREAD: the uid lookup, the word table, counters, the refusal ring.
+typedef bool (*StarveRollFn)(MedicalSystem*);
+StarveRollFn orig_starvationRoll = 0;
+
+bool OwnerGameGone(unsigned int uid)   // ANY THREAD
+{
+    const int at = SlotOf(g_ownerKo, kOwnerKoSlots, kOwnerKoProbe, uid);
+    if (at < 0) return false;
+    const bool gone = g_ownerKo[at].gone != 0;
+    return gone && (unsigned int)g_ownerKo[at].uid == uid;   // released (or reused) while it was read: not gone
+}
+
+bool detour_starvationRoll(MedicalSystem* self)
+{
+    if (!orig_starvationRoll(self)) return false;
+    const void* who = (const void*)((const char*)self - kMedicalOffset);
+    const unsigned int uid = FindSpawnedUid(who);
+    if (uid == 0 || net::IsUidMineAnyThread(uid)) return true;   // ours, or a lone game's character: the engine's answer
+    if (!net::OwnedMirrorExactAnyThread())
+    {
+        InterlockedIncrement64(&g_starveUnsure);
+        return true;
+    }
+    const bool gone = OwnerGameGone(uid), ownerKo = OwnerSaysKo(uid);
+    const bool rebuild = ownerKo && coop::CopyRebuildInFlightAny((::Character*)who) != 0;   // as PuppetKoAllowed: never onto a body being rebuilt
+    const bool answer = kohold::StarveRollAnswer(true, true, gone, rebuild, ownerKo);
+    if (gone) InterlockedIncrement64(&g_starveOwnerGone);
+    else if (rebuild) InterlockedIncrement64(&g_starveRefusedRebuild);
+    else if (ownerKo) InterlockedIncrement64(&g_starveLetKo);
+    else
+    {
+        InterlockedIncrement64(&g_starveRefused);
+        KoRefusalPush(uid, 3, self->hunger, self->knockoutClock, 0);
+    }
+    return answer;
+}
+
+void InstallCopyStarveGate()
+{
+    const intptr_t fn = (intptr_t)coop::AddrAbs(kStarveRollRva);
+    if (fn == 0)
+    {
+        ErrorLog("[KNOCKOUT] the starvation roll resolved to 0 - a copy's hunger collapse is NOT taken from its owner");
+        return;
+    }
+    const coop::HookStatus st = coop::AddHook((void*)fn, (void*)&detour_starvationRoll, (void**)&orig_starvationRoll);
+    DebugLog(std::string("[KNOCKOUT] starvation roll AddHook ") + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
+             + " - a copy collapses from hunger only by its owner's word");
 }
 
 void detour_startKnockoutTimer(MedicalSystem* self)
@@ -753,8 +837,8 @@ void InstallPuppetKoGate()
 // character's wounds and must be left alone.
 //
 // A copy's health comes ONLY from its owner: ApplyHealth, the STATE snapshot and ApplyLatch write the medical
-// fields directly and call none of this. The startKnockoutTimer / knockout gate above STAYS - the copy's own
-// bleeding and hunger paths reach those two without passing through applyDamage.
+// fields directly and call none of this. The startKnockoutTimer / knockout gate and the starvation roll's gate above
+// STAY - the copy's own engine reaches those without passing through applyDamage.
 //
 // Both callers reach 0x64E870 through the jump thunk 0x290AA (a bare E9, no frame of its own), so
 // _ReturnAddress() here is the caller's return address. DETOUR-THREAD RULES as above: no allocation, no lock, no
@@ -841,19 +925,98 @@ const size_t kPartFlesh = 0x40;          /* T-1429 review fold 2: HealthPartStat
 const size_t kPartMaxHealth = 0x54;      /* T-1429 review fold 2: HealthPartStatus::maxHealthBase, the part's maximum (HealthPartStatus_maxHealthBase; F121 / F122: sent and written, agreeing 7/7) */
 const size_t kMsDeadFlag = 0x164;       /* T-1429: MedicalSystem::dead (game/gamelayout.h MedicalSystem_dead) */
 
-/* Each part's bandageLevel into out[] (-1 for a part with no record); the part count, or -1 when the record cannot be read or holds
-   more than cap parts. Guarded: a fault reads as -1. */
-int TreatPartsRead(const void* ms, float* out, int cap)
+// GOD MODE AROUND THE ENGINE'S MEDICAL STEP (godhold.h, woundlist.h). THE MEDICAL STEP'S THREAD: guarded reads and writes, no lock, no
+// allocation, no log. A knockout the blood would start inside the step is refused by the knockout gates (PuppetKoAllowed).
+// Inside __try only.
+void GodBodyRead(const MedicalSystem* self, godhold::Body* out)
 {
+    out->n = 0;
+    out->blood = self->blood;
+    out->shock = self->bloodLossShock ? 1 : 0;
+    const unsigned int n = *(const unsigned int*)((const char*)self + kMsPartCount);
+    MedicalSystem::HealthPartStatus* const* const list = *(MedicalSystem::HealthPartStatus* const* const*)((const char*)self + kMsPartArray);
+    if (n > (unsigned int)godhold::kParts || !PlausiblePtr(list)) return;   /* the blood alone */
+    for (unsigned int i = 0; i < n; ++i)
+    {
+        const MedicalSystem::HealthPartStatus* const p = list[i];
+        godhold::Part& o = out->part[i];
+        o.part = 0;   /* unread: never compared */
+        if (!PlausiblePtr(p)) continue;
+        o.limb = p->prosthetic; o.base = p->maxHealthBase;
+        o.full = p->age * p->maxHealthBase * p->healthScale - p->limbWear;
+        o.flesh = p->flesh; o.stun = p->stunDamage; o.bandage = p->bandageLevel;
+        o.part = p;
+    }
+    out->n = (int)n;
+}
+// Inside __try only. *now, just read from self, is made no worse than was; what changed is written back.
+int GodBodyHold(MedicalSystem* self, const godhold::Body& was, godhold::Body* now)
+{
+    if (godhold::HoldBody(was, now) == 0) return 0;
+    if (self->blood < now->blood) self->blood = now->blood;
+    if (now->shock == 0 && self->bloodLossShock) self->bloodLossShock = false;   /* else he falls and stays down with the blood put back */
+    for (int i = 0; i < now->n; ++i)
+    {
+        MedicalSystem::HealthPartStatus* const p = (MedicalSystem::HealthPartStatus*)now->part[i].part;
+        if (p == 0) continue;
+        if (p->flesh < now->part[i].flesh) p->flesh = now->part[i].flesh;
+        if (p->stunDamage > now->part[i].stun) p->stunDamage = now->part[i].stun;
+    }
+    return 1;
+}
+// Before the step: the wounds end; what got worse since the last step (kept, 0 = not known) is put back; *was = the body the step starts with.
+int GodBeforeStep(MedicalSystem* self, const godhold::Body* kept, godhold::Body* was)
+{
+    was->n = -1;
     __try
     {
-        const unsigned int n = *(const unsigned int*)((const char*)ms + kMsPartCount);
-        if (n > (unsigned int)cap) return -1;
-        const char* const* parts = *(const char* const* const*)((const char*)ms + kMsPartArray);
-        if (n > 0 && parts == 0) return -1;
-        for (unsigned int i = 0; i < n; ++i)
-            out[i] = parts[i] != 0 ? *(const float*)(parts[i] + kPartBandage) : -1.0f;
-        return (int)n;
+        if (self->dead) return 0;
+        const int wounds = woundlist::StopAll(self, PlausiblePtr);
+        GodBodyRead(self, was);
+        const int held = kept != 0 ? GodBodyHold(self, *kept, was) : 0;
+        return (wounds != 0 || held != 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { was->n = -1; return 0; }
+}
+int GodAfterStep(MedicalSystem* self, const godhold::Body& was, godhold::Body* now)
+{
+    now->n = -1;
+    if (was.n < 0) return 0;
+    __try
+    {
+        if (self->dead) return 0;
+        GodBodyRead(self, now);
+        return GodBodyHold(self, was, now);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { now->n = -1; return 0; }
+}
+void GodMedicalStep(MedicalSystem* self, float frameTime, unsigned int uid, bool own)
+{
+    const int at = own ? SlotOf(g_god, kGodSlots, kGodProbe, uid) : -1;
+    GodSlot* const slot = at >= 0 ? &g_god[at] : 0;
+    godhold::Body was, now;
+    int held = GodBeforeStep(self, (slot != 0 && slot->keptOf == self) ? &slot->kept : 0, &was);
+    orig_medicalUpdate(self, frameTime);
+    held |= GodAfterStep(self, was, &now);
+    if (slot != 0)
+    {
+        slot->keptOf = 0;
+        if (now.n >= 0 && (unsigned int)slot->uid == uid && slot->on != 0) { slot->kept = now; slot->keptOf = self; }
+    }
+    if (held != 0) InterlockedIncrement64(&g_godBodyHeld);
+}
+
+/* Each part's bandageLevel into out[], in wire order (partlist.h: TreatTick sends the amounts by that place); the part count, or -1 when
+   the record cannot be read or holds more than cap parts. Guarded: a fault reads as -1. */
+int TreatPartsRead(const void* ms, float* out, int cap)
+{
+    MedicalSystem::HealthPartStatus* part[partorder::kMaxParts];
+    const int n = coop::PartsInWireOrder(ms, part, cap < partorder::kMaxParts ? cap : partorder::kMaxParts);
+    if (n < 0) return -1;
+    __try
+    {
+        for (int i = 0; i < n; ++i) out[i] = *(const float*)((const char*)part[i] + kPartBandage);
+        return n;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
@@ -1080,6 +1243,7 @@ void DrainDeathRefusals()
 
 // MAIN THREAD. Logs each refusal of the ring once (T-1546 e: the slot freed after; the lines refill per uid, about 5 a minute).
 static swlogbudget::Gate s_rlKoRefusal;   /* [KNOCKOUT] puppet knockout */
+static swlogbudget::Gate s_rlStarveRefusal;   /* [KNOCKOUT] starvation collapse */
 void DrainKoRefusals()
 {
     DrainKoHolds();   // T-540 D1: the hold lines ride the same main-thread drain
@@ -1088,6 +1252,15 @@ void DrainKoRefusals()
         KoRefusal& r = g_koRefusal[sw_k];
         if (r.ready != 1) continue;
         ++g_koRefusalLogged;
+        if (r.fn == 3)
+        {
+            const int sw_qs = QuietLogDecide(&s_rlStarveRefusal, "[KNOCKOUT] starvation collapse", (unsigned long long)r.uid, SW_UIDKEY);
+            if (sw_qs != kLogGateDrop)
+                RateLogOut(sw_qs, "[KNOCKOUT] starvation collapse REFUSED uid=" + N(r.uid) + " hunger=" + F2(r.arg) + " timerNow=" + F2(r.timerNow)
+                                  + " - the owner's latest STATE does not say knocked out");
+            InterlockedExchange(&r.ready, 0);
+            continue;
+        }
         const int sw_qd = QuietLogDecide(&s_rlKoRefusal, "[KNOCKOUT] puppet knockout", (unsigned long long)r.uid, SW_UIDKEY);
         if (sw_qd == kLogGateDrop) { }
         else if (r.awaitReq != 0)
@@ -1335,14 +1508,18 @@ void CopyNoteOwnerKo(unsigned int uid, bool ko) { NoteOwnerKo(uid, ko); }
 void CopyNoteOwnerProne(unsigned int uid, int prone) { NoteOwnerProne(uid, prone); }
 
 // T-540 D1: the owner's game is gone and its copy here was withdrawn, not removed (spawn.cpp DropPeerOwnedCopy) - no awake word will
-// come, so the knocked-out word ends here and a knockout hold with it; the copy's own clock decides from now on. MAIN THREAD.
+// come, so the knocked-out word ends here and a knockout hold with it; the copy's own clock decides from now on. Its hunger is this
+// game's engine's again too: the owner's last value is let go, so it can eat, and its hunger collapse is its own. The slot is claimed
+// for a copy whose owner never sent a word. MAIN THREAD.
 void CopyKoWordOwnerGone(unsigned int uid)
 {
     if (uid == 0) return;
-    const int at = SlotOf(g_ownerKo, kOwnerKoSlots, kOwnerKoProbe, uid);
-    if (at < 0) return;
+    SlotRelease(g_ownerHunger, kOwnerHungerSlots, kOwnerHungerProbe, uid);
+    const int at = SlotClaim(g_ownerKo, kOwnerKoSlots, kOwnerKoProbe, uid);
+    if (at < 0) { InterlockedIncrement64(&g_ownerKoTableFull); return; }
     InterlockedExchange(&g_ownerKo[at].ko, 0);
     InterlockedExchange(&g_ownerKo[at].prone, 0);   // nor does its playing dead hold the copy any more
+    InterlockedExchange(&g_ownerKo[at].gone, 1);    // detour_starvationRoll gives this game's own answer
     if (InterlockedCompareExchange(&g_ownerKo[at].held, 0, 1) == 1) KoHoldEnded(uid, 3, 0, 0);
 }
 
@@ -1586,7 +1763,7 @@ void MedicalDrainMissedDeaths()
 
 // T-303 (protocol 102) - A CORPSE IS NEVER ANNOUNCED STANDING. T665: the owner re-announced its dead character after a
 // rejoin; the SPAWN said nothing about death, so the copy was created ALIVE, dressed alive, and died only 7.5 s later at
-// the owner's next round-robin STATE (StateTick: the whole owned set every kStateRefreshSec, one slice per ~1 s). Now the
+// the owner's next periodic STATE (StateTick: every owned character once in statepace::kRoundMs). Now the
 // SPAWN carries the owner's dead / knocked-out bits and the copy dies in the same message.
 static volatile LONG64 g_spawnFlagDeadSent  = 0;   // owner: SPAWNs sent saying dead
 static volatile LONG64 g_spawnFlagKoSent    = 0;   // owner: SPAWNs sent saying knocked out
@@ -1636,7 +1813,7 @@ unsigned int SpawnOwnerFlags(const void* character)
     if (DeathIsDeadPod((void*)character) == 1) flags |= coopspawn::kSpawnFlagDead;
     float nextKO = 0.0f, koT = 0.0f;
     const unsigned int bits = SnapshotLatch((::Character*)character, &nextKO, &koT);
-    if ((bits & kLatchUnconcious) != 0 || (koT > 0.0f && koT < 3600.0f)) flags |= coopspawn::kSpawnFlagKo;   // NoteOwnerKo's test
+    if ((bits & kLatchUnconcious) != 0 || kohold::ClockRuns(koT)) flags |= coopspawn::kSpawnFlagKo;   // NoteOwnerKo's test
     return flags;   // T-303 fold 1: counted by SpawnNoteFlagsSent, only for a SPAWN the send accepted
 }
 
@@ -2310,6 +2487,7 @@ void InstallMedicalProbe()
                                   : "[DEATH] death requests OFF, medical-death undo OFF: a caller-range row is not bound in this address table");
     InstallPuppetKoGate();   // C2 (read-KO): independent of the probe below
     InstallCopyGetupAnswer();   // T-540 D1: a copy's 'safe to get up' from its owner's latest prone
+    InstallCopyStarveGate();   // a copy collapses from hunger only by its owner's word
     InstallCopyDamageSkip();   // C2-b (read-damage): a copy's hit-path applyDamage is skipped
     InstallCopyAmputateGate();   // LIMBS: a copy loses a limb only when its owner's STATE says so
     InstallCopyTreatCatch();   // a medic's per-part treatment of a copy is recorded for spawn.cpp TreatTick
@@ -2329,29 +2507,31 @@ void InstallMedicalProbe()
              : "[MEDICAL] medicalUpdate AddHook FAILED");
 }
 
-// M4 step 3 (F126): push the authority's full state for every character we own, ~1 Hz.
+// M4 step 3 (F126): push the authority's full state for every character we own, each once in statepace::kRoundMs. Called every
+// statepace::kStepMs by the clock; stepAt is that step's grid time.
 // MAIN THREAD (rides the command-channel pump), so it may allocate and log freely.
 //
 // Why periodic rather than on-change: it makes divergence SELF-HEALING. Anything that
 // drifts - a hit we could not play, an unexplained max-health difference, a spurious KO
-// entered on the peer, a medical tick running at its own rate - is corrected within a
-// second without anyone having to work out why it happened. Unreliable delivery is correct
+// entered on the peer, a medical tick running at its own rate - is corrected within
+// one round without anyone having to work out why it happened. Unreliable delivery is correct
 // here: a dropped snapshot is superseded by the next one.
-void StateTick()
+void StateTick(unsigned int stepAt)
 {
     DrainKoRefusals();   // C2 (read-KO): main-thread log of the first refusals
-    DrainJoinRebase();   // T-1569 D3: the [CLOCK] join re-base lines
+    static statepace::StepClock s_rebaseClock;   /* once a second: its summary line is written when a drain finds nothing new, so a shorter pace would cut one join's into several */
+    if (statepace::StepDue(&s_rebaseClock, stepAt, statepace::kWatchMs, 0)) DrainJoinRebase();   // T-1569 D3: the [CLOCK] join re-base lines
     DrainDeathRefusals();   // par6 (parity P6): main-thread log of the first copy-death refusals
     DrainDeathRequests();   // par6 fold (review-par6 #1): refused event kills of copies -> death requests to their owners
-    const int owned = net::OwnedUidCount();
-    if (owned <= 0) return;
-    int k = (owned + kStateRefreshSec - 1) / kStateRefreshSec;   // H032: the whole owned set every kStateRefreshSec
-    if (k < 1) k = 1; if (k > kStateMaxPerTick) k = kStateMaxPerTick;
-    InterlockedExchange64(&g_statePerTick, k);
-    for (int i = 0; i < k; ++i)
+    static std::vector<unsigned int> s_owned, s_due;   /* kept between steps: they grow once */
+    net::OwnedUidsSnapshot(&s_owned);   /* one copy a step, ascending; empty while no road carries the characters: every row goes, so nothing is owed when a road is back */
+    statepace::Follow(&g_stateRound, s_owned, stepAt);
+    statepace::TakeDue(&g_stateRound, stepAt, statepace::kMaxPerStep, &s_due);
+    if (s_due.empty()) return;
+    InterlockedExchange64(&g_statePerTick, (LONG64)s_due.size());
+    for (size_t i = 0; i < s_due.size(); ++i)
     {
-        unsigned int uid = 0;
-        if (!net::NextOwnedUid(&uid)) return;   // false when no road to another player or nothing owned      // round-robin
+        const unsigned int uid = s_due[i];
 
         float rec[32 * kPartFloats];
         float blood = 0.0f;
@@ -2359,14 +2539,16 @@ void StateTick()
         unsigned int latch = 0; float nextKO = 0.0f, koT = 0.0f;
         float rest[3] = { 0.0f, 0.0f, 0.0f };   // R3
         int nParts = SnapshotState(uid, rec, 32, &blood, &prone, &dead, &latch, &nextKO, &koT);
-        if (nParts <= 0) continue;
+        if (nParts <= 0) { statepace::NoteNothingToSend(&g_stateRound, uid); continue; }
 
-        if (!AnnouncedToPeer(uid)) continue;   // H030
+        if (!AnnouncedToPeer(uid)) { statepace::NoteNothingToSend(&g_stateRound, uid); continue; }   // H030
         float hg[2] = { 0.0f, 0.0f };   /* par5 */ coopstate::PoseWire pose;   // POSE (read-poses, 50): the owner's in-place pose rides every periodic STATE
-        net::SendState(uid, rec, nParts, blood, prone, dead, latch, nextKO, koT, CarryingUidOf(uid),
+        const bool sent = net::SendState(uid, rec, nParts, blood, prone, dead, latch, nextKO, koT, CarryingUidOf(uid),
                        RestOfOwned(uid, rest) ? rest : 0,   /* R3 (read-ragdoll): where its ragdoll settled */
                        PoseOfOwned(uid, &pose) ? &pose : 0, HungerOfOwned(uid, hg),
                        LimbsOfOwned(uid));   /* LIMBS: the owner's four limbs ride every periodic STATE */
+        if (!sent) continue;   /* it stays unsent until its next turn, and the measured gap says so */
+        statepace::NoteSent(&g_stateRound, uid, (unsigned int)::GetTickCount());
         InterlockedIncrement64(&g_stateSent);
     }
 }
@@ -2406,9 +2588,9 @@ void ApplyLatch(Character* c, unsigned int bits, float nextKnockoutAt, float koT
 {
     if (c == 0) return;
     // C2 (read-KO): the owner's word for the puppet knockout gate - knocked out = `unconcious` set, or a
-    // wake-up clock the owner still has running (the same range guard as the write at the end).
+    // wake-up clock the owner still has running (the same bound as the write at the end).
     NoteOwnerKo(FindSpawnedUid(c),
-                (bits & kLatchUnconcious) != 0 || (koTimer > 0.0f && koTimer < 3600.0f));
+                (bits & kLatchUnconcious) != 0 || kohold::ClockRuns(koTimer));
     MedicalSystem* med = (MedicalSystem*)((char*)c + kMedicalOffset);
     if (!PlausiblePtr(med)) return;
 
@@ -2425,19 +2607,13 @@ void ApplyLatch(Character* c, unsigned int bits, float nextKnockoutAt, float koT
     med->nextKnockoutAt      = nextKnockoutAt;
     // H029: the wake-up clock. With it positive, the peer's own reassessCollapseMode sets `unconcious`, requests the
     // ragdoll, and threadedUpdatePeriodic keeps prone at 4 - nothing below is out-written any more.
-    if (koTimer >= 0.0f && koTimer < 3600.0f) med->knockoutClock = koTimer;
+    if (kohold::ClockWritable(koTimer)) med->knockoutClock = koTimer;
 }
 
-static bool StatePushOn(unsigned int uid, bool reliable);
-
-bool StatePush(unsigned int uid) { return StatePushOn(uid, false); }
-
-// T-540 fold 1 R1: the same STATE on the reliable channel - for an owned character's prone / dead CHANGE (soak.cpp's transition
-// watch, F140): the copy's knockout hold ends only on the owner's awake word, so that word must not be lost to an unreliable send
-// (the periodic resend can be 10-20 s away). The message and its bytes are unchanged; only the channel the caller picks.
-bool StatePushReliable(unsigned int uid) { return StatePushOn(uid, true); }
-
-static bool StatePushOn(unsigned int uid, bool reliable)
+// One STATE because something about the character just CHANGED (it fell, woke, lost a limb, picked somebody up, sat down), or because its
+// copy is new. Always on the reliable channel: the copy learns such a change from nothing else, and the periodic STATE can be
+// statepace::kRoundMs away, on a full line several times that (sendbound.h kStateShare). Only the periodic STATE goes unreliably.
+bool StatePush(unsigned int uid)
 {
     // Only ever for characters WE own. Pushing state for someone else's character is the one
     // thing replication must never do, and the check is cheap enough to keep at the door.
@@ -2456,7 +2632,7 @@ static bool StatePushOn(unsigned int uid, bool reliable)
     if (!net::SendState(uid, rec, nParts, blood, prone, dead, latch, nextKO, koT, CarryingUidOf(uid),
                        RestOfOwned(uid, rest) ? rest : 0,   /* R3 (read-ragdoll): where its ragdoll settled */
                        PoseOfOwned(uid, &pose) ? &pose : 0, HungerOfOwned(uid, hg),
-                       LimbsOfOwned(uid), reliable)) return false;   /* LIMBS: also on a pushed / catch-up STATE; T-540 fold 1 R1: the channel */
+                       LimbsOfOwned(uid), true)) return false;   /* LIMBS: also on a pushed / catch-up STATE; true = the reliable channel */
     InterlockedIncrement64(&g_stateSent);
     InterlockedIncrement64(&g_statePushed);
     return true;
@@ -2470,6 +2646,18 @@ static std::string StateReliableToken()
     return " stateReliable=" + N(sent) + " stateReliableSkippedBusy=" + N(busy);
 }
 
+// The periodic STATE's measured pace, in seconds between two updates of the same character that went out: the last one, the longest since
+// this game started and since the last report, how many were over statepace::kLateMs, and how many were measured. A load or a stall
+// counts: it is that long on the other screens too.
+static std::string StateRoundToken()
+{
+    const std::string t = " stateRound[last,longest,longestSinceReport,over" + N((long long)(statepace::kLateMs / 1000)) + "s,measured]="
+        + F2(g_stateRound.lastGapMs / 1000.0f) + "," + F2(g_stateRound.longestGapMs / 1000.0f) + "," + F2(g_stateRound.longestSinceReportMs / 1000.0f)
+        + "," + N(g_stateRound.lateGaps) + "," + N(g_stateRound.gaps) + " stateOwned=" + N((long long)g_stateRound.rows.size());
+    g_stateRound.longestSinceReportMs = 0;
+    return t;
+}
+
 void ReportMedical()
 {
     std::stringstream ss;
@@ -2477,7 +2665,7 @@ void ReportMedical()
        << " ours=" << N(g_medCallsOurs)
        << " theirs=" << N(g_medCallsTheirs)
        << " medThread=" << N(g_medThreadId)
-       << " statePerTick=" << N(g_statePerTick) << " stateRefreshSec=" << N((long long)kStateRefreshSec)
+       << " statePerTick=" << N(g_statePerTick) << " stateRefreshSec=" << N((long long)(statepace::kRoundMs / 1000)) << StateRoundToken()
        << " medGate=" << N(g_medGate)
        << " medGated=" << N(g_medGated)
        << " stateSent=" << N(g_stateSent)
@@ -2489,6 +2677,8 @@ void ReportMedical()
        << " puppetKoAllowedApplying=" << N(g_puppetKoAllowedApplying)
        << " koRefusedRebuild=" << N(g_puppetKoRefusedRebuild)          // crash1c (R2c)
        << " puppetKoAwaitingOwner=" << N(g_puppetKoAwaitingOwner)   /* a sneak knockout's knockout of a copy, applied by its owner */
+       << " starveRoll[refused,letOwnerKo,refusedRebuild,ownerGone,unsure]=" << N(g_starveRefused) << "," << N(g_starveLetKo) << ","
+       << N(g_starveRefusedRebuild) << "," << N(g_starveOwnerGone) << "," << N(g_starveUnsure)
        << " ownerKoTableFull=" << N(g_ownerKoTableFull)
        << " koHold[ticks,starts,endAwake,endForgot,endOwnerGone]=" << N(g_koHoldTicks) << "," << N(g_koHoldStarts) << ","   /* T-540 D1 */
        << N(g_koHoldEndAwake) << "," << N(g_koHoldEndForgot) << "," << N(g_koHoldEndOwnerGone)
@@ -2504,8 +2694,8 @@ void ReportMedical()
        << " copyDamageSkipped=" << N(g_copyDamageSkipped)          // C2-b (read-damage)
        << " copyDamagePassedMine=" << N(g_copyDamagePassedMine)
        << " copyDamagePassedOtherCaller=" << N(g_copyDamagePassedOtherCaller)
-       << " god[on,damage,ko,hunger,tableFull]=" << N((long long)g_godOn) << "," << N(g_godDamageSkipped) << "," << N(g_godKoRefused)
-       << "," << N(g_godHungerHeld) << "," << N(g_godTableFull)   /* T-1205 /god */
+       << " god[on,damage,ko,hunger,body,tableFull]=" << N((long long)g_godOn) << "," << N(g_godDamageSkipped) << "," << N(g_godKoRefused)
+       << "," << N(g_godHungerHeld) << "," << N(g_godBodyHeld) << "," << N(g_godTableFull)   /* T-1205 /god */
        << " deathApplied=" << N(g_deathApplied)          /* par6 (parity P6) */
        << " deathAlready=" << N(g_deathAlready)
        << " deathDeferred=" << N(g_deathDeferred)
@@ -2561,6 +2751,44 @@ void ReportMedical()
     DrainJoinRebase();   /* T-1569 D3 */
 }
 
+// partlist.h: the body's parts in wire order (../common/partorder.h). The list is read as the treatment hook always read it (count +0x198,
+// array +0x1A0); the text id is GameData_stringID, a VS2010 std::string (inline buffer or pointer at +0, size +0x10, capacity +0x18).
+const size_t kPartRecordIdOff = 0x58;   /* GameData_stringID (game/gamelayout.h) */
+int PartsInWireOrder(const void* medical, MedicalSystem::HealthPartStatus** out, int cap)
+{
+    if (medical == 0 || out == 0 || cap <= 0) return -1;
+    __try
+    {
+        const unsigned int n = *(const unsigned int*)((const char*)medical + kMsPartCount);
+        if (n == 0) return 0;
+        if (n > (unsigned int)cap || n > (unsigned int)partorder::kMaxParts) return -1;
+        MedicalSystem::HealthPartStatus* const* const list = *(MedicalSystem::HealthPartStatus* const* const*)((const char*)medical + kMsPartArray);
+        if (list == 0) return -1;
+        partorder::PartKey key[partorder::kMaxParts];
+        int listAt[partorder::kMaxParts];
+        for (unsigned int i = 0; i < n; ++i)
+        {
+            const MedicalSystem::HealthPartStatus* const p = list[i];
+            if (!PlausiblePtr(p)) return -1;   /* all or nothing */
+            key[i].kind = (int)p->partKind;
+            key[i].side = (int)p->side;
+            key[i].id = 0; key[i].idLen = 0;
+            const char* const rec = (const char*)p->data;
+            if ((uintptr_t)rec < 0x10000u) continue;
+            const char* const s = rec + kPartRecordIdOff;
+            const size_t len = *(const size_t*)(s + 0x10);
+            const size_t room = *(const size_t*)(s + 0x18);
+            if (len == 0 || len > 256 || room < len) continue;
+            key[i].id = room >= 16 ? *(const char* const*)s : s;
+            key[i].idLen = (unsigned int)len;
+        }
+        if (partorder::Order(key, (int)n, listAt) == 0) return -1;
+        for (unsigned int w = 0; w < n; ++w) out[w] = list[listAt[w]];
+        return (int)n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
 // F128: `updateDamageState` (0x645DD0) does NOT loop over parts - it reads exactly two,
 // cached at MedicalSystem+0x80 and +0x88, and only those two drive the aggregate state.
 // Three parts collapsed on both machines in T040 and nobody went down, because the
@@ -2571,10 +2799,10 @@ int VitalPartIndex(MedicalSystem* med, int which)   // which: 0 -> +0x80, 1 -> +
     if (!PlausiblePtr(med)) return -1;
     void* vital = *(void**)((char*)med + (which == 0 ? 0x80 : 0x88));
     if (!PlausiblePtr(vital)) return -1;
-    int n = med->countBodyParts();
-    if (n <= 0 || n > 32) return -1;
+    MedicalSystem::HealthPartStatus* part[partorder::kMaxParts];
+    const int n = PartsInWireOrder(med, part, partorder::kMaxParts);   // the place `wound` and the [ATTACK] health line count by
     for (int i = 0; i < n; ++i)
-        if ((void*)med->partAt((unsigned __int64)i) == vital) return i;
+        if ((void*)part[i] == vital) return i;
     return -1;   // a vital part that is not in the indexed list would itself be a finding
 }
 
@@ -2588,8 +2816,16 @@ int VitalPartIndex(MedicalSystem* med, int which)   // which: 0 -> +0x80, 1 -> +
 //
 // It writes only the authority's own copy; the existing replication carries it from there,
 // which is exactly the path under test.
-// The reply says what was written, or why nothing was; the knock-out itself is not attempted here.
-std::string WoundPartLever(unsigned int uid, int part, float stun, float cut)
+// The part is its wire place (partlist.h - the same part on every game) or its record's name as statedump's parts= prints it (Chest,
+// Left_Arm). The reply says what was written, or why nothing was; the knock-out itself is not attempted here.
+static void LimbPartName(const char* part, char* out, int cap);   /* below */
+std::string PartRecordName(const void* part)
+{
+    char name[32];
+    LimbPartName((const char*)part, name, (int)sizeof name);
+    return name;
+}
+std::string WoundPartLever(unsigned int uid, const std::string& partWord, float stun, float cut)
 {
     if (!net::IsUidMine(uid))
     {
@@ -2602,21 +2838,26 @@ std::string WoundPartLever(unsigned int uid, int part, float stun, float cut)
 
     MedicalSystem* med = (MedicalSystem*)((char*)c + kMedicalOffset);
     if (!PlausiblePtr(med)) return "error wound: the medical system of uid " + N(uid) + " is unreadable";
-    int n = med->countBodyParts();
+    MedicalSystem::HealthPartStatus* parts[partorder::kMaxParts];
+    const int n = PartsInWireOrder(med, parts, partorder::kMaxParts);
+    if (n < 0) return "error wound: the body parts of uid " + N(uid) + " are unreadable";
+    int part = -1;
+    if (!partWord.empty() && partWord.size() <= 2 && partWord.find_first_not_of("0123456789") == std::string::npos) part = std::atoi(partWord.c_str());
+    else
+        for (int i = 0; i < n && part < 0; ++i) if (PartRecordName(parts[i]) == partWord) part = i;
     if (part < 0 || part >= n)
     {
-        ErrorLog("[WOUND] wound refused: part " + N(part) + " out of range (0.." + N(n - 1) + ")");
-        return "error wound: part " + N(part) + " out of range (0.." + N(n - 1) + ")";
+        ErrorLog("[WOUND] wound refused: no part '" + partWord + "' (0.." + N(n - 1) + " or a part's name)");
+        return "error wound: no part '" + partWord + "' (0.." + N(n - 1) + " or a part's name)";
     }
-    MedicalSystem::HealthPartStatus* p = med->partAt((unsigned __int64)part);
-    if (!PlausiblePtr(p)) return "error wound: part " + N(part) + " of uid " + N(uid) + " is unreadable";
+    MedicalSystem::HealthPartStatus* p = parts[part];
 
     p->stunDamage += stun;
     p->flesh     -= cut;
     p->recomputeHealth();
     med->clampHealth();
 
-    const std::string line = "wound uid=" + N(uid) + " part=" + N(part)
+    const std::string line = "wound uid=" + N(uid) + " part=" + N(part) + " name=" + PartRecordName(p)
              + " +stun=" + F2(stun) + " -flesh=" + F2(cut)
              + " -> f=" + F2(p->flesh) + " stun=" + F2(p->stunDamage)
              + " coll=" + F2(p->flesh - p->stunDamage + p->splintLevel)
@@ -2756,7 +2997,7 @@ static void PlayerOrderScorePod(void* medic, void* patient, bool useKit1, bool u
     __except (EXCEPTION_EXECUTE_HANDLER) { r->scoreOk = 0; }
 }
 
-static int PlayerOrderGivePod(void* medic, void* patient, int task)   /* 1 given, 0 no address, -1 faulted */
+static int PlayerOrderGivePod(void* medic, void* patient, int task, char clearOld)   /* 1 given, 0 no address, -1 faulted */
 {
     if (kPoAddOrderRva == 0 || kPoZeroSlotRva == 0) return 0;
     const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
@@ -2764,7 +3005,7 @@ static int PlayerOrderGivePod(void* medic, void* patient, int task)   /* 1 given
     __try
     {
         const unsigned long long zeroVec = *(const unsigned long long*)(base + (uintptr_t)kPoZeroSlotRva);
-        fn(medic, 0, task, patient, 0, 1, zeroVec);   /* shift 0, clear the old orders 1, as a plain right-click */
+        fn(medic, 0, task, patient, 0, clearOld, zeroVec);   /* shift 0; clearOld 1 = the old orders go first, as a plain right-click */
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
@@ -2798,7 +3039,7 @@ bool PlayerOrderLever(unsigned int medicUid, unsigned int patientUid, int task)
     int called = 0;
     if (why == 0)
     {
-        const int g = PlayerOrderGivePod(medic, patient, task);
+        const int g = PlayerOrderGivePod(medic, patient, task, 1);
         if (g == 1) called = 1;
         else why = g == 0 ? "no-address" : "fault";
     }
@@ -2818,10 +3059,98 @@ bool PlayerOrderLever(unsigned int medicUid, unsigned int patientUid, int task)
     return called != 0;
 }
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever, DEV build: `guardcapture <guard> <target> [seconds]` gives this game's own NPC the two orders the talk's action 29
+   (arrest the target, Dialogue::_doActions) gives its speaker, through the same engine entry (AddOrder): Capture Target (0xF0, the old
+   orders cleared), then find a cage and put them in (0x70, added behind it). Nothing else of the talk runs: no bounty, no squad
+   memory. The guard's goal is watched for `seconds` ([SPAWNTIME] lines: each change, then `finished`), from before the orders.
+   `guardcapture <guard> end` puts a Move order to where he stands in place of his orders, and watches him the same way. One [TEST]
+   guardcapture line with his place, the target's distance and the target's current town (for `end`: the last target's). MAIN THREAD. */
+std::string CharTownWords(void* ch);   /* items.cpp: a character's current town in words */
+static const int kGcCaptureTask = 0xF0, kGcCageTask = 0x70, kGcMoveTask = 29;
+static unsigned int g_gcTarget = 0;   /* the last target ordered; `end` reports on it */
+std::string GuardCaptureLever(unsigned int guardUid, unsigned int targetUid, int seconds)
+{
+    const bool end = targetUid == 0;
+    const unsigned int tu = end ? g_gcTarget : targetUid;
+    ::Character* const guard = guardUid != 0 ? FindSpawned(guardUid) : 0;
+    ::Character* const target = tu != 0 ? FindSpawned(tu) : 0;
+    Ogre::Vector3 gp(0.0f, 0.0f, 0.0f), tp(0.0f, 0.0f, 0.0f);
+    const char* why = 0;
+    if (EngineWritesBlocked()) why = "a world is loading";
+    else if (guard == 0 || !SafeReadPosition(guard, &gp)) why = "the guard is not on this game";
+    else if (!net::IsUidMine(guardUid)) why = "the guard is not run by this game";
+    else if (!end && (target == 0 || target == guard)) why = "the target is not on this game, or is the guard";
+    const bool targetRead = target != 0 && SafeReadPosition(target, &tp);
+    int first = 0, second = 0;
+    if (why == 0)
+    {
+        WatchTask(guardUid, seconds);
+        if (end) { if (!InjectOrder(guard, kGcMoveTask, 0, gp)) why = "the Move order was not given"; }
+        else
+        {
+            g_gcTarget = targetUid;
+            first = PlayerOrderGivePod(guard, target, kGcCaptureTask, 1);
+            if (first == 1) second = PlayerOrderGivePod(guard, target, kGcCageTask, 0);
+            if (first != 1 || second != 1) why = (first == 0) ? "AddOrder is not in the address table" : "the engine call faulted";
+        }
+    }
+    std::string line = std::string("guardcapture ") + (end ? "end" : "order") + " guard=" + N(guardUid) + " at=" + N((long long)gp.x) + "," + N((long long)gp.z)
+                       + " target=" + N(tu);
+    if (targetRead)
+    {
+        const float dx = tp.x - gp.x, dz = tp.z - gp.z;
+        line += " targetMine=" + N(net::IsUidMine(tu) ? 1 : 0) + " targetAt=" + N((long long)tp.x) + "," + N((long long)tp.z)
+              + " dist=" + N((long long)sqrt((double)(dx * dx + dz * dz))) + " targetTown=" + CharTownWords((void*)target);
+    }
+    if (!end) line += " given[capture,cage]=" + N(first) + "," + N(second);
+    if (why != 0) line += std::string(" REFUSED: ") + why;
+    DebugLog("[TEST] " + line);
+    return (why != 0 ? "error " : "ok ") + line;
+}
+/* TEST-ONLY lever, DEV build: `kidnaporder <who> <body>` - this game's own character gets the order "Kidnap" (0xF6) on the body through the
+   entry a right-click reaches (AddOrder, the old orders cleared): the character walks there, commits the crime and picks the body up. The
+   menu offers it only on a body of another faction that has a current town no player owns, without a bounty (0x7963E0); the lever asks
+   none of that, and says the body's town. MAIN THREAD. */
+int CopyDowned(::Character* c);   /* appearance.cpp: 1 lying or unconscious, 0 standing, -1 unreadable */
+static const int kKoKidnapTask = 0xF6;
+std::string KidnapOrderLever(unsigned int whoUid, unsigned int bodyUid)
+{
+    ::Character* const who = whoUid != 0 ? FindSpawned(whoUid) : 0;
+    ::Character* const body = bodyUid != 0 ? FindSpawned(bodyUid) : 0;
+    Ogre::Vector3 wp(0.0f, 0.0f, 0.0f), bp(0.0f, 0.0f, 0.0f);
+    const char* why = 0;
+    if (EngineWritesBlocked()) why = "a world is loading";
+    else if (who == 0 || !SafeReadPosition(who, &wp)) why = "the character is not on this game";
+    else if (!net::IsUidMine(whoUid)) why = "the character is not run by this game";
+    else if (body == 0 || body == who || !SafeReadPosition(body, &bp)) why = "the body is not on this game, or is the character";
+    std::string line = "kidnaporder who=" + N(whoUid) + " body=" + N(bodyUid);
+    if (why == 0)
+    {
+        const float dx = bp.x - wp.x, dz = bp.z - wp.z;
+        const int down = CopyDowned(body);
+        line += " at=" + N((long long)wp.x) + "," + N((long long)wp.z) + " bodyAt=" + N((long long)bp.x) + "," + N((long long)bp.z)
+              + " dist=" + N((long long)sqrt((double)(dx * dx + dz * dz))) + " bodyMine=" + N(net::IsUidMine(bodyUid) ? 1 : 0) + " bodyDown=" + N(down)
+              + " bodyTown=" + CharTownWords((void*)body);
+        if (down != 1) why = "the body is not down";
+        else
+        {
+            const int g = PlayerOrderGivePod(who, body, kKoKidnapTask, 1);
+            line += " given=" + N(g);
+            if (g != 1) why = g == 0 ? "AddOrder is not in the address table" : "the engine call faulted";
+        }
+    }
+    if (why != 0) line += std::string(" REFUSED: ") + why;
+    DebugLog("[TEST] " + line);
+    return (why != 0 ? "error " : "ok ") + line;
+}
+#endif
+
 /* T-1429 (F2378 step 2, store.cpp HbNoteBands): a LIVING character's limb health - each part's flesh (HealthPartStatus +0x40) over its
    maximum (+0x54), sqevent::LimbShare (1.0 = whole; NaN when the maximum does not read above 0) into out[] (review fold 2: not the
    engine's +0x60 fraction, which reads below 0 on slightly hurt limbs - 05-findings F119), read through the part array the treatment catch reads (TreatPartsRead:
-   MedicalSystem +0x198 count, +0x1A0 array) and the MedicalSystem's dead flag (+0x164, MedicalSystem_dead). The part count; 0 = dead or
+   MedicalSystem +0x198 count, +0x1A0 array) and the MedicalSystem's dead flag (+0x164, MedicalSystem_dead). In the engine's own list
+   order, made with the body: the reader compares it only with its own earlier reads of these bodies. The part count; 0 = dead or
    no parts; -1 = unreadable or more than cap parts. Guarded: a fault reads as -1. Any thread; called by the main thread's 1 s walk. */
 int LimbHealthRead(const void* character, float* out, int cap)
 {
@@ -2843,7 +3172,8 @@ int LimbHealthRead(const void* character, float* out, int cap)
 
 /* T-1552 (diagnostic, store.cpp HbLogCharValues): a LIVING character's raw limb values - each part's flesh (+0x40) and maximum (+0x54)
    into flesh[] / maxh[] (a missing part: -1000 / 0), and (T3253, F2396) which limb it is: its part kind (+0x08, BodyPartKind) and side
-   (+0x20, BodySide) into kind[] / side[] (a missing part: -1 / -1), so a limb is named, not counted by its place in the list.
+   (+0x20, BodySide) into kind[] / side[] (a missing part: -1 / -1), so a limb is named, not counted by its place in the list - the
+   engine's own order, on purpose: a dump then shows that two games list one person's parts differently.
    The part count; 0 = dead or no parts; -1 = unreadable or more than cap parts. Guarded: a fault reads as -1. MAIN THREAD (log lines
    only - nothing is written). */
 const size_t kPartKind = 0x08;           /* T-1552: HealthPartStatus::partKind (game/gamelayout.h HealthPartStatus_partKind; a 4-byte enum) */
@@ -2913,12 +3243,12 @@ static int BodyRowsPod(void* character, BodyRow* rows, int cap, int* dead)
     {
         MedicalSystem* med = (MedicalSystem*)((char*)character + kMedicalOffset);
         *dead = med->dead ? 1 : 0;
-        const int count = med->countBodyParts();
+        MedicalSystem::HealthPartStatus* part[partorder::kMaxParts];
+        const int count = PartsInWireOrder(med, part, partorder::kMaxParts);   /* `part 3` is the same part in two players' reports */
         if (count <= 0 || count > cap) return -1;
         for (int i = 0; i < count; ++i)
         {
-            MedicalSystem::HealthPartStatus* p = med->partAt((unsigned __int64)i);
-            if (p == 0) return -1;
+            const MedicalSystem::HealthPartStatus* const p = part[i];
             BodyRow& r = rows[i];
             r.kind = (int)p->partKind; r.side = (int)p->side;
             r.flesh = p->flesh; r.stun = p->stunDamage; r.wear = p->limbWear;

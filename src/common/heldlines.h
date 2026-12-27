@@ -34,7 +34,8 @@ inline bool RecordedFamily(const char* family)
     static const char* const kTags[] = { "[NC]", "[FLOOR]", "[PUPPET]", "[DECIDE]", "[HIT]", "[DRIFT]", "[WINFLOOR]", "[POSE]", "[KOCOPY]", "[KNOCK]",
                                          "[ATTACK]", "[WOUND]", "[AIM]", "[HAND]", "[XFER]", "[RELEASE]", "[LEAD]", "[DOORREC]", "[BOXOWN]",
                                          "[PARITY]", "[CHARPAR]", "[GROUND]", "[PIECEREC]", "[ZONES]", "[CAMP]",
-                                         "[PLAN]", "[PRISON]", "[CAGEREC]", "[ORPHAN]", "[REST]", "[LIFE]", "[CARRYHAND]", "[DOOR]", "[OWN]" };
+                                         "[PLAN]", "[PRISON]", "[CAGEREC]", "[ORPHAN]", "[REST]", "[LIFE]", "[CARRYHAND]", "[DOOR]", "[OWN]",
+                                         "[UIDKEEP]" };
     if (family == 0 || family[0] != '[') return false;
     size_t n = 1;
     while (family[n] != 0 && family[n] != ']') ++n;

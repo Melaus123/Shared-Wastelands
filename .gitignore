@@ -1,0 +1,17 @@
+build/
+reference/
+src/coop-plugin/obj/
+*.obj
+*.exp
+*.lib
+*.map
+*.pdb
+*.ilk
+*.res
+*.dll
+*.exe
+*.zip
+__pycache__/
+!src/coop-plugin/third_party/**
+!src/installer/setup_icon.res
+!src/coop-store/server_version.res

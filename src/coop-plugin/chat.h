@@ -1,6 +1,6 @@
-// chat.h - IN-GAME TEXT CHAT (the approved mock-up
-// build/pages/text-chat-mockup.html). The pure rules (the message's bytes, the words, the colours, Tab, search, the kept lines,
-// the fade, the road, chat.cfg) are in src/common/chatwire.h; see chat.cpp for how the window runs.
+// chat.h - IN-GAME TEXT CHAT (version A of
+// build/pages/chatwindow/index.html). The pure rules (the message's bytes, the words, the colours, Tab, search, the kept lines,
+// the fade, the road, the layout, chat.cfg) are in src/common/chatwire.h; see chat.cpp for how the window runs.
 #pragma once
 
 #include <string>
@@ -58,7 +58,8 @@ int ChatPlayUiEvent(const char* ev);
 // MAIN THREAD.
 int ChatPlayNotification(const char* state, unsigned long* switchResult = 0);
 
-// TEST-ONLY lever (command_channel `chat ...`): open, send, fill, tolist, tab, click, opacity, move, esc, close, state.
+// TEST-ONLY lever (command_channel `chat ...`): open, send, fill, tolist, tab, click, opacity, move, esc, close, options, tick,
+// over (DEV build), state.
 // Never takes free text - only the fixed sample sentences. Returns "ok chat ..." or "error chat ...". MAIN THREAD.
 std::string ChatCommand(const std::string& args);
 

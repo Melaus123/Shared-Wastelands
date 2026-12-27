@@ -52,6 +52,16 @@ inline int PlanEnemyAnswer(int peaceOn, int bypassed, int engine, int gate)
     if (peaceOn == 0 || bypassed != 0) return 1;
     return (gate == 1) ? 0 : 1;
 }
+// T-1537: the FOURTH hook's answer - Character::iShouldntAggravateThisTarget(who) (1.0.65 0x855AD0), asked by the scorer every AI goal's
+// target search ends in and by the search that takes neutral characters (a wild animal's "Attacking others"); 1 = this character is
+// no target. asked: 1 = the question comes from one of those two places. The engine's answer stands unless the lever is on, the
+// hooks are not bypassed on this thread and the pair is covered; then "no target". Returns 1 no target, 0 a target.
+inline int NoTargetAnswer(int peaceOn, int bypassed, int asked, int engine, int gate)
+{
+    if (engine != 0) return 1;
+    if (peaceOn == 0 || bypassed != 0 || asked == 0) return 0;
+    return (gate == 1) ? 1 : 0;
+}
 // T-1194 (T2029): A TALK LINE'S ATTACK RESULTS. A line's actions run in Dialogue::_doActions (1.0.65 0x67FAD0 / 1.0.68 0x680560,
 // row DialogueDoActions) on the game that runs the speaker. Three action types give the speaker a direct attack order on the
 // conversation's target, which reaches combat without the planner test (T2029 Confirmed: plan asked stayed 0 while the tower's

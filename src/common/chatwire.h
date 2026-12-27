@@ -1,6 +1,6 @@
-/* src/common/chatwire.h - IN-GAME TEXT CHAT, as the approved mock-up build/pages/text-chat-mockup.html shows it. The pure half: the chat message's bytes, the words every line says, the colours, the
+/* src/common/chatwire.h - IN-GAME TEXT CHAT, as version A of build/pages/chatwindow/index.html shows it. The pure half: the chat message's bytes, the words every line says, the colours, the
  * TO choice's Tab order and search, the kept lines, the fade, which road a message takes, which sound a received message plays
- * (T-815), and chat.cfg's text.
+ * (T-815), the chat's first place and layout, when its bar shows, how dark its strips are, and chat.cfg's text.
  * src/coop-plugin/chat.cpp draws the window and feeds these.
  *
  * THE MESSAGE (inner type cooplive::kInnerChat, through the world server's relay; the server stamps the sender's slot, so the
@@ -39,16 +39,14 @@ const long kFadeOutMs = 1000;        /* ... then fades out over one more second 
 
 /* ---- the words (mock-up, every one approved) ---- */
 inline const char* WindowTitle()   { return "CHAT"; }
-inline const char* ToLabel()       { return "TO"; }
 inline const char* EveryoneWord()  { return "EVERYONE"; }
 inline const char* FactionWord()   { return "MY FACTION"; }
-inline const char* SendWord()      { return "SEND"; }
 inline const char* OpacityWord()   { return "OPACITY"; }
-inline const char* TypeHint()      { return "type a message..."; }
+inline const char* TypeHint()      { return "type a message or /help..."; }
 inline const char* SearchHint()    { return "search players..."; }
 inline const char* MessageWord()   { return "MESSAGE"; }
 inline const char* SeparatorWord() { return "----------"; }
-/* T-815 (owner 870): the header's OPTIONS button and the CHAT OPTIONS window it opens */
+/* the bar's OPTIONS button and the CHAT OPTIONS window it opens */
 inline const char* OptionsWord()   { return "OPTIONS"; }
 inline const char* OptionsTitle()  { return "CHAT OPTIONS"; }
 inline const char* CloseWord()     { return "CLOSE"; }
@@ -83,10 +81,11 @@ inline std::string LineText(int kind, int dir, const std::string& name, const st
     return a + b + c;
 }
 
-/* ---- the colours: everyone white, faction green, private pink, join / leave and errors grey ---- */
+/* ---- the colours: everyone white, faction green, private pink, join / leave and errors grey; the player's name in a talk line
+   gold ---- */
 struct Rgb { float r, g, b; };
 inline Rgb MakeRgb(float r, float g, float b) { Rgb c; c.r = r; c.g = g; c.b = b; return c; }
-enum Colour { kWhite = 0, kGreen = 1, kPink = 2, kGrey = 3 };
+enum Colour { kWhite = 0, kGreen = 1, kPink = 2, kGrey = 3, kGold = 4 };
 inline int LineColour(int lineKind, int kind)
 {
     if (lineKind == kLinePing) return kWhite;   /* T-1393 review fold 10: a ping's line is in the normal chat text colour (the approved page) */
@@ -95,6 +94,11 @@ inline int LineColour(int lineKind, int kind)
     if (kind == kPrivate) return kPink;
     return kWhite;
 }
+/* the player's name in a line: gold in a talk line, whatever its kind; in every other line the line's own colour */
+inline int NameColour(int lineKind, int kind) { return lineKind == kLineTalk ? kGold : LineColour(lineKind, kind); }
+/* the message kind a TO choice sends, and the colour that message will have: the who-to word and the typed text are in it */
+inline int KindOfTo(int to) { return to == kToEveryone ? kEveryone : (to == kToFaction ? kFaction : kPrivate); }
+inline int ToColour(int to) { return LineColour(kLineTalk, KindOfTo(to)); }
 inline Rgb ColourRgb(int colour)
 {
     switch (colour)
@@ -102,8 +106,40 @@ inline Rgb ColourRgb(int colour)
     case kGreen: return MakeRgb(0.56f, 0.86f, 0.46f);
     case kPink:  return MakeRgb(0.96f, 0.62f, 0.82f);
     case kGrey:  return MakeRgb(0.66f, 0.66f, 0.66f);
+    case kGold:  return MakeRgb(233.0f / 255.0f, 196.0f / 255.0f, 92.0f / 255.0f);
     default:     return MakeRgb(1.0f, 1.0f, 1.0f);
     }
+}
+
+/* a colour as 0xRRGGBB */
+inline unsigned ColourHex(int colour)
+{
+    const Rgb c = ColourRgb(colour);
+    return ((unsigned)(c.r * 255.0f + 0.5f) << 16) | ((unsigned)(c.g * 255.0f + 0.5f) << 8) | (unsigned)(c.b * 255.0f + 0.5f);
+}
+/* the typing line's caption after its colour changed from `from` to `to`: every item link in it ends with a code back to the
+   line's colour (chatlink::Tagged), and those codes - "#rrggbb" straight after a ']' - are given the new colour. A doubled '#' is a
+   typed one and is left alone, as is every other code (a link's own colour). */
+inline std::string Recolour(const std::string& caption, unsigned from, unsigned to)
+{
+    static const char* const hex = "0123456789abcdef";
+    std::string a, b, out;
+    for (int sh = 20; sh >= 0; sh -= 4) { a += hex[(from >> sh) & 15]; b += hex[(to >> sh) & 15]; }
+    for (size_t i = 0; i < caption.size(); )
+    {
+        if (caption[i] != '#') { out += caption[i++]; continue; }
+        if (i + 1 < caption.size() && caption[i + 1] == '#') { out += "##"; i += 2; continue; }
+        bool same = i + 6 < caption.size() && i > 0 && caption[i - 1] == ']';
+        for (size_t k = 0; same && k < 6; ++k)
+        {
+            const char c = caption[i + 1 + k];
+            same = ((c >= 'A' && c <= 'F') ? (char)(c - 'A' + 'a') : c) == a[k];
+        }
+        if (!same) { out += caption[i++]; continue; }
+        out += "#" + b;
+        i += 7;
+    }
+    return out;
 }
 
 /* ---- UTF-8 ---- */
@@ -370,10 +406,11 @@ inline const char* SoundKey(int kind)
     return "sound_everyone";
 }
 
-/* ---- chat.cfg: the window's place, size and opacity, and the three sound switches ---- */
-struct Cfg { int x, y, w, h, opacity; Cfg() : x(0), y(0), w(0), h(0), opacity(60) {} };
-/* the least width holds the header's CHAT, OPACITY, the slider at its least width (kSliderLeast), OPTIONS and the X with the
-   tight gaps, for the widest words the layout test measures (320 before the OPTIONS button) */
+/* ---- chat.cfg: the chat's place, size and opacity, and the three sound switches ----
+   chosen: 1 = the player put the chat there (dragged or resized it), 0 = the first place, which follows Kenshi's character panel,
+   -1 = the file does not say (written before the key was). */
+struct Cfg { int x, y, w, h, opacity, chosen; Cfg() : x(0), y(0), w(0), h(0), opacity(60), chosen(-1) {} };
+/* the least width holds the typing line's empty-line words beside the who-to button */
 const int kMinW = 400, kMinH = 180;
 const int kDefaultOpacity = 60;
 inline std::string IntText(int v)
@@ -388,7 +425,7 @@ inline std::string IntText(int v)
 inline std::string CfgFormat(const Cfg& c)
 {
     return "x=" + IntText(c.x) + "\r\ny=" + IntText(c.y) + "\r\nw=" + IntText(c.w) + "\r\nh=" + IntText(c.h)
-         + "\r\nopacity=" + IntText(c.opacity) + "\r\n";
+         + "\r\nopacity=" + IntText(c.opacity) + (c.chosen >= 0 ? "\r\nchosen=" + IntText(c.chosen != 0 ? 1 : 0) : std::string()) + "\r\n";
 }
 inline bool ParseInt(const std::string& s, int* v)
 {
@@ -428,7 +465,7 @@ inline void SoundsParse(const std::string& text, Sounds* out)
     }
     *out = s;
 }
-/* true = x, y, w and h were all read (opacity is optional, 0..100, else the default) */
+/* true = x, y, w and h were all read (opacity is optional, 0..100, else the default; chosen is optional, 0 or 1, else -1) */
 inline bool CfgParse(const std::string& text, Cfg* out)
 {
     Cfg c;
@@ -451,6 +488,7 @@ inline bool CfgParse(const std::string& text, Cfg* out)
         else if (k == "w") { c.w = v; have |= 4; }
         else if (k == "h") { c.h = v; have |= 8; }
         else if (k == "opacity" && v >= 0 && v <= 100) c.opacity = v;
+        else if (k == "chosen" && (v == 0 || v == 1)) c.chosen = v;
     }
     if (have != 15) return false;
     *out = c;
@@ -474,8 +512,9 @@ inline Cfg FitRect(const Cfg& in, int vw, int vh)
     if (c.opacity > 100) c.opacity = 100;
     return c;
 }
-/* the first place: the left side, just above the squad portraits (mock-up screen 1) */
-inline Cfg DefaultRect(int vw, int vh)
+/* the first place the chat had while it was a box over the character panel. A file without `chosen` that holds exactly this place
+   (on the screen it is read on) was never placed by the player. */
+inline Cfg OldFirstRect(int vw, int vh)
 {
     Cfg c;
     c.w = vw * 30 / 100; if (c.w < 360) c.w = 360; if (c.w > 640) c.w = 640;
@@ -485,59 +524,96 @@ inline Cfg DefaultRect(int vw, int vh)
     c.opacity = kDefaultOpacity;
     return FitRect(c, vw, vh);
 }
+/* did the player choose the place in `c`, as chat.cfg gave it? */
+inline bool PlaceChosen(const Cfg& c, int vw, int vh)
+{
+    if (c.chosen >= 0) return c.chosen != 0;
+    const Cfg o = OldFirstRect(vw, vh);
+    return c.x != o.x || c.y != o.y || c.w != o.w || c.h != o.h;
+}
+/* The first place: the left side, its bottom just above Kenshi's character panel, whose top edge is at panelTop (chat.cpp PanelTop
+   reads it off the screen). PanelTopGuess is used while it cannot be read: the highest the panel's top gets in Kenshi's own layout
+   (Kenshi_MainPanel.layout: the bounty plate of the unfolded panel, 0.5306 of the screen's height), so the chat is never over it. */
+const int kFirstGap = 2;
+inline int PanelTopGuess(int vh) { return vh * 53 / 100; }
+inline Cfg FirstRect(int vw, int vh, int panelTop)
+{
+    Cfg c;
+    c.w = vw * 30 / 100; if (c.w > 640) c.w = 640;
+    c.h = vh * 24 / 100; if (c.h > 360) c.h = 360;
+    if (c.w < kMinW) c.w = kMinW;
+    if (c.h < kMinH) c.h = kMinH;
+    c.x = 10;
+    c.y = panelTop - kFirstGap - c.h;
+    c.opacity = kDefaultOpacity;
+    c.chosen = 0;
+    return FitRect(c, vw, vh);
+}
 
-/* ---- the window's layout: every control's place from the window's size and the measured widths of its words ----
-   The header: CHAT at the left, then OPACITY and its slider, then OPTIONS (T-815), then the close X where Kenshi's header has
-   it. Below the lines, two
-   rows of controls: TO and its button, then the typing box and SEND at the bottom. The resize grip holds the bottom-right corner,
-   so SEND ends clear of it. */
-const int kWinHeadH = 38, kWinPad = 8, kWinCtlH = 30, kWinGap = 6;
-const int kGripSize = 18;
-const int kSliderLeast = 40, kSliderMost = 120;   /* the opacity slider never stretches past kSliderMost; OPTIONS stays by the X */
-const float kLineBandAlpha = 0.45f;   /* the dark band behind each row of a chat line, at the line's full alpha: black at 45% */
+/* ---- how dark: OPACITY (0..100) sets the strip behind each message row and the even ground behind them all. At 0 a strip is
+   still dark enough to read on (it never goes) and the ground is still drawn; at the first opacity (60) they are the approved
+   picture's; in between and above, straight lines. ---- */
+inline float OpacityMix(int opacity, float at0, float at60, float at100)
+{
+    if (opacity <= 0) return at0;
+    if (opacity >= 100) return at100;
+    if (opacity <= 60) return at0 + (at60 - at0) * (float)opacity / 60.0f;
+    return at60 + (at100 - at60) * (float)(opacity - 60) / 40.0f;
+}
+inline float StripAlpha(int opacity)  { return OpacityMix(opacity, 0.30f, 0.50f, 0.90f); }
+inline float GroundAlpha(int opacity) { return OpacityMix(opacity, 0.08f, 0.35f, 0.80f); }
+const float kBarAlpha = 0.92f;   /* the bar is the same at every opacity */
+
+/* ---- when the bar and the ground show ----
+   open: the chat is open (closed it has neither); lever: a test asked for them; drag: the chat is being dragged or resized; list:
+   the who-to list is open; options: CHAT OPTIONS is open; modal: a window that takes every click is up; inside: the mouse is in the
+   chat's rectangle (the bar's room and the typing row included); button: a mouse button is down; was: they showed at the last look.
+   A mouse button held while they did not show belongs to the game (a selection box, a camera turn): passing over the chat
+   with it brings nothing up. The chat takes the mouse over its messages exactly while this is true. */
+struct BarFacts { bool open, lever, drag, list, options, modal, inside, button, was; BarFacts() : open(false), lever(false), drag(false), list(false), options(false), modal(false), inside(false), button(false), was(false) {} };
+inline bool BarShows(const BarFacts& f)
+{
+    if (!f.open) return false;
+    if (f.lever || f.drag || f.list || f.options) return true;
+    return !f.modal && f.inside && (f.was || !f.button);
+}
+inline bool RectHas(const Cfg& c, int x, int y) { return x >= c.x && y >= c.y && x < c.x + c.w && y < c.y + c.h; }
+
+/* ---- the layout: every control's place in the chat's rectangle, from its size and the measured widths of its words ----
+   The top kBarH are the bar's room, kept empty while the bar does not show: CHAT, OPTIONS, X. Then the messages, on the ground while the
+   bar shows. Then one row: the who-to button and the typing line to the right edge. The resize grip lies on the typing line's
+   bottom-right corner, past the end of its text. */
+const int kBarH = 26, kRowH = 28, kRowGap = 4;
+const int kGripSize = 12;
+const int kScrollW = 20;   /* the messages' scroll bar (Kenshi_ScrollViewEmpty): its room is kept free whether it shows or not */
 struct WinBox { int x, y, w, h; };
 inline void SetWinBox(WinBox* b, int x, int y, int w, int h) { b->x = x; b->y = y; b->w = w; b->h = h; }
-struct WinLayout { WinBox head, title, opWord, opBar, opt, close, view, toWord, toBtn, edit, hint, send, grip; };
-/* titleW, opWordW, optWordW, toCapW, sendWordW: the measured widths of CHAT, OPACITY, OPTIONS, the TO button's caption and SEND.
+struct WinLayout { WinBox bar, title, opt, close, ground, view, toBtn, edit, hint, grip; };
+/* titleW, optWordW, toCapW: the measured widths of CHAT, OPTIONS and the who-to button's caption, in the message font; a button's own
+   font is about a seventh wider.
    The layout is written through out, not returned by value: VS2010's x64 optimiser stores a returned struct of 16 bytes or more
    with aligned SSE moves (movaps), taking the caller's return slot to be 16-byte aligned while the caller may place it at an
    8-byte boundary, and the store then faults. A plain pointer carries no such assumption, so every box is stored field by field. */
-inline void WindowLayout(int W, int H, int titleW, int opWordW, int optWordW, int toCapW, int sendWordW, WinLayout* out)
+inline void WindowLayout(int W, int H, int titleW, int optWordW, int toCapW, WinLayout* out)
 {
     WinLayout& L = *out;
-    SetWinBox(&L.head, 0, 0, W, kWinHeadH);
-    SetWinBox(&L.close, W - 40, 5, 31, 32);   /* Kenshi_WindowCX's close X: 31 x 32 at 5 from the top */
-    int optW = optWordW + 24;                 /* OPTIONS as wide as its word and the button's edges */
+    SetWinBox(&L.bar, 0, 0, W, kBarH);
+    SetWinBox(&L.close, W - 4 - 24, 1, 24, 24);
+    int optW = optWordW * 115 / 100 + 16;
     if (optW < 64) optW = 64;
-    /* the header's gaps: roomy, or tight when the roomy ones would leave the slider under its least width; the X never moves */
-    static const int kGaps[2][5] = { { 10, 14, 6, 8, 6 }, { 4, 6, 4, 4, 4 } };   /* title's margin, title-OPACITY, OPACITY-slider, slider-OPTIONS, OPTIONS-X */
-    for (int k = 0; k < 2; ++k)
-    {
-        SetWinBox(&L.title, kGaps[k][0], 3, titleW + 12, kWinHeadH - 4);
-        SetWinBox(&L.opWord, L.title.x + L.title.w + kGaps[k][1], (kWinHeadH - kWinCtlH) / 2, opWordW + 10, kWinCtlH);
-        SetWinBox(&L.opt, L.close.x - kGaps[k][4] - optW, (kWinHeadH - kWinCtlH) / 2, optW, kWinCtlH);
-        const int barX = L.opWord.x + L.opWord.w + kGaps[k][2];
-        SetWinBox(&L.opBar, barX, (kWinHeadH - 22) / 2, L.opt.x - kGaps[k][3] - barX, 22);
-        if (L.opBar.w >= kSliderLeast) break;
-    }
-    if (L.opBar.w > kSliderMost) L.opBar.w = kSliderMost;
-    if (L.opBar.w < 1) L.opBar.w = 1;
-    const int row2 = H - kWinPad - kWinCtlH;
-    const int row1 = row2 - kWinGap - kWinCtlH;
-    int sendW = sendWordW + 32;
-    if (sendW < 64) sendW = 64;
-    SetWinBox(&L.send, W - kGripSize - 2 - sendW, row2, sendW, kWinCtlH);
-    SetWinBox(&L.edit, kWinPad, row2, L.send.x - kWinGap - kWinPad, kWinCtlH);
-    SetWinBox(&L.hint, L.edit.x + 8, row2, L.edit.w - 16, kWinCtlH);
-    SetWinBox(&L.toWord, kWinPad, row1, 34, kWinCtlH);
-    int toW = toCapW + 40;   /* the caption ends in "  v": room for it and the button's edges */
-    const int toMost = W / 2 - kWinPad;
+    SetWinBox(&L.opt, L.close.x - 10 - optW, 1, optW, 24);
+    SetWinBox(&L.title, 10, 0, titleW + 12, kBarH);
+    const int row = H - kRowH;
+    int toW = toCapW * 115 / 100 + 24;
+    const int toMost = W * 40 / 100;   /* a long name is cut: the typing line keeps more than half the row */
     if (toW > toMost) toW = toMost;
-    if (toW < 90) toW = 90;
-    SetWinBox(&L.toBtn, L.toWord.x + L.toWord.w, row1, toW, kWinCtlH);
-    const int viewTop = kWinHeadH + 4;
-    SetWinBox(&L.view, kWinPad, viewTop, W - 2 * kWinPad, row1 - kWinGap - viewTop);
+    if (toW < 80) toW = 80;
+    SetWinBox(&L.toBtn, 0, row, toW, kRowH);
+    SetWinBox(&L.edit, toW + 4, row, W - toW - 4, kRowH);
+    SetWinBox(&L.hint, L.edit.x + 9, row, L.edit.w - 9 - kGripSize, kRowH);
     SetWinBox(&L.grip, W - kGripSize, H - kGripSize, kGripSize, kGripSize);
+    SetWinBox(&L.ground, 0, kBarH, W, row - kRowGap - kBarH);
+    SetWinBox(&L.view, 2, kBarH + 4, W - 4, row - kRowGap - 2 - (kBarH + 4));
 }
 inline bool WinBoxesOverlap(const WinBox& a, const WinBox& b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
 

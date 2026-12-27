@@ -5,8 +5,8 @@
  * (build.cpp BdDismantlePod / BdConfirmDismantlePod) is freed by the engine's kill list a frame later - between two generations -
  * so its pointer is dropped from the current list straight after the call (WalkListDrop) and kept out of every fresh walk for
  * kGoneKeepDrains drains (a small ring, WalkListDropRecent), by which time the engine has taken it out of its own lists.
- * A new building the engine happens to place at the same address inside that window is left out of the list too: a box move into it
- * is refused for those drains (the safe direction).
+ * The engine gives a freed building's address to the next building of its size, often within that window: a building made here is
+ * taken out of the ring (GoneForget), so it is listed from its first moment.
  *
  * PURE C++03 (VS2010 v100), header-only. Swept by the offline suite (t609_walk_drop, t609_gone_guard). */
 #ifndef WALKDROP_H_INCLUDED
@@ -42,6 +42,14 @@ inline void GoneAdd(GoneRow* rows, int cap, int* n, int* next, const void* p, lo
     if (*n < cap) { rows[*n].p = p; rows[*n].drain = drain; ++*n; return; }
     rows[*next].p = p; rows[*next].drain = drain;
     *next = (*next + 1) % cap;
+}
+
+/* a building newly made stands at `p`: the one dropped there is freed, so its row goes. 1 = there was one */
+inline int GoneForget(GoneRow* rows, int n, const void* p)
+{
+    if (p == 0) return 0;
+    for (int i = 0; i < n; ++i) if (rows[i].p == p) { rows[i].p = 0; return 1; }
+    return 0;
 }
 
 /* a fresh walk's list without the buildings dropped fewer than `keep` drains ago; returns the new count */

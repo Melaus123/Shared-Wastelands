@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include "groundrec.h"
+#include "groundname.h"
 
 namespace coopgsync {
 
@@ -290,6 +291,143 @@ inline int GsNameIsKey(const std::string& name, const std::string& key)
     const int b = coopground::GroundNameBaseLen(name.c_str());
     return (!key.empty() && (size_t)b == key.size() && name.compare(0, (size_t)b, key) == 0) ? 1 : 0;
 }
+/* ---- ONE LOOKUP FOR THE LISTS OF NAMES ----
+   An area's gone list only grows, so a pass that compares every row of one list with every row of another costs more each time an item
+   leaves the ground. Each pass below parses every name once and looks it up here instead. The rules are the ones above, unchanged:
+   GsIxFirst answers the first row GsSameName (loose 1) or GsSameNameB (loose 0) would find in list order.
+   GsNameIndex: names in list order (Add), found by id, by id and key part (id 0 = a name with none), or by key part alone; the entries of
+   one lookup are chained in list order. row: the caller's number for the entry. GsNameWork counts what was done (the tests' limit). */
+struct GsNameWork { unsigned long parses, compares; GsNameWork() : parses(0), compares(0) {} };
+struct GsNamePart { unsigned long long id; std::string base; unsigned int hash; GsNamePart() : id(0), hash(0) {} };
+inline void GsPartSet(GsNamePart* p, unsigned long long id, const std::string& base)
+{
+    unsigned int h = 2166136261u;
+    for (size_t i = 0; i < base.size(); ++i) h = (h ^ (unsigned int)(unsigned char)base[i]) * 16777619u;
+    p->id = id; p->base = base; p->hash = h;
+}
+inline void GsPartOf(const std::string& name, GsNamePart* p, GsNameWork* w)
+{
+    if (w != 0) ++w->parses;
+    GsPartSet(p, coopground::GroundNameIdOf(name.c_str()), name.substr(0, (size_t)coopground::GroundNameBaseLen(name.c_str())));
+}
+const int kGsIxId = 0, kGsIxName = 1, kGsIxBase = 2;
+class GsNameIndex
+{
+public:
+    explicit GsNameIndex(GsNameWork* w = 0) : work(w) {}
+    void Clear() { ent.clear(); for (int k = 0; k < 3; ++k) slot[k].clear(); }
+    size_t Size() const { return ent.size(); }
+    int Row(int e) const { return ent[(size_t)e].row; }
+    unsigned long long IdOf(int e) const { return ent[(size_t)e].p.id; }
+    int Next(int kind, int e) const { return ent[(size_t)e].next[kind]; }
+    void Add(const GsNamePart& p, int row)
+    {
+        Ent n; n.p = p; n.row = row;
+        ent.push_back(n);
+        if (ent.size() * 2 > slot[0].size()) { Grow(ent.size() * 4); return; }
+        for (int k = 0; k < 3; ++k) Link(k, (int)ent.size() - 1);
+    }
+    /* the first entry with that id / that id and key part / that key part, -1 none */
+    int First(int kind, const GsNamePart& p) const { return First(kind, p.id, p.base, p.hash); }
+    int First(int kind, unsigned long long id, const std::string& base, unsigned int hash) const
+    {
+        if (ent.empty() || Keyed(kind, id, base) == 0) return -1;
+        return slot[kind][Find(kind, id, base, hash)];
+    }
+private:
+    struct Ent
+    {
+        GsNamePart p; int row; int next[3], tail[3];   /* tail: the chain's last entry, kept at its first one */
+        Ent() : row(0) { for (int k = 0; k < 3; ++k) { next[k] = -1; tail[k] = -1; } }
+    };
+    std::vector<Ent> ent;
+    std::vector<int> slot[3];
+    GsNameWork* work;
+    static int Keyed(int kind, unsigned long long id, const std::string& base) { return (kind == kGsIxId) ? (id != 0 ? 1 : 0) : (base.empty() ? 0 : 1); }
+    size_t Find(int kind, unsigned long long id, const std::string& base, unsigned int hash) const
+    {
+        const std::vector<int>& t = slot[kind];
+        const size_t mask = t.size() - 1;
+        unsigned long long m = (kind == kGsIxBase) ? 0ULL : id;
+        if (kind != kGsIxId) m ^= (unsigned long long)hash << 7;
+        m *= 0x9E3779B97F4A7C15ULL;
+        size_t at = (size_t)(m >> 40) & mask;
+        for (; t[at] >= 0; at = (at + 1) & mask)
+        {
+            const GsNamePart& e = ent[(size_t)t[at]].p;
+            if (work != 0) ++work->compares;
+            if (kind != kGsIxBase && e.id != id) continue;
+            if (kind != kGsIxId && (e.hash != hash || e.base != base)) continue;
+            break;
+        }
+        return at;
+    }
+    void Link(int kind, int e)
+    {
+        const GsNamePart& p = ent[(size_t)e].p;
+        if (Keyed(kind, p.id, p.base) == 0) return;
+        int& head = slot[kind][Find(kind, p.id, p.base, p.hash)];
+        if (head < 0) { head = e; ent[(size_t)e].tail[kind] = e; return; }
+        ent[(size_t)ent[(size_t)head].tail[kind]].next[kind] = e;
+        ent[(size_t)head].tail[kind] = e;
+    }
+    void Grow(size_t want)
+    {
+        size_t n = 64;
+        while (n < want) n *= 2;
+        for (int k = 0; k < 3; ++k) slot[k].assign(n, -1);
+        for (size_t i = 0; i < ent.size(); ++i) for (int k = 0; k < 3; ++k) { ent[i].next[k] = -1; ent[i].tail[k] = -1; }
+        for (size_t i = 0; i < ent.size(); ++i) for (int k = 0; k < 3; ++k) Link(k, (int)i);
+    }
+};
+/* the key bindings as an index: entry = the key K with the id it was bound to */
+inline void GsBindIndex(const GsBinds* b, GsNameIndex* out)
+{
+    out->Clear();
+    if (b == 0) return;
+    GsNamePart p;
+    for (size_t i = 0; i < b->key.size() && i < b->id.size(); ++i) { if (b->id[i] == 0) continue; GsPartSet(&p, b->id[i], b->key[i]); out->Add(p, (int)i); }
+}
+inline int GsIxMin(int a, int b) { return a < 0 ? b : (b < 0 ? a : (a < b ? a : b)); }
+/* the first entry of `ix` that names the item `p` names: loose 1 as GsSameName, loose 0 as GsSameNameB with `binds` (0 = none known) */
+inline int GsIxFirst(const GsNameIndex& ix, const GsNamePart& p, const GsNameIndex* binds, int loose)
+{
+    if (p.id != 0)
+    {
+        const int byId = ix.First(kGsIxId, p);
+        if (loose == 0 && (binds == 0 || binds->First(kGsIxName, p) < 0)) return byId;
+        return GsIxMin(byId, ix.First(kGsIxName, 0, p.base, p.hash));
+    }
+    if (loose != 0) return ix.First(kGsIxBase, p);
+    int at = ix.First(kGsIxName, p);
+    for (int b = (binds != 0) ? binds->First(kGsIxBase, p) : -1; b >= 0; b = binds->Next(kGsIxBase, b)) at = GsIxMin(at, ix.First(kGsIxName, binds->IdOf(b), p.base, p.hash));
+    return at;
+}
+template <class T> inline void GsIxAddNames(const std::vector<T>& v, GsNameIndex* ix, GsNameWork* w)
+{
+    GsNamePart p;
+    for (size_t i = 0; i < v.size(); ++i) { GsPartOf(v[i].name, &p, w); ix->Add(p, (int)i); }
+}
+/* the MADE rows of a record (map 0), or its map rows (map 1) */
+inline void GsIxAddRows(const std::vector<coopgrec::GroundRow>& rows, int map, GsNameIndex* ix, GsNameWork* w)
+{
+    GsNamePart p;
+    for (size_t r = 0; r < rows.size(); ++r) if ((rows[r].made == 0 ? 1 : 0) == map) { GsPartOf(rows[r].name, &p, w); ix->Add(p, (int)r); }
+}
+/* does a gone row name this item (GsSameNameB)? names: the gone lists' names, binds: the key bindings - each filled by its owner when it changed */
+struct GsGoneLook
+{
+    GsNameIndex names, binds;
+    explicit GsGoneLook(GsNameWork* w = 0) : names(w), binds(w) {}
+    int Named(const std::string& name) const { GsNamePart p; GsPartOf(name, &p, 0); return GsIxFirst(names, p, &binds, 0) >= 0 ? 1 : 0; }
+};
+/* 1 = the two lists name the same items in the same order */
+inline int GsGoneSameNames(const std::vector<coopgrec::GroundGone>& a, const std::vector<coopgrec::GroundGone>& b)
+{
+    if (a.size() != b.size()) return 0;
+    for (size_t i = 0; i < a.size(); ++i) if (a[i].name != b[i].name) return 0;
+    return 1;
+}
 /* T-1429 s16 (F1796 design b): the gone row naming local item l - its name, else its current key - or -1 */
 inline int GsGoneFind(const std::vector<coopgrec::GroundGone>& gone, const GsLocal& l, const GsBinds* binds = 0)
 {
@@ -360,26 +498,49 @@ inline int GsRowSeesAgain(const coopgrec::GroundRow& r, const std::string& name,
     if (r.made == 0) return 0;
     return (loose != 0 ? GsSameName(r.name, name) : GsSameNameB(r.name, name, binds)) != 0 ? 1 : 0;
 }
-inline int GsGoneListedBy(const std::vector<coopgrec::GroundRow>* rows, const std::string& name, const GsBinds* binds, int loose)
-{
-    if (rows == 0) return 0;
-    for (size_t r = 0; r < rows->size(); ++r) if (GsRowSeesAgain((*rows)[r], name, binds, loose) != 0) return 1;
-    return 0;
-}
 inline int GsGoneCarry(std::vector<coopgrec::GroundGone>* dst, const std::vector<coopgrec::GroundGone>& src, const std::vector<coopgrec::GroundRow>* rows,
-                       const GsBinds* binds, int loose, int skipSpot, unsigned int* refused)
+                       const GsBinds* binds, int loose, int skipSpot, unsigned int* refused, GsNameWork* work = 0)
 {
+    if (src.empty()) return 0;
+    GsNameIndex held(work), made(work), bx(work);
+    GsBindIndex(binds, &bx);
+    GsIxAddNames(*dst, &held, work);
+    if (rows != 0) GsIxAddRows(*rows, 0, &made, work);   /* only a made row ends a gone row (GsRowSeesAgain) */
     int added = 0;
+    GsNamePart p;
     for (size_t i = 0; i < src.size(); ++i)
     {
         const coopgrec::GroundGone& g = src[i];
         if (skipSpot != 0 && (g.flags & coopgrec::kGrGoneSpot) != 0) continue;
-        if (GsGoneHeld(*dst, g.name, binds, loose) != 0 || GsGoneListedBy(rows, g.name, binds, loose) != 0) continue;
+        GsPartOf(g.name, &p, work);
+        if (GsIxFirst(held, p, &bx, loose) >= 0 || GsIxFirst(made, p, &bx, loose) >= 0) continue;
         if (dst->size() >= (size_t)coopgrec::kGrMaxGone) { if (refused) ++*refused; continue; }
         dst->push_back(g);
+        held.Add(p, (int)dst->size() - 1);
         ++added;
     }
     return added;
+}
+/* AN ENTRY MERGE: the rows of `src` (the record the world server's take sent back) that this game's list `dst` does not name join it, and
+   each such name joins *names - its map item is taken off this ground. Past kGrMaxGone the row is refused, its name still said. Returns
+   the rows refused. */
+inline unsigned int GsGoneMergeNew(std::vector<coopgrec::GroundGone>* dst, const std::vector<coopgrec::GroundGone>& src, const GsBinds* binds,
+                                   std::vector<std::string>* names, GsNameWork* work = 0)
+{
+    if (src.empty()) return 0;
+    GsNameIndex held(work), bx(work);
+    GsBindIndex(binds, &bx);
+    GsIxAddNames(*dst, &held, work);
+    unsigned int refused = 0;
+    GsNamePart p;
+    for (size_t i = 0; i < src.size(); ++i)
+    {
+        GsPartOf(src[i].name, &p, work);
+        if (GsIxFirst(held, p, &bx, 0) >= 0) continue;
+        if (dst->size() < (size_t)coopgrec::kGrMaxGone) { dst->push_back(src[i]); held.Add(p, (int)dst->size() - 1); } else ++refused;
+        names->push_back(src[i].name);
+    }
+    return refused;
 }
 /* T-1587 (protocol 218): THE WORLD SERVER FOLDS A REPORTED GONE ROW (GROUND_GONE) INTO A STORED RECORD. A game that picked up an item
    reports its gone row at once, so a holder cut off before its next write cannot lose it. The fold: every row of the record carrying
@@ -423,15 +584,20 @@ inline int GsTombAdd(std::vector<GsTomb>* t, const std::string& name, unsigned l
     return dropped;
 }
 /* the marks a write's rows name (any row, made or the map's) are lifted. Out: how many. */
-inline unsigned int GsTombLift(std::vector<GsTomb>* t, const std::vector<coopgrec::GroundRow>& rows)
+inline unsigned int GsTombLift(std::vector<GsTomb>* t, const std::vector<coopgrec::GroundRow>& rows, GsNameWork* work = 0)
 {
+    if (t->empty() || rows.empty()) return 0;
+    GsNameIndex listed(work);
+    GsIxAddNames(rows, &listed, work);
+    std::vector<GsTomb> keep;
     unsigned int n = 0;
-    for (size_t i = 0; i < t->size();)
+    GsNamePart p;
+    for (size_t i = 0; i < t->size(); ++i)
     {
-        int listed = 0;
-        for (size_t r = 0; r < rows.size() && listed == 0; ++r) if (GsSameNameB(rows[r].name, (*t)[i].name, 0) != 0) listed = 1;
-        if (listed != 0) { t->erase(t->begin() + (long)i); ++n; } else ++i;
+        GsPartOf((*t)[i].name, &p, work);
+        if (GsIxFirst(listed, p, 0, 0) >= 0) ++n; else keep.push_back((*t)[i]);
     }
+    if (n != 0) t->swap(keep);
     return n;
 }
 /* GROUND_GONE's arrival at the world server: `g` (a pick report, or an END) joins the rows waiting for the area (pend) in arrival
@@ -496,29 +662,51 @@ inline std::vector<size_t> GsEndDue(const std::vector<GsEndOwed>& o, unsigned in
 struct GsTakeCounts { unsigned int rowsOut, ended, added, refused, late, lifted; GsTakeCounts() : rowsOut(0), ended(0), added(0), refused(0), late(0), lifted(0) {} };
 /* review fold C: tombs (0 = none) - a gone row of a marked name (late: before its END) is left out first; then the marks the write's
    rows name are lifted (counted in late / lifted). */
+inline void GsTakeOut(const GsNameIndex& ix, int kind, int e, std::vector<char>* done, std::vector<char>* out, unsigned int* n)
+{
+    const char bit = (char)(1 << kind);
+    if (e < 0 || ((*done)[(size_t)e] & bit) != 0) return;   /* that chain's rows went with an earlier gone row */
+    (*done)[(size_t)e] = (char)((*done)[(size_t)e] | bit);
+    for (; e >= 0; e = ix.Next(kind, e)) if ((*out)[(size_t)ix.Row(e)] == 0) { (*out)[(size_t)ix.Row(e)] = 1; ++*n; }
+}
 inline int GsGoneTake(std::vector<coopgrec::GroundRow>* rows, std::vector<coopgrec::GroundGone>* gone, const std::vector<coopgrec::GroundGone>& held, GsTakeCounts* c,
-                      std::vector<GsTomb>* tombs = 0)
+                      std::vector<GsTomb>* tombs = 0, GsNameWork* work = 0)
 {
     GsTakeCounts n;
-    std::vector<coopgrec::GroundGone> all(*gone);
-    all.insert(all.end(), held.begin(), held.end());
+    GsNameIndex kept(work), late(work), made(work), map(work);
+    GsIxAddRows(*rows, 0, &made, work);
+    GsIxAddRows(*rows, 1, &map, work);
+    if (tombs != 0) GsIxAddNames(*tombs, &late, work);
+    std::vector<char> out(rows->size(), 0), done(map.Size(), 0);
     std::vector<coopgrec::GroundGone> keep;
-    for (size_t i = 0; i < all.size(); ++i)
+    const size_t own = gone->size(), all = own + held.size();
+    GsNamePart p;
+    for (size_t i = 0; i < all; ++i)
     {
-        const coopgrec::GroundGone& g = all[i];
-        if (GsGoneHeld(keep, g.name, 0, 1) != 0) continue;   /* one row per item */
-        if (tombs != 0 && GsTombHas(*tombs, g.name) != 0) { ++n.late; continue; }   /* review fold C: older than its END */
-        if (i < gone->size() && (g.flags & coopgrec::kGrGoneSpot) != 0) { keep.push_back(g); continue; }   /* the writer's spot row: the spot rule ends it (GsSpotGoneEnds), kept as written */
-        if (GsGoneListedBy(rows, g.name, 0, 1) != 0) { ++n.ended; continue; }
-        std::vector<coopgrec::GroundRow> rk;
-        for (size_t r = 0; r < rows->size(); ++r) { if ((*rows)[r].made == 0 && GsSameName((*rows)[r].name, g.name) != 0) ++n.rowsOut; else rk.push_back((*rows)[r]); }
-        rows->swap(rk);
+        const coopgrec::GroundGone& g = (i < own) ? (*gone)[i] : held[i - own];
+        GsPartOf(g.name, &p, work);
+        if (GsIxFirst(kept, p, 0, 1) >= 0) continue;   /* one row per item */
+        if (GsIxFirst(late, p, 0, 0) >= 0) { ++n.late; continue; }   /* review fold C: older than its END */
+        if (i < own && (g.flags & coopgrec::kGrGoneSpot) != 0) { keep.push_back(g); kept.Add(p, 0); continue; }   /* the writer's spot row: the spot rule ends it (GsSpotGoneEnds), kept as written */
+        if (GsIxFirst(made, p, 0, 1) >= 0) { ++n.ended; continue; }
+        if (p.id != 0)
+        {
+            GsTakeOut(map, kGsIxId, map.First(kGsIxId, p), &done, &out, &n.rowsOut);
+            GsTakeOut(map, kGsIxName, map.First(kGsIxName, 0, p.base, p.hash), &done, &out, &n.rowsOut);
+        }
+        else GsTakeOut(map, kGsIxBase, map.First(kGsIxBase, p), &done, &out, &n.rowsOut);
         if (keep.size() >= (size_t)coopgrec::kGrMaxGone) { ++n.refused; continue; }
-        keep.push_back(g);
-        if (i >= gone->size()) ++n.added;
+        keep.push_back(g); kept.Add(p, 0);
+        if (i >= own) ++n.added;
+    }
+    if (n.rowsOut != 0)
+    {
+        std::vector<coopgrec::GroundRow> rk;
+        for (size_t r = 0; r < rows->size(); ++r) if (out[r] == 0) rk.push_back((*rows)[r]);
+        rows->swap(rk);
     }
     gone->swap(keep);
-    if (tombs != 0) n.lifted = GsTombLift(tombs, *rows);
+    if (tombs != 0) n.lifted = GsTombLift(tombs, *rows, work);
     if (c) *c = n;
     return (n.rowsOut != 0 || n.ended != 0 || n.added != 0 || n.late != 0) ? 1 : 0;
 }
@@ -527,15 +715,18 @@ inline int GsGoneTake(std::vector<coopgrec::GroundRow>* rows, std::vector<coopgr
    the map rows its gone rows name - the take only added gone rows and took their area-file rows out: an entry merge (the new gone
    rows are taken as removals by name), never a lost write to apply again. Rows are compared as they encode (header `h`, no gone block). */
 inline int GsGoneOnlyChange(int haveMine, unsigned int mineGen, const coopgrec::GroundHeader& h, const std::vector<char>& lastTail, const std::vector<char>& newTail,
-                            const std::vector<coopgrec::GroundRow>& lastRows, const std::vector<coopgrec::GroundRow>& newRows, const std::vector<coopgrec::GroundGone>& newGone)
+                            const std::vector<coopgrec::GroundRow>& lastRows, const std::vector<coopgrec::GroundRow>& newRows, const std::vector<coopgrec::GroundGone>& newGone,
+                            GsNameWork* work = 0)
 {
     if (haveMine == 0 || h.generation != mineGen || lastTail.empty() || newTail == lastTail) return 0;
     std::vector<coopgrec::GroundRow> want;
+    GsNameIndex goneIx(work);
+    GsIxAddNames(newGone, &goneIx, work);
+    GsNamePart p;
     for (size_t r = 0; r < lastRows.size(); ++r)
     {
-        int named = 0;
-        if (lastRows[r].made == 0) for (size_t g = 0; g < newGone.size() && named == 0; ++g) if (GsSameName(lastRows[r].name, newGone[g].name) != 0) named = 1;
-        if (named == 0) want.push_back(lastRows[r]);
+        if (lastRows[r].made == 0) { GsPartOf(lastRows[r].name, &p, work); if (GsIxFirst(goneIx, p, 0, 1) >= 0) continue; }
+        want.push_back(lastRows[r]);
     }
     const std::vector<coopgrec::GroundGone> none;
     std::vector<char> a, b;
@@ -566,17 +757,21 @@ inline int GsGoneEnd(std::vector<coopgrec::GroundGone>* list, const std::string&
     for (size_t i = 0; i < list->size(); ++i) if (GsSameNameB((*list)[i].name, name, binds) != 0) { list->erase(list->begin() + (long)i); return 1; }
     return 0;
 }
-inline unsigned int GsGoneEndListed(std::vector<coopgrec::GroundGone>* list, const std::vector<coopgrec::GroundRow>& rows, const GsBinds* binds = 0)
+inline unsigned int GsGoneEndListed(std::vector<coopgrec::GroundGone>* list, const std::vector<coopgrec::GroundRow>& rows, const GsBinds* binds = 0, GsNameWork* work = 0)
 {
+    GsNameIndex made(work), bx(work);
+    GsIxAddRows(rows, 0, &made, work);   /* review fold 2: a made row only (GsRowSeesAgain) */
+    if (made.Size() == 0 || list->empty()) return 0;
+    GsBindIndex(binds, &bx);
     std::vector<coopgrec::GroundGone> keep;
     unsigned int ended = 0;
+    GsNamePart p;
     for (size_t g = 0; g < list->size(); ++g)
     {
-        int listed = 0;
-        for (size_t r = 0; r < rows.size() && listed == 0; ++r) if (GsRowSeesAgain(rows[r], (*list)[g].name, binds, 0) != 0) listed = 1;   /* review fold 2: a made row only */
-        if (listed != 0) ++ended; else keep.push_back((*list)[g]);
+        GsPartOf((*list)[g].name, &p, work);
+        if (GsIxFirst(made, p, &bx, 0) >= 0) ++ended; else keep.push_back((*list)[g]);
     }
-    list->swap(keep);
+    if (ended != 0) list->swap(keep);
     return ended;
 }
 /* A RECORD WRITE KEEPS THE ROWS OF ITEMS THE RECORD'S APPLY JUST BUILT HERE: the engine puts a built item on its ground list a little later,
@@ -621,6 +816,205 @@ inline unsigned int GsCarryBuilt(std::vector<GsBuilt>* built, const std::vector<
     built->swap(keep);
     return n;
 }
+/* THE BAG BEFORE THE MARK. An item a character of this game picked up is told to the world server as taken only once the squad record that
+   holds it is stored; until then a write of the area's record still says it lies there, so a crash leaves it where it lay.
+   GsHeld: one such pickup. haveMark / mark: its gone row, not sent yet. haveRow / row: the area's stored row of it. part 1: `units` were
+   taken off a stack that still lies there; part 0: the whole stack, `units` of it. */
+struct GsHeld
+{
+    std::string name; coopgrec::GroundGone mark; coopgrec::GroundRow row; int haveMark, haveRow, part; unsigned int units;
+    GsHeld() : haveMark(0), haveRow(0), part(0), units(0) {}
+};
+/* the index of the row of that name, -1 = none */
+inline int GsRowNamed(const std::vector<coopgrec::GroundRow>& rows, const std::string& name, const GsBinds* binds)
+{
+    for (size_t r = 0; r < rows.size(); ++r) if (GsSameNameB(rows[r].name, name, binds) != 0) return (int)r;
+    return -1;
+}
+/* the gone rows a write may carry: *out = gone less the held marks. look: its names begin with those of `gone`, in list order - each held name
+   is looked up there (GsSameNameB with the look's bindings), so a long list costs no comparison a row */
+inline void GsIxTake(const GsNameIndex& ix, int kind, int e, std::vector<char>* take)
+{
+    for (; e >= 0 && (size_t)e < take->size(); e = ix.Next(kind, e)) (*take)[(size_t)e] = 1;   /* the chain is in list order */
+}
+inline void GsGoneLessHeld(const std::vector<coopgrec::GroundGone>& gone, const std::vector<GsHeld>& held, const GsGoneLook& look, std::vector<coopgrec::GroundGone>* out,
+                           GsNameWork* work = 0)
+{
+    std::vector<char> wait(gone.size(), 0);
+    GsNamePart p;
+    for (size_t h = 0; h < held.size(); ++h)
+    {
+        if (held[h].haveMark == 0) continue;
+        GsPartOf(held[h].name, &p, work);
+        GsIxTake(look.names, kGsIxName, look.names.First(kGsIxName, p), &wait);
+        if (p.id != 0)
+        {
+            GsIxTake(look.names, kGsIxId, look.names.First(kGsIxId, p), &wait);
+            if (look.binds.First(kGsIxName, p) >= 0) GsIxTake(look.names, kGsIxName, look.names.First(kGsIxName, 0, p.base, p.hash), &wait);
+        }
+        else for (int b = look.binds.First(kGsIxBase, p); b >= 0; b = look.binds.Next(kGsIxBase, b))
+            GsIxTake(look.names, kGsIxName, look.names.First(kGsIxName, look.binds.IdOf(b), p.base, p.hash), &wait);
+    }
+    out->clear();
+    for (size_t g = 0; g < gone.size(); ++g) if (wait[g] == 0) out->push_back(gone[g]);
+}
+/* the rows of a write with the held pickups still on the ground: a whole stack's stored row joins (leaveMade 1 = not a made-in-play one),
+   a part goes back onto the row of its stack. Returns how many rows were added or raised. */
+inline unsigned int GsRowsWithHeld(std::vector<coopgrec::GroundRow>* rows, const std::vector<GsHeld>& held, int leaveMade, const GsBinds* binds)
+{
+    unsigned int n = 0;
+    for (size_t h = 0; h < held.size(); ++h)
+    {
+        if (held[h].units == 0) continue;
+        const int at = GsRowNamed(*rows, held[h].name, binds);
+        if (held[h].part != 0) { if (at >= 0) { (*rows)[(size_t)at].qty += held[h].units; ++n; } continue; }
+        if (held[h].haveRow == 0 || at >= 0 || (leaveMade != 0 && held[h].row.made != 0)) continue;
+        rows->push_back(held[h].row);
+        rows->back().qty = held[h].units;
+        ++n;
+    }
+    return n;
+}
+/* the last record sent, less the pickups whose bag is stored: *rows as they are to be sent again when nothing can walk the ground any more
+   (the world is being left). Returns how many rows went or shrank. */
+inline unsigned int GsRowsLessTaken(std::vector<coopgrec::GroundRow>* rows, const std::vector<GsHeld>& done, const GsBinds* binds)
+{
+    unsigned int n = 0;
+    for (size_t h = 0; h < done.size(); ++h)
+    {
+        const int at = GsRowNamed(*rows, done[h].name, binds);
+        if (at < 0 || (done[h].part != 0 && done[h].units == 0)) continue;
+        if (done[h].part != 0 && (*rows)[(size_t)at].qty > done[h].units) (*rows)[(size_t)at].qty -= done[h].units;
+        else rows->erase(rows->begin() + at);
+        ++n;
+    }
+    return n;
+}
+/* what a waiting pickup, or a waiting PLACED, does now - by what happened to the record that holds the item, never by time (while PLACED
+   waits this game answers the holder's question "ask again", handrec.h WaitingVerdict, and the holder keeps the item). stored: 1 = it is
+   stored, 0 = not yet, kGsBagNoWriter = this game writes no record of that squad. */
+const int kGsBagNoWriter = -1;
+const int kGsHoldWait = 0, kGsHoldStored = 1, kGsHoldNoRecord = 2;
+const unsigned int kGsHoldAskMs = 5000u;   /* the squad's record is asked for at once after this long (its next write was refused, failed or held) */
+inline int GsHoldStep(int stored) { return stored > 0 ? kGsHoldStored : stored == kGsBagNoWriter ? kGsHoldNoRecord : kGsHoldWait; }
+/* 1 = the game that took the area over is asked for the item now (its TAKE), once a take-over: it built the item from the record. own 1 = a
+   character of this player took it; part 1 = only some units of a stack, which a TAKE cannot ask for (it hands the whole stack over);
+   again 1 = it was dropped here since. */
+inline int GsHoldAskHolder(int heldByOther, int askedAlready, int own, int part, int again)
+{
+    return (heldByOther != 0 && askedAlready == 0 && own != 0 && part == 0 && again == 0) ? 1 : 0;
+}
+/* the TAKE that asks the area's new holder: 1 = its "no such item" leaves the pickup standing. laid 1 = that holder's record lists the item,
+   haveRow 1 = this game knows that row: then the item is not there because the holder's own player took it, and the pickup here goes back. */
+inline int GsHoldOwnDrop(int laid, int haveRow) { return (laid != 0 && haveRow != 0) ? 0 : 1; }
+/* 1 = the wait may end now: a part of a stack has no mark, so its units go with this game's next record of the area (mine 1) or by a message
+   to the game that holds it (heldByOther 1). With neither it waits on. */
+inline int GsHoldMayEnd(int part, int mine, int heldByOther) { return (part == 0 || mine != 0 || heldByOther != 0) ? 1 : 0; }
+/* ItemMoveMsg::x of the GROUND GONE of a pickup that waited or waits for its bag; every other GROUND GONE writes 0 there. held 1: the bag is
+   not stored yet - a game that takes the message notes the item as gone until the area's stored record says otherwise (groundname.h GoneRow
+   open). later 1: a further word about a pickup told before - it takes only the item of exactly that name, never one near its place. laid 1:
+   the item lies at another place of the same area, or in a box there: told by an ADD or a box change that only a game with the area loaded
+   takes. */
+const int kGsGoneSlotBase = 0x48454C40;
+inline int GsGoneSlot(int held, int later, int laid = 0) { return kGsGoneSlotBase | (held != 0 ? 1 : 0) | (later != 0 ? 2 : 0) | (laid != 0 ? 4 : 0); }
+inline int GsGoneHeld(int op, int slotX) { return (op == 1 && (slotX & ~7) == kGsGoneSlotBase) ? (slotX & 1) : 0; }
+inline int GsGoneLater(int op, int slotX) { return (op == 1 && (slotX & ~7) == kGsGoneSlotBase && (slotX & 2) != 0) ? 1 : 0; }
+inline int GsGoneLaid(int op, int slotX) { return (op == 1 && (slotX & ~7) == kGsGoneSlotBase && (slotX & 4) != 0) ? 1 : 0; }
+/* A whole pickup that ran here as the area holder's own, asked again when it is told: 1 = it is told and noted as the holder's (this game
+   is the holder, or nothing fresh says who is: no answer, no fresh area map); 0 = another game is named, or nobody. */
+inline int GsPickStaysHolders(int mine, int noAnswer, int noNotebook) { return (mine != 0 || noAnswer != 0 || noNotebook != 0) ? 1 : 0; }
+/* such a GONE from the game that held the area just before this one (stale 1): 1 = the item stays here - that game asks for it with a TAKE as
+   soon as it learns of the hand-over, and a game that ends before that has no bag with the item stored */
+inline int GsGoneKeepsItem(int stale, int held) { return (stale != 0 && held != 0) ? 1 : 0; }
+/* a ground move of `name` as it arrives, for this game's removed-name memory. op 0: an ADD ends another game's word that the item left, that
+   area loaded here or not. op 1: a GONE by its slot number - one that says the item lies elsewhere in its area is taken only with that area
+   loaded (loaded 1), else the item would be nowhere once this game applies the area's stored record. 1 = the memory changed */
+inline int GsGoneWord(coopgname::GoneMemory* m, const char* name, int op, int slotX, int loaded, unsigned int now)
+{
+    if (op == 0) return coopgname::GoneBack(m, name);
+    if (op != 1 || (GsGoneLaid(op, slotX) != 0 && loaded == 0)) return 0;
+    return coopgname::GoneHeard(m, name, GsGoneHeld(op, slotX), GsGoneLater(op, slotX), now);
+}
+/* the rows of an area's stored record that name a pickup told as final (groundname.h kGoneFinal) go out of *rows before the apply, each with a
+   gone row in *gone (a made row needs none): the picker's own mark may never have come. *out: their names. Returns how many gone rows were
+   added; *full: how many did not fit */
+inline unsigned int GsFinalRowsOut(const coopgname::GoneMemory& told, unsigned int slot, unsigned int when, const GsBinds* binds, std::vector<coopgrec::GroundRow>* rows,
+                                   std::vector<coopgrec::GroundGone>* gone, std::vector<std::string>* out, unsigned int* full)
+{
+    unsigned int added = 0;
+    for (int i = 0; i < coopgname::kGoneCap; ++i)
+    {
+        if (told.row[i].used == 0 || told.row[i].open != coopgname::kGoneFinal) continue;
+        for (size_t r = rows->size(); r-- > 0;)
+        {
+            if ((*rows)[r].name != told.row[i].name) continue;
+            unsigned int refused = 0;
+            if (GsGoneNoteAdd(gone, (*rows)[r].name, slot, when, 0, 0, (*rows)[r].made, &refused, binds) == kGsNoteAdded) ++added;
+            *full += refused;
+            out->push_back((*rows)[r].name);
+            rows->erase(rows->begin() + (long)r);
+        }
+    }
+    return added;
+}
+/* `went` units of a waiting pickup's kind left the picker's bag for another place (another player, a box). 0 = the wait goes on as it was (less
+   than was picked up, a part of a stack, or known already); 1 = this game asks no holder for the item any more; 2 and 3 = and the other games
+   are told that the item is gone for good: it is with them (withThem 1), or in a box of the item's own area (withThem 2; that word has GsGoneLaid) */
+inline int GsHoldWentOn(int part, int known, int withThem, unsigned int units, int went)
+{
+    if (part != 0 || known != 0 || went <= 0 || (unsigned int)went < units) return 0;
+    return 1 + withThem;
+}
+/* UNITS OFF A STACK (items.cpp GrUnitsOff). One pickup is the pair (slot of the game that made it, that game's number for it). A pair is kept
+   while its units are off the count that lies here: noted where they were taken off - by the pickup itself or by its message - and forgotten
+   when an applied record decides that stack's count (GsSerialsAfterApply). The oldest pair goes past the cap. */
+struct GsSerial { int slot; unsigned int serial; std::string name; };
+const size_t kGsSerialCap = 512;
+inline int GsSerialSeen(const std::vector<GsSerial>& seen, int slot, unsigned int serial)
+{
+    for (size_t i = 0; i < seen.size(); ++i) if (seen[i].slot == slot && seen[i].serial == serial) return 1;
+    return 0;
+}
+inline void GsSerialNote(std::vector<GsSerial>* seen, int slot, unsigned int serial, const std::string& name)
+{
+    if (GsSerialSeen(*seen, slot, serial) != 0) return;
+    if (seen->size() >= kGsSerialCap) seen->erase(seen->begin());
+    GsSerial s; s.slot = slot; s.serial = serial; s.name = name;
+    seen->push_back(s);
+}
+/* the holder applied the area's record: a stack that stands at its row's count now has no pair any more - a message that reaches the holder
+   means that row still counted the units. A stack the apply left at another count (guarded) keeps its pairs. */
+inline void GsSerialsAfterApply(std::vector<GsSerial>* seen, const std::vector<GsRow>& rows, const std::vector<GsLocal>& locals, const GsPlan& plan, const GsBinds* binds)
+{
+    for (size_t r = 0; r < rows.size() && !seen->empty(); ++r)
+    {
+        const int k = plan.local[r];
+        const int stands = (k < 0) ? (plan.act[r] == kGsBuild ? 1 : 0) : ((plan.fixQty[r] != 0 || locals[(size_t)k].qty == GsRowWant(rows[r])) ? 1 : 0);
+        for (size_t i = 0; stands != 0 && i < seen->size(); )
+            if (GsSameNameB((*seen)[i].name, rows[r].name, binds) != 0) seen->erase(seen->begin() + (long)i); else ++i;
+    }
+}
+/* What this game does with `units` taken off a stack of which `lying` lie here (0 = it does not). mine: this game holds the area; applied: the
+   area's record is applied here (before that the apply would set the stored count again); busy: a pickup has the item, or the engine does not
+   list it yet; seen: the units are off that count already. *left = the count to write (kGsOffLess).
+   A game that does not hold the area never empties a stack: the holder's GONE does. */
+const int kGsOffWait = 0, kGsOffNothing = 1, kGsOffLess = 2, kGsOffAll = 3;
+inline int GsUnitsOff(int mine, int loaded, int applied, int busy, int seen, int lying, int units, int* left)
+{
+    *left = lying;
+    if (mine != 0 && (loaded == 0 || applied == 0)) return kGsOffWait;
+    if (loaded == 0 || seen != 0) return kGsOffNothing;
+    if (busy != 0) return kGsOffWait;
+    if (lying <= 0 || units <= 0) return kGsOffNothing;
+    if (units < lying) { *left = lying - units; return kGsOffLess; }
+    *left = (mine != 0) ? 0 : 1;
+    return mine != 0 ? kGsOffAll : (lying > 1 ? kGsOffLess : kGsOffNothing);
+}
+/* how long the leave may still wait for the records writer: one budget for all its steps. spentMs: what the earlier steps waited */
+inline unsigned int GsLeaveWaitLeft(unsigned int budgetMs, unsigned int spentMs) { return spentMs < budgetMs ? budgetMs - spentMs : 0u; }
+/* the world is being left: 1 = the mark goes. An own squad's record must be stored. Another squad's must have been sent: the mark follows it
+   on the same ordered link, so the world server has the record first. */
+inline int GsHoldLeaves(int ownSquad, int stored, int sent) { return ownSquad != 0 ? (stored > 0 ? 1 : 0) : ((stored > 0 || sent != 0) ? 1 : 0); }
 /* review 2026-12-04 (HIGH 1): THE GROUND CATCH-UP NEVER OFFERS AN ITEM THIS GAME HAS NOT PUBLISHED - the holder sends GONE for a
    listed item it lacks. listed: the catch-up's listable items (addresses, compared only); own: this game's drops not published yet
    (pending, in the event ring, in its overflow list). Each listed item that is one of them is marked in *leaveOut (sized as listed).
@@ -817,25 +1211,51 @@ inline int GsGoneNamesRow(const std::vector<coopgrec::GroundGone>& gone, const s
    and its key is the row's name; 2: carries no name, its key is the row's key, and it is not guarded. A spill is never a candidate.
    T-1561: modes 1 and 2 are the position fallback for items with no id - an item that knows another id than the row's is never
    that row by its key. */
-inline int GsPick(const std::vector<GsLocal>& locals, const std::vector<int>& used, const GsRow& row, int mode)
+struct GsLocalIndex { GsNameIndex name, rec, key; };   /* the items by the name they carry; those carrying none by the id they know, and by their key */
+inline void GsLocalsIndex(const std::vector<GsLocal>& locals, GsLocalIndex* x, GsNameWork* work)
 {
-    int best = -1, bestRank = -1;
-    const unsigned long long rowId = coopground::GroundNameIdOf(row.name.c_str());
+    GsNamePart p;
     for (size_t i = 0; i < locals.size(); ++i)
     {
         const GsLocal& l = locals[i];
-        if (used[i] != 0 || (l.guard & kGsGuardSpill) != 0) continue;
-        if (mode == 0)
-        {   /* T-1533 D1: by the id (the quantity rank below only weighs names with no id) */
-            if (l.name.empty()) { if (rowId == 0 || l.recId != rowId) continue; }
-            else if (GsSameName(l.name, row.name) == 0) continue;
-        }
-        else if (rowId != 0 && l.recId != 0 && l.recId != rowId) continue;
-        else if (mode == 1) { if (!l.name.empty() || GsNameIsKey(row.name, l.key) == 0) continue; }
-        else { if (!l.name.empty() || (l.guard & kGsGuardOwn) != 0 || row.key.empty() || l.key != row.key) continue; }
-        const int rank = (l.qty == row.qty) ? ((l.q100 == row.q100) ? 2 : 1) : 0;
-        if (rank > bestRank) { best = (int)i; bestRank = rank; }
+        if ((l.guard & kGsGuardSpill) != 0) continue;
+        if (!l.name.empty()) { GsPartOf(l.name, &p, work); x->name.Add(p, (int)i); continue; }
+        if (l.recId != 0) { GsPartSet(&p, l.recId, std::string()); x->rec.Add(p, (int)i); }
+        if (!l.key.empty()) { GsPartSet(&p, 0, l.key); x->key.Add(p, (int)i); }
     }
+}
+inline void GsPickIn(const std::vector<GsLocal>& locals, const std::vector<int>& used, const GsRow& row, unsigned long long rowId, int mode,
+                     const GsNameIndex& ix, int kind, int e, int* best, int* bestRank)
+{
+    for (; e >= 0; e = ix.Next(kind, e))
+    {
+        const int i = ix.Row(e);
+        const GsLocal& l = locals[(size_t)i];
+        if (used[(size_t)i] != 0) continue;
+        if (mode != 0 && rowId != 0 && l.recId != 0 && l.recId != rowId) continue;
+        if (mode == 2 && (l.guard & kGsGuardOwn) != 0) continue;
+        const int rank = (l.qty == row.qty) ? ((l.q100 == row.q100) ? 2 : 1) : 0;
+        if (rank > *bestRank || (rank == *bestRank && i < *best)) { *best = i; *bestRank = rank; }
+        if (rank == 2) return;   /* the chain is in list order: nothing after it is better */
+    }
+}
+inline int GsPick(const std::vector<GsLocal>& locals, const GsLocalIndex& x, const std::vector<int>& used, const GsRow& row, const GsNamePart& rowName, int mode)
+{
+    int best = -1, bestRank = -1;
+    if (mode == 0)
+    {   /* T-1533 D1: by the id (the quantity rank only weighs names with no id) */
+        if (rowName.id == 0) GsPickIn(locals, used, row, 0, mode, x.name, kGsIxBase, x.name.First(kGsIxBase, rowName), &best, &bestRank);
+        else
+        {
+            GsPickIn(locals, used, row, rowName.id, mode, x.name, kGsIxId, x.name.First(kGsIxId, rowName), &best, &bestRank);
+            GsPickIn(locals, used, row, rowName.id, mode, x.name, kGsIxName, x.name.First(kGsIxName, 0, rowName.base, rowName.hash), &best, &bestRank);
+            GsPickIn(locals, used, row, rowName.id, mode, x.rec, kGsIxId, x.rec.First(kGsIxId, rowName), &best, &bestRank);
+        }
+        return best;
+    }
+    GsNamePart p;
+    if (mode == 2) GsPartSet(&p, 0, row.key);
+    GsPickIn(locals, used, row, rowName.id, mode, x.key, kGsIxBase, x.key.First(kGsIxBase, mode == 2 ? p : rowName), &best, &bestRank);
     return best;
 }
 /* The plan for `rows` (one record) over `locals` (every keyed ground item of the area here). wholeWalk: the walk of this game's ground
@@ -886,8 +1306,14 @@ inline int GsTakenRows(std::vector<GsRow>* rows, const std::vector<GsTake>& take
     return marked;
 }
 inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLocal>& locals, int wholeWalk, unsigned int recordCut,
-                        const std::vector<coopgrec::GroundGone>* gone, GsPlan* out, const GsBinds* binds = 0)
+                        const std::vector<coopgrec::GroundGone>* gone, GsPlan* out, const GsBinds* binds = 0, GsNameWork* work = 0)
 {
+    GsLocalIndex at;
+    GsLocalsIndex(locals, &at, work);
+    std::vector<GsNamePart> rowName(rows.size());
+    for (size_t r = 0; r < rows.size(); ++r) GsPartOf(rows[r].name, &rowName[r], work);
+    GsNameIndex goneIx(work), bx(work);   /* the gone rows, looked up as GsGoneNamesRow, GsGoneFind and GsGoneFindSpot do */
+    if (gone != 0) { GsIxAddNames(*gone, &goneIx, work); GsBindIndex(binds, &bx); }
     GsPlan p;
     p.act.assign(rows.size(), kGsBuild);
     p.local.assign(rows.size(), -1);
@@ -898,18 +1324,18 @@ inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLoca
         for (size_t r = 0; r < rows.size(); ++r)
         {
             if (p.local[r] >= 0) continue;
-            const int k = GsPick(locals, used, rows[r], mode);
+            const int k = GsPick(locals, at, used, rows[r], rowName[r], mode);
             if (k < 0) continue;
             used[(size_t)k] = 1;
             p.local[r] = k;
             p.act[r] = (mode == 2) ? kGsTakeOver : kGsKeep;
             if (mode == 0) { if (locals[(size_t)k].name.empty()) ++p.byRecId; }
-            else { ++p.byKey; if (coopground::GroundNameIdOf(rows[r].name.c_str()) != 0) ++p.byKeyIdRow; }
+            else { ++p.byKey; if (rowName[r].id != 0) ++p.byKeyIdRow; }
         }
     for (size_t r = 0; r < rows.size(); ++r)
     {
         if (p.act[r] == kGsBuild && rows[r].gone != 0) p.act[r] = kGsSkipGone;   /* M6: never rebuild a name that just left this ground */
-        else if (p.act[r] == kGsBuild && GsMadeRowBuilds(rows[r].made, gone != 0 ? GsGoneNamesRow(*gone, rows[r].name, binds) : 0, rows[r].closed) == 0) p.act[r] = kGsSkipMade;   /* T-1587 */
+        else if (p.act[r] == kGsBuild && GsMadeRowBuilds(rows[r].made, GsIxFirst(goneIx, rowName[r], &bx, 0) >= 0 ? 1 : 0, rows[r].closed) == 0) p.act[r] = kGsSkipMade;   /* T-1587 */
         else if (p.act[r] == kGsBuild && rows[r].taken > 0 && GsRowWant(rows[r]) == 0) p.act[r] = kGsSkipTaken;   /* this game's own pickup holds it: never built back */
         if (rows[r].taken > 0 && GsRowWant(rows[r]) > 0) ++p.takenPart;
         if (p.act[r] == kGsKeep) ++p.kept;
@@ -929,10 +1355,17 @@ inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLoca
     for (size_t i = 0; i < locals.size(); ++i)
     {
         if (used[i] != 0) continue;
+        int byName = -1, byKey = -1;
+        if (gone != 0)
+        {
+            GsNamePart q;
+            if (!locals[i].name.empty()) { GsPartOf(locals[i].name, &q, work); byName = GsIxFirst(goneIx, q, &bx, 0); }
+            if (!locals[i].key.empty()) { GsPartSet(&q, 0, locals[i].key); byKey = goneIx.First(kGsIxBase, q); }
+        }
         if (locals[i].guard != 0)
         {   /* T-1587: a spot item a gone entry newer than its area file names is removed - not held by a cut walk or record (no row ever
                lists a spot item) */
-            const int gs = (gone != 0 && locals[i].guard == kGsGuardSpot) ? GsGoneFindSpot(*gone, locals[i], binds) : -1;
+            const int gs = (gone != 0 && locals[i].guard == kGsGuardSpot) ? (locals[i].name.empty() ? byKey : byName) : -1;
             const int judge = (gs >= 0) ? GsSpotGoneJudge((*gone)[(size_t)gs].stamp, (*gone)[(size_t)gs].slot, locals[i].fileStamp, locals[i].fileWriter) : 0;
             const int used = (gs >= 0 && (size_t)gs < goneUsed.size()) ? goneUsed[(size_t)gs] : 0;
             if (GsSpotGoneYield(locals[i].guard, gs, judge, used) == 0)
@@ -947,7 +1380,7 @@ inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLoca
             p.remove.push_back(i); p.removeGone.push_back(gs); p.removeSpot.push_back(1); ++p.spotGoneRemoved;
             continue;
         }
-        const int gi = (gone != 0) ? GsGoneFind(*gone, locals[i], binds) : -1;
+        const int gi = GsIxMin(byName, byKey);
         if (GsUnlistedRule(locals[i].made, gi) == kGsUnlistedKeepMap) { p.keptMap.push_back(i); ++p.mapKept; continue; }   /* T-1429 s16 */
         if (GsUnlistedMadeKept(locals[i].made, locals[i].keptLoaded, gi) != 0) { ++p.liveMadeKept; continue; }   /* T-1587 review fold 2: this ground's live drop */
         if ((wholeWalk == 0 || recordCut != 0) && GsGoneNamedMapRemoves(locals[i].made, gi) == 0) { ++p.removeHeld; continue; }   /* T-1587: a gone row's map item is removed even so */

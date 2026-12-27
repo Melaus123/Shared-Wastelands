@@ -157,6 +157,31 @@ inline int HandleMatch(const Entry& x, unsigned int s, unsigned int t, unsigned 
     if (s == 0 || x.serial != s || x.type != t) return 0;
     return (x.hasIndex == 0 || x.index == i) ? 1 : 0;
 }
+// THE LINE OF A CORPSE WITH NO UID (store.cpp StoreDeadBodyNoUid): the caller takes that person off his squad's list for good, so whatever leaves
+// a doubt names nobody. k the corpse's full key, others the squad's other members now. The one line of k's serial + type in the whole list - a
+// second one, under another index or a placeholder, may be the person meant, as an index can shift at a load - that has a uid and matches k, and
+// only while no other member has that serial + type. 0 = none
+inline const Entry* DeadBodyLine(const std::vector<Entry>& e, const std::vector<Entry>& others, const Entry& k)
+{
+    if (k.serial == 0 || k.hasIndex == 0) return 0;
+    for (size_t i = 0; i < others.size(); ++i) if (SameST(others[i], k)) return 0;
+    const Entry* one = 0;
+    for (size_t i = 0; i < e.size(); ++i)
+    {
+        if (!SameST(e[i], k)) continue;
+        if (one != 0) return 0;
+        one = &e[i];
+    }
+    if (one == 0 || one->uid == 0 || one->placeholder != 0) return 0;
+    return HandleMatch(*one, k.serial, k.type, k.index) != 0 ? one : 0;
+}
+// 1 = that line's person is the corpse: the squad's record stores him with the corpse's template (templateSame 1, TemplateSame) and stores him
+// dead (storedDead 1, ownrec.h RecordEntryDead). Different or not read, either one: 0, he stays listed. The template alone does not tell: a whole
+// squad can be of one template
+inline int DeadBodyTakes(int templateSame, int storedDead)
+{
+    return (templateSame == 1 && storedDead == 1) ? 1 : 0;
+}
 // T-1429 (F2601) review fold: 1 = list e (the squad record of a body found by its save handle) holds person u: an entry of uid u, or the
 // entry for the body's full key k (its exact K, or the one entry of its serial + type) that is u's own - uid u, or a placeholder or uid 0
 // (nobody else's). An entry of k under another uid is another person's: 0
@@ -866,6 +891,64 @@ inline int RecordWriteHold(int listRead, int membersRead, int recordWaiters, int
     if (listRead < 0 && membersNoUid > 0) return kWriteHeldUnnumbered;
     return kWriteGoes;
 }
+// 1 = a person without a number is known as somebody one other squad's record lists: exactly one record names his handle (records), that
+// record does not store another template for him (templateSame: TemplateSame; ListedOther), and is of his squad's faction (factionSame). A
+// template that did not read (-1) keeps him known: a squad's write stores a character only for the people who stand there, so the record goes
+// on listing the others with no template
+inline int ListedOnce(int records, int templateSame, int factionSame) { return (records == 1 && ListedOther(templateSame) == 0 && factionSame == 1) ? 1 : 0; }
+// the words of the first record look line for one person: in - the record that lists him, seen - "uid@record" of each that does, stored - the
+// template it stores for him, body - his own; refused - "uid@record=template" of the records whose entry for his handle is another person's,
+// told when no record lists him. An empty template between the quotes did not read
+inline std::string FirstLookWords(const std::string& in, const std::string& seen, const std::string& refused, const std::string& stored, const std::string& body)
+{
+    std::string i = in, s = seen, t = stored;
+    const size_t at = refused.find('@'), eq = at == std::string::npos ? at : refused.find('=', at);
+    if (seen.empty() && eq != std::string::npos) { i = refused.substr(at + 1, eq - at - 1); s = refused.substr(0, eq); t = refused.substr(eq + 1); }
+    return "listed by " + (i.empty() ? std::string("-") : i) + ", records=" + (s.empty() ? std::string("none") : s) + ", stored template='" + t + "' body='" + body + "'";
+}
+// THE TEMPLATES KNOWN HERE FOR LISTED PEOPLE WHOM THE SQUAD'S FILE STORES NO CHARACTER OF (store.cpp g_ukKnown): squad id -> number -> his list
+// entry and template, noted from the file before a write that leaves his character out. Asked only where the stored template does not read. A
+// person goes when his squad's list, read again, does not name him by the same number and handle (Listed), with his squad's record (Drop) and
+// with the world (Clear): never more rows than people on the lists here
+struct KnownTemplates
+{
+    struct Row { Entry who; std::string tmpl; Row(const Entry& w, const std::string& t) : who(w), tmpl(t) {} };
+    typedef std::map<unsigned int, Row> Rows;
+    std::map<std::string, Rows> by;
+    static bool Same(const Entry& a, const Entry& b) { return a.uid == b.uid && SameST(a, b) && a.hasIndex == b.hasIndex && (a.hasIndex == 0 || a.index == b.index); }
+    std::string Of(const std::string& squad, const Entry& x) const   // "" not known
+    {
+        const std::map<std::string, Rows>::const_iterator s = by.find(squad);
+        if (s == by.end()) return std::string();
+        const Rows::const_iterator r = s->second.find(x.uid);
+        return (r != s->second.end() && Same(r->second.who, x)) ? r->second.tmpl : std::string();
+    }
+    void Note(const std::string& squad, const Entry& x, const std::string& tmpl)
+    {
+        if (x.uid == 0 || x.placeholder != 0 || tmpl.empty()) return;
+        Rows& r = by[squad];
+        r.erase(x.uid); r.insert(std::make_pair(x.uid, Row(x, tmpl)));
+    }
+    void Listed(const std::string& squad, const std::vector<Entry>& e)
+    {
+        const std::map<std::string, Rows>::iterator s = by.find(squad);
+        if (s == by.end()) return;
+        for (Rows::iterator r = s->second.begin(); r != s->second.end(); )
+        {
+            bool on = false;
+            for (size_t i = 0; i < e.size() && !on; ++i) on = Same(e[i], r->second.who);
+            if (on) ++r; else s->second.erase(r++);
+        }
+        if (s->second.empty()) by.erase(s);
+    }
+    void Drop(const std::string& squad) { by.erase(squad); }
+    void Clear() { by.clear(); }
+};
+// 1 = a squad's FIRST record is not written yet: there is no full record of it (hasRecord 0), NONE of its living people has a number, and
+// every one is ListedOnce - second bodies of another squad's people, about to be removed: a record written now would keep a squad nobody is
+// in. One person with a number, or one who is on no other record or on two: written - a squad nobody else's record holds must not go
+// unsaved because a number never comes. living -1: the members did not read - written as well
+inline int FirstWriteHold(int hasRecord, int living, int numbered, int listedOnce) { return (hasRecord == 0 && living > 0 && numbered == 0 && listedOnce == living) ? 1 : 0; }
 // T-1552s review fold 1: A SQUAD STUCK ON AN UNREAD RECORD - its record here does not read (-1, not a record still coming) and this game
 // is its granted writer: no write of this game can mend it and its people wait while they are awake. 1 = say it (once per squad), asked
 // only while no fresh copy has come (a fresh copy that does not read either ends the wait - AdoptDecideFresh, owner 2110)
@@ -1155,5 +1238,71 @@ inline int MarkAfterUnload(int unloadClearsGiven) { return unloadClearsGiven == 
 // an owner record written: a NEW owner (a SPAWN, a release, this game taking it, an OWNER_MOVED hand-over, a ROSTER re-key) runs the
 // person, so the mark clears; the SAME owner's record re-keyed (its link number to its player slot: PEER_SLOT) keeps it
 inline int MarkAfterOwnerRecord(int sameOwner) { return sameOwner != 0 ? kMarkKeep : kMarkClear; }
+
+/* WHICH SQUADS' LISTS TO ASK ABOUT A PERSON, so that a question about a few people does not look at every squad's file. byUid: a listed uid ->
+   the squads whose list named it at a read or a write of this game. unread: the squads whose list did not read - each may name anybody, so they
+   are asked every time; so a record that is no squad's (a box, a price list, a door), whose bytes never read as a squad's, may not come in
+   here: src.Here leaves it out, or every question would look at each of those files. A squad is never taken out of byUid: whoever asks
+   reads the list itself, so a squad too many costs one look and a squad too few would be a wrong answer. due: the squads whose list is
+   still to be read again. squadOf: a squad file -> its squad */
+struct ListIndex
+{
+    std::map<unsigned int, std::set<std::string> > byUid;
+    std::set<std::string> unread, due;
+    std::map<std::string, std::string> squadOf;
+    /* the people a list names, a placeholder's uid too: the reader decides what a placeholder is to it */
+    void Note(const std::string& id, const std::vector<Entry>& e) { for (size_t i = 0; i < e.size(); ++i) if (e[i].uid != 0) byUid[e[i].uid].insert(id); }
+    /* the list in `file` was read for squad id: read < 0 it did not read */
+    void Read(const std::string& id, const std::string& file, int read) { squadOf[file] = id; if (read < 0) unread.insert(id); else unread.erase(id); }
+    /* the file was written, or a set that waited for it went: its squad's list is read again */
+    void Written(const std::string& file) { const std::map<std::string, std::string>::const_iterator s = squadOf.find(file); if (s != squadOf.end()) due.insert(s->second); }
+    /* the squads to ask about `uids`, in the order of their ids */
+    void Listing(const std::set<unsigned int>& uids, std::set<std::string>* ids) const
+    {
+        *ids = unread;
+        for (std::set<unsigned int>::const_iterator u = uids.begin(); u != uids.end(); ++u)
+        {
+            const std::map<unsigned int, std::set<std::string> >::const_iterator b = byUid.find(*u);
+            if (b != byUid.end()) ids->insert(b->second.begin(), b->second.end());
+        }
+    }
+    /* the lists still to be read, `most` of them at most and until src.Late() says that the time is up: one at least. src: Here(id) 1 = id is
+       a squad and has a record with a file, Ask(id) asks for its list (ListAsk) */
+    template<class Src> void ReadDue(size_t most, Src& src)
+    {
+        while (most != 0 && !due.empty())
+        {
+            const std::string id = *due.begin();
+            due.erase(due.begin());
+            if (src.Here(id) == 0) { unread.erase(id); continue; }   /* no record: no list */
+            --most; src.Ask(id);
+            if (src.Late() != 0) return;
+        }
+    }
+    void Clear() { byUid.clear(); unread.clear(); due.clear(); squadOf.clear(); }
+};
+/* the list held for one squad: read 1 (e, maybe empty), 0 its record carries none, -1 it does not read; stamp and file: what it was read from */
+struct ListHeld { unsigned long long stamp; std::string file; int read; std::vector<Entry> e; ListHeld() : stamp(~0ULL), read(0) {} };
+/* THE LIST OF SQUAD id, whose record lies in `file`: read only when the file or its stamp is another than at the last read, and the index told.
+   src: Stamp(file), 0 = none given; Load(id, k) reads k.file's list into k.read and k.e, 1 = the file's bytes came; Gone(file) 1 = there is no such
+   file. Bytes that did not come from a file that is not gone: the list did not read - the answer is -1 and never 'no list', the squad is asked
+   about everybody, and its file is read again at the next question */
+template<class Src> int ListAsk(ListHeld& k, const std::string& id, const std::string& file, ListIndex& ix, Src& src)
+{
+    const unsigned long long stamp = src.Stamp(file);
+    if (k.stamp == stamp && k.file == file) return k.read;
+    k.stamp = stamp; k.file = file; k.read = 0; k.e.clear();
+    const int came = src.Load(id, k);
+    const int lost = (came == 0 && (stamp != 0ULL || src.Gone(file) == 0)) ? 1 : 0;
+    if (lost != 0) { k.stamp = ~0ULL; k.read = -1; k.e.clear(); }
+    if (k.read == 1) ix.Note(id, k.e);
+    ix.Read(id, file, k.read);
+    return k.read;
+}
+/* 1 = the last answer was -1 because the file gave no bytes, not because its list is damaged: the next question can have it */
+inline int ListLost(const ListHeld& k) { return (k.read == -1 && k.stamp == ~0ULL) ? 1 : 0; }
+/* RecordWriteHold for a list held so: a write now would build the list without the people who have no body here, though the file still names
+   them. Such a write waits, whoever its members are; a list damaged in its file is written over, as RecordWriteHold says */
+inline int LostListHold(int listRead, int lost, int hold) { return (listRead < 0 && lost != 0) ? (int)kWriteRefusedCarry : hold; }
 
 }  // namespace uidkeep

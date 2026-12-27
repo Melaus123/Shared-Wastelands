@@ -3,6 +3,7 @@
 // engine's own build with the camp's kind and spot forced (src/common/campgame.h).
 #pragma once
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,16 @@ std::string CampReportToken();                       // camps[...] for the [WORL
 void CampWorldTeardown();                            // MAIN THREAD (the store's world teardown): this game's camps by key, and the removals, end with the world
 std::string CampListKeyOfTown(void* town);           // the list key of this game's camp `town` ("?" = a camp on the engine's camp list this game names no key for while it holds the whole list; "" = not a camp, or no list)
 void* CampTownOfListKey(const std::string& key);     // this game's camp of that list key (0 = not built here, or no longer that camp)
+std::string CampKeyOfTown(void* town);   // the list key of the camp `town` is on this game, checked live; "" none known
+/* PROBE-START: P385 */
+void CampTownsHere(std::vector<void*>* out);   // DEV build only, MAIN THREAD: this game's camps and dens the world's list names, each checked live
+/* PROBE-END: P385 */
+std::string CampListKeyOfTownPop(const std::string& kind, int sx, int sy, int spotKnown, float x, float z);   // the list key of the listed camp a home-town id names (campgame.h CampHomePick), built here or not; "" none
+int CampListSays(const std::string& key);   // MAIN THREAD: the camp of that list key on the world's list (campgame.h CampOnList: kListUnknown while this game does not hold the whole list)
+int CampListSaysKind(const std::string& kind, int sx, int sy);   // MAIN THREAD: the same of any camp of that kind in that area square; kListUnknown too when the list holds no camp of that kind anywhere (it may be a town's)
+std::string CampTownPopId(const std::string& key);   // the home-town id (townpop.h) of the listed camp of that key, built here or not; "" not listed
+void CampOwedKeysSet(const std::set<std::string>& keys);   // MAIN THREAD (spawn.cpp, at every change): the list keys of the camps groups here are owed as their home
+int CampFillHeld(void* town, char* holder, int holderCap);   // ANY THREAD (towngen.cpp's creation gate): 1 = `town` is a camp the pass just built whose groups here do not have it as their home yet (campgame.h CampFillHold) - its people wait; holder = the reason's words
 /* T-1429 A1 (campgame.h): an area save's camp pieces - Begin before the engine's one-area save, End after it (store.cpp
    detour_saveLevelData); End logs '[CAMP] camp keep: area save x.y: n camp pieces saved ...' when the area had any. MAIN THREAD (else no-ops). */
 void CampAreaSaveBegin();
@@ -34,6 +45,7 @@ int  CampAreaUnloadSector(void* content, int* sx, int* sy);   // ANY THREAD (ite
 void CampAreaUnloaded(int named, int sx, int sy);              // ANY THREAD (items.cpp detour_zoneDeactivate, after the unload and its area save, on every road): the area's unload is counted; the main thread ends its load (kept steps dropped, unsaved pieces forgotten, the read and a waiting answer end) (T-1429 F1627 item 3)
 void CampLaidArrive(const std::string& id, const std::vector<char>& bytes);   // store.cpp ApplyRemoteRecord: a camplaid record from the world server
 void CampLaidEcho(const std::string& id, int hasStamp, long long stamp);   // the world server stored this game's camplaid write sent with that stamp
+void CampLaidLinkNew();   /* store.cpp, a new world-server link: the camp pieces writes sent on the last one get no answer - their keys go again */
 void CampLaidRefused(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   // items.cpp: BOX_REFUSE of a camplaid write
 int CampViewPoint(float* vp, float* dist);           // T-1235: this game's view point (0x7F1DC0) and the engine's spot distance (1382.4) - camp.cpp's own read (CpViewPod); 0 = they do not read. Any thread the engine's spot test runs on; towngen.cpp reads it on the main thread
 

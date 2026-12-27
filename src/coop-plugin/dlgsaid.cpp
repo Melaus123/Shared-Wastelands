@@ -60,6 +60,7 @@
 #include "game/GameData.h"
 #include "game/GameDataManager.h"
 #include "../common/dlgsaidwire.h"
+#include "../common/blindlines.h"   /* which events get a line (log only) */
 #include "../common/townrefill.h"   /* SameWorld - a kept row of another world is dropped */
 #include "../common/dirlevels.h"    /* coopdir::kDirReady - the left book's folder (StoreEnsureFileDir) */
 #include "u8file.h"                 /* U8fopen - the left book under the data folder */
@@ -551,10 +552,18 @@ void LoadPass(int armSave, int armPlay, const std::string& world)
     g_loadResets += reset;
     g_carried += carried;
     g_carryNotThisWorld += notThis;
+    /* LOG ONLY: this pass runs at every area's load - said for the first of a world and for one that did something, else counted */
+    static std::string s_saidFor;
+    static long long s_quiet = 0;
+    const std::string passOf = N((long long)how) + "|" + world;
+    const int first = (s_saidFor != passOf) ? 1 : 0;
+    if (blindlines::LoadPassSaid(first, carried, notThis, (long long)leftNow.size()) == 0) { ++s_quiet; return; }
+    s_saidFor = passOf;
+    const long long quiet = s_quiet; s_quiet = 0;
     DebugLog("[DLGSAID] load pass (" + std::string(how == dlgsd::kCarrySave ? "this world's save" : (how == dlgsd::kCarryPlay ? "play while unlinked" : "not this world's save"))
              + "): " + N((long long)g_limited.size()) + " limited dialogue lines of " + N((long long)list.size()) + ", " + N(carried)
              + " said marks carried into the world's said table, " + N(notThis) + " not carried (not this world's), all set back to never; "
-             + N((long long)leftNow.size()) + " left on their lines (the left book: no player's row)");
+             + N((long long)leftNow.size()) + " left on their lines (the left book: no player's row); " + N(quiet) + " passes with nothing to carry since the last such line");
 }
 
 }   // namespace

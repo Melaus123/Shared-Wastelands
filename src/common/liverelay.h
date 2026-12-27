@@ -138,19 +138,24 @@ inline int LiveAreaRouteDecide(unsigned int target, int originSlot, const std::v
    kCatchupRejoinSec; a stamp that old answers the same as none, so it is pruned (the map never holds more than the sectors
    delivered in the last kCatchupRejoinSec). An EMPTY report (the game left its world - zones.cpp ZonesAreasLeave - or its
    loaded set is down after a teleport) clears every stamp: the game's copies went with that world, so whatever it has
-   next is all new. A game silent past the world server's grace has only stale stamps, so it is caught up in full too. */
+   next is all new. A game silent past the world server's grace has only stale stamps, so it is caught up in full too.
+   A LATE REPORT IS NOT AN ARRIVAL (T-1226): a sector the previous report had too, on a report later than the window but inside
+   the grace (kReportGraceSec), is not new - live news of it went to that game all the while. */
 const double kCatchupRejoinSec = 5.0;
+const double kReportGraceSec = 10.0;   /* how long a game's report counts for the live news (store_main.cpp kGraceSec) */
 inline void AreaReportNewlyIn(std::map<int, double>* stamps, const std::set<int>& loaded, int margin, double now, double rejoinSec,
                               std::set<int>* delivery, std::vector<int>* fresh)
 {
     if (stamps == 0 || delivery == 0 || fresh == 0) return;
     fresh->clear();
     if (loaded.empty()) stamps->clear();
+    const std::set<int> before(*delivery);   /* the previous report's delivery set */
     AreaDilate(loaded, margin, delivery);
     for (std::set<int>::const_iterator it = delivery->begin(); it != delivery->end(); ++it)
     {
         std::map<int, double>::const_iterator f = stamps->find(*it);
-        if (f == stamps->end() || now - f->second > rejoinSec) fresh->push_back(*it);
+        if (f != stamps->end() && now - f->second <= (before.count(*it) != 0 ? kReportGraceSec : rejoinSec)) continue;
+        fresh->push_back(*it);
     }
     for (std::set<int>::const_iterator it = delivery->begin(); it != delivery->end(); ++it) (*stamps)[*it] = now;
     for (std::map<int, double>::iterator m = stamps->begin(); m != stamps->end(); )
@@ -470,6 +475,10 @@ inline int CharAreaKeyOfSpot(int readOk, int spotAtOrigin, int areaKey) { return
 /* T-1178 fold 2b: the catch-up's read of one row (worldsync.cpp CatchupCharReads) is usable only when read and not at the world origin -
    a refused row is skipped this round (no SPAWN carrying the origin spot, nothing withdrawn) */
 inline int CatchupSpotUsable(int readOk, int spotAtOrigin) { return (readOk != 0 && spotAtOrigin == 0) ? 1 : 0; }
+/* a row refused there for its spot is OWED: the game that asked has no copy of it, while the announce mark (right for the games that
+   have one) reads "sent" and keeps the pass from sending it. The pass re-sends it once, to the area, as soon as its spot reads a
+   place. Not announced = the pass's own SPAWN does it; no other game there = nobody to send it to yet */
+inline int PlaceOwedResend(int owed, int announced, int heldByOther, int spotAtOrigin) { return (owed != 0 && announced != 0 && heldByOther != 0 && spotAtOrigin == 0) ? 1 : 0; }
 /* T-1178 fold 2 (L2): THE RE-ANNOUNCE (link-up / slot arrival drain) judges by the same spot as the 1 Hz pass (AnnounceJudgeSpot's
    choice): kept = no spot to judge by, the announce mark stands, nothing sent; not held = unannounced, as before; held = a SPAWN,
    but never one from an own spot at the origin (the mark stands - the pass decides once the spot reads a place) */

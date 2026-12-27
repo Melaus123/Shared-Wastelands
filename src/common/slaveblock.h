@@ -53,6 +53,7 @@
 #include <vector>
 #include <map>
 #include <set>
+#include <algorithm>
 #include <cstdio>
 #include <cmath>
 #include "dlglockwire.h"   /* NpcKeyOk: the shared character key */
@@ -506,6 +507,13 @@ inline int SquadAwayDecide(unsigned int waitedMs, bool otherRuns)
     if (otherRuns) return waitedMs >= kSquadAwayCapMs ? kRelHeldTooLong : kRelHold;
     return waitedMs >= kSquadAwayGraceMs ? kRelSquadAway : kRelHold;
 }
+/* a CAGED slave does not go free because his owner squad is not loaded: 0x5A4050 leaves a caged slave alone. Only the squad's end frees him
+   (squadEnded: its record gone or deleted). inSomething: Character +0x2F8 (2 = in a cage; -1 unread: held, read again at the next ask). */
+inline bool CagedOrUnread(int inSomething) { return inSomething == 2 || inSomething < 0; }   /* a word that could not be read is not 'in no cage' */
+inline bool CagedAwayHeld(int inSomething, bool squadEnded) { return CagedOrUnread(inSomething) && !squadEnded; }
+/* a caged slave's owner whose squad died out is looked for in the other squad records (rel kRelSquadDeleted: found in none); while one of
+   them could not be read he may be listed there: held */
+inline bool ElsewhereUnreadHeld(int rel, bool unread, bool caged) { return rel == kRelSquadDeleted && unread && caged; }
 /* ---- THE OWNER SQUAD FAR AWAY (decision 2034) ----
    A captive its player left a slave whose owner squad is not loaded here is moved to that squad's position in the world server's squad
    record, so its owner squad can be built around it here; the loaded-owner road (ReturnRestoreSteps) then restores, arms and places it.
@@ -543,11 +551,12 @@ inline bool FarFollowAsk(int cause, bool heldAtLast, bool inRing) { return cause
    ask or answer decides again. carried: Character +0x3D4 (replicate.cpp CharCarried; 1 carried, 0 not, -1 unread); inSomething:
    Character +0x2F8 (replicate.cpp CharInSomething: non-zero = attached - cage, bed, seat or building slot; 0 none; -1 unread).
    Re-check fold F1: read as replicate.cpp reads them everywhere else (PathEligible, the catch-up gate, StaleCopyKeep's input) - ANY
-   non-zero word, or a word that could not be read, is attached: held. Only at the answer. */
+   non-zero word, or a word that could not be read, is attached: held. At the wait's start and at an escape ask only a cage (2) or an
+   unread word holds: a move would take him out of the cage he is locked in. */
 enum { kFarBusyNone = 0, kFarBusyCarried = 1, kFarBusyCaged = 2, kFarBusyUnread = 3 };
 inline int FarAnswerBusy(int cause, int carried, int inSomething)
 {
-    if (cause != kFarCauseAnswer) return kFarBusyNone;
+    if (cause != kFarCauseAnswer) return inSomething == 2 ? kFarBusyCaged : (inSomething < 0 ? kFarBusyUnread : kFarBusyNone);
     if (carried < 0 || inSomething < 0) return kFarBusyUnread;
     if (carried != 0) return kFarBusyCarried;
     if (inSomething != 0) return kFarBusyCaged;
@@ -721,6 +730,14 @@ struct RecLog
     }
     void Clear() { ids.clear(); base = seq; }   /* a world's end: every key's next scan is a full one (its scan memory is cleared too) */
 };
+/* what one look reads. due: RecLog::Due's answer, *ids its changed records; unread: the records whose file could not be read at the look
+   before - read again though nothing changed */
+inline int DueWithUnread(int due, const std::set<std::string>& unread, std::vector<std::string>* ids)
+{
+    if (due == kScanFull || unread.empty()) return due;
+    for (std::set<std::string>::const_iterator u = unread.begin(); u != unread.end(); ++u) if (std::find(ids->begin(), ids->end(), *u) == ids->end()) ids->push_back(*u);
+    return kScanChanged;
+}
 
 /* ---- A RETURNING CAPTIVE (decision 2034 = A, F2436 design c) ----
    A captive whose owner this game restored (ResolveSquadDecide's or ResolveDecide's restore) stands where its player left it, while
@@ -745,6 +762,9 @@ const double kReturnLimitSq = 12500000.0;    /* the periodic check's own squared
 const float  kReturnRaised  = 5.0f;          /* an owner more than 0.5 m above the terrain under it stands on something (combat.cpp kGlRaised) */
 const float  kReturnLandTol = 10.0f;         /* a move landed: its position read back within 1 m of the target on the map */
 inline bool ReturnArmDecide(int savedState, int liveState) { return savedState == 1 && liveState == 1; }
+/* the state the roads that move a captive read (FarOwnerDecide, ReturnArmDecide). Only a captive who came back into the world is moved to his
+   owner; one this game took over while he stood here is held while his owner is looked for, never moved: no saved state */
+inline int MovingSavedState(int listedState, bool takenOver) { return takenOver ? -1 : listedState; }
 inline bool ReturnHeld(int cur, int want, bool armed, int caller) { return cur == 1 && want == 2 && armed && caller == kEscPeriodic; }
 inline double ReturnDist2(double dx, double dy, double dz) { return dx * dx + dy * dy + dz * dz; }
 /* a periodic check left it a slave: its return settles only when its distance to its owner was read and is within the limit; unread, it stays armed */
@@ -759,8 +779,8 @@ inline void ReturnPlacePoint(float ox, float oz, float sx, float sz, float gap, 
     *pz = (float)(oz + dz / d * gap);
 }
 /* a queued placement at the slave tick, on the positions read at the moment of the move: placed, or why not */
-enum { kRetPlace = 0, kRetNotOurs = 1, kRetNotSlave = 2, kRetSquadGone = 3, kRetOwnerGone = 4, kRetNotQueued = 5, kRetWithin = 6, kRetCount = 7 };
-inline int ReturnPlaceDecide(bool queued, bool ours, int liveState, bool ownerSquadGone, bool ownerRead, double d2)
+enum { kRetPlace = 0, kRetNotOurs = 1, kRetNotSlave = 2, kRetSquadGone = 3, kRetOwnerGone = 4, kRetNotQueued = 5, kRetWithin = 6, kRetCaged = 7, kRetCount = 8 };
+inline int ReturnPlaceDecide(bool queued, bool ours, int liveState, bool ownerSquadGone, bool ownerRead, double d2, bool caged = false)   /* caged: CagedOrUnread */
 {
     if (!queued) return kRetNotQueued;   /* disarmed, ended or placed since the queue was read */
     if (!ours) return kRetNotOurs;
@@ -768,6 +788,7 @@ inline int ReturnPlaceDecide(bool queued, bool ours, int liveState, bool ownerSq
     if (ownerSquadGone) return kRetSquadGone;
     if (!ownerRead) return kRetOwnerGone;
     if (d2 < kReturnLimitSq) return kRetWithin;
+    if (caged) return kRetCaged;   /* he stays in his cage, a slave: armed, not moved */
     return kRetPlace;
 }
 /* a refusal that ends the return (the row goes); kRetOwnerGone only disarms - an arriving owner-squad member re-arms it */
@@ -783,6 +804,7 @@ inline const char* ReturnWhyName(int d)
     case kRetOwnerGone: return "owner gone";
     case kRetNotQueued: return "not queued";
     case kRetWithin:    return "already within";
+    case kRetCaged:     return "in a cage";
     default:            return "?";
     }
 }

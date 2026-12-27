@@ -25,13 +25,24 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
                          unsigned int flags, unsigned int reason);
 // crime3: the wire sid of a faction as relations sends it (MAIN THREAD), and the local faction an arriving sid names.
 std::string RelationsWireSid(::Faction* f);
-// The name tag's colour level between this game's player faction and another player's faction: nametag::kFriendly /
-// kNeutral / kHostile, the worse of the two directions (src/common/nametag.h). MAIN THREAD.
-int RelationsTagLevel(::Faction* mine, ::Faction* theirs, int* reads);   // *reads = directions actually read (0..2)
-// T-545: both directions' levels (mine -> theirs, theirs -> mine), nametag levels, kUnknown when unread. MAIN THREAD.
+// BETWEEN TWO PLAYERS there are two CHOICES (each player's own) and one STANCE IN EFFECT worked out from them
+// (src/common/stancerule.h) - hostile if either chose hostile, ally only if both chose ally. Each engine is given the stance in effect.
+// A reader asks for the one it means:
+// RelationsTagLevel - the stance in effect as this game's engine reads it (the name tag's colour level): nametag::kFriendly /
+// kNeutral / kHostile. MAIN THREAD.
+int RelationsTagLevel(::Faction* mine, ::Faction* theirs, int* reads);   // *reads = 1 read, 0 not (neutral returned)
+// RelationsStanceLevels - the two choices (mine -> theirs, theirs -> mine), nametag levels, kUnknown when unread: for what an owner
+// allows on their own things. MAIN THREAD.
 void RelationsStanceLevels(::Faction* mine, ::Faction* theirs, int* you, int* them);
-// T-942: another player's OWN side towards this game's player (theirs -> mine), raw: the relation value and the flags (1 ally flag,
-// 2 at war), with no team fold. 1 = read, 0 = not readable (no address, a faction missing, the entry would not read). MAIN THREAD -
+// RelationsTabLevels - the PLAYERS tab's row: both sides, each with its team (a member's is its founder's), and the stance in effect.
+void RelationsTabLevels(::Faction* mine, ::Faction* theirs, int* you, int* them, int* inEffect);
+// ANY THREAD: the stance in effect is worked out again on the next tick (the teams moved).
+void RelationsPlayerPairsDirty();
+// store.cpp, around the engine's writing of a save: phase 0 the entries between players hold the owners' choices, phase 1 the stances
+// in effect again, so a save never carries a stance in effect as a choice.
+void RelationsSaveChoices(int phase, int onMainThread);
+// T-942: another player's OWN choice towards this game's player (theirs -> mine), raw: the relation value and the flags (1 ally flag,
+// 2 at war), with no team fold - for a player's box, body or building. 1 = read, 0 = not known here. MAIN THREAD -
 // the same inserting accessor as above.
 int RelationsTheirSideRaw(::Faction* theirs, ::Faction* mine, float* v, unsigned* flags);
 // ANY THREAD: a count bumped each time a standing with this game's player faction on either side may have moved (a hooked
@@ -64,6 +75,7 @@ std::string RelationPairProbe(const std::string& a, const std::string& b);
 // MAIN THREAD.
 std::string RelationChangeLever(const std::string& kind, const std::string& faction);
 std::string RelationOfProbe(const std::string& faction);
+::Faction* RelationsNpcFaction(const std::string& key);   /* MAIN THREAD: a world faction here by its stringID or its name, never a player's; 0 = none */
 // ally1 (T343): `ally on|off` - MY "mine -> stand-in" relation to 100 / back, through the engine's setRelation. MAIN THREAD.
 std::string AllySet(bool on);
 // relate1: `relate <target> ally|neutral|hostile` - MY "mine -> stand-in" relation to +100 / 0 / -100 through the engine's
@@ -78,8 +90,8 @@ int RelationsMineTowards(int slot, float* v);
 // says which). *before = the value read.
 // MAIN THREAD.
 int RelationsPinAlly(int slot, float* before, std::string* why);
-/* mmo3: MAIN THREAD. The player faction row (name, platoonIDs, standings both ways with every NPC faction) read for the
-   pp.faction record, and laid back after a load (setRelation 0x6B4A30 + direct trust stores; platoonIDs never steps back). */
+/* mmo3: MAIN THREAD. The player faction row (name, platoonIDs, standings both ways with every NPC faction, and the
+   choices both ways with every other player - this player's own is in no save) read for the pp.faction record, and laid back after a load (setRelation 0x6B4A30 + direct trust stores; platoonIDs never steps back). */
 bool RelationsOwnRecord(coopown::FactionRec* out, std::string* why);
 bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::string* detail);
 /* T-1580 (F2548 a), ANY THREAD (SEH): this player's rank in the faction of a Dialogue's own character (+0x150) - read before a line's

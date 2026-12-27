@@ -46,7 +46,9 @@ enum { kLiveFwd = 0, kLiveNoSlot = 1, kLiveBadRoute = 2, kLiveBadLen = 3, kLiveN
 
 const size_t kLiveUpHeader = 12;
 const size_t kLiveDownHeader = 8;
-const unsigned int kLiveInnerMax = 65536;          /* the largest inner payload either way; a RELATION is ~100 bytes */
+const unsigned int kLiveInnerMax = 31u << 20;      /* the largest inner payload either way: what still crosses the link whole as one frame -
+                                                      livefirst::kJoinMax less a MiB for the envelope (the suite checks the sum). A RELATION
+                                                      is ~100 bytes; a message with a full modded pack's contents is some hundred KB */
 const unsigned int kLiveSlotMax = 65535;           /* a u16 - coopstore::kSlotLifetimeMax (65520) fits */
 const unsigned int kRelayPeerBase = 0x80000000u;   /* the relayed sender marker - never a transport peer id */
 const unsigned int kInnerRelation = 32, kInnerRelSync = 33;   /* net::MSG_RELATION / MSG_RELSYNC (transport.h:72-74) */

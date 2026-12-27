@@ -124,6 +124,7 @@
 #include "coop_log.h"
 #include "hooks.h"   /* coop::AddHook (own MinHook) / HookStatus - same include items.cpp uses for its four hooks */
 #include "speech.h"  /* T-737: TalkCursorHoverEnter / Leave - the talk cursor's test runs only inside characterSelected */
+#include "../common/squadtownguard.h"   /* the site, the check and the stub for a squad with no town */
 #include "../common/teamstub.h"   /* T-1128: the house / research bench sites' expected bytes and the teammate cells' write */
 #include "../common/shopfallback.h"   /* T-1381 fix attempt 1: the shopping fallback refused in another player's town */
 #include "../common/farmwire.h"   /* T-1128 HIGH 1: WorkerIsCopy / MineWorkerSkip - the copy worker's step skipped, as factory work */
@@ -152,6 +153,7 @@ static swlogbudget::Gate s_rlInvSaid;   /* [POLICY] inv line */
 static swlogbudget::Gate s_rlNodeLeftSaid;   /* [POLICY] T-1222 world-node left */
 static swlogbudget::Gate s_rlPolicyL2353;   /* [POLICY] box open refused */
 static swlogbudget::Gate s_rlTeamLeftSaid;   /* [POLICY] T-1250 teammate left */
+static swlogbudget::Gate s_rlMoneyFree;   /* [POLICY] no-trade pair */
 static swlogbudget::Gate s_rlTrSaid;   /* [POLICY] tr line */
 
 namespace {
@@ -1036,6 +1038,25 @@ BoxCells* g_resProgCells = 0;
 const char* g_resWorkWhy = "not tried";
 const char* g_resProgWhy = "not tried";
 int g_resHeld = 0;
+/* ---- A TEAMMATE'S WALL TAKES THIS PLAYER'S TURRETS AND LAMPS --------------------------------------------------------------------
+   The build cursor's step that puts a piece onto a wall (1.0.65 0x4DCD10 / 1.0.68 0x4DD7A0, called from the preview's move
+   0x4DD2C0) takes the building under the mouse and, outside the inside-a-building mode (player global +0x298 = 0), asks (Read,
+   capstone on both Steam builds, 1.0.65 shown; 1.0.68 0x4DD96D the same bytes):
+     0x4DCEDA  call [rax+0x58]                                 the wall's faction (rax)
+     0x4DCEDD  48 83 B8 50 02 00 00 00   cmp qword [rax+0x250], 0   its PlayerInterface*
+     0x4DCEE5  0F 84 80 03 00 00         je 0x4DD26B                 EQUAL (ZF=1): not a player's - the piece is not put on the wall
+     0x4DCEEB  ...                                              NOT EQUAL (ZF=0): the wall's nearest free mount is taken
+   It is the only owner test on this road: a piece on a mount skips the host test 0x4D5F30, and the click and the confirm ask for the
+   town only. A teammate's wall belongs here to that teammate's stand-in faction, which has no PlayerInterface. THE FIX: the box
+   test's stub (Test8Patch) with the teammate cells, back to the je at site + 8. The cells are written with the others
+   (PolicyTeammateFactions), empty with no team: a friend's, a stranger's and every NPC wall keeps the engine's answer. The piece is
+   then handed to the wall's owner by build.cpp's detour_create (coopown::MountDecidesOwner). Written once at InstallPolicy. */
+unsigned long long kMountWallTestRva = 0; static AddrReg kMountWallTestRva_reg("PlacementMountOwnerTest", &kMountWallTestRva);   /* Steam_1.0.65 0x4DCEDD - a patch site, not a function */
+using teamstub::kMountWallTestOrig;   /* the test, then its je's opcode (src/common/teamstub.h, shared with the tests) */
+typedef char kMountWallOrigIsTest8[(teamstub::kMountWallOrigLen == 10 && teamstub::kMountWallTestLen == 8) ? 1 : -1];   /* Test8Patch's shape */
+BoxCells* g_mountCells = 0;
+const char* g_mountWhy = "not tried";
+int g_mountHeld = 0;
 /* the teammate cells of one stub set to the given factions (MAIN THREAD, PolicyTeammateFactions); the count held */
 int MateCellsWrite(BoxCells* c, void* const* facs, int n) { return teamstub::MateCellsWrite(c->cell, kBoxCells, facs, n); }
 
@@ -1386,6 +1407,8 @@ void* TeamTownSearch(void* list, const float* pos, void* faction, void* left, vo
    spot at 1.25 (TownContainsPoint). LOG ONLY: nothing the game decides is changed. Counted on the policy REPORT food[..]. */
 }   // namespace (T-1633: closed for the declaration below, reopened at once)
 int ObjRecordNamePod(const void* obj, char* out, int cap);   /* items.cpp: an object's record name (the game data's name), any thread; 1 read */
+int ObjectPositionKey(void* obj, char* out, int cap, const char* suffix, int countIt, int podPos);   /* items.cpp (items.h): the P7n key, for the no-trade line */
+int BoxLockKind(void* b);   /* items.cpp (T-1370): what a lock belongs to - cooptake1::kT1Lock*. ANY THREAD */
 namespace {   /* the same unnamed namespace, reopened (T-1633) */
 unsigned long long kFoodCheckRva = 0; static AddrReg kFoodCheckRva_reg("GetFoodCheck", &kFoodCheckRva);   /* Steam_1.0.65 0x59B140, 1.0.68 0x59BBD0 (optional:foodlog) */
 unsigned long long kFoodHungerLimitRva = 0; static AddrReg kFoodHungerLimitRva_reg("FoodNeedHungerLimit", &kFoodHungerLimitRva);   /* Steam_1.0.65 0x16EECA0 (ro, 2.4), 1.0.68 0x16EFDD0 (optional:foodlog) */
@@ -1787,6 +1810,60 @@ int MineTestInstall(uintptr_t site)
     return 1;
 }
 
+/* ---- A SQUAD WITH NO TOWN LOOKS FOR A PLACE TO SIT (src/common/squadtownguard.h: the site, the bytes, the stub) ------------------
+   The engine's step takes the squad's town unread and crashes when it has none; with the test in place such a squad goes the step's own
+   "no target" way. Counted on the REPORT line; the first one of a session is logged with its squad's template. Without the row, or with
+   other bytes at the site, nothing is written. */
+unsigned long long kSquadTownEmptyRva = 0; static AddrReg kSquadTownEmptyRva_reg("TaskSquadTownEmptyTest", &kSquadTownEmptyRva);   /* a patch site, not a function */
+const char* g_squadTownWhy = "not tried";
+int g_squadTownPatched = 0;
+volatile LONG64 g_squadTownCaught = 0;
+volatile LONG g_squadTownFirst = 0;   /* 0 none yet, 1 its template is being read, 2 to be logged, 3 logged */
+char g_squadTownTemplate[128];
+/* ANY THREAD - called by the stub: the squad of `package` has no town. Package+0x88 is its squad */
+void SquadTownEmptyNote(const void* package)
+{
+    ::InterlockedIncrement64(&g_squadTownCaught);
+    if (g_squadTownFirst != 0 || ::InterlockedCompareExchange(&g_squadTownFirst, 1, 0) != 0) return;
+    void* squad = 0;
+    if (!BoxReadPod((const char*)package + 0x88, (unsigned char*)&squad, sizeof squad)) squad = 0;
+    if (squad == 0 || coop::SquadTemplateSidPod(squad, g_squadTownTemplate, (int)sizeof g_squadTownTemplate) != 1) g_squadTownTemplate[0] = 0;
+    ::InterlockedExchange(&g_squadTownFirst, 2);
+}
+int SquadTownInstall(uintptr_t site)
+{
+    unsigned char now[squadtown::kSiteLen];
+    if (!BoxReadPod((const void*)site, now, (size_t)squadtown::kSiteLen)) { g_squadTownWhy = "the site could not be read"; return 0; }
+    if (squadtown::SiteIsOurs(now) != 1) { g_squadTownWhy = "the 32 bytes at the site are not the expected ones (another mod?)"; return 0; }
+    unsigned char* stub = (unsigned char*)BoxAllocNear(site);
+    if (stub == 0) { g_squadTownWhy = "no page for the stub within a jump of the site"; return 0; }
+    const long long rel = (long long)((intptr_t)stub - (intptr_t)(site + 5));
+    if (rel > 0x7FFFFFF0LL || rel < -0x7FFFFFF0LL) { ::VirtualFree(stub, 0, MEM_RELEASE); g_squadTownWhy = "the stub page is out of jump range"; return 0; }
+    if (squadtown::StubBuild(stub, (unsigned long long)site, (unsigned long long)(uintptr_t)&SquadTownEmptyNote) != squadtown::kStubLen)
+    { ::VirtualFree(stub, 0, MEM_RELEASE); g_squadTownWhy = "the stub came out at an unexpected length"; return 0; }
+    DWORD was = 0;
+    if (!::VirtualProtect(stub, 0x1000, PAGE_EXECUTE_READ, &was)) { ::VirtualFree(stub, 0, MEM_RELEASE); g_squadTownWhy = "the stub page could not be made execute-read"; return 0; }
+    ::FlushInstructionCache(::GetCurrentProcess(), stub, 0x1000);
+    unsigned char patch[squadtown::kPatchLen];
+    squadtown::SitePatch(patch, (int)rel);
+    DWORD oldProt = 0, ignored = 0;
+    if (!::VirtualProtect((void*)site, squadtown::kPatchLen, PAGE_EXECUTE_READWRITE, &oldProt)) { ::VirtualFree(stub, 0, MEM_RELEASE); g_squadTownWhy = "VirtualProtect refused"; return 0; }
+    std::memcpy((void*)site, patch, squadtown::kPatchLen);
+    ::VirtualProtect((void*)site, squadtown::kPatchLen, oldProt, &ignored);
+    ::FlushInstructionCache(::GetCurrentProcess(), (void*)site, squadtown::kPatchLen);
+    g_squadTownPatched = 1;
+    g_squadTownWhy = "patched";
+    return 1;
+}
+/* MAIN THREAD (PolicyKitTick): the one line of the first catch */
+void SquadTownEmptyLook()
+{
+    if (g_squadTownFirst != 2) return;
+    ::InterlockedExchange(&g_squadTownFirst, 3);
+    DebugLog(std::string("[POLICY] a squad with no town looked for a place to sit - template '") + (g_squadTownTemplate[0] != 0 ? g_squadTownTemplate : "?")
+             + "'; it found none instead of crashing the game (first only, the count: squadTownEmpty[...] on the REPORT)");
+}
+
 /* ---- T-1122 (owner 1499, manager decision 2026-11-05): A TEAMMATE'S TOWN PASSES THE ASSAULT'S PLAYER-TOWN TEST -------------------
    Package_PassingByTownAssault slot 12 (0x290410 / 1.0.68 0x290450, the assault-start test; T-1122 block below) goes on only for a
    town whose faction is a player faction (Read, capstone on both Steam builds, 1.0.65 shown; build/decomp_290410.txt):
@@ -1968,6 +2045,13 @@ volatile LONG64 g_tradeNoWindow = 0;                   /* site 3: an awake chara
 volatile LONG64 g_tradeNever = 0;                      /* site 3: the caller's choice changed to 'never a shop window' */
 volatile LONG64 g_tradeDivert = 0;                     /* site 3 (T-1167): an awake character of another player - the engine's window skipped, the TRADE road asked */
 int g_stealHook = 0, g_tradeHook = 0;
+/* T-1571: the money-trade question of a window pair, and the open shop's owner */
+int g_moneyPairHook = 0, g_moneyTraderHook = 0;        /* 1 hooked, 0 not installed, -1 AddHook failed, -2 no row, -3 the stealing decision is not hooked */
+volatile LONG64 g_moneyFreeTeam = 0;                   /* the engine said 'money' for this player's own window and a teammate's building: answered no */
+volatile LONG64 g_moneyFreeNode = 0;                   /* the same for a rock */
+volatile LONG64 g_moneyFreeOffMain = 0;                /* of both, asked off the main thread (counted, not logged) */
+volatile LONG64 g_moneyTraderFound = 0;                /* the open shop found among all windows where the engine's one pair did not name it */
+volatile LONG64 g_moneyTraderNone = 0;                 /* looked for, none open: the engine's own answer kept */
 FoliageCells* g_hoverCells = 0;
 const char* g_hoverWhy = "not-tried";
 FoliageCells* g_tradeCells = 0;
@@ -1975,6 +2059,9 @@ const char* g_tradeWhy = "not-tried";
 const void* g_kitPlaced[kFoliageCells];   /* the placement the hover and trade cells carry (MAIN THREAD) */
 const void* g_boxPlaced[kBoxCells];       /* the placement the box click cells carry (MAIN THREAD) */
 unsigned long long kStealFlagRva = 0; static AddrReg kStealFlagRva_reg("InventoryGUI_stealFlag", &kStealFlagRva);   /* Steam_1.0.65 0x710B70 */
+unsigned long long kMoneyPairRva = 0; static AddrReg kMoneyPairRva_reg("IsTradingForMoney", &kMoneyPairRva);   /* Steam_1.0.65 0x70F340 / 1.0.68 0x70FF10 - HOOKED */
+unsigned long long kMoneyTraderRva = 0; static AddrReg kMoneyTraderRva_reg("TradingForMoney", &kMoneyTraderRva);   /* Steam_1.0.65 0x710240 / 1.0.68 0x710E10 - HOOKED */
+unsigned long long kMoneyWindowsRva = 0; static AddrReg kMoneyWindowsRva_reg("InvGuiRecordMap", &kMoneyWindowsRva);   /* Steam_1.0.65 0x2131B90: the open windows' table (read only) */
 unsigned long long kItemHoverOwnerTestRva = 0; static AddrReg kItemHoverOwnerTestRva_reg("ItemHoverOwnerTest", &kItemHoverOwnerTestRva);   /* Steam_1.0.65 0x7FBA00 - a patch site */
 unsigned long long kTradeTargetOwnerTestRva = 0; static AddrReg kTradeTargetOwnerTestRva_reg("TradeWindowTargetOwnerTest", &kTradeTargetOwnerTestRva);   /* Steam_1.0.65 0x790DD8 - a patch site */
 unsigned long long kKitShowTradeRva = 0; static AddrReg kKitShowTradeRva_reg("ShowTradeWindow", &kKitShowTradeRva);   /* Steam_1.0.65 0x790D00 */
@@ -2617,6 +2704,172 @@ int KitCharacterPod(void* obj, int* down)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *down = 0; return -1; }
 }
+/* T-1571: IS THIS PAIR OF WINDOWS A MONEY TRADE (1.0.65 0x70F340) - the engine's "no" kept; its "yes" answered no for this player's own
+   window and a current teammate's building or a rock (swaccess::MoneyPairFree). Nothing is read unless the engine said yes, which takes an
+   open shop. Owners, factions and the team table are read as detour_StealFlag reads them, on the engine's own thread. */
+typedef char (*MoneyPairFn)(void* gui, void* sendingTo);
+typedef void* (*MoneyTraderFn)();
+MoneyPairFn orig_MoneyPair = 0;
+MoneyTraderFn orig_MoneyTrader = 0;
+/* vt+0x20 of a window's owner: 0 a building, 1 a character, another value something else; -1 unreadable */
+int MoneyOwnerTypePod(void* obj)
+{
+    __try { return Plaus(obj) ? ((KitTypeFn)((*(void***)obj)[0x20 / 8]))(obj) : -1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* is `owner` (its faction's class `who`) a free side: *node 1 = a rock. The type is read first: the world-node read is a building's only */
+bool MoneyFreeOwner(void* owner, int who, int* building, int* node)
+{
+    *node = 0;
+    *building = (MoneyOwnerTypePod(owner) == 0) ? 1 : 0;
+    if (*building == 1 && who != swaccess::kTeam) *node = coop::WorldNodeLiveAnyThread(owner);
+    return swaccess::MoneyFreeSide(who, *building, *node);
+}
+/* MAIN THREAD: the building's key is built from its position */
+void MoneyFreeSay(void* box, int node, int ownFirst)
+{
+    const int sw_qd = QuietLogDecide(&s_rlMoneyFree, "[POLICY] no-trade pair", (unsigned long long)(uintptr_t)box, 0);
+    if (sw_qd == kLogGateDrop) return;
+    char k[160]; k[0] = 0;
+    if (ObjectPositionKey(box, k, (int)sizeof(k), "", 3, 0) == 0) k[0] = 0;
+    const std::string far_ = (node == 1) ? "an ore rock" : "a teammate's building";
+    RateLogOut(sw_qd, "[POLICY] no trade: " + (ownFirst ? "this player's own window -> " + far_ : far_ + " -> this player's own window")
+             + " key=" + std::string(k[0] != 0 ? k : "(unread)") + " - the engine said money (a shop is open), answered no; so far team "
+             + PN((long long)g_moneyFreeTeam) + " rock " + PN((long long)g_moneyFreeNode));
+}
+char detour_MoneyPair(void* gui, void* sendingTo)
+{
+    const char a = orig_MoneyPair(gui, sendingTo);
+    if (a == 0 || gui == sendingTo) return a;
+    void* oa = 0;
+    void* ob = 0;
+    void* fa = 0;
+    void* fb = 0;
+    if (KitWindowOwnerPod(gui, &oa, &fa) != 1 || KitWindowOwnerPod(sendingTo, &ob, &fb) != 1) return a;
+    const int wa = KitClassOfPod(fa), wb = KitClassOfPod(fb);
+    if ((wa == swaccess::kOwn) == (wb == swaccess::kOwn)) return a;   /* exactly one side is this player's own */
+    const int ownFirst = (wa == swaccess::kOwn) ? 1 : 0;
+    void* const other = ownFirst ? ob : oa;
+    int building = 0, node = 0;
+    MoneyFreeOwner(other, ownFirst ? wb : wa, &building, &node);
+    if (!swaccess::MoneyPairFree(a, wa, ownFirst ? 0 : building, ownFirst ? 0 : node, wb, ownFirst ? building : 0, ownFirst ? node : 0)) return a;
+    ::InterlockedIncrement64(node == 1 ? &g_moneyFreeNode : &g_moneyFreeTeam);
+    if (StealSeenMain()) MoneyFreeSay(other, node, ownFirst);
+    else ::InterlockedIncrement64(&g_moneyFreeOffMain);
+    return (char)0;
+}
+char MoneyAskPod(void* a, void* b)
+{
+    __try { return orig_MoneyPair(a, b); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the open windows, in the engine's own order: InvGuiRecordMap is a VS2010 std::map<InventoryGUI*, record> - the head node at +8, the size
+   at +0x10; a node's left / parent / right at +0 / +8 / +0x10, the window at +0x18, its record's inventory window at +0x20, the head mark at
+   +0x51 (the walk of decomp_70d100). Read only: an entry the engine would drop is skipped, never removed. */
+const int kMoneyWinCap = 64;
+int MoneyWindowsPod(void** out)
+{
+    int n = 0;
+    __try
+    {
+        char* const map = (char*)(g_base + (uintptr_t)kMoneyWindowsRva);
+        char* const head = *(char**)(map + 8);
+        if (!Plaus(head) || *(unsigned long long*)(map + 0x10) == 0) return 0;
+        char* node = *(char**)head;
+        for (int step = 0; step < 4 * kMoneyWinCap && node != head && n < kMoneyWinCap; ++step)
+        {
+            if (!Plaus(node) || node[0x51] != 0) break;
+            void* const win = *(void**)(node + 0x18);
+            if (win != 0 && *(void**)(node + 0x20) != 0) out[n++] = win;
+            char* next = *(char**)(node + 0x10);
+            int guard = 0;
+            if (next[0x51] == 0)
+            {
+                while ((*(char**)next)[0x51] == 0 && ++guard < 64) next = *(char**)next;
+            }
+            else
+            {
+                next = *(char**)(node + 8);
+                while (next[0x51] == 0 && node == *(char**)(next + 0x10) && ++guard < 64) { node = next; next = *(char**)(next + 8); }
+            }
+            node = next;
+        }
+        return n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return n; }
+}
+/* the owner of the open window this player's own window trades with for money, a free side never; 0 = none open */
+void* MoneyShopOwner()
+{
+    void* win[kMoneyWinCap];
+    void* own[kMoneyWinCap];
+    const int n = MoneyWindowsPod(win);
+    int who[kMoneyWinCap];
+    for (int i = 0; i < n; ++i)
+    {
+        void* fac = 0;
+        if (KitWindowOwnerPod(win[i], &own[i], &fac) != 1) own[i] = 0;
+        who[i] = (own[i] != 0) ? KitClassOfPod(fac) : swaccess::kNotPlayer;
+    }
+    void* best = 0;
+    int bestRank = -1;
+    for (int i = 0; i < n; ++i)
+    {
+        if (own[i] == 0 || who[i] == swaccess::kOwn) continue;
+        int building = 0, node = 0;
+        if (MoneyFreeOwner(own[i], who[i], &building, &node)) continue;
+        const int rank = swaccess::TraderRank(building, who[i]);
+        if (rank <= bestRank) continue;
+        for (int k = 0; k < n; ++k)
+        {
+            if (own[k] == 0 || who[k] != swaccess::kOwn) continue;
+            if (MoneyAskPod(win[i], win[k]) == 0 && MoneyAskPod(win[k], win[i]) == 0) continue;
+            best = own[i];
+            bestRank = rank;
+            break;
+        }
+    }
+    return best;
+}
+/* THE OPEN SHOP'S OWNER, 0 = no money trade open (1.0.65 0x710240). The engine's answer kept unless a free side stood in the one pair it
+   asked about (swaccess::TraderLookAgain): the shop's price multiplier 0x710B20, the tooltips and this mod's own shop reads hang on it. */
+void* detour_MoneyTrader()
+{
+    const LONG64 before = g_moneyFreeTeam + g_moneyFreeNode;
+    void* const named = orig_MoneyTrader();
+    if (g_moneyPairHook != 1) return named;
+    const bool changed = (g_moneyFreeTeam + g_moneyFreeNode) != before;
+    bool namedFree = false;
+    if (named != 0)
+    {
+        void* fac = 0;
+        int building = 0, node = 0;
+        if (KitObjectFactionPod(named, &fac) == 1) namedFree = MoneyFreeOwner(named, KitClassOfPod(fac), &building, &node);
+    }
+    if (!swaccess::TraderLookAgain(named != 0, namedFree, changed)) return named;
+    void* const shop = MoneyShopOwner();
+    ::InterlockedIncrement64(shop != 0 ? &g_moneyTraderFound : &g_moneyTraderNone);
+    return (shop != 0) ? shop : named;
+}
+/* All or nothing: a pair answered no with the shop's owner not looked for would change the shop's prices, and with the stealing decision not
+   hooked that decision, which asks the same question last (decomp_710b70), would answer 'stealing' for the pair instead. */
+void MoneyInstall()
+{
+    if (g_stealHook != 1) g_moneyPairHook = -3;
+    else if (kMoneyPairRva == 0 || kMoneyTraderRva == 0 || kMoneyWindowsRva == 0) g_moneyPairHook = -2;
+    else
+    {
+        g_moneyTraderHook = (coop::AddHook((void*)(g_base + (uintptr_t)kMoneyTraderRva), (void*)&detour_MoneyTrader, (void**)&orig_MoneyTrader) == coop::SUCCESS) ? 1 : -1;
+        if (g_moneyTraderHook == 1)
+            g_moneyPairHook = (coop::AddHook((void*)(g_base + (uintptr_t)kMoneyPairRva), (void*)&detour_MoneyPair, (void**)&orig_MoneyPair) == coop::SUCCESS) ? 1 : -1;
+        else g_moneyPairHook = -1;
+    }
+    const std::string line = "[POLICY] money trade question (1.0.65 0x70F340, the open shop's owner 0x710240): " + PN((long long)g_moneyPairHook) + ","
+        + PN((long long)g_moneyTraderHook) + " (1 hooked, 0 not tried, -1 AddHook failed, -2 no row, -3 the stealing decision is not hooked)"
+        + (g_moneyPairHook == 1 ? " - items moved between this player's own window and a teammate's building or an ore rock are no trade; a shop is one as before"
+                                : " - the engine's own answer everywhere: with a shop open such a move is paid for");
+    if (g_moneyPairHook == -1) ErrorLog(line); else DebugLog(line);
+}
 /* site 3: the trade / loot window choice for another player's thing (swaccess::WindowFor) */
 int TradeDivertAwake(void* player, void* other);   /* T-1167: defined in the T-1167 block below (this same unnamed namespace) */
 const int kTrDivertLoot = 100;   /* T-1167 fold (review MEDIUM): TradeDivertAwake's answer for a character the trade road does not count as awake */
@@ -2945,6 +3198,7 @@ const size_t kPiTargetMode = 0x2F1;              /* PlayerInterface: set, charac
 const size_t kPiClickByte = 0x2F3;               /* PlayerInterface: the click byte - set, characterSelected / buildingSelected give the order; 0, they only pick the cursor */
 const size_t kListCount = 8, kListData = 0x10;   /* the menu's order list (lektor<int>): count +8, array +0x10 */
 const size_t kOrdInSomething = 0x2F8;            /* Character: int inSomething, 1 bed, 2 cage */
+const size_t kOrdRace = 0x2E0, kRaceCarriable = 0x7A, kOrdCarrying = 0x348;   /* Character: its race record, that record's bool carriable; bool isCarryingSomething */
 const size_t kOrdFurnHandType = 0x308;           /* Character: the furniture hand +0x300's type (+8); 0 = a building's */
 const size_t kUseOccupied = 0x3A8, kUseHeldHead = 0x3D8, kUseHeldCount = 0x3E0, kHeldNodeHand = 0x18;   /* the furniture's useable part (Building vtable +0x300) */
 volatile LONG64 g_ordEnemyAsked = 0, g_ordEnemyForced = 0, g_ordClicks = 0, g_ordSneakForced = 0, g_ordMenus = 0, g_ordRemoved = 0;
@@ -2961,9 +3215,15 @@ volatile LONG g_menuTradeAdd = 0;   /* T-1167: the clicked character (sub 0) is 
 int TradeMenuOffer(void* who);      /* T-1167: defined in the T-1167 block below (this same unnamed namespace) */
 int TradeFillPod(void* list);
 volatile LONG g_menuInviteAdd = 0;   /* T-1406: the clicked character's list (sub 0) gets 'Invite to faction' */
+volatile LONG g_menuShut = 0, g_menuShutKind = 0;   /* T-1704: the clicked thing is one Owner only keeps shut for this player (sub 0 loses Smash and pick-lock), and its lock's kind */
+volatile LONG64 g_menuShutHidden = 0;               /* ... the entries left out */
 int InviteMenuOffer(void* who, LONG* slot);   /* T-1406: defined in the T-1406 block below (this same unnamed namespace) */
 int InviteFillPod(void* list);
 int InviteLabelPod(void* out);
+volatile LONG g_menuLiftAdd = 0;   /* T-1695: the person in the clicked cage (sub 1) gets Pick Up 225: the cage is a teammate's */
+int CageLiftOffer(void* who);      /* T-1695: defined beside TradeFillPod below (this same unnamed namespace) */
+int CageLiftFillPod(void* list);
+volatile LONG64 g_ordLiftOffered = 0, g_ordLiftAdded = 0;
 volatile DWORD g_menuTid = 0;
 /* the `team orders` lever's capture of the last list the menu was handed (main thread) */
 int g_capOn = 0, g_capBuilt = 0, g_capRawN = 0, g_capShownN = 0, g_capSub = 0, g_capCage = 0;
@@ -3087,16 +3347,18 @@ unsigned long long detour_sneakTest(void* ch)
     if ((r & 0xFFull) != 0) ::InterlockedIncrement64(&g_ordSneakForced);
     return r & ~0xFFull;                          /* "not sneaking": the right-click goes on as for a character that is not sneaking */
 }
+volatile LONG64 g_blowRefusedHit = 0, g_blowRefusedJob = 0;   /* T-1704: blows a hit hook refused, bash jobs ended before their blow */
 struct MenuScope    /* showContextMenu's build state, put back on every exit (a build inside a build included) */
 {
-    LONG depth, ordMark, forTarget, forOcc, targetCage, occCage, peerTarget, peerOcc, tradeAdd, inviteAdd; DWORD tid;
+    LONG depth, ordMark, forTarget, forOcc, targetCage, occCage, peerTarget, peerOcc, tradeAdd, inviteAdd, liftAdd, shut, shutKind; DWORD tid;
     MenuScope() : depth(g_menuDepth), ordMark(g_menuOrdMark), forTarget(g_menuForTarget), forOcc(g_menuForOcc), targetCage(g_menuTargetCage),
                   occCage(g_menuOccCage), peerTarget(g_menuPeerTarget), peerOcc(g_menuPeerOcc), tradeAdd(g_menuTradeAdd),
-                  inviteAdd(g_menuInviteAdd), tid(g_menuTid) {}
+                  inviteAdd(g_menuInviteAdd), liftAdd(g_menuLiftAdd), shut(g_menuShut), shutKind(g_menuShutKind), tid(g_menuTid) {}
     ~MenuScope()
     {
         g_menuOrdMark = ordMark; g_menuForTarget = forTarget; g_menuForOcc = forOcc; g_menuTargetCage = targetCage; g_menuOccCage = occCage;
-        g_menuPeerTarget = peerTarget; g_menuPeerOcc = peerOcc; g_menuTradeAdd = tradeAdd; g_menuInviteAdd = inviteAdd;
+        g_menuPeerTarget = peerTarget; g_menuPeerOcc = peerOcc; g_menuTradeAdd = tradeAdd; g_menuInviteAdd = inviteAdd; g_menuLiftAdd = liftAdd;
+        g_menuShut = shut; g_menuShutKind = shutKind;
         g_menuTid = tid; g_menuDepth = depth;
     }
 };
@@ -3105,13 +3367,16 @@ void detour_showMenu(void* menu, char show, void* target)
     TalkHoverScope talk(target, coop::kTalkScopeMenu);   /* T-737: the menu's Talk entry follows the talk cursor's answer, as a click */
     MenuScope keep;
     g_menuOrdMark = 0; g_menuForTarget = 0; g_menuForOcc = 0; g_menuTargetCage = 0; g_menuOccCage = 0; g_menuPeerTarget = 0; g_menuPeerOcc = 0;
-    g_menuTradeAdd = 0; g_menuInviteAdd = 0;
+    g_menuTradeAdd = 0; g_menuInviteAdd = 0; g_menuLiftAdd = 0; g_menuShut = 0; g_menuShutKind = 0;
     if (show != 0 && target != 0)
     {
+        int shutSlot = -1;
+        if (coop::PolicyBoxOpenRefused(target, &shutSlot) != 0) { g_menuShut = 1; g_menuShutKind = coop::BoxLockKind(target); }   /* T-1704: never a character */
         int nested = 0, cage = 0;
         void* who = OrdersForPod(target, &nested, &cage);
         if (who != 0 && nested == 0 && TradeMenuOffer(who) != 0) g_menuTradeAdd = 1;   /* T-1167: the clicked character's own list (sub 0) */
         if (who != 0 && nested == 0) { LONG is = -1; if (InviteMenuOffer(who, &is) != 0) g_menuInviteAdd = 1; }   /* T-1406: the menu's checks (this player's stance) + the PLAYERS tab's rule */
+        if (who != 0 && nested != 0 && cage != 0 && CageLiftOffer(who) != 0) g_menuLiftAdd = 1;   /* T-1695: a person of any faction in a teammate's cage */
         if (who != 0 && g_ordHeld != 0 && TeammateObjPod(who, 1) != 0)
         {
             ::InterlockedIncrement64(&g_ordForFound);
@@ -3129,7 +3394,8 @@ void detour_showMenu(void* menu, char show, void* target)
     orig_showMenu(menu, show, target);
 }
 /* The menu's list: captured for the lever, and filtered in place - filter 1: a teammate's character (FilterForTeammate); filter 2
-   (T-1022): another player's character outside the team (FilterForOtherPlayer, Talk goes). Never faults. */
+   (T-1022): another player's character outside the team (FilterForOtherPlayer, Talk goes); filter 3 (T-1704): a chest, door or gate
+   Owner only keeps shut for this player, cage = its lock's kind (cooptake1::FilterForShutLock, Smash and pick-lock go). Never faults. */
 void MenuListPod(void* list, int filter, int cage, unsigned long long sub)
 {
     __try
@@ -3140,7 +3406,7 @@ void MenuListPod(void* list, int filter, int cage, unsigned long long sub)
         if (n < 0 || n > 4096 || (n > 0 && !Plaus(d))) return;
         if (g_capOn != 0)
         {
-            g_capBuilt = 1; g_capRawN = 0; g_capSub = sub != 0 ? 1 : 0; g_capCage = cage;
+            g_capBuilt = 1; g_capRawN = 0; g_capSub = sub != 0 ? 1 : 0; g_capCage = (filter == 3) ? 0 : cage;
             for (int i = 0; i < n && i < 64; ++i) g_capRaw[g_capRawN++] = d[i];
         }
         int m = n;
@@ -3161,6 +3427,13 @@ void MenuListPod(void* list, int filter, int cage, unsigned long long sub)
             if (removed > 0) ::InterlockedExchangeAdd64(&g_ordPeerTalkHidden, removed);
             ::InterlockedIncrement64(&g_ordPeerMenus);
         }
+        else if (filter == 3)
+        {
+            int removed = 0;
+            m = cooptake1::FilterForShutLock(d, n, cage, 1, &removed);
+            if (m != n) *pn = (unsigned)m;
+            if (removed > 0) ::InterlockedExchangeAdd64(&g_menuShutHidden, removed);
+        }
         if (g_capOn != 0)
         {
             g_capShownN = 0;
@@ -3176,7 +3449,10 @@ void detour_menuFill(void* menu, void* list, void* name, unsigned long long sub)
     const bool filter = inBuild && swteamord::MenuFiltered(g_menuOrdMark != 0, sub, g_menuForTarget != 0, g_menuForOcc != 0);
     const bool cage = filter && g_menuOrdMark == 0 && (sub != 0 ? g_menuOccCage : g_menuTargetCage) != 0;
     const bool peer = inBuild && !filter && swteamord::MenuFiltered(false, sub, g_menuPeerTarget != 0, g_menuPeerOcc != 0);   /* T-1022 */
-    if (list != 0 && (filter || peer || g_capOn != 0)) MenuListPod(list, filter ? 1 : (peer ? 2 : 0), cage ? 1 : 0, sub);
+    const bool shut = inBuild && !filter && !peer && sub == 0 && g_menuShut != 0;   /* T-1704: the thing's own list; a person in it has sub 1 */
+    if (list != 0 && shut) MenuListPod(list, 3, (int)g_menuShutKind, sub);
+    else if (list != 0 && (filter || peer || g_capOn != 0)) MenuListPod(list, filter ? 1 : (peer ? 2 : 0), cage ? 1 : 0, sub);
+    if (list != 0 && inBuild && sub != 0 && g_menuLiftAdd != 0) CageLiftFillPod(list);   /* T-1695: after the filters, the caged person's own list */
     if (list != 0 && inBuild && sub == 0 && g_menuTradeAdd != 0) TradeFillPod(list);   /* T-1167: after the filters (the lever's 'shown' capture is updated there) */
     if (list != 0 && inBuild && sub == 0 && g_menuInviteAdd != 0) InviteFillPod(list);   /* T-1406: 'Invite to faction', after Trade (shown last: the largest number) */
     orig_menuFill(menu, list, name, sub);
@@ -3205,10 +3481,12 @@ void InstallTeamOrders()
 }
 std::string TeamOrdersTokens()
 {
-    return " teamOrders[hooks,cells,enemyAsked,enemyForced,clicks,sneakForced,menus,removed,menuMarks,forFound,replaced,peerFound,peerMenus,peerTalkHidden]=" + PN((long long)g_ordHooks) + "," + PN((long long)g_ordHeld)
+    return " teamOrders[hooks,cells,enemyAsked,enemyForced,clicks,sneakForced,menus,removed,menuMarks,forFound,replaced,peerFound,peerMenus,peerTalkHidden,cageLiftOffered,cageLiftAdded]=" + PN((long long)g_ordHooks) + "," + PN((long long)g_ordHeld)
          + "," + PN(g_ordEnemyAsked) + "," + PN(g_ordEnemyForced) + "," + PN(g_ordClicks) + "," + PN(g_ordSneakForced) + "," + PN(g_ordMenus) + "," + PN(g_ordRemoved)
          + "," + PN(g_ordMenuMarks) + "," + PN(g_ordForFound) + "," + PN(g_ordReplaced)
-         + "," + PN(g_ordPeerFound) + "," + PN(g_ordPeerMenus) + "," + PN(g_ordPeerTalkHidden);
+         + "," + PN(g_ordPeerFound) + "," + PN(g_ordPeerMenus) + "," + PN(g_ordPeerTalkHidden)
+         + "," + PN(g_ordLiftOffered) + "," + PN(g_ordLiftAdded)
+         + " ownOnlySmash[blowRefused,jobEnded,menuHidden]=" + PN(g_blowRefusedHit) + "," + PN(g_blowRefusedJob) + "," + PN(g_menuShutHidden);
 }
 }   // namespace
 
@@ -3447,6 +3725,49 @@ int TradeFillPod(void* list)
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { ::InterlockedIncrement64(&g_trAddFault); return -1; }
+}
+/* T-1695: PICK UP ON A PERSON IN A TEAMMATE'S CAGE (swteamord::CageLiftOffered). Read as the menu builder reads them: the selected
+   character is the last of this player's own in the selection, and any of those carrying somebody hides the entry. An unread byte
+   counts against the entry. MAIN THREAD. */
+int CageLiftReadPod(void* who, void* const* sel, int n, int* carriable, int* carries)
+{
+    __try
+    {
+        const char* race = *(const char* const*)((const char*)who + kOrdRace);
+        *carriable = Plaus(race) && race[kRaceCarriable] != 0 ? 1 : 0;
+        for (int i = 0; i < n; ++i) if (((const char*)sel[i])[kOrdCarrying] != 0) *carries = 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int CageLiftOffer(void* who)
+{
+    if (g_ordHeld == 0 || TeammateObjPod(coop::CageHolding(who), 0) == 0) return 0;
+    void* sel[512];   /* the selection walk's own limit */
+    const int ns = coop::SelectedCharacters(sel, 512);
+    int own = 0, carriable = 0, carries = 0;
+    for (int i = 0; i < ns; ++i) if (TrActorOwn(sel[i]) != 0) sel[own++] = sel[i];
+    if (CageLiftReadPod(who, sel, own, &carriable, &carries) == 0) return 0;
+    if (!swteamord::CageLiftOffered(true, carriable != 0, own > 0, own > 0 && sel[own - 1] == who, carries != 0)) return 0;
+    ::InterlockedIncrement64(&g_ordLiftOffered);
+    return 1;
+}
+/* 225 added through the engine's own list add when the list lacks it: 1 added, 0 not needed, -1 no row or a fault. Never faults. */
+int CageLiftFillPod(void* list)
+{
+    if (kLektorIntPushRva == 0 || g_base == 0) return -1;
+    __try
+    {
+        const int n = (int)*(unsigned*)((char*)list + kListCount);
+        const int* d = *(int**)((char*)list + kListData);
+        if (n < 0 || n > 4096 || (n > 0 && !Plaus(d))) return -1;
+        if (!swteamord::CageLiftFillAdds(true, d, n)) return 0;
+        ((LektorIntPushFn)(g_base + (uintptr_t)kLektorIntPushRva))(list, swteamord::kCarry);
+        if (g_capOn != 0 && g_capShownN < 64) g_capShown[g_capShownN++] = swteamord::kCarry;   /* the list as MenuListPod captured it, and this one */
+        ::InterlockedIncrement64(&g_ordLiftAdded);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 /* THE LABEL: 'Trade' written over the engine's answer in place (its capacity always holds 5 letters: 15 inline at least) */
 int TrLabelWritePod(void* out, const char* w, size_t n)
@@ -3928,6 +4249,42 @@ long long PolicyHouseOwnerHits(const char** why)
     if (why != 0) *why = g_houseWhy;
     return g_houseCells != 0 ? (long long)g_houseCells->hits : -1;
 }
+long long PolicyMountWallHits(const char** why)
+{
+    if (why != 0) *why = g_mountWhy;
+    return g_mountCells != 0 ? (long long)g_mountCells->hits : -1;
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (DEV build): the code standing at the site now - the engine's own test, or the jump and its stub - copied to a page of its
+   own and run for `faction` (teamstub::MountAskBuild). The stub's own hit count does not move. */
+int PolicyMountWallAsk(void* faction)
+{
+    if (kMountWallTestRva == 0 || g_base == 0 || !Plaus(faction)) return -1;
+    const uintptr_t site = g_base + (uintptr_t)kMountWallTestRva;
+    unsigned char now[8];
+    static unsigned char stub[teamstub::kMountAskPage];
+    if (!BoxReadPod((const void*)site, now, 8)) return -1;
+    int have = 0, rel = 0;
+    if (now[0] == 0xE9)
+    {
+        std::memcpy(&rel, now + 1, 4);
+        have = BoxReadPod((const void*)(site + 5 + (intptr_t)rel), stub, sizeof stub);
+    }
+    unsigned char* const pg = (unsigned char*)::VirtualAlloc(0, (size_t)teamstub::kMountAskPage, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (pg == 0) return -1;
+    int ans = -1;
+    if (teamstub::MountAskBuild(pg, (unsigned long long)(uintptr_t)pg, now, have != 0 ? stub : 0, coopcrime::SightStubLenFor(teamstub::kMountWallTestLen, kBoxCells),
+                                (unsigned long long)site) != 0)
+    {
+        ::FlushInstructionCache(::GetCurrentProcess(), pg, (size_t)teamstub::kMountAskPage);
+        typedef int (*AskFn)(void*);
+        __try { ans = ((AskFn)(void*)(pg + teamstub::kMountAskHead))(faction); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { ans = -1; }
+    }
+    ::VirtualFree(pg, 0, MEM_RELEASE);
+    return ans;
+}
+#endif
 int PolicyHouseOwnerCells(void** out, int cap)
 {
     int n = 0;
@@ -4004,6 +4361,7 @@ void PolicyTeammateFactions(void* const* facs, int n)
     }
     /* T-1128: the house owner test's and the research bench tests' cells */
     if (g_houseCells != 0) g_houseHeld = MateCellsWrite(g_houseCells, facs, n);
+    if (g_mountCells != 0) g_mountHeld = MateCellsWrite(g_mountCells, facs, n);   /* a turret or a lamp on a teammate's wall */
     {   /* both bench stubs take the same factions: one count */
         int rheld = 0;
         if (g_resWorkCells != 0) rheld = MateCellsWrite(g_resWorkCells, facs, n);
@@ -4028,6 +4386,7 @@ void PolicyKitTick()
     FoodDrain();     /* T-1633 (b): the [FOOD] notes the 'Getting food' hook queued, written here on the main thread */
     NpcHitsLook();   /* T-943: the first lines of each NPC site's teammate count */
     RaidNearLook();  /* T-1122: the [RAIDCAMP] lines of the raid tests a teammate answered */
+    SquadTownEmptyLook();   /* the first squad with no town that looked for a place to sit */
     /* T-942: the kit table judged again when anything it depends on changed - a faction list (KitListChanged), a standing between
        players (the relations change count), the base-access option, this game's slot or player faction; standing changes at most
        four times a second. Nothing is judged while engine writes are blocked (the table was emptied when they were). */
@@ -4050,6 +4409,25 @@ void PolicyKitTick()
     KitBuild(true);
 }
 int PolicyKitClassOf(void* faction) { return KitClassOfPod(faction); }
+int PolicyMoneyFreeMove(void* building, void* mine)
+{
+    if (g_moneyPairHook != 1) return 0;
+    void* fb = 0;
+    void* fm = 0;
+    if (KitObjectFactionPod(building, &fb) != 1 || KitObjectFactionPod(mine, &fm) != 1) return 0;
+    const int wb = KitClassOfPod(fb);
+    int isBuilding = 0, node = 0;
+    MoneyFreeOwner(building, wb, &isBuilding, &node);
+    return swaccess::MoneyPairFree(1, KitClassOfPod(fm), 0, 0, wb, isBuilding, node) ? 1 : 0;
+}
+long long PolicyMoneyTraderFound() { return (long long)g_moneyTraderFound; }
+int PolicyMoneyFreeBox(void* building, void** fac)
+{
+    *fac = 0;
+    if (g_moneyPairHook != 1 || KitObjectFactionPod(building, fac) != 1) return 0;
+    int isBuilding = 0, node = 0;
+    return MoneyFreeOwner(building, KitClassOfPod(*fac), &isBuilding, &node) ? 1 : 0;
+}
 long long PolicyStealSeenCount() { return StealSeenMain() ? g_stealSeen.n : -1; }
 int PolicyStealSeen(long long* n, int* answer, int* engine, int* cls, int* slot)
 {
@@ -4125,6 +4503,11 @@ void InstallPolicy()
                  + (patched == 3 ? " - this player's pieces may go inside a teammate's house and this player's character researches at a teammate's bench; friends' and strangers' as before"
                                  : " - where not patched, a teammate's house still refuses this player's pieces / a teammate's bench gives no research"));
     }
+    if (kMountWallTestRva == 0) g_mountWhy = "no address row";
+    else Test8Patch(g_base + (uintptr_t)kMountWallTestRva, kMountWallTestOrig, g_mountCells, g_mountWhy);
+    DebugLog(std::string("[POLICY] wall mount owner test: ") + g_mountWhy
+             + (g_mountCells != 0 ? " (the build cursor's step onto a wall, 1.0.65 0x4DCEDD: a teammate's wall takes this player's turrets and lamps; every other wall as before)"
+                                  : " - a teammate's wall still refuses this player's turrets and lamps"));
     /* T-1150: the haul search's building owner test - this player's workers take a teammate's storage and machines */
     if (kHaulSearchTestRva == 0) g_haulWhy = "no address row";
     else Test8Patch(g_base + (uintptr_t)kHaulSearchTestRva, kHaulSearchTestOrig, g_haulCells, g_haulWhy);
@@ -4181,6 +4564,10 @@ void InstallPolicy()
     DebugLog(std::string("[POLICY] 'is this object mine' faction compare (1.0.65 0x5A3341): ") + g_mineWhy
              + (g_minePatched != 0 ? " - this player's characters may lock and unlock a teammate's gates and doors as their own (and do not bash them); strangers', non-team players', towns' and NPCs' as before"
                                    : " - a teammate's gates and doors still refuse this player's lock and unlock orders"));
+    if (kSquadTownEmptyRva == 0) g_squadTownWhy = "no address row";
+    else SquadTownInstall(g_base + (uintptr_t)kSquadTownEmptyRva);
+    DebugLog(std::string("[POLICY] a squad with no town looking for a place to sit (1.0.65 0x2940C1): ") + g_squadTownWhy
+             + (g_squadTownPatched != 0 ? " - it finds none" : " - the engine's own code stands: it crashes there"));
     /* T-1122: a raid counts the base owner's teammates as the owner's own (the find-near hooked first: it acts only on a site's mark) */
     if (kRaidFindNearRva == 0) g_raidNearWhy = "no find-near row";
     else if ((g_raidNearTls = ::TlsAlloc()) == TLS_OUT_OF_INDEXES) g_raidNearWhy = "no thread slot";
@@ -4229,6 +4616,7 @@ void InstallPolicy()
     else if (coop::AddHook((void*)(g_base + kStealFlagRva), (void*)&detour_StealFlag, (void**)&orig_StealFlag) != coop::SUCCESS)
         ErrorLog("[POLICY] AddHook stealing decision 0x710B70 FAILED - a teammate's or friend's box and downed character still show stealing");
     else g_stealHook = 1;
+    MoneyInstall();   /* T-1571: after the stealing decision's hook, which it needs */
     if (kKitShowTradeRva == 0) DebugLog("[POLICY] trade window choice: no address row");
     else if (coop::AddHook((void*)(g_base + kKitShowTradeRva), (void*)&detour_KitShowTrade, (void**)&orig_KitShowTrade) != coop::SUCCESS)
         ErrorLog("[POLICY] AddHook trade window choice 0x790D00 FAILED - another player's character may still open a shop window");
@@ -4307,16 +4695,17 @@ int PolicyOtherPlayerFaction(void* fac)
 }
 /* T-1199 (owner 1480: "widen to doors and machines with inventory"; fold 1): the door's owner faction through the door's own
    getOwnerFaction (a door forwards to its parent building), another player's by PolicyOtherPlayerFaction, the teammate test only while
-   this game's player is in a team (decision 481). Only an open by this game's player (openerMine) is ever refused. role=single: never. */
-int PolicyDoorOpenRefused(void* door, int applying, int openerMine)
+   this game's player is in a team (decision 481). Only an open of a locked door by this game's player (openerMine) is ever refused.
+   role=single: never. */
+int PolicyDoorOpenRefused(void* door, int applying, int openerMine, int locked)
 {
-    if (applying != 0 || openerMine == 0 || door == 0 || RoleIsSingle()) return 0;
+    if (applying != 0 || openerMine == 0 || locked == 0 || door == 0 || RoleIsSingle()) return 0;
     const int pol = BasePolicyValue();
     if (pol != kPolicyOwner) return 0;   /* the hot path: one int */
     void* const fac = FactionOfBuildingPod(door);
     const int other = PolicyOtherPlayerFaction(fac);
     const int mate = (other != 0 && MineInTeam() && TeammateFaction(fac)) ? 1 : 0;
-    return cooptake1::DoorOpenRefuse(pol, applying, other, mate, openerMine);
+    return cooptake1::DoorOpenRefuse(pol, applying, other, mate, openerMine, locked);
 }
 /* T-1199 fold 1 (design B): the loot window's open of `obj` (ForgottenGUI::_showTradeWindow's other party) - a box or a machine with
    inventory of another non-teammate player, under Owner only, whether or not its owner is in the world. A character (awake, down or
@@ -4338,6 +4727,54 @@ int PolicyBoxOpenRefused(void* obj, int* slot)
     const int r = cooptake1::OpenRefuse(pol, 0, node, other, mate);
     if (r != 0) *slot = StandInSlotAnyPod(fac);
     return r;
+}
+/* T-1704 (owner 2251): the blow on a wall, door or gate, before anything of it runs. The attacker's and the piece's factions are read
+   here and now; whose they are by the faction itself (this game's player's, another player's by PolicyOtherPlayerFaction), the team by
+   the two slots; cooptake1::BlowSidesRefuse joins them. A faction that cannot be read is let through. */
+int PolicyBlowRefused(void* attacker, void* piece, int* attackerSlot, int* ownerSlot)
+{
+    *attackerSlot = -1; *ownerSlot = -1;
+    const int pol = BasePolicyValue();
+    if (pol != kPolicyOwner || attacker == 0 || piece == 0 || RoleIsSingle()) return 0;
+    void* of = 0;
+    void* af = 0;
+    if (KitObjectFactionPod(piece, &of) != 1 || of == 0 || KitObjectFactionPod(attacker, &af) != 1 || af == 0) return 0;
+    cooptake1::BlowSides s;
+    s.mySlot = MySlotForWire();
+    s.sameFaction = (of == af) ? 1 : 0;
+    s.ownerMine = IsPlayerFaction((::Faction*)of) ? 1 : 0;
+    s.ownerOther = (s.ownerMine == 0 && PolicyOtherPlayerFaction(of) != 0) ? 1 : 0;
+    if (s.ownerMine == 0 && s.ownerOther == 0) return 0;   /* an NPC's or a town's piece: nothing more is read */
+    s.atkMine = IsPlayerFaction((::Faction*)af) ? 1 : 0;
+    s.atkOther = (s.atkMine == 0 && PolicyOtherPlayerFaction(af) != 0) ? 1 : 0;
+    s.ownerSlot = (s.ownerMine != 0) ? -1 : StandInSlotAnyPod(of);
+    s.atkSlot = (s.atkOther != 0) ? StandInSlotAnyPod(af) : -1;
+    const int os = cooptake1::BlowOwnerSlot(s), as = cooptake1::BlowAttackerSlot(s);
+    if (cooptake1::BlowSidesRefuse(pol, s, (os >= 0 && as >= 0 && TeamSameAnyThread(as, os)) ? 1 : 0) == 0) return 0;
+    *attackerSlot = as; *ownerSlot = os;
+    return 1;
+}
+static cooptake1::BlowPair g_blowPair[cooptake1::kT1BlowPairs];
+static int g_blowPairNext = 0;
+static SRWLOCK g_blowPairLock = SRWLOCK_INIT;
+void PolicyBlowRefusedNote(void* attacker, void* piece, int attackerSlot, int ownerSlot, int job, int taskEnd)
+{
+    const LONG64 n = ::InterlockedIncrement64(job != 0 ? &g_blowRefusedJob : &g_blowRefusedHit);
+    const unsigned int uid = FindSpawnedUid(attacker);
+    ::AcquireSRWLockExclusive(&g_blowPairLock);
+    const int first = cooptake1::BlowPairFirst(g_blowPair, cooptake1::kT1BlowPairs, &g_blowPairNext,
+                                               uid != 0 ? (unsigned long long)uid : (unsigned long long)(uintptr_t)attacker, (unsigned long long)(uintptr_t)piece);
+    ::ReleaseSRWLockExclusive(&g_blowPairLock);
+    if (first == 0) return;
+    char k[256];
+    k[0] = 0;
+    if (ObjectPositionKey(piece, k, (int)sizeof k, "", 3, 0) == 0) { k[0] = '?'; k[1] = 0; }
+    char line[480];
+    _snprintf_s(line, sizeof line, _TRUNCATE, "[POLICY] blow refused (%s): uid=%u of slot%d on slot%d's piece key=%.63s - Owner only: a player outside the owner's team does no damage"
+                " to it; %s=%lld (one line per attacker and piece)",
+                job == 0 ? "at the hit" : (taskEnd == cooptake1::kT1DoorTaskNoTask ? "bash step not run, its job could not be read" : "bash job ended before the blow"),
+                uid, attackerSlot, ownerSlot, k, job != 0 ? "jobEnded" : "blowRefused", (long long)n);
+    DebugLog(std::string(line));
 }
 /* T-1199 fold 2 TEST-ONLY (items.cpp `lootorder nearest-peer`): 1 = obj's owner faction is another player's (PolicyOtherPlayerFaction -
    a stand-in, or a saved player's record before that player is resolved), whatever the policy and the team; *slot = that player's slot
@@ -5208,6 +5645,21 @@ std::string PolicyTeamOrders(int slot)
          + " theirShown=" + mateShown + " theirWithheld=" + mateWithheld;
 }
 
+#ifdef SW_DEV_BUILD
+std::string PolicyTestMenuLists(void* obj)
+{
+    if (obj == 0 || EngineWritesBlocked() || g_ordHooks != 5 || kShowMenuRva == 0) return "menu not built (no object, no world or a hook missing)";
+    void* pi = PlayerInterfacePod((void*)LocalPlayerFaction());
+    if (!Plaus(pi)) return "menu not built (no player interface)";
+    const LONG64 h0 = g_menuShutHidden;
+    g_capOn = 1; g_capBuilt = 0; g_capRawN = 0; g_capShownN = 0; g_capSub = 0; g_capCage = 0;
+    const int m = OrdMenuPod(pi, obj);
+    g_capOn = 0;
+    if (m == 0) return "menu FAULTED";
+    if (g_capBuilt == 0) return "menu not built (no selected character?)";
+    return "menu engineList=[" + swteamord::ListText(g_capRaw, g_capRawN) + "] shown=[" + swteamord::ListText(g_capShown, g_capShownN) + "] smashOrPickHidden+" + PN((long long)(g_menuShutHidden - h0));
+}
+#endif
 /* T-1406 TEST-ONLY lever `team invitemenu <slot>|npc [click]`: the engine's own interaction menu built on the first loaded character of
    player <slot>'s faction on this game (npc: the loaded character of no player's faction nearest this game's first character) (ContextMenu::showContextMenu(pi + 0x48, 1, it), the same build as `team orders`), the list it
    was shown and whether it holds 'Invite to faction' (the number kInviteOrder) with the word it reads; with `click`, while the
@@ -5319,6 +5771,7 @@ std::string PolicyReport()
          + " foliageCellsAtFirstAreaRead=" + PN((long long)g_foliageAtFirstRead)
          + " teamBox[patched,cellsHeld,hits]=" + PN(g_boxCells != 0 ? 1 : 0) + "," + PN((long long)g_boxHeld) + "," + PN(g_boxCells != 0 ? (long long)g_boxCells->hits : 0)
          + " teamHouse[patched,cellsHeld,hits]=" + PN(g_houseCells != 0 ? 1 : 0) + "," + PN((long long)g_houseHeld) + "," + PN(g_houseCells != 0 ? (long long)g_houseCells->hits : 0)
+         + " teamWallMount[patched,cellsHeld,hits]=" + PN(g_mountCells != 0 ? 1 : 0) + "," + PN((long long)g_mountHeld) + "," + PN(g_mountCells != 0 ? (long long)g_mountCells->hits : 0)
          + " teamResearch[patched,cellsHeld,workHits,progressHits,hook,copySkipped]=" + PN((long long)((g_resWorkCells != 0 ? 1 : 0) + (g_resProgCells != 0 ? 1 : 0))) + "," + PN((long long)g_resHeld)
          + "," + PN(g_resWorkCells != 0 ? (long long)g_resWorkCells->hits : 0) + "," + PN(g_resProgCells != 0 ? (long long)g_resProgCells->hits : 0)
          + "," + PN((long long)g_resHook) + "," + PN((long long)g_resCopySkipped)
@@ -5334,6 +5787,7 @@ std::string PolicyReport()
          + " raidTeamNear[site:hooked,tests,engineFound,teamFound,teamNone]=" + RaidNearSiteText(1) + ";" + RaidNearSiteText(2) + ";" + RaidNearSiteText(3)
          + " teamMine[patched,cellsHeld,asks,hits,cageNo,faults]=" + PN((long long)g_minePatched) + "," + PN((long long)g_mineHeld) + "," + PN((long long)g_mineAsks)
          + "," + PN((long long)g_mineHits) + "," + PN((long long)g_mineCage) + "," + PN((long long)g_mineFaults)
+         + " squadTownEmpty[patched,caught]=" + PN((long long)g_squadTownPatched) + "," + PN((long long)g_squadTownCaught)
          + " assaultGateTeam[patched,cellsHeld,opened]=" + PN(g_assaultCells != 0 ? 1 : 0) + "," + PN((long long)g_assaultHeld) + "," + PN(g_assaultCells != 0 ? (long long)g_assaultCells->hits : 0)
          + " raidTeamNearOther[findNearHooked,faults,outside]=" + PN((long long)g_raidNearHooked[0]) + "," + PN((long long)g_raidNearFaults) + "," + PN((long long)g_raidNearOutside)
          + " raidTeamCam[hooked,tests,ownNear,otherNear,notTeam,team,started,faults]=" + PN((long long)g_raidCamHooked) + "," + PN((long long)g_raidCamTests) + "," + PN((long long)g_raidCamOwn)
@@ -5354,6 +5808,9 @@ std::string PolicyReport()
          + " kitSteal[hook,team,friend,friendRefused,stranger,offMain]=" + PN((long long)g_stealHook) + "," + PN((long long)g_stealJudged[0]) + "," + PN((long long)g_stealJudged[1])
          + "," + PN((long long)g_stealJudged[2]) + "," + PN((long long)g_stealJudged[3]) + "," + PN((long long)g_stealOffMain)
          + " kitStealWorldNode=" + PN((long long)g_stealWorldNode)
+         + " kitMoney[hook,traderHook,team,node,offMain,traderFound,traderNone]=" + PN((long long)g_moneyPairHook) + "," + PN((long long)g_moneyTraderHook)
+         + "," + PN((long long)g_moneyFreeTeam) + "," + PN((long long)g_moneyFreeNode) + "," + PN((long long)g_moneyFreeOffMain)
+         + "," + PN((long long)g_moneyTraderFound) + "," + PN((long long)g_moneyTraderNone)
          + " kitTrade[hook,team,friend,friendRefused,stranger,madeNever,noWindow,tradeDivert]=" + PN((long long)g_tradeHook) + "," + PN((long long)g_tradeJudged[0]) + "," + PN((long long)g_tradeJudged[1])
          + "," + PN((long long)g_tradeJudged[2]) + "," + PN((long long)g_tradeJudged[3]) + "," + PN((long long)g_tradeNever) + "," + PN((long long)g_tradeNoWindow) + "," + PN((long long)g_tradeDivert)
          + " ownOnlyOpenRefused=" + PN((long long)g_ownOnlyOpenRefused)   /* T-1199 fold 1 */

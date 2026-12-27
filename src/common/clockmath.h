@@ -84,6 +84,37 @@ double ClockSharedHoursAt(double srvHours, double srvAtMs, double nowMs,
    ONE predicate, used by store.cpp's vote note, the speedvote lever and the world server's OnSpeedVote. */
 const float kClockSpeedMax = 50.0f;
 int ClockSpeedIsValid(float speed);
+/* SPEEDVOTE, world-server message 40, up only (5 bytes since world-server protocol 229): {f32 the choice, u8 pressed}. The choice is a
+   speed, or one of the two values below that are not one. `pressed` 1 = the player chose it now: a key, a speed button, or a speed mod
+   they use (what the "speed not used" line answers); 0 = the game sends it by itself: a menu's, build mode's or a load's pause and the
+   older choice given back after it, a standing choice sent again (a link that came back, a changed rule), a withdrawal. Only a pressed
+   one is ever named in chat. */
+const std::size_t kSpeedVoteBytes = 5;
+void SpeedVoteEncode(char out5[5], float choice, int pressed);
+/* 1 = read; 0 for n < 5 (nothing written). *pressed is 1 only for the byte 1. The choice is not judged here (ClockSpeedIsValid). */
+int SpeedVoteDecode(const char* p, std::size_t n, float* choice, int* pressed);
+/* THE GAME'S HALF OF `pressed`: is the choice that is owed to the world server one the player pressed? `pressed` = that; `worldLinked` =
+   the world open now has been open with the link up; `pause` = the player's standing choice is a pause they pressed; `covered` = a menu's
+   or a load's pause stands over their choice. One step per event:
+     kVpChosen       the player chose `speed` (arg = the link is up now): pressed, also while the link is away from a world that had it.
+                     In a world that never had the link it is not: it was not made in the session.
+     kVpOwn          a menu's or a load's pause was put over the player's choice: not pressed
+     kVpBack         the player's choice was given back after it: pressed if it is such a pause
+     kVpAgain        the standing choice is published again (a new link): the same. The world server says a standing pause once, so it is
+                     said again only where the link dropped in between
+     kVpSent         a SPEEDVOTE went out (arg = SpeedVoteCounted then): a counted one spends it - the same choice sent later is no press
+     kVpWorldLinked  this world is open with the link up
+     kVpWorldClosed  this world closed: nothing of it is carried into the next
+   The link going down is no event: a press waits through it. A null state does nothing. */
+struct VotePress { int pressed; int worldLinked; int pause; int covered; };
+const int kVpChosen = 1, kVpOwn = 2, kVpSent = 3, kVpWorldLinked = 4, kVpWorldClosed = 5, kVpBack = 6, kVpAgain = 7;
+void VotePressStep(VotePress* s, int event, int arg, float speed = 1.0f);   /* speed: kVpChosen only */
+/* Does the world server count a choice sent now? `linkUp` = the link is up and welcomed, `clockSeen` = a CLOCK on this link said the mode
+   (so `mode` is this world's), `inWorldThere` = the world server's own list of players on this link has this game in the world. Under
+   Latest choice wins it takes every welcomed game's choice; under every other mode only those of the games in the world. */
+int SpeedVoteCounted(int linkUp, int clockSeen, int mode, int inWorldThere);
+/* 1 = the owed choice waits, unsent: it is a press and the world server would not count it yet. What is no press goes as soon as it can. */
+int SpeedVoteWaits(int pressed, int counted);
 /* A SPEEDVOTE of this value is not a speed: the sending game's world closed, and the world server drops that game's choice as it
    does at a disconnect (world-server protocol 136). ClockSpeedIsValid refuses it, so it can never be read as a choice. */
 const float kSpeedVoteWithdrawn = -1.0f;
@@ -248,10 +279,30 @@ int LatestSpeedPress(LatestSpeed* s, float vote, float* oldOut);
 /* the kind's word for logs: "none" / "paused" / "unpaused" / "set" / "refused" */
 const char* SpeedChangeKindName(int kind);
 
+/* WHO CHANGED THE WORLD'S SPEED (owner 2265). Under Slowest wins the world server works out the speed in force just before and just after
+   each choice that arrives, so whatever else moves the speed (a player leaving or withdrawing, a player entering the world, a changed
+   rule, the world server's start) is in both or in neither and names nobody. */
+/* what the world's speed did: kSpeedChangeNone (the same speed), kSpeedChangePaused (to 0), kSpeedChangeUnpaused (from 0, to whatever
+   speed the choices now give), kSpeedChangeSet (one speed to another) */
+int WorldSpeedChangeKind(float before, float after);
+/* the kind every game in the world is told, naming the chooser: `kind` (what the choice did to the world's speed) for a pressed choice
+   (SPEEDVOTE's byte) under Slowest wins or Latest choice wins; else kSpeedChangeNone - nobody is told */
+int SpeedChangeSaid(int mode, int pressed, int kind);
+/* the same for one choice under Slowest wins, where a pause holds the world whoever else holds it too: a pressed pause is said as Paused
+   once while it stands, also over a world that stood at 0 already, so the chat names everybody who holds it. *pauseSaid = that game's
+   standing pause has been said, 0 = none, else its place in the order they were said (`order`, above 0, is given to this one); it goes with the choice (a speed above 0 clears it, and the caller drops it where the choice is dropped).
+   `inWorld` = that game is in the world (another's pause holds nothing). `before` / `after` = the speed in force around the choice. */
+int SlowestChoiceSaid(long long* pauseSaid, long long order, int inWorld, int pressed, float chosen, float before, float after);
+/* Slowest wins, after SlowestChoiceSaid: a pressed choice let go of that player's own said pause (`ownSaid` = its mark before the choice) and
+   the world still stands at 0. Returns the row of the player to say Paused for again: the newest said pause still standing of a game in the
+   world; -1 = nobody (only a menu's or a load's pause holds it, or no such choice). Row i = one other game: its mark, and whether it is in the world. */
+int SlowestStillHolds(long long ownSaid, int pressed, float chosen, float after, const std::vector<long long>& pauseSaid, const std::vector<int>& inWorld);
+
 /* T-1499 (owner 1930 a) SPEED_CHANGED, world-server message 106 (the next after OWNREC 105), down only, world-server protocol 179:
-   after the world server accepts a press under Latest choice wins that CHANGES the world's speed it tells every connected game who
-   did it. 9 bytes: {u32 slot of the presser, u8 kind (kSpeedChangePaused / Unpaused / Set), f32 the new speed}. Each game shows ONE
-   grey chat line (SpeedChangedLine) while its world is under Latest choice wins and ignores the message under any other mode. */
+   after the world server accepts a press under Latest choice wins or Slowest wins that CHANGES the world's speed it tells every game in
+   the world who did it. 9 bytes: {u32 slot of the presser, u8 kind (kSpeedChangePaused / Unpaused / Set), f32 the world's new speed}.
+   Each game shows ONE grey chat line (SpeedChangedLine) while its world is under one of those two modes and ignores the message under
+   any other mode. */
 const unsigned int kMsgSpeedChanged = 106u;
 const std::size_t kSpeedChangedBytes = 9;
 void SpeedChangedEncode(char out9[9], unsigned int slot, int kind, float speed);
@@ -264,7 +315,7 @@ std::string SpeedChangedLine(int kind, const std::string& name, float speed);
 /* T-1499 review fold - the game's Latest choice wins decisions, kept here so the suite sweeps them:
    UnpauseSendsResume  1 = an unpause goes up as a RESUME: only while linked AND a CLOCK on THIS link said Latest choice wins (the mode
                        a CLOCK on an earlier link or a closed world said does not count); 0 = the player's own last speed, as before.
-   SpeedChangedShown   1 = a SPEED_CHANGED is said in chat: Latest choice wins with a world open here; 0 = ignored.
+   SpeedChangedShown   1 = a SPEED_CHANGED is said in chat: Latest choice wins or Slowest wins, with a world open here; 0 = ignored.
    MenuRestoreSends    1 = a menu closing sends the player's choice from before the menu back up; 0 under Latest choice wins, where
                        it would be a press nobody made (the choice is put back here, not sent).
    LatestLeftRepublish 1 = a CLOCK whose mode moves from Latest choice wins to another mode: a standing choice this link did not
@@ -433,6 +484,34 @@ const double kTimeSkipMaxAheadHours = 22.0;   /* the world server refuses to fol
 int TimeSkipDecide(double localAbs, double sharedAbs, int joinJumpOwed, double hours, double maxAheadHours,
                    double* targetAbs, int* day, float* hourOfDay);
 const char* TimeSkipVerdictName(int v);
+
+/* IS THIS GAME'S CLOCK THE WORLD'S CLOCK NOW? 1 = yes; 0 = no, or not known. Asked before a stored in-game date is called wrong:
+   a game still on its save's clock would see good dates far ahead. clockThisLink: the world server sent its clock on the link that
+   is up now; worldSeen: the clock pass has seen this world live (it arms the join jump then); joinJumpOwed: the jump onto the
+   world's clock has not landed in this world yet; localAbs / sharedAbs: this game's clock and the world server's, in hours (below 0
+   = not known). The two must also agree within kClockSameHours: a link that came back can be to another clock, and no jump follows
+   it. No time is waited for anywhere: each term is a state. */
+const double kClockSameHours = 1.0;
+inline int ClockIsWorlds(int clockThisLink, int worldSeen, int joinJumpOwed, double localAbs, double sharedAbs)
+{
+    if (clockThisLink == 0 || worldSeen == 0 || joinJumpOwed != 0) return 0;
+    if (!(localAbs >= 0.0) || !(sharedAbs >= 0.0)) return 0;
+    const double gap = localAbs - sharedAbs;
+    return (gap <= kClockSameHours && gap >= -kClockSameHours) ? 1 : 0;
+}
+/* CAN THIS STORED DATE NOT HAVE BEEN SET ON THE WORLD'S CLOCK? 1 = it can not: it lies farther ahead of now than anything writes such a
+   date, so a game on a faster clock wrote it, and what waits for it would wait until the world gets there. The one rule for a shop's
+   refill date, a trader's timer, a bar's last fill and the start of a sentence. farthestAhead: how far ahead of its own "now" a
+   writer can put that date - 0 for a date that is always written as now; each caller says why its number is right.
+   clockIsWorlds: ClockIsWorlds - 0 = nothing is said about any date.
+   kClockDateSlackHours: two games may each differ from the world's clock by kClockSameHours, so a date another game wrote may lie
+   that much farther ahead. */
+const double kClockDateSlackHours = 2.0;
+inline int DateNotOfThisClock(int clockIsWorlds, double date, double now, double farthestAhead)
+{
+    if (clockIsWorlds == 0 || !(now >= 0.0) || !(farthestAhead >= 0.0)) return 0;
+    return (date > now + farthestAhead + kClockDateSlackHours) ? 1 : 0;
+}
 
 }   /* namespace coopclock */
 

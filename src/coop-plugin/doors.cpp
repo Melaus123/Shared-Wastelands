@@ -11,16 +11,19 @@
 #include "../common/doorsync.h"   /* P8n: the last-actor rule, the terminal-state test, the churn give-up and the first-sighting rule - PURE, and swept by src/coop-test/test_main.cpp */
 #include "../common/doorrec.h"   /* a world door as one world-server record - its id, bytes and the write, lay and removal rules */
 #include "coop_log.h"
+#include "config.h"   /* RoleIsSingle - a single-player game has no world server to miss */
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
 #include "zones.h"   /* T-160: NearestBuildingWhere - the `doortest nearest` lever */
 #include "../common/dooronstop.h"   /* TEST-ONLY `dooronstop` */
 #include "spawn.h"          /* T-1309: FindSpawnedUid - the unlock job's actor's uid (lock-free, any thread) */
 #include "playerfaction.h"  /* T-1309: IsPlayerFaction, IsStandInFaction, StandInSlotOf - the actor's faction (any thread) */
 #include "policy.h"         /* T-1309: PolicyTeammateSlot - a teammate's faction (any thread) */
+#include "../common/wayout.h"   /* the locked doors that hold a character in (DoorsLockedIn) */
 #include "../common/doorsense.h"   /* the door step's sensing-list guard: the site check, the stub and its REPORT part - PURE */
 #include "game/GameWorld.h"   /* `doortest gone` (DEV): this game's loaded characters, activeCharacters() */
 #include "worldgen.h"   /* `doortest gone` (DEV): ModRemovalNote, DestroyLocalObject - the mod's own removal of a person */
 #include "../common/takeone.h"   /* T-1199 fold 1: cooptake1::RepeatSays - the per-door repeat line */
+namespace coop { void* BuildTaskPiece(void* task); }   /* build.cpp (T-1704): the building a task's target hand names. ANY THREAD */
 #include "game/Faction.h"   /* T-1309: Faction::getName - the actor's faction name */
 #include "game/gamelayout.h"   /* T-1309: RootObjectBase_owner / RootObjectBase_shownName */
 #include <Windows.h>
@@ -42,6 +45,7 @@ static swlogbudget::Gate s_rlDrBad;   /* [DOORREC] record */
 static swlogbudget::Gate s_rlDrOrdStateLines;   /* [DOOR] record state door */
 static swlogbudget::Gate s_rlDrStateApplied, s_rlDrStateOwed;   /* [DOOR] record state applied / owed (T-1546 e) */
 static swlogbudget::Gate s_rlDrHealthLines, s_rlDrConfirmLines;   /* [DOORREC] written health only / confirmed (T-1546 e) */
+static swlogbudget::Gate s_rlDrMarkStored;   /* [DOORREC] unheld change stored */
 
 namespace coop {
 void PcaAreaLeftOwe(int c);   /* build.cpp, any thread: area c owes its 'area left' clean-up (DoorsRecAreaLeft among it) the next time it is not loaded */
@@ -87,6 +91,7 @@ const size_t kDoorLockPtr = 0x370;   /* DoorLock* */
 const size_t kDoorWants   = 0x384;   /* bool wantsToLock */
 const size_t kDoorBroken  = 0x3EC;   /* bool _isBroken */
 const size_t kLockLocked  = 0x20;    /* DoorLock::locked */
+const size_t kDoorRecLockLevel = 0x00, kDoorRecLockBroken = 0x21;   /* the DoorLock's level (0..100) and its broken flag */
 const size_t kVtGetPos    = 0x40;    /* RootObjectBase::getPosition - slot 8, three 4-byte copies out of +0x48 */
 const size_t kVtIsGate    = 0x3D8;   /* Building::isGate  -> GatewayBuilding* or 0 */
 /* THE DOOR'S OWN BUILDING, AS A PLAIN FIELD.  DoorStuff::isGate's whole body is
@@ -196,7 +201,8 @@ long long g_doorPlayInterrupted = 0;         /* played swings another writer mov
 long long g_doorPlayOverdue = 0;             /* played swings not landed inside kDoorPlayLandMs - finished with a snap */
 long long g_doorPlayFrames = 0;              /* funnel changes that were a played swing's own frames - never reported */
 long long g_doorRelockOurs = 0;              /* the engine's re-lock at the landing of a swing this game played - its own write */
-volatile LONGLONG g_doorOwnOnlyRefused = 0;   /* T-1199 (owner 1480): opens of another non-teammate player's door refused under Owner only */
+volatile LONGLONG g_doorOwnOnlyRefused = 0;   /* T-1199 (owner 1480): opens of another non-teammate player's locked door refused under Owner only */
+volatile LONGLONG g_doorOwnOnlyLockPress = 0;   /* this game's presses of such a door's lock button not run (detour_lockButton) */
 /* T-1199 fold 4: what a refused AI open did to the opener's task (DoorTaskEndPod): ended = the end flag set (the order's one refusal),
    again = a second refusal of the same order before the task system's cancel, done = the action had already reported the task done,
    noTask = the task could not be read (refused as before, the action keeps trying). The panel's opens have no task and are none of these. */
@@ -456,6 +462,7 @@ struct DoorRow
     volatile long lockMidSwing;
     unsigned long lockMidAt;
     const char* volatile lockMidWhere;
+    volatile long lockOwn;        /* this game's own world changed the lock inside the swing now running (coopdoor::DoorSwingLockOwn) */
 };
 DoorRow g_rows[kDoorRows];
 /* T-1400 (F1184 design A): the areas with owed door keys (written on the main thread; RowFor reads it on any thread - a byte) and the
@@ -483,6 +490,7 @@ struct DoorHeldRow
     volatile long wordLines;     /* holder-word lines spent on THIS key (DoorWordLine's per-key budget) */
     volatile long recWord;       /* the held word was laid from the door's record and not yet applied (the apply's record reason) */
     volatile long ofRecord;      /* the held word is a laid record's, no live word since: a newer record's lay replaces it (doorrec::DoorRecArrivalKeepsLive) */
+    volatile long wordDue;       /* a live word this game writes the record of, as the holder of the key's area (doorrec::DoorRecWordPack; 0 = none) */
 };
 DoorHeldRow g_held[kDoorHeldCap];
 
@@ -764,7 +772,7 @@ DoorRow* RowFor(void* door, const char* keyIfNew, int gate, void* owner)
         g_rows[i].churnFirstMs = 0; g_rows[i].gaveUpChurn = 0; g_rows[i].holderWord = 0;
         g_rows[i].applies = 0; g_rows[i].src = 0; g_rows[i].lastChangeMs = (long)::GetTickCount();
         g_rows[i].lastRet = 0; g_rows[i].lines = 0; g_rows[i].whoLatch = 0; g_rows[i].whoAt = 0; g_rows[i].whoText[0] = 0;
-        g_rows[i].lockMidSwing = 0; g_rows[i].lockMidAt = 0; g_rows[i].lockMidWhere = 0;   /* T-1401 fold (F1161) */
+        g_rows[i].lockMidSwing = 0; g_rows[i].lockMidAt = 0; g_rows[i].lockMidWhere = 0; g_rows[i].lockOwn = 0;   /* T-1401 fold (F1161) */
         g_rows[i].churnAgreeing = 0; g_rows[i].churnAgreeMs = 0; g_rows[i].churnLogged = 0;
         g_rows[i].reportPending = 0; g_rows[i].reportFirstMs = 0; g_rows[i].reportLastMs = 0;
         g_rows[i].reportAbandoned = 0; g_rows[i].refusedLogged = 0;
@@ -843,7 +851,7 @@ DoorHeldRow* HeldFor(const char* key, int makeIt)
     g_held[i].state = -1; g_held[i].locked = -1; g_held[i].gen = -1; g_held[i].fromPeer = -1;
     g_held[i].pendingActor = 0; g_held[i].actorState = -1; g_held[i].actorLocked = -1;
     g_held[i].reFind = 0;
-    g_held[i].wordLines = 0; g_held[i].recWord = 0; g_held[i].ofRecord = 0;
+    g_held[i].wordLines = 0; g_held[i].recWord = 0; g_held[i].ofRecord = 0; g_held[i].wordDue = 0;
     g_held[i].lastUse = (long)++g_doorHeldStamp;
     g_held[i].used = 1;
     return &g_held[i];
@@ -1009,6 +1017,8 @@ void DoorWhoNow(DoorRow* r, uintptr_t retRva, const char* where, char* out, int 
     out[cap - 1] = 0;
 }
 
+void DrFactsBefore(void* door);   /* beside DrBaseTake: the door's facts before a change, where it has none */
+int DrBreakMeasured(const DoorRow* r);
 /* THE ONE PLACE A CHANGE IS RECORDED, so the funnel and the two edge detours cannot drift apart. */
 /* `ours` = 1: the caller already knows this change is this game's own write (the re-lock at the landing of
    a swing this game played). */
@@ -1072,6 +1082,7 @@ void NoteDoor(void* door, uintptr_t retRva, const char* where, int ours)
                     }
                     const int self = (applying != 0 || ours != 0 || played != 0) ? 1 : 0;
                     const unsigned long nowMs = GetCurrentTickMs();
+                    ::InterlockedExchange(&r->lockOwn, (long)coopdoor::DoorSwingLockOwn((int)r->lockOwn, was, state, self, (int)r->locked, word));
                     ::InterlockedExchange(&r->state, (long)state);
                     ::InterlockedExchange(&r->locked, (long)word);
                     ::InterlockedExchange(&r->lastChangeMs, (long)nowMs);
@@ -1368,6 +1379,30 @@ int DoorTaskEndPod(void* who)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return cooptake1::kT1DoorTaskNoTask; }
 }
+/* T-1704 (owner 2251): THE BASH JOB'S STEP (Task_BashDoor vt+0x10, Steam_1.0.65 0x348BB0; build/decomp_348bb0.txt). The engine runs it for
+   Smash (123, 226, 290), for a plain Open on a locked door and for every other goal behind one. Before each blow it notes a crime
+   against the door's owner (0x851DB0) and trains the character, and it never reads the hit's answer - so a blow refused at the hit alone
+   would be a crime that did nothing, swung for ever. Under Owner only, when the character is a player's outside the owner's team, the
+   step is not run at all: no swing, no crime, no damage. DoorTaskEndPod ends the bash itself; an Open order above it stays, so the
+   character waits at the door and goes in once it is unlocked. Asked at every step, so by the setting at that moment. ANY THREAD. */
+unsigned long long kBashStepRva = 0; static coop::AddrReg kBashStepRva_reg("BashDoorTaskStep", &kBashStepRva);   /* Steam_1.0.65 0x348BB0, 1.0.68 0x348C10 */
+const unsigned char kPrologueBashStep[8] = { 0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41 };
+DoorOpenActFn orig_bashStep = 0;
+void detour_bashStep(void* task, void* who)
+{
+    if (BasePolicyValue() == kPolicyOwner)
+    {
+        void* const ch = DoorOpenerCharPod(who);
+        void* const piece = (ch != 0) ? BuildTaskPiece(task) : 0;
+        int as = -1, os = -1;
+        if (piece != 0 && PolicyBlowRefused(ch, piece, &as, &os) != 0)
+        {
+            PolicyBlowRefusedNote(ch, piece, as, os, 1, DoorTaskEndPod(who));
+            return;
+        }
+    }
+    orig_bashStep(task, who);
+}
 void detour_doorOpenAct(void* task, void* who) { DoorOpenActRun(orig_doorOpenAct, task, who); }
 void detour_doorOpenLockAct(void* task, void* who) { DoorOpenActRun(orig_doorOpenLockAct, task, who); }
 /* the per-door repeat count of refused opens: sixteen doors, the oldest replaced. *n = this door's refusals, *span = ms since its first.
@@ -1415,19 +1450,22 @@ void detour_setDoorOpenAmount(void* door, float amount, unsigned char force)
 unsigned char detour_openDoor(void* door)
 {
     const uintptr_t ret = RetRva(_ReturnAddress());
-    /* T-1199 (owner 1480; fold 1): under Owner only another non-teammate player's door does not open for THIS GAME'S PLAYER, whether or
-       not its owner is in the world - refused BEFORE the engine's open (it returns 0, the engine's "nothing opened"; nothing changes, so
-       nothing is published). The opener: an AI open action's own character (DoorOpenerNow) or the door panel's Open button (its return
-       address). Town people, raiders, other games' copies, the door applier and the purchase replay (g_applying) are never refused. A door
-       already open stays open; a picked lock does not let this player through. No text is shown.
+    /* T-1199 (owner 1480; fold 1): under Owner only another non-teammate player's LOCKED door does not open for THIS GAME'S PLAYER, whether
+       or not its owner is in the world - refused BEFORE the engine's open (it returns 0, the engine's "nothing opened"; nothing changes, so
+       nothing is published). A door that is not locked opens and is published as under Everyone: its lock is read here and now on this game
+       (DoorsLockShuts). The opener: an AI open action's own character (DoorOpenerNow) or the door panel's Open button (its return address).
+       The button takes the lock off before it calls the open, so at a press the lock cannot be read any more and the door counts as locked
+       (the engine offers the button to the owner's team only). Town people, raiders, other games' copies, the door applier and the purchase
+       replay (g_applying) are never refused. No text is shown.
        Fold 4 (option A): a refused AI open also ends the opener's task the way the engine's locked door does (DoorTaskEndPod), so the
        order is refused once and the character stops at the shut door; the panel's Open button has no task and is only refused. */
     const int openerMine = (ret != 0 && kDoorOpenButtonRet != 0 && ret == (uintptr_t)kDoorOpenButtonRet) ? 1 : ((DoorOpenerNow() == kOpenerMine) ? 1 : 0);
-    if (openerMine != 0 && PolicyDoorOpenRefused(door, (::InterlockedCompareExchange(&g_applying, 0, 0) != 0) ? 1 : 0, openerMine) != 0)
+    const int fromPanel = (ret != 0 && kDoorOpenButtonRet != 0 && ret == (uintptr_t)kDoorOpenButtonRet) ? 1 : 0;
+    if (openerMine != 0 && PolicyDoorOpenRefused(door, (::InterlockedCompareExchange(&g_applying, 0, 0) != 0) ? 1 : 0, openerMine,
+                                                 (fromPanel != 0) ? 1 : DoorsLockShuts(door)) != 0)
     {
         const long long n = ::InterlockedIncrement64(&g_doorOwnOnlyRefused);
         DoorOpenerMarkRefused();   /* T-1623: this refusal's cancel is not the engine's lock */
-        const int fromPanel = (ret != 0 && kDoorOpenButtonRet != 0 && ret == (uintptr_t)kDoorOpenButtonRet) ? 1 : 0;
         int task = cooptake1::kT1DoorTaskPanel;
         if (cooptake1::DoorRefusalEndsTask(1, fromPanel, (DoorOpenerNow() == kOpenerMine) ? 1 : 0) != 0)
         {
@@ -1444,7 +1482,7 @@ unsigned char detour_openDoor(void* door)
             && ::InterlockedCompareExchange(&g_doorLogInFlight, 1, 0) == 0)
         {
             char b[560];
-            _snprintf(b, 559, "[DOOR] open refused door=%p ret=0x%llX by=%s task=%s n=%lld thisDoor=%ld in %lu ms - Owner only: another player's door"
+            _snprintf(b, 559, "[DOOR] open refused door=%p ret=0x%llX by=%s task=%s n=%lld thisDoor=%ld in %lu ms - Owner only: another player's locked door"
                               " (not a teammate's), its owner in the world or not, opened by this game's player; the"
                               " engine's open did not run%s", door, (unsigned long long)ret, fromPanel != 0 ? "panel" : "ai-open",
                       task == cooptake1::kT1DoorTaskPanel ? "none" : (task == cooptake1::kT1DoorTaskEnded ? "ended" : "unread"),
@@ -1457,6 +1495,7 @@ unsigned char detour_openDoor(void* door)
         }
         return 0;
     }
+    DrFactsBefore(door);
     const unsigned char rc = (orig_openDoor != 0) ? orig_openDoor(door) : 0;
     NoteDoor(door, ret, "openDoor", 0);
     return rc;
@@ -1464,6 +1503,7 @@ unsigned char detour_openDoor(void* door)
 unsigned char detour_closeDoor(void* door)
 {
     const uintptr_t ret = RetRva(_ReturnAddress());
+    DrFactsBefore(door);
     const unsigned char rc = (orig_closeDoor != 0) ? orig_closeDoor(door) : 0;
     NoteDoor(door, ret, "closeDoor", 0);
     /* A close that did nothing is how the NPC lock action 0x337630 begins on a door that is already shut; its
@@ -1485,7 +1525,9 @@ unsigned char detour_closeDoor(void* door)
 /* T-160: THE TWO ENGINE PATHS THAT CHANGE A LOCK WITHOUT MOVING THE DOOR.  lockButton is the player's
    lock press; lockDoor is DoorStuff::update's re-lock when a closing door lands with wantsToLock set.
    Without them a lock pressed on a shut door would never be seen at all - the funnel only runs when a
-   door moves. */
+   door moves.
+   Under Owner only a press on another non-teammate player's door is not run (it would lock the owner's door, or take their lock off):
+   the engine offers the button to the owner's team only, and this holds for a press that comes all the same (the doortest lever). */
 void detour_lockDoor(void* door)
 {
     const uintptr_t ret = RetRva(_ReturnAddress());
@@ -1497,6 +1539,19 @@ void detour_lockDoor(void* door)
 void detour_lockButton(void* door, void* panelLine)
 {
     const uintptr_t ret = RetRva(_ReturnAddress());
+    if (PolicyDoorOpenRefused(door, (::InterlockedCompareExchange(&g_applying, 0, 0) != 0) ? 1 : 0, 1, 1) != 0)
+    {
+        const long long n = ::InterlockedIncrement64(&g_doorOwnOnlyLockPress);
+        if (cooptake1::RepeatSays((long)n) != 0)
+        {
+            char b[200];
+            _snprintf(b, 199, "[DOOR] lock press refused door=%p n=%lld - Owner only: another player's door (not a teammate's); its lock is unchanged", door, n);
+            b[199] = 0;
+            DebugLog(b);
+        }
+        return;
+    }
+    DrFactsBefore(door);
     if (orig_lockButton != 0) orig_lockButton(door, panelLine);
     NoteDoor(door, ret, "lockButton", 0);
 }
@@ -1591,6 +1646,7 @@ void DoorWordLine(const char* key, int state, const char* what)
    its door up again through the parent building (DoorResolveByKey) when it is next due: the check can refuse a door that is still
    loaded (a truncated walk), and unmarked the word would wait for the engine to move the door before it applied. */
 void DrOwedNoteDrop(const char* key);   /* T-1400: beside the owed keys (DrRecNoDoor) */
+int DrMarkJudge(const std::string key, const std::set<int>* newly, int inLay);   /* a door change nobody could store, judged again (beside DrLostSettle) */
 void DropRowKeepWord(DoorRow* r)
 {
     DrOwedNoteDrop(r->key);   /* T-1400: a dropped entry whose door has a record in a laid area is owed - looked for by its key on the next event */
@@ -1793,15 +1849,16 @@ int DoorTakePending(DoorHeldRow* h)
      - the engine's own active-zone walk no longer lists the row, or the key no longer rebuilds: the
        row is DROPPED, which is exactly what `unnameable` means - this game can no longer name that
        door - and it is the same book the tick loop makes when RowByKey finds nothing. */
-/* T-160: THE HOLDER'S LOCK WORD, APPLIED WITH THE ENGINE'S OWN LOCK WRITES.  Called only once the two
-   games agree about OPEN / CLOSED, the row has passed the active-zone walk and the key re-derivation, and
-   coopdoor::DoorLockDecide said kDoorActLock.  One write per step (coopdoor::DoorLockStep), the door re-read
+/* T-160: THE HOLDER'S LOCK WORD, APPLIED WITH THE ENGINE'S OWN LOCK WRITES.  Called once the two
+   games agree about OPEN / CLOSED (midSwing 0), or for a word that arrived during a swing (midSwing 1,
+   coopdoor::DoorLockMidSwing: a moving door takes the steps of an open one); the row has passed the active-zone walk and the key re-derivation, and
+   the lock is to be applied.  One write per step (coopdoor::DoorLockStep), the door re-read
    after each and the row given the word the write left - so the unseen-lock test never takes this game's own
    apply for a local write.  A step that leaves the word unchanged ends the visit as ineffective, and
    kDoorLockGiveUpN such visits in a row stop the lock correction on this row until the two games agree about
    the lock again (lesson 14).  Returns a coopdoor::kDoorLockStuck* reason; kDoorLockStuckNone = applied or
    still on its way. */
-int DoorApplyLock(DoorRow* r, DoorHeldRow* h)
+int DoorApplyLock(DoorRow* r, DoorHeldRow* h, int midSwing)
 {
     int n, lockRefused = 0;
     if (DoorHasLockPod(r->door) == 0) return coopdoor::kDoorLockStuckNoLock;
@@ -1811,7 +1868,9 @@ int DoorApplyLock(DoorRow* r, DoorHeldRow* h)
         if (DoorReadPod(r->door, &s, &d, &l, &w, &b) == 0) { ++g_doorReadFault; return coopdoor::kDoorLockStuckNone; }
         {
             const int before = coopdoor::DoorLockWord(l, w);
-            const int step = coopdoor::DoorLockStepAfterRefusal(coopdoor::DoorLockStep(s, before, (int)h->locked), s, lockRefused);
+            const int step = coopdoor::DoorLockStepAfterRefusal(
+                coopdoor::DoorLockStep((midSwing != 0 && coopdoor::DoorStateIsTerminal(s) == 0) ? coopdoor::kDoorOpen : s, before,
+                                       midSwing != 0 ? coopdoor::DoorSwingHeardWord(s, before, (int)h->locked) : (int)h->locked), s, lockRefused);
             if (step == coopdoor::kDoorLockStepNone)
             {
                 ++g_doorLockApplied;
@@ -1892,7 +1951,9 @@ void DoorLockSweepRow(DoorRow* r)
     }
     ::InterlockedExchange(&r->locked, (long)word);
     ::InterlockedExchange(&r->localWrite, 1);
-    if (r->recLaid == 0) r->recBaseHave = 0;   /* a lock word found before the door's lay is engine work: taken into its facts before any held change (DoorsTick's record step, before the drain), never held */
+    /* a lock word found before the door's lay is engine work: taken into its facts before any held change (DoorsTick's record step, before the
+       drain), never held - unless the lay ended with the link: then it is a change of play (an unlock job, a picked lock), measured from them */
+    if (r->recLaid == 0 && DrBreakMeasured(r) == 0) r->recBaseHave = 0;
     ++g_doorLockUnseenLocal;
     QueueOut(r->key, state, word, 1, "the engine / unknown (a lock word no detour saw, found by the lock sweep)");
 }
@@ -2026,7 +2087,7 @@ int ApplyToRow(DoorRow* r, DoorHeldRow* h, int reason)
                     int why = coopdoor::kDoorLockStuckGaveUp;
                     if (r->lockGaveUp == 0)
                     {
-                        why = DoorApplyLock(r, h);
+                        why = DoorApplyLock(r, h, 0);
                         if (why == coopdoor::kDoorLockStuckNone) return 0;
                     }
                     /* THE LOCK CANNOT BE APPLIED HERE (no DoorLock, no lock call, or a lock that gave up) and the
@@ -2099,6 +2160,10 @@ int ApplyToRow(DoorRow* r, DoorHeldRow* h, int reason)
                    is a change, which marks the tick dirty on its own. */
                 ++g_doorMidSwingSkipped;
                 ::InterlockedExchange(&g_dirty, 1);
+                /* Its LOCK is not left: a word that arrived during the swing is on the door before it lands, so the landing reports it. */
+                if (r->lockGaveUp == 0 && coopdoor::DoorLockMidSwing(state, coopdoor::DoorLockWord(locked, wants), (int)r->locked, (int)h->locked,
+                                                                     (int)r->holderWord, (int)r->lockOwn) != 0)
+                    (void)DoorApplyLock(r, h, 1);
                 /* ... unless it is a swing THIS game played that has not landed inside the bound: it is
                    finished with a snap to the holder's state, which is what the swing was for. */
                 if (coopdoor::DoorPlayOverdue((int)r->playTarget, (unsigned long)(long)r->playStartMs, (unsigned long)g_doorUnpausedMs) == 0)
@@ -2143,6 +2208,7 @@ int ApplyToRow(DoorRow* r, DoorHeldRow* h, int reason)
                         ::InterlockedExchange(&r->reportPending, 0);
                         ::InterlockedExchange(&r->reportAbandoned, 1);
                         ++g_doorReportAbandoned;
+                        DrMarkJudge(r->key, 0, 0);   /* a marked change no holder took: the world's record is laid now, not before */
                         return 0;
                     }
                     if (what == coopdoor::kDoorReportOpen)
@@ -2163,9 +2229,10 @@ int ApplyToRow(DoorRow* r, DoorHeldRow* h, int reason)
             }
             if (act == coopdoor::kDoorActAdoptLocal)
             {
-                /* ... and on the holder the same event makes this game's own state the answer.  The
-                   change is already on its way out as a holder publish; all that is needed here is to
-                   stop this game reverting its own door on the next tick. */
+                /* ... and on the holder the same event makes this game's own state the answer: this stops
+                   the game reverting its own door on the next tick, and sends nothing.  A change made while
+                   this game held the area went out at the drain (live word and record); one made while nobody
+                   held it did neither - it is marked, and the judge below sends and writes it. */
                 ::InterlockedExchange(&h->state, (long)state);
                 ::InterlockedExchange(&h->ofRecord, 0);
                 ::InterlockedExchange(&h->locked, (long)coopdoor::DoorLockWord(locked, wants));
@@ -2174,6 +2241,7 @@ int ApplyToRow(DoorRow* r, DoorHeldRow* h, int reason)
                 ::InterlockedExchange(&r->lockGaveUp, 0);
                 ::InterlockedExchange(&r->lockStuck, 0);
                 ++g_doorAdoptedLocal;
+                DrMarkJudge(r->key, 0, 0);
                 return 0;
             }
         }
@@ -2312,7 +2380,8 @@ struct DoorRecKept
     doorrec::DoorRec conf;    /* the confirmed copy: the last record that arrived from the world server, or this game's write it took - a refused write puts it back */
     int confHave;
     int awaitStored;          /* this door's seed was refused (a record exists): nothing of it is written until the stored record arrives */
-    DoorRecKept() : have(0), floorGen(0), rewrites(0), pending(0), sentStamp(0), sentLink(0), lost(0), resent(0), confHave(0), awaitStored(0) {}
+    int markTries;            /* the pending write carries a marked change refused that many times already (DrMark) */
+    DoorRecKept() : have(0), floorGen(0), rewrites(0), pending(0), sentStamp(0), sentLink(0), lost(0), resent(0), confHave(0), awaitStored(0), markTries(0) {}
 };
 std::map<std::string, DoorRecKept> g_drec;   /* door record id -> the record */
 unsigned char g_drAreaLaid[64 * 64];         /* build.cpp's area index (sx * 64 + sy): this area's records are laid on this load */
@@ -2491,6 +2560,335 @@ void DrLostSettle(const std::string& id, DoorRecKept& k)
     DebugLog("[DOORREC] write " + id + " was not answered before its link went - " + (k.have != 0 ? "the confirmed copy is the known one again" : "no record is known again")
              + "; looked at again at the door's next lay - " + DrRecText(k.lostRec));
 }
+/* ---- A DOOR CHANGE NOBODY COULD STORE (doorrec.h DoorRecMarkDecide has the rule) ----
+   One mark per door key: a state or lock change made here while nobody held the door's area or with no link to the world server, or in a write
+   the world server refused because this game had just stopped holding it. Kept beside the rows, so a row dropped and made again for the same door keeps it. It ends
+   when this game's write goes out (DrSend), when a holder's word or another game's record arrives, when its report ends unanswered, when
+   the door is again as the world has it, at the area's leave (one no holder ever heard of goes on as a lost write, DrMarkToLost), at the door's own destroy and with the world. A new world-server link keeps it
+   (DoorsRecLinkReset). MAIN THREAD. */
+struct DrMark : public doorrec::DoorRecMark
+{
+    void* door;               /* the door it was made on: compared only, never read through */
+    DrMark() : door(0) {}
+};
+std::map<std::string, DrMark> g_drMark;   /* door key -> its mark */
+/* marks made; ended because the write went out / a holder's word says the same / a newer word or record says otherwise / the area was
+   left / the report ended unanswered / the door is again as the world has it / the door or the world ended */
+long long g_drMarkMade = 0, g_drMarkStored = 0, g_drMarkGiven = 0, g_drMarkOlder = 0, g_drMarkLeft = 0, g_drMarkUnanswered = 0, g_drMarkNoNeed = 0, g_drMarkGone = 0;
+const char* const kDrMarkWho = "this game (a change it could not store when it was made, sent now)";
+/* the mark of door `key` ends, counted in *book; 1 = there was one */
+int DrMarkEnd(const std::string& key, long long* book)
+{
+    if (g_drMark.empty() || g_drMark.erase(key) == 0) return 0;
+    ++*book;
+    return 1;
+}
+/* the facts held for row r's lay are exactly `mask` */
+void DrHeldSet(DoorRow* r, int mask)
+{
+    ::InterlockedExchange(&r->recHeldMask, (long)mask);
+    ::InterlockedExchange(&r->recHeld, (mask != 0) ? 1 : 0);
+}
+/* the slot the area map names as area c's holder; -1 = none or not known */
+int DrHolderSlotOf(int c)
+{
+    if (c < 0 || c >= 64 * 64) return -1;
+    Sector s;
+    s.x = c / 64; s.y = c % 64;
+    return AreaHolderSlotTS(s);
+}
+/* 1 = area c's record list is complete here */
+int DrListHere(int c) { return (c >= 0 && c < 64 * 64 && g_drAreaLaid[c] != 0) ? 1 : 0; }
+DrMark* DrMarkSet(DoorRow* r, const std::string& id, int bits, int state, int lockWord)
+{
+    const int fresh = (g_drMark.find(r->key) == g_drMark.end()) ? 1 : 0;
+    std::map<std::string, DoorRecKept>::const_iterator k = g_drec.find(id);
+    const int conf = (k != g_drec.end() && k->second.confHave != 0) ? 1 : 0;
+    DrMark& m = g_drMark[r->key];
+    doorrec::DoorRecMarkPut(&m, fresh, bits, state, lockWord, DrListHere(DrSecOfKey(r->key)), conf, (conf != 0) ? k->second.conf.generation : 0u, (conf != 0) ? k->second.conf.writerSlot : 0);
+    m.door = r->door;
+    if (fresh != 0) ++g_drMarkMade;
+    DrRowAreaOwe(r);   /* ended by the area's clean-up (DoorsRecAreaLeft) */
+    return &m;
+}
+/* DrWriteRow's change of row r is not written, because this game does not hold the area. changed: a state or lock change made here;
+   measured: mask was measured from the world's record; noLink: the world server is not heard (DrNoWord), so no game can store it */
+void DrMarkNote(DoorRow* r, const std::string& id, int mask, const doorrec::DoorRec& live, int changed, int measured, int noLink = 0)
+{
+    std::map<std::string, DrMark>::iterator it = g_drMark.find(r->key);
+    const int bits = mask & (doorrec::kDrChState | doorrec::kDrChLock);
+    if (it != g_drMark.end() && measured != 0 && bits == 0) { DrMarkEnd(r->key, &g_drMarkNoNeed); return; }
+    const int mark = doorrec::DoorRecMarkBits((noLink != 0) ? 1 : DrNobodyHoldsArea(DrSecOfKey(r->key)), changed, mask);
+    if (mark != 0) { DrMarkSet(r, id, mark, live.state, live.lockWord); return; }
+    if (it != g_drMark.end() && changed != 0)
+    {   /* another game holds the area: the running report carries the door as it is now */
+        it->second.mask |= bits; it->second.state = live.state; it->second.lockWord = live.lockWord;
+    }
+}
+/* This game's write of the door's record went out (DrSend): the marked change is in it. A report of another game's still waiting on this
+   door was made before that game heard this one: the holder's own change stands, and its live word answers the reporter. Returns the
+   refusals the change has met so far (0 also with no mark), kept with the write for a refusal of this one (DrMarkRefused). */
+int DrMarkSent(const std::string& id, const doorrec::DoorRec& rec)
+{
+    std::map<std::string, DrMark>::const_iterator it = g_drMark.find(rec.key);
+    if (it == g_drMark.end()) return 0;
+    const int refusals = it->second.refusals;
+    DrMarkEnd(rec.key, &g_drMarkStored);
+    DoorHeldRow* h = HeldPeek(rec.key.c_str());
+    if (h != 0 && DoorTakePending(h) != 0) ++g_doorActorSuperseded;
+    const int q = QuietLogDecide(&s_rlDrMarkStored, "[DOORREC] unheld change stored", LogKeyOf(id), LogKeyText(id));
+    if (q == kLogGateDrop) { ++g_drLinesSuppressed; return refusals; }
+    RateLogOut(q, "[DOORREC] unheld change stored: " + id + " key='" + rec.key + "' was changed here when no game could store it - this game holds its area now - " + DrRecText(rec));
+    return refusals;
+}
+/* Another game's word for the door came in - a holder's live word (live 1, ApplyDoorState) or its record (live 0, DoorRecordArrive): it is
+   newer than the marked change, whether it says the same (the change reached that game) or not. The door follows it. */
+void DrMarkWordHeard(const std::string& key, int state, int lockWord, int live)
+{
+    std::map<std::string, DrMark>::iterator it = g_drMark.find(key);
+    if (it == g_drMark.end()) return;
+    const int mask = it->second.mask;
+    const int same = doorrec::DoorRecMarkSameWord(mask, it->second.state, it->second.lockWord, state, lockWord);
+    DrMarkEnd(key, (same != 0) ? &g_drMarkGiven : &g_drMarkOlder);
+    if (live == 0)
+    {   /* the word held here is older than that record - this game's own from when it held the area, or an older record's: the lay replaces it */
+        DoorHeldRow* h = HeldPeek(key.c_str());
+        if (h != 0) ::InterlockedExchange(&h->ofRecord, 1);
+    }
+    DoorRow* r = RowByKey(key.c_str());
+    if (r == 0 || r->recLaid != 0) return;
+    /* its lay waited with the mark: it holds the marked facts no more, and keeps a live word (the holder's record comes behind it) */
+    if (r->recHeld != 0) DrHeldSet(r, doorrec::DoorRecHeldLess((int)r->recHeldMask, mask));
+    if (live == 0) return;
+    ::InterlockedExchange(&r->recArrived, 1);
+    DrRowAreaOwe(r);
+}
+/* The report of a marked door the apply no longer visits (the row gave up correcting it, or the applier was refused): run from the judge, so
+   at each area map, with the report road's own retry and limit (coopdoor::DoorReportDecide). */
+void DrMarkReportStep(DoorRow* r, const doorrec::DoorRec& live)
+{
+    const unsigned long now = GetCurrentTickMs();
+    const int what = coopdoor::DoorReportDecide((int)r->reportAbandoned, (int)r->reportPending, now, (unsigned long)(long)r->reportFirstMs, (unsigned long)(long)r->reportLastMs);
+    if (what == coopdoor::kDoorReportAbandon)
+    {
+        ::InterlockedExchange(&r->reportPending, 0);
+        ::InterlockedExchange(&r->reportAbandoned, 1);
+        ++g_doorReportAbandoned;
+    }
+    else if (what == coopdoor::kDoorReportRetry && DoorOutPendingFor(r->key, -1) == 0
+             && QueueOut(r->key, live.state, live.lockWord, 1, "(the same change: its report to the holder sent again)") != 0)
+    {
+        ::InterlockedExchange(&r->reportLastMs, (long)now);
+        ++g_doorReportRetried;
+    }
+}
+/* THE MARK OF DOOR `key`, JUDGED NOW (doorrec::DoorRecMarkSee, DoorRecMarkJudge) from the area's holder, the door and its record as they are; returns what
+   was decided (kDrMarkNone: no mark, or it ended here). newly: the areas this applied map newly gives this game (0 = not asked by a map).
+   inLay: asked by the door's own lay, which writes and sends the change itself. */
+int DrMarkJudge(const std::string key, const std::set<int>* newly, int inLay)
+{
+    std::map<std::string, DrMark>::iterator it = g_drMark.find(key);
+    if (it == g_drMark.end()) return doorrec::kDrMarkNone;
+    if (EngineWritesBlocked()) return doorrec::kDrMarkWait;
+    DrMark& m = it->second;
+    const int c = DrSecOfKey(key.c_str());
+    const int weHold = DrHoldOfArea(c);
+    const int holder = doorrec::DoorRecMarkHolderOnLink((g_drResetLink == StoreNotebookLinkGen()) ? 1 : 0, DrListHere(c),
+                                                        doorrec::DoorRecMarkHolder(weHold, (weHold == 0) ? DrNobodyHoldsArea(c) : 0));
+    const int slot = (holder == doorrec::kDrHolderOther) ? DrHolderSlotOf(c) : -1;
+    doorrec::DoorRecMarkSee(&m, holder, slot, AreaMapApplySeqTS(), (newly != 0 && newly->find(c) != newly->end()) ? 1 : 0);
+    DoorRow* r = RowByKey(key.c_str());
+    if (r == 0 || DoorRowStillActive(r) == 0 || DoorPlausible(r->door) == 0) return doorrec::kDrMarkWait;   /* no door in hand: the next map asks again */
+    if (r->recGone != 0) { DrMarkEnd(key, &g_drMarkGone); return doorrec::kDrMarkNone; }
+    doorrec::DoorRec live;
+    if (DrReadLive(r, &live) == 0) { ++g_doorReadFault; return doorrec::kDrMarkWait; }
+    if (r->door != m.door)
+    {   /* the engine made this door again: only one that shows the change still carries it (its lay looks at one not laid, DrLayRow) */
+        if (inLay == 0 && r->recLaid == 0) return doorrec::kDrMarkWait;
+        if (doorrec::DoorRecMarkSameWord(m.mask, m.state, m.lockWord, live.state, live.lockWord) == 0) { DrMarkEnd(key, &g_drMarkGone); return doorrec::kDrMarkNone; }
+        m.door = r->door;
+    }
+    const std::string id = doorrec::MakeDoorRecId(key);
+    std::map<std::string, DoorRecKept>::const_iterator k = g_drec.find(id);
+    const int have = (k != g_drec.end() && k->second.have != 0 && k->second.r.key == key) ? 1 : 0;
+    const int conf = (k != g_drec.end() && k->second.confHave != 0) ? 1 : 0;
+    const int real = (have != 0 && (k->second.r.gate != 0 || doorrec::DoorRecStateReal(k->second.r.flags) != 0)) ? 1 : 0;
+    const int place = (holder == doorrec::kDrHolderOther && DoorAreaForRow(r) == coopdoor::kDoorAreaMine) ? 1 : 0;
+    if (holder == doorrec::kDrHolderOther && m.reported != 0 && (g_setterOk == 0 || g_setDoorState == 0 || r->gaveUp != 0 || r->gaveUpChurn != 0)) DrMarkReportStep(r, live);
+    const int what = doorrec::DoorRecMarkJudge(m, holder, place, conf, (conf != 0) ? k->second.conf.generation : 0u, (conf != 0) ? k->second.conf.writerSlot : 0, real, StoreMySlot(),
+                                               (int)r->reportPending, (int)r->reportAbandoned);
+    if (what == doorrec::kDrMarkStore)
+    {   /* the change goes out as this game's: its live word, then the record from the door as it is (DoorsTick, DrWriteRow - which ends the
+           mark). A door not laid is written and sent by its lay; one already on its way, or waiting for its write's pace, is not sent twice. */
+        if (inLay != 0 || r->recLaid == 0 || r->recStateDirty != 0 || DoorOutPendingFor(key.c_str(), -1) != 0) return what;
+        DoorHeldRow* h = HeldFor(key.c_str(), 1);
+        if (QueueOut(key.c_str(), live.state, live.lockWord, 1, kDrMarkWho) == 0 || h == 0) return what;   /* the send queue is full: the next map asks again */
+        ::InterlockedExchange(&h->state, (long)live.state);   /* the holder's own state is the area's word */
+        ::InterlockedExchange(&h->locked, (long)live.lockWord);
+        ::InterlockedExchange(&h->recWord, 0);
+        ::InterlockedExchange(&h->ofRecord, 0);
+        ::InterlockedExchange(&r->localWrite, 0);
+        ::InterlockedExchange(&r->holderWord, 0);
+        return what;
+    }
+    if (what == doorrec::kDrMarkSay)
+    {   /* said once, no report to wait for: with no real record the holder's own record of the door decides; on ground this game holds, its live
+           word is the holder's there and every game's door follows it. The holder of the key's area writes the record from it (DrWordTake) */
+        if (QueueOut(key.c_str(), live.state, live.lockWord, 1, kDrMarkWho) == 0) return doorrec::kDrMarkWait;
+        if (place != 0)
+        {
+            DoorHeldRow* h = HeldFor(key.c_str(), 1);
+            if (h != 0)
+            {
+                ::InterlockedExchange(&h->state, (long)live.state);
+                ::InterlockedExchange(&h->locked, (long)live.lockWord);
+                ::InterlockedExchange(&h->recWord, 0);
+                ::InterlockedExchange(&h->ofRecord, 0);
+            }
+            if (inLay != 0 || r->recLaid == 0) { ::InterlockedExchange(&r->recArrived, 1); DrRowAreaOwe(r); }   /* its lay keeps this live word */
+        }
+        DrMarkEnd(key, &g_drMarkGiven);
+        return what;
+    }
+    if (what == doorrec::kDrMarkReport)
+    {
+        DoorHeldRow* h = HeldFor(key.c_str(), 1);
+        if (h == 0) return doorrec::kDrMarkWait;
+        /* the world's word is its record's, and this door differs by a change made here: the report road (ApplyToRow) keeps the door as it is
+           and tells the holder. The episode starts anew for this holder - what was sent before it was named reached nobody - and its first
+           send comes a retry period from now, so a holder with a change of its own on this door is heard first. */
+        const long now = (long)GetCurrentTickMs();
+        ::InterlockedExchange(&h->state, (long)k->second.r.state);
+        ::InterlockedExchange(&h->locked, (long)k->second.r.lockWord);
+        ::InterlockedExchange(&h->recWord, 0);
+        ::InterlockedExchange(&h->ofRecord, 1);
+        ::InterlockedExchange(&r->localWrite, 1);
+        ::InterlockedExchange(&r->holderWord, 0);
+        ::InterlockedExchange(&r->reportAbandoned, 0);
+        ::InterlockedExchange(&r->reportFirstMs, now);
+        ::InterlockedExchange(&r->reportLastMs, now);
+        ::InterlockedExchange(&r->reportPending, 1);
+        m.reported = 1; m.reportedTo = slot;
+        ::InterlockedExchange(&g_dirty, 1);
+        return what;
+    }
+    if (what == doorrec::kDrMarkLayWorld || what == doorrec::kDrMarkOlder)
+    {   /* the world's record is laid: on the next tick, or by the lay that asked */
+        const int bits = m.mask;
+        DrMarkEnd(key, (what == doorrec::kDrMarkOlder) ? &g_drMarkOlder : &g_drMarkUnanswered);
+        ::InterlockedExchange(&r->localWrite, 0);
+        if (r->recHeld != 0) DrHeldSet(r, doorrec::DoorRecHeldLess((int)r->recHeldMask, bits));
+        ::InterlockedExchange(&r->recWait, 0);
+        if (inLay == 0) ::InterlockedExchange(&r->recLaid, 0);
+        ::InterlockedExchange(&g_dirty, 1);
+        return what;
+    }
+    if (what == doorrec::kDrMarkOver) DrMarkEnd(key, &g_drMarkNoNeed);
+    return what;
+}
+long long g_drWordTaken = 0;   /* live words of another game taken for the record (DrWordTake) */
+/* A holder's live word for door `key` was stored (ApplyDoorState): with the key's area held here, the door tick writes the record from it
+   (DrWordTick). A later word replaces it. */
+void DrWordTake(DoorHeldRow* h, const std::string& key, int state, int lockWord)
+{
+    const std::string id = doorrec::MakeDoorRecId(key);
+    std::map<std::string, DoorRecKept>::const_iterator k = g_drec.find(id);
+    const int have = (k != g_drec.end() && k->second.have != 0 && k->second.r.key == key) ? 1 : 0;
+    const int me = StoreMySlot();
+    const int self = (me >= 0 && coopdoor::DoorHeldPublisherKnown((long)h->fromPeer) != 0 && net::PlayerSlotOfKey((unsigned int)h->fromPeer) == me) ? 1 : 0;
+    const int due = (id.empty() || doorrec::DoorRecWordWrites(DrHoldOfKey(key.c_str()), self, have, (have != 0) ? k->second.r : doorrec::DoorRec(), state, lockWord) == 0)
+                    ? 0 : doorrec::DoorRecWordPack(state, lockWord);
+    ::InterlockedExchange(&h->wordDue, (long)due);
+}
+/* The words taken join the tick's record writes (DrWriteRow), the road of a report this game adopts. After the tick's lays: a lay puts the
+   record's word in the held row, and the word taken is newer. A door with no row here keeps its word until it has one. */
+void DrWordTick(std::vector<doorrec::DoorRecTickEntry>* tick)
+{
+    for (int i = 0; i < kDoorHeldCap; ++i)
+    {
+        DoorHeldRow* h = &g_held[i];
+        if (h->used == 0 || h->wordDue == 0 || RowByKey(h->key) == 0) continue;
+        const int w = (int)::InterlockedExchange(&h->wordDue, 0);
+        if (w == 0) continue;
+        ::InterlockedExchange(&h->state, (long)doorrec::DoorRecWordState(w));
+        ::InterlockedExchange(&h->locked, (long)doorrec::DoorRecWordLock(w));
+        ::InterlockedExchange(&h->recWord, 0);
+        ::InterlockedExchange(&h->ofRecord, 0);
+        tick->push_back(doorrec::DoorRecTickMake(std::string(h->key), doorrec::DoorRecWordState(w), doorrec::DoorRecWordLock(w)));
+        ++g_drWordTaken;
+    }
+}
+/* the words of area c not written yet are dropped (c < 0: all): its next lay shows the world's record, which can be newer by then */
+void DrWordForget(int c)
+{
+    for (int i = 0; i < kDoorHeldCap; ++i)
+        if (g_held[i].used != 0 && g_held[i].wordDue != 0 && (c < 0 || DrSecOfKey(g_held[i].key) == c)) ::InterlockedExchange(&g_held[i].wordDue, 0);
+}
+/* The lay of row r asks for its mark. A state or lock change held for the lay while the holder was not known is marked here once the map
+   says nobody holds the area (the lay would put the record over it), and is the mark's from then on. The change of a mark that stands is a
+   held change of this lay alone: *heldHere is what the row holds itself, put back when the lay ends without taking the change. */
+int DrMarkAtLay(DoorRow* r, const std::string& id, const doorrec::DoorRec& live, int* heldHere)
+{
+    *heldHere = (r->recHeld != 0) ? (int)r->recHeldMask : 0;
+    if (g_drMark.find(r->key) == g_drMark.end())
+    {
+        if ((*heldHere & (doorrec::kDrChState | doorrec::kDrChLock)) == 0) return doorrec::kDrMarkNone;
+        const int bits = doorrec::DoorRecMarkBits(DrNobodyHoldsArea(DrSecOfKey(r->key)), 1, *heldHere);
+        if (bits == 0) return doorrec::kDrMarkNone;
+        DrMarkSet(r, id, bits, live.state, live.lockWord);
+        DrHeldSet(r, doorrec::DoorRecHeldLess(*heldHere, bits));
+    }
+    const int v = DrMarkJudge(r->key, 0, 1);
+    *heldHere = (r->recHeld != 0) ? (int)r->recHeldMask : 0;
+    std::map<std::string, DrMark>::const_iterator it = g_drMark.find(r->key);
+    if (it != g_drMark.end()) DrHeldSet(r, *heldHere | it->second.mask);
+    return v;
+}
+/* The world server refused this game's write `sent` because this game had just stopped holding the area, and the record before it is the
+   known one again: the state or lock it carried is marked, and judged at once - told to a holder already named here, else it waits.
+   before: the refusals that change had met already (DrMarkSent). */
+void DrMarkRefused(const std::string& id, const doorrec::DoorRec& sent, const doorrec::DoorRec& known, int before)
+{
+    DoorRow* r = RowByKey(sent.key.c_str());
+    if (r == 0 || r->recGone != 0) return;
+    const int bits = doorrec::DoorRecChangeMaskFor(doorrec::DoorRecIsPlayer(sent), 1, known, sent) & (doorrec::kDrChState | doorrec::kDrChLock);
+    if (bits == 0) return;
+    doorrec::DoorRecMarkRefuse(DrMarkSet(r, id, bits, sent.state, sent.lockWord), before, AreaMapApplySeqTS());
+    DrMarkJudge(r->key, 0, 0);
+}
+/* 1 = the world server is not heard: no link, or no fresh area map. Nobody stores a change now, and a holder read here is no answer. */
+int DrNoWord() { return (!RoleIsSingle() && (!net::SideRoadOpen() || !RelayMapFresh())) ? 1 : 0; }
+/* The mark of door `key`, whose door is gone from here, goes on as a lost write (doorrec::DoorRecMarkLostRec): the door's next lay sends it if
+   this game holds the area then; another holder's record is laid and the change is given up (DoorRecLostLay). With no record known it just ends. */
+void DrMarkToLost(const std::string& key)
+{
+    std::map<std::string, DrMark>::const_iterator it = g_drMark.find(key);
+    if (it == g_drMark.end()) return;
+    const std::string id = doorrec::MakeDoorRecId(key);
+    std::map<std::string, DoorRecKept>::iterator f = g_drec.find(id);
+    if (f != g_drec.end() && (f->second.have != 0 || f->second.lost != 0) && (f->second.have != 0 ? f->second.r.key : f->second.lostRec.key) == key)
+    {
+        DoorRecKept& k = f->second;
+        if (doorrec::DoorRecLinkSettle(k.sentLink + 1, k.sentLink, &k.pending, &k.sentStamp, &k.r, &k.have, k.conf, k.confHave, &k.lost, &k.lostRec) != 0)
+        { k.rewrites = 0; k.resent = 0; }   /* an unanswered write of this game's: the change goes over it */
+        k.lostRec = (k.lost != 0) ? doorrec::DoorRecMarkLostRec(k.lostRec, it->second, k.lostRec.generation + 1u, k.lostRec.writerSlot)   /* that write may be stored after all: this change is the one after it */
+                                  : doorrec::DoorRecMarkLostRec(k.r, it->second, doorrec::DoorRecNextGen(1, k.r.generation, k.floorGen), StoreMySlot());
+        k.lost = 1;
+        ++g_drLost;
+        DebugLog("[DOORREC] the change of " + id + " nobody could store is kept as a lost write (its door is gone from here); looked at again at the door's next lay - " + DrRecText(k.lostRec));
+    }
+    DrMarkEnd(key, &g_drMarkLeft);
+}
+/* the marks of area c end (c < 0: every mark), counted in *book */
+void DrMarkEndArea(int c, long long* book)
+{
+    for (std::map<std::string, DrMark>::iterator it = g_drMark.begin(); it != g_drMark.end();)
+    {
+        if (c >= 0 && DrSecOfKey(it->first.c_str()) != c) { ++it; continue; }
+        g_drMark.erase(it++);
+        ++*book;
+    }
+}
 /* The record written by this game, sent as a RECORD at the door's position. Kept here at once as the newest (the next change is measured
    and numbered from it); the world server's answer naming its stamp confirms it (DoorRecordEcho), and a refusal of a pending write
    puts back the confirmed copy (DoorRecRefuseArrive). 1 = sent. */
@@ -2517,15 +2915,17 @@ int DrSend(const std::string& id, doorrec::DoorRec rec, const float* pos, int se
     if (k.lost != 0) { k.lost = 0; k.resent = 1; ++g_drLostSent; }   /* this write carries the door's state, the lost change with it */
     k.r = rec; k.have = 1;
     if (seed != 0) ++g_drSeeded; else ++g_drWritten;
+    k.markTries = DrMarkSent(id, rec);   /* a change made while nobody held the area is in this write */
     if (quiet == 1) { ++g_drLinesSuppressed; return 1; }   /* T-1333 fold 3 / T-1546 e: a health-only write its gate held - counted */
     const std::string sw_t = std::string("[DOORREC] ") + (seed != 0 ? "seeded " : "written ") + id + " key='" + rec.key + "' " + what + " - " + DrRecText(rec);
     if (quiet == 2) { ++g_drLinesSuppressed; HeldLineKeep(sw_t); return 1; }
     DebugLog(sw_t);
     return 1;
 }
-/* The door's stored facts before any held change: taken while the row is not laid and has none (DoorsTick's record step, which runs
-   before the drain). Engine work before the lay (a repair step at load, a lock word the lock sweep finds) is taken into them, never
-   held. A change seen before they were first taken becomes part of them, so the record wins that one. */
+/* The door's stored facts before any held change (doorrec::DoorRecBaseDue): taken when the row stops being laid (a link reset, a refused
+   write), right before this game changes a door not laid while the world server is not heard (DrFactsBefore), and else by DoorsTick's
+   record step, which runs before the drain. Engine work before the lay (a repair step at load, a lock word the lock sweep finds) is taken
+   into them, never held. A change made before they were first taken becomes part of them, so the record wins that one. */
 void DrBaseTake(DoorRow* r, const doorrec::DoorRec& live)
 {
     r->recBaseState = live.state; r->recBaseLock = live.lockWord; r->recBaseBroken = live.broken; r->recBaseHasLock = live.hasLock;
@@ -2537,6 +2937,29 @@ void DrBaseRetake(DoorRow* r)
     if (r == 0 || DoorRowStillActive(r) == 0 || DoorPlausible(r->door) == 0) return;
     doorrec::DoorRec live;
     if (DrReadLive(r, &live) != 0) DrBaseTake(r, live);
+}
+/* MAIN THREAD, right before this game opens, closes or locks a door (the engine-call detours): with the world server not heard its area can
+   stay without a lay for minutes, and a tick after the change would take the changed door for the facts before it. With a holder heard the
+   lay follows the load at once, and the load's own door work stays part of the facts. */
+void DrFactsBefore(void* door)
+{
+    if (!g_on || ::GetCurrentThreadId() != g_mainThread || ::InterlockedCompareExchange(&g_applying, 0, 0) != 0 || DoorPlausible(door) == 0
+        || EngineWritesBlocked() || DrNoWord() == 0) return;   /* a world's own load is engine work too */
+    DoorRow* r = RowByDoor(door);
+    if (r == 0)
+    {
+        char key[kDoorKeyCap];
+        int gate = 0;
+        void* owner = 0;
+        key[0] = 0;
+        if (DoorKeyBuild(door, key, kDoorKeyCap, &gate, &owner) != 0) r = RowFor(door, key, gate, owner);
+    }
+    if (r != 0 && doorrec::DoorRecBaseDue((int)r->recLaid, (int)r->recBaseHave) != 0) DrBaseRetake(r);
+}
+/* a break of row r, or a lock word the lock sweep finds on it, is measured, not taken into its facts (doorrec::DoorRecBreakMeasured) */
+int DrBreakMeasured(const DoorRow* r)
+{
+    return doorrec::DoorRecBreakMeasured((int)r->recLaid, (int)r->recHeld, (int)r->recWasLaid, (int)r->recBaseHave, (r->recLaid != 0) ? 0 : DrNoWord());
 }
 /* the facts before any held change as a record (key, gate and health from live) */
 doorrec::DoorRec DrBaseRec(const DoorRow* r, const doorrec::DoorRec& live)
@@ -2599,9 +3022,17 @@ void DrWriteRow(DoorRow* r, int st, int lk, int tickMoved = 0)
     const int await = (k != g_drec.end() && doorrec::DoorRecAwaitWrite(k->second.awaitStored, k->second.pending, k->second.r.flags) != 0) ? 1 : 0;
     const int laid = (r->recLaid != 0) ? 1 : 0;
     if (laid == 0 && r->recBaseHave == 0) DrBaseTake(r, live);
-    const int mask = (laid != 0) ? doorrec::DoorRecChangeMaskFor(player, have, have != 0 ? k->second.r : live, live)
-                                 : doorrec::DoorRecChangeMaskFor(player, 1, DrBaseRec(r, live), live);
-    const int weHold = DrHoldOfKey(r->key);
+    int mask = (laid != 0) ? doorrec::DoorRecChangeMaskFor(player, have, have != 0 ? k->second.r : live, live)
+                           : doorrec::DoorRecChangeMaskFor(player, 1, DrBaseRec(r, live), live);
+    const int noWord = DrNoWord();
+    const int weHold = (noWord != 0) ? -1 : DrHoldOfKey(r->key);
+    if (noWord != 0 && kept != doorrec::kDrKeptClash)
+    {   /* the state and lock are marked: the holder named next stores them or is told of them (DrMarkJudge); a break or the health is held */
+        mask = doorrec::DoorRecNoLinkTakes(mask, (int)r->recWasLaid, (g_drMark.find(r->key) != g_drMark.end()) ? 1 : 0, (int)r->recBaseLock, live.lockWord);
+        DrMarkNote(r, id, mask, live, 1, (laid != 0 && have != 0) ? 1 : 0, 1);
+        mask = doorrec::DoorRecNoLinkLeft(mask);
+        if (mask == 0) { ::InterlockedExchange(&r->recHealthNew, 0); return; }   /* its health is as the record has it */
+    }
     const int v = doorrec::DoorRecWriteDecide(weHold, laid, mask, await, (kept == doorrec::kDrKeptClash) ? 1 : 0);
     if (v == doorrec::kDrSkipKeyClash)
     {
@@ -2636,11 +3067,14 @@ void DrWriteRow(DoorRow* r, int st, int lk, int tickMoved = 0)
     {
         ++g_drNoChange; ::InterlockedExchange(&r->recHealthNew, 0);
         if (lost != 0) { g_drec[id].lost = 0; ++g_drLostNoChange; }   /* the door is as the world's record has it: nothing to send again */
+        if (laid != 0 && have != 0) DrMarkEnd(r->key, &g_drMarkNoNeed);
         return;
     }
     if (v == doorrec::kDrSkipNotHolder)
     {
         ++g_drNotHolder; ::InterlockedExchange(&r->recHealthNew, 0);
+        /* with nobody holding the area no game writes this change: it is marked and judged again (recStateOwed: a state that waited for its pace) */
+        DrMarkNote(r, id, mask, live, (st >= 0 || lk >= 0 || r->recStateOwed >= 0) ? 1 : 0, (laid != 0 && have != 0) ? 1 : 0);
         if (lost != 0)
         {   /* the area changed hands between the lay that sent the change again and this write: the door is laid again, from the world's record */
             ::InterlockedExchange(&r->recLaid, 0);
@@ -2825,11 +3259,18 @@ int DrLayRow(DoorRow* r)
     DrRowAreaOwe(r);
     const std::string id = doorrec::MakeDoorRecId(r->key);
     if (id.empty()) { ::InterlockedExchange(&r->recHeld, 0); return 3; }
+    for (size_t q = 0; q < g_drGoneQ.size(); ++q)   /* the removal of the door that stood here waits for the area's holder: its record is not laid on this one, the area map lays the row again */
+        if (g_drGoneQ[q].id == id) { ::InterlockedExchange(&r->recLaid, 0); ::InterlockedExchange(&r->recWait, 2); return 0; }
     doorrec::DoorRec live;
     float pos[3] = { 0.0f, 0.0f, 0.0f };
     if (DrReadLive(r, &live) == 0 || DoorPosPod(r->door, pos) == 0) { ++g_doorReadFault; ::InterlockedExchange(&r->recLaid, 0); return 0; }
     const std::string ownerKey = (r->gate == 0) ? DrOwnerKeyOf(r) : std::string();   /* T-1391 fix attempt 2 */
     DrPieceDoorsNote(r, ownerKey);
+    {   /* a marked door the engine made again without the change: laid below as a lost write */
+        std::map<std::string, DrMark>::const_iterator mk = g_drMark.find(r->key);
+        if (mk != g_drMark.end() && mk->second.door != r->door
+            && doorrec::DoorRecMarkSameWord(mk->second.mask, mk->second.state, mk->second.lockWord, live.state, live.lockWord) == 0) DrMarkToLost(r->key);
+    }
     std::map<std::string, DoorRecKept>::const_iterator k = g_drec.find(id);
     const int kept = doorrec::DoorRecKeptFor((k != g_drec.end() && k->second.have != 0) ? 1 : 0, (k != g_drec.end() && k->second.r.key == r->key) ? 1 : 0);
     if (kept == doorrec::kDrKeptClash)
@@ -2853,10 +3294,13 @@ int DrLayRow(DoorRow* r)
         ::InterlockedExchange(&r->recHeldMask, (long)r->recHeldMask | (long)doorrec::kDrChState);
         ::InterlockedExchange(&r->recHeld, 1);
     }
+    int heldHere = 0;
+    const int markDo = DrMarkAtLay(r, id, live, &heldHere);   /* a change made while nobody held the area: held for this lay while its mark stands */
     const int held = (r->recHeld != 0) ? 1 : 0;
     /* the holder is asked only where its answer decides the lay */
     int weHold = ((haveRec != 0 && held == 0 && lost == 0) || await != 0) ? 0 : DrHoldOfKey(r->key);
-    if (lost != 0 && haveRec != 0) weHold = doorrec::DoorRecLostHold(weHold, DrNobodyHoldsArea(DrSecOfKey(r->key)));
+    if ((lost != 0 || held != 0) && haveRec != 0) weHold = doorrec::DoorRecLostHold(weHold, DrNobodyHoldsArea(DrSecOfKey(r->key)));   /* nobody named yet: a held break waits too */
+    weHold = doorrec::DoorRecMarkLayHold(markDo, haveRec, weHold);
     const int what = doorrec::DoorRecLayDecide(haveRec, weHold, (held != 0 || lost != 0) ? 1 : 0, await);
     if (what == doorrec::kDrLayWait)
     {
@@ -2865,7 +3309,8 @@ int DrLayRow(DoorRow* r)
         ::InterlockedExchange(&r->recLaid, 0);
         ::InterlockedExchange(&r->recWait, (await != 0) ? 1 : 2);   /* laid again by the arrival, or by the area map / the picture settling */
         DrRowAreaOwe(r);
-        if (await == 0) DrWaitSay(DrSecOfKey(r->key));
+        DrHeldSet(r, heldHere);   /* the mark keeps its change: on the row it would outlive the mark */
+        if (await == 0 && markDo == doorrec::kDrMarkNone) DrWaitSay(DrSecOfKey(r->key));   /* a marked door waits for a holder, not for the answer */
         return 0;
     }
     const int heldMask = (int)r->recHeldMask;
@@ -2912,6 +3357,7 @@ int DrLayRow(DoorRow* r)
         if (sent != 0 && player != 0) ++g_drPlayerWritten;
         if (sent != 0) ::InterlockedExchange(&r->recHealthNew, 0);
         if (sent != 0 && lostDo == doorrec::kDrLostSeeded) QueueOut(r->key, live.state, live.lockWord, 1, lostWho);   /* its live word was lost with the write */
+        else if (sent != 0 && markDo == doorrec::kDrMarkStore) QueueOut(r->key, live.state, live.lockWord, 1, kDrMarkWho);   /* it had no live word: nobody held the area */
         return (sent != 0) ? 2 : 3;
     }
     if (what == doorrec::kDrLayOwn) { ++g_drOwnShown; ::InterlockedExchange(&r->recOwn, 1); ::InterlockedExchange(&r->recHealthNew, 0); return 3; }   /* seeded if this game takes the area (DoorsRecMapEvent) */
@@ -2938,6 +3384,7 @@ int DrLayRow(DoorRow* r)
                 ::InterlockedExchange(&r->recHeld, 1);
                 ::InterlockedExchange(&r->recHeldMask, (long)heldMask);
                 r->recWasLaid = carried;
+                DrHeldSet(r, heldHere);   /* a marked change stays the mark's: judged again at the next area map */
                 return 3;
             }
             ++g_drHeldWritten;
@@ -2947,6 +3394,7 @@ int DrLayRow(DoorRow* r)
             heldWritten = 1;
             rec = k->second.r;   /* the record just written (DrSend keeps it): laid below, so every fact not held is the world's */
         }
+        else if (markDo == doorrec::kDrMarkStore) DrMarkEnd(r->key, &g_drMarkNoNeed);   /* the door is as the world's record has it */
     }
     DoorHeldRow* h = HeldFor(r->key, 1);
     if (h != 0)
@@ -3017,6 +3465,7 @@ int DrLayRow(DoorRow* r)
         DebugLog("[DOORREC] the unanswered write of " + id + " is laid on its door, loaded again since, and sent again - " + DrRecText(rec));
         return 5;
     }
+    if (heldWritten != 0 && markDo == doorrec::kDrMarkStore) QueueOut(r->key, rec.state, rec.lockWord, 1, kDrMarkWho);   /* the marked change goes out live too */
     return (heldWritten != 0) ? 4 : 1;
 }
 /* the records of area c this game holds whose door has no row here - a key that drifted, or a door gone with its building */
@@ -3505,6 +3954,7 @@ void DoorsForgetOwner(void* building)
             if (elems[j] == d) mine = 1;
         if (mine == 0) continue;
         ++g_doorRowsForgotten;
+        DrMarkEnd(r->key, &g_drMarkGone);   /* the door goes with its building: one made again takes the world's record */
         DropRow(r);
     }
 }
@@ -3515,6 +3965,7 @@ void DoorsRecAreaLay(int c)
     if (c < 0 || c >= 64 * 64 || g_drAreaLaid[c] != 0) return;
     g_drAreaLaid[c] = 1;
     PcaAreaLeftOwe(c);   /* its laid mark and its rebuilt mark's 2 are the clean-up's (DoorsRecAreaLeft) - a lay may run for an area not loaded (the test lever) */
+    int removed = DrGoneFlush(c);   /* before the lay: a door built where a removed one stood never takes its lock */
     int laid = 0, seeded = 0, own = 0, heldWritten = 0, waiting = 0;
     if (!EngineWritesBlocked())
     {
@@ -3529,7 +3980,7 @@ void DoorsRecAreaLay(int c)
     ::InterlockedExchange(&g_dirty, 1);   /* a door of the area that registers later (or one a blocked tick left) is laid by DoorsTick */
     if (g_drRebuilt[c] == 1) g_drRebuilt[c] = 2;   /* a rebuilt town's area: swept now, its buildings scanned and its doors laid (DrRebuiltSweep) */
     if (!EngineWritesBlocked()) DrRebuiltSweep(c);   /* else at the next area map */
-    const int removed = DrGoneFlush(c);
+    removed += DrGoneFlush(c);
     /* T-1400: the records with no door entry here are owed and looked up by key now (one walk); the rest wait for an event */
     const int owedNew = DrOwedAtLay(c);
     int layWalked = 0;
@@ -3576,6 +4027,8 @@ void DrStateOwedFlush(DoorRow* r, const char* why)
         }
     }
     else if (owed == 0 || owed == 1) { if (weHold == 1 && have != 0 && await == 0) { ++g_drStateOwedNone; return; } }
+    if (weHold == 0 && have != 0 && (owed == 0 || owed == 1) && owed != k->second.r.state && DrNobodyHoldsArea(DrSecOfKey(r->key)) != 0)
+        DrMarkSet(r, id, doorrec::kDrChState, owed, (int)r->locked);   /* the area was given up to nobody before the pace let it be written */
     if (lost != 0 && (owed == 0 || owed == 1)) k->second.lostRec.state = owed;
     ++g_drStateOwedLost;
     ::InterlockedIncrement(&g_drStateApplyLines);
@@ -3595,6 +4048,7 @@ void DoorsRecAreaLoaded(int c) { DrOwedAreaLoaded(c); }
 void DoorsRecAreaLeft(int c)
 {
     if (c < 0 || c >= 64 * 64) return;
+    const int unheard = (g_drAreaLaid[c] == 0 || DrNoWord() != 0) ? 1 : 0;   /* not laid on this link (left before it came up), or left with the world server silent */
     g_drAreaLaid[c] = 0;
     DrOwedLeave(c);   /* T-1400: its owed keys too - its next lay owes them again */
     if (g_drRebuilt[c] == 2) g_drRebuilt[c] = 1;   /* swept after the area's next lay */
@@ -3607,6 +4061,16 @@ void DoorsRecAreaLeft(int c)
             ::InterlockedExchange(&g_rows[i].recWait, 0);
             ::InterlockedExchange(&g_rows[i].recArrived, 0);   /* review fold 2: the next lay is the area's own load lay, never an arrival's */
         }
+    if (unheard != 0)
+    {   /* no holder ever heard of these changes: each goes on as a lost write, sent at the area's next lay if this game holds it then. A change made
+           where another game holds the area is given up there: with its door gone there is nothing to report it from */
+        std::vector<std::string> keys;
+        for (std::map<std::string, DrMark>::const_iterator it = g_drMark.begin(); it != g_drMark.end(); ++it)
+            if (DrSecOfKey(it->first.c_str()) == c) keys.push_back(it->first);
+        for (size_t i = 0; i < keys.size(); ++i) DrMarkToLost(keys[i]);
+    }
+    DrMarkEndArea(c, &g_drMarkLeft);   /* its next load lays the world's record */
+    DrWordForget(c);
 }
 void DoorsRecLinkReset()
 {
@@ -3622,6 +4086,10 @@ void DoorsRecLinkReset()
         DrLostSettle(it->first, it->second);   /* no answer comes on this link for a write sent on an earlier one */
     }
     g_drResetLink = StoreNotebookLinkGen();
+    /* a change nobody could store stays marked: its door's lay on this link waits with it (DrMarkAtLay) until the holder named now stores it or
+       was told of it; another game's newer record in this link's list ends it (DoorRecordArrive) */
+    for (std::map<std::string, DrMark>::iterator m = g_drMark.begin(); m != g_drMark.end(); ++m) doorrec::DoorRecMarkNewLink(&m->second);
+    DrWordForget(-1);
     /* every row is laid again; a change held for a row stays held, and its lay writes it */
     for (int i = 0; i < kDoorRows; ++i)
         if (g_rows[i].door != 0 && g_rows[i].ready != 0)
@@ -3629,6 +4097,9 @@ void DoorsRecLinkReset()
             ::InterlockedExchange(&g_rows[i].recLaid, 0);
             ::InterlockedExchange(&g_rows[i].recWait, 0);
             ::InterlockedExchange(&g_rows[i].recArrived, 0);   /* review fold 2: every lay on the new link is an area lay */
+            /* the reset runs when the link goes and when the next one is up: a change made in between is measured from the door as it is now */
+            if (!EngineWritesBlocked() && doorrec::DoorRecBaseAtReset((int)g_rows[i].recBaseHave, (g_drMark.find(g_rows[i].key) != g_drMark.end()) ? 1 : 0, (int)g_rows[i].recHeld) != 0)
+                DrBaseRetake(&g_rows[i]);
         }
 }
 void DoorsRecAreaRebuilt(int c)
@@ -3663,6 +4134,12 @@ void DoorsRecMapEvent(const std::set<int>* newly)
         ++g_drOwnReseeded; ++reseeded;
         ::InterlockedExchange(&r->recOwn, 0);
         ::InterlockedExchange(&r->recLaid, 0);   /* laid again on the next tick, which seeds it */
+    }
+    if (!g_drMark.empty())
+    {   /* the changes nobody could store, against the holders this map names (a judge can end its mark: the keys are taken first) */
+        std::vector<std::string> marked;
+        for (std::map<std::string, DrMark>::const_iterator it = g_drMark.begin(); it != g_drMark.end(); ++it) marked.push_back(it->first);
+        for (size_t i = 0; i < marked.size(); ++i) DrMarkJudge(marked[i], newly, 0);
     }
     if (asked != 0 || reseeded != 0) ::InterlockedExchange(&g_dirty, 1);
     for (int c = 0; c < 64 * 64; ++c)
@@ -3734,6 +4211,11 @@ void DoorRecordArrive(const std::string& id, const std::vector<char>& bytes)
     const int seedWas = doorrec::DoorRecSeedUnconfirmed(k.pending, k.r.flags);
     k.r = r; k.have = 1; k.rewrites = 0; k.pending = 0; k.awaitStored = 0; k.resent = 0;
     k.conf = r; k.confHave = 1;   /* the confirmed copy a refused write puts back */
+    {   /* another game's newer record ends a marked change of this door: that record is laid below */
+        std::map<std::string, DrMark>::iterator mk = g_drMark.find(r.key);
+        if (mk != g_drMark.end() && doorrec::DoorRecMarkArrive(&mk->second, DrListHere(DrSecOfKey(r.key.c_str())), r.generation, r.writerSlot, StoreMySlot()) != 0)
+            DrMarkWordHeard(r.key, r.state, r.lockWord, 0);
+    }
     /* another game's write, the stored record a refused seed waited for, or this game's seed confirmed, for a door with a row here (or a
        row waiting on a stored record): laid again on the next tick when its area is laid, which writes a change held meanwhile */
     DoorRow* row = RowByKey(r.key.c_str());
@@ -3758,10 +4240,17 @@ void DoorRecordArrive(const std::string& id, const std::vector<char>& bytes)
         ::InterlockedExchange(&g_dirty, 1);
     }
 }
+/* the removal of door record id was lost with its link and the record is still stored: queued again (DrGoneFlush says when it goes) */
+void DoorRecGoneLost(const std::string& id)
+{
+    int sx = -1, sy = -1;
+    if (doorrec::DoorRecIdParse(id, &sx, &sy) != 0) DrGoneQueue(id, doorrec::DrAreaIndex(sx, sy));
+}
 void DoorRecordGone(const std::string& id)
 {
     std::map<std::string, DoorRecKept>::const_iterator k = g_drec.find(id);
     if (k != g_drec.end()) DrOwedForgetKey(k->second.r.key);   /* T-1400 */
+    if (k != g_drec.end()) DrMarkEnd(k->second.r.key, &g_drMarkGone);   /* its holder removed the door */
     if (g_drec.erase(id) != 0) { ++g_drGone; DebugLog("[DOORREC] record " + id + " removed on the world server - forgotten here"); }
 }
 /* The world server took this game's write of door record id: its RECORD_SEQ answer names the stamp the write was sent with (the record
@@ -3821,6 +4310,7 @@ void DoorRecRefuseArrive(const std::string& id, int reason, unsigned int storedG
                 ::InterlockedExchange(&wr->recLaid, 0);
                 ::InterlockedExchange(&wr->recWait, 1);   /* laid again by the arrival */
                 DrRowAreaOwe(wr);   /* cleared by the area's clean-up (DoorsRecAreaLeft) */
+                if (!EngineWritesBlocked() && doorrec::DoorRecBaseDue(0, (int)wr->recBaseHave) != 0) DrBaseRetake(wr);   /* a change made until then is measured from the door as it is now */
             }
         }
         return;
@@ -3839,6 +4329,7 @@ void DoorRecRefuseArrive(const std::string& id, int reason, unsigned int storedG
             ::InterlockedExchange(&back->recLaid, 0);
             ::InterlockedExchange(&g_dirty, 1);
         }
+        if (doorrec::DoorRecMarkRefused(reason, undo, k.resent, k.have) != 0) DrMarkRefused(id, sent, k.r, k.markTries);
         if (undo != 0) k.resent = 0;
         return;
     }
@@ -4357,12 +4848,17 @@ void InstallDoors()
         if (g_doorOpenerTls != TLS_OUT_OF_INDEXES && kDoorOpenLockActRva != 0 && PrologueMatches(kDoorOpenLockActRva, kPrologueDoorOpenLockAct, 8) != 0
             && coop::AddHook((void*)(g_base + kDoorOpenLockActRva), (void*)&detour_doorOpenLockAct, (void**)&orig_doorOpenLockAct) == coop::SUCCESS) ++got;
         char oa[320];
-        _snprintf(oa, 319, "[DOOR] door open actions hooked %d of 2 (0x%llX, 0x%llX), panel open ret 0x%llX - under Owner only another player's door"
+        _snprintf(oa, 319, "[DOOR] door open actions hooked %d of 2 (0x%llX, 0x%llX), panel open ret 0x%llX - under Owner only another player's locked door"
                            " is refused to this game's player's characters only%s", got, kDoorOpenActRva, kDoorOpenLockActRva,
                   kDoorOpenButtonRet, (got == 2) ? "" : " - NOT BOTH: an open by an action not hooked is never refused");
         oa[319] = 0;
         if (got == 2) DebugLog(oa); else ErrorLog(oa);
     }
+    /* T-1704: the bash job's step */
+    if (kBashStepRva != 0 && PrologueMatches(kBashStepRva, kPrologueBashStep, 8) != 0
+        && coop::AddHook((void*)(g_base + kBashStepRva), (void*)&detour_bashStep, (void**)&orig_bashStep) == coop::SUCCESS)
+        DebugLog("[DOOR] bash step hooked - under Owner only a player's character outside the owner's team does not smash a player's door or gate");
+    else ErrorLog("[DOOR] bash step NOT hooked - under Owner only such a character's blows still do no damage, but its bash job swings on");
 
     /* T-160: THE CALLS THE APPLIER MAKES, each taken only when its prologue matched.  A refused open /
        close leaves that direction SNAPPED (DoorApplyHow); a refused lock call leaves that step undone and
@@ -4474,6 +4970,7 @@ void DoorsWorldTeardown()
     ::InterlockedExchange(&g_doorPurgePending, 0);   /* the rows it would have swept are gone with the world */
     ::InterlockedExchange(&g_doorChurnWatch, 0);     /* P8n-c: and no row survives to be re-armed */
     g_drec.clear();   /* the door records name doors of the world being destroyed; the next world's arrive with its feed */
+    DrMarkEndArea(-1, &g_drMarkGone);
     std::memset(g_drAreaLaid, 0, sizeof(g_drAreaLaid));
     g_drRuin.clear(); g_drRuinBuilding = 0;
     g_drGoneQ.clear();
@@ -4698,6 +5195,8 @@ void ApplyDoorState(const std::string& key, int state, int locked, unsigned int 
             h->state = state;
             ::InterlockedExchange(&h->recWord, 0);   /* a newer holder word than the laid record */
             ::InterlockedExchange(&h->ofRecord, 0);
+            DrMarkWordHeard(key, state, locked, 1);
+            DrWordTake(h, key, state, locked);
             if (rr != 0)
             {
                 ::InterlockedExchange(&rr->localWrite, 0);
@@ -4896,7 +5395,7 @@ void DoorsTick()
             int drPushed = 0;
             if (rq->recDirty != 0 && ::InterlockedExchange(&rq->recDirty, 0) != 0)
             {
-                if (rq->recLaid != 0)
+                if (DrBreakMeasured(rq) != 0)
                 {   /* T-1333 fold 3: newer than its record until the tick's write takes it (DrWriteRow) */
                     ::InterlockedExchange(&rq->recHealthNew, 1);
                     drTick.push_back(doorrec::DoorRecTickMake(std::string(rq->key), -1, -1));
@@ -4909,7 +5408,7 @@ void DoorsTick()
                    kDrHealthPaceMs per door; a break, a mend or a lock change above is not paced, and its write carries the health */
                 if (drPushed != 0 || rq->recLaid == 0)
                 {
-                    if (::InterlockedExchange(&rq->recHealthDirty, 0) != 0 && drPushed == 0) DrBaseRetake(rq);
+                    if (::InterlockedExchange(&rq->recHealthDirty, 0) != 0 && drPushed == 0 && DrBreakMeasured(rq) == 0) DrBaseRetake(rq);
                 }
                 else if (doorrec::DoorRecHealthPaceDue((int)rq->recHealthHaveLast, (unsigned int)rq->recHealthLastAt, (unsigned int)drNow, doorrec::kDrHealthPaceMs) != 0)
                 {
@@ -4947,7 +5446,7 @@ void DoorsTick()
                 }
             }
             if (rq->door == 0 || rq->ready == 0) continue;
-            if (rq->recLaid == 0 && rq->recBaseHave == 0) DrBaseRetake(rq);
+            if (doorrec::DoorRecBaseDue((int)rq->recLaid, (int)rq->recBaseHave) != 0) DrBaseRetake(rq);
             if (rq->recLaid == 0 && rq->recWait == 0)
             {
                 const int c = DrSecOfKey(rq->key);
@@ -4964,6 +5463,7 @@ void DoorsTick()
                 }
             }
         }
+        DrWordTick(&drTick);
         g_drHealthWaitN = drWaitN; g_drHealthWaitDue = drWaitDue;   /* T-1333 fold 4 */
     }
 
@@ -4981,7 +5481,12 @@ void DoorsTick()
             if (outTries == 0) DoorChangeLine(key, st, lk, rep, g_out[i].who);   /* T-1401: who made it */
             ::InterlockedExchange(&g_out[i].used, 0);
             if (outTries > 0 && DoorOutPendingFor(key, i) != 0) { ++g_doorReportRetrySuperseded; continue; }   /* fold 1 (F8): a newer state for the door is queued */
-            if (!net::SideRoadOpen()) { ++g_doorPublishNoLink; continue; }   /* M7b slice 4 (C4): the character stream's road - the notebook or the session link */
+            if (!net::SideRoadOpen())   /* M7b slice 4 (C4): the character stream's road - the notebook or the session link */
+            {   /* nothing can be sent; a change made here is marked for the next link (DrWriteRow) */
+                ++g_doorPublishNoLink;
+                if (rep != 0 && !RoleIsSingle()) drTick.push_back(doorrec::DoorRecTickMake(std::string(key), (int)st, (int)lk));
+                continue;
+            }
             {
                 /* Decision 40's holder rule, asked of the DOOR'S OWN position - not the player's -
                    through the same function the box road asks (lesson 11). */
@@ -5197,17 +5702,19 @@ void ReportDoors()
         DebugLog(wl);
     }
     {
-        char rb[1400];
-        _snprintf(rb, 1399, "[DOORREC] report: written=%lld seeded=%lld laid=%lld ownShown=%lld recordNoDoor=%lld heldBeforeLay=%lld heldWritten=%lld"
+        char rb[1700];
+        _snprintf(rb, 1699, "[DOORREC] report: written=%lld seeded=%lld laid=%lld ownShown=%lld recordNoDoor=%lld heldBeforeLay=%lld heldWritten=%lld"
                   " layWaited=%lld ownReseeded=%lld noChange=%lld notHolder=%lld keyClash=%lld sendFailed=%lld arrived=%lld arrivedOlder=%lld bad=%lld"
                   " confirmed=%lld refused=%lld undone=%lld rewrites=%lld removed=%lld goneQueued=%lld goneDropped=%lld goneWaiting=%u gone=%lld kindUnread=%lld playerWritten=%lld playerLaid=%lld pieceGone=%lld pieceGoneOffMain=%ld offLost=%ld kindByRecord=%lld goneRowSkip=%lld"
-                  " brokenNoted=%lld healthNoted=%lld healthWrites=%lld healthLaid=%lld healthPaced=%lld appliedRecord=%lld linesSuppressed=%lld kept=%u",
+                  " brokenNoted=%lld healthNoted=%lld healthWrites=%lld healthLaid=%lld healthPaced=%lld appliedRecord=%lld linesSuppressed=%lld kept=%u"
+                  " unheld[marked,stored,given,older,left,unanswered,noNeed,gone,now]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%u wordTaken=%lld",
                   g_drWritten, g_drSeeded, g_drLaidN, g_drOwnShown, g_drRecNoDoor, g_drHeld, g_drHeldWritten,
                   g_drLayWaited, g_drOwnReseeded, g_drNoChange, g_drNotHolder, g_drKeyClash, g_drSendFailed, g_drArrived, g_drArrivedOlder, g_drBad,
                   g_drConfirmed, g_drRefused, g_drUndone, g_drRewrites, g_drRemoved, g_drGoneQueued, g_drGoneDropped, (unsigned int)g_drGoneQ.size(), g_drGone, g_drKindUnread,
                   g_drPlayerWritten, g_drPlayerLaid, g_drPieceGone, (long)g_drPieceGoneOffMain, (long)g_drOffLost, g_drKindByRecord, g_drGoneRowSkip,
-                  (long long)g_drBrokenNoted, g_drHealthNoted, g_drHealthWrites, g_drHealthLaid, g_drHealthPaced, g_doorAppliedRecord, g_drLinesSuppressed, (unsigned int)g_drec.size());
-        rb[1399] = 0;
+                  (long long)g_drBrokenNoted, g_drHealthNoted, g_drHealthWrites, g_drHealthLaid, g_drHealthPaced, g_doorAppliedRecord, g_drLinesSuppressed, (unsigned int)g_drec.size(),
+                  g_drMarkMade, g_drMarkStored, g_drMarkGiven, g_drMarkOlder, g_drMarkLeft, g_drMarkUnanswered, g_drMarkNoNeed, g_drMarkGone, (unsigned int)g_drMark.size(), g_drWordTaken);
+        rb[1699] = 0;
         DebugLog(rb);
     }
     {
@@ -5296,14 +5803,14 @@ void ReportDoors()
         _snprintf(t1, 799, "[DOOR] swing[played,snapped,refused,landed,interrupted,overdue,frames,relockOurs,landReported]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                   " lock[applied,locks,unlocks,wantsCleared,lockedSet,ineffective,gaveUp,noLockObject,noCall,unseenLocal]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                   " ownOnlyOpenRefused=%lld ownOnlyTaskEnded=%lld ownOnlyNoTask=%lld ownOnlyTask[again,done]=%lld,%lld"
-                  " ownOnlyMaxPerDoor=%lld openAct[mine,other]=%lld,%lld",
+                  " ownOnlyMaxPerDoor=%lld openAct[mine,other]=%lld,%lld ownOnlyLockPress=%lld",
                   g_doorPlayStarted, g_doorSnapped, g_doorPlayRefused, g_doorPlayLanded, g_doorPlayInterrupted,
                   g_doorPlayOverdue, g_doorPlayFrames, g_doorRelockOurs, g_doorPlayLandReported,
                   g_doorLockApplied, g_doorLockLocks, g_doorLockUnlocks, g_doorLockWantsCleared, g_doorLockSetLocked,
                   g_doorLockIneffective, g_doorLockGaveUp, g_doorLockNoLockObject, g_doorLockNoCall, g_doorLockUnseenLocal,
                   (long long)g_doorOwnOnlyRefused, (long long)g_doorOwnOnlyTaskEnded, (long long)g_doorOwnOnlyNoTask,
                   (long long)g_doorOwnOnlyTaskAgain, (long long)g_doorOwnOnlyTaskDone, (long long)g_doorOwnOnlyMaxPerDoor,
-                  (long long)g_doorOpenActMine, (long long)g_doorOpenActOther);   /* T-1199, fold 1; fold 4 */
+                  (long long)g_doorOpenActMine, (long long)g_doorOpenActOther, (long long)g_doorOwnOnlyLockPress);   /* T-1199, fold 1; fold 4 */
         t1[799] = 0;
         DebugLog(t1);
     }
@@ -6181,8 +6688,37 @@ std::string DoorTestCommand(const std::string& argIn)
 /* TEST-ONLY `dooronstop <flip|lock>:<door key|last> ...` (DEV; src/common/dooronstop.h says why): armed while the world server runs, it
    changes those doors in one tick as `doortest` does once the server's area map has stopped coming, and reads each door and its write
    back when the map is too old to write by. Only a door whose area this game holds and whose record is laid here is armed. Two minutes
-   of a running server end it. [DOORTEST] onstop lines. MAIN THREAD */
+   of a running server end it. [DOORTEST] onstop lines. MAIN THREAD
+   Beside doors: `wall:<town wall key>=<damage>`, `cage:<x,y>`, `camp:<x,y>`, `shop:<x,y>` (build.cpp TbOnStopWall, spawn.cpp CageOnStop, camp.cpp
+   CampOnStop, items.cpp ShopOnStop: each changed through its own writer). `dooronstop show <the same words>` only reads: what this game shows
+   and keeps of each now - of every recorded cage and shop of the area - on any game, server silent or not. */
+int TbOnStopWall(int step, const std::string& key, float damage, std::string* said);
+int CageOnStop(int step, int area, std::string* target, std::string* said);
+void CageOnStopShow(int area, std::vector<std::string>* out);
+int CampOnStop(int step, int area, std::string* said);
+int ShopOnStop(int step, int area, std::string* target, std::string* said);
+void ShopOnStopShow(int area, std::vector<std::string>* out);
 namespace {
+const char* OnStopKind(int kind)
+{
+    return kind == coopdoor::kOnStopWall ? "wall" : kind == coopdoor::kOnStopCage ? "cage" : kind == coopdoor::kOnStopCamp ? "camp" : kind == coopdoor::kOnStopShop ? "shop" : "door";
+}
+std::string OnStopName(const coopdoor::OnStopStep& s)
+{
+    char b[48];
+    _snprintf(b, 47, " area=%d,%d", s.area >= 0 ? s.area / 64 : -1, s.area >= 0 ? s.area % 64 : -1);
+    b[47] = 0;
+    return std::string(OnStopKind(s.kind)) + (s.area >= 0 ? std::string(b) : std::string()) + " key=" + s.key;
+}
+/* a change that is no door: step 0 armed (its target found), 1 made now, 2 read back (1 = sent, not answered) */
+int OnStopOther(int step, coopdoor::OnStopStep& s, std::string* said)
+{
+    if (s.kind == coopdoor::kOnStopWall) return TbOnStopWall(step, s.key, (float)s.hit, said);
+    if (step == 0 && DrHoldOfArea(s.area) != 1) { *said = "this game does not hold its area"; return 0; }
+    if (s.kind == coopdoor::kOnStopCage) return CageOnStop(step, s.area, &s.key, said);
+    if (s.kind == coopdoor::kOnStopCamp) return CampOnStop(step, s.area, said);
+    return ShopOnStop(step, s.area, &s.key, said);
+}
 std::vector<coopdoor::OnStopStep> g_onStop;
 int g_onStopPhase = 0;            /* 0 idle, 1 armed, 2 changed and not read back yet */
 int g_onStopSilent = 0;           /* silent ticks in a row */
@@ -6207,14 +6743,45 @@ std::string OnStopAge(double age)
 std::string DoorOnStopCommand(const std::string& arg)
 {
     std::vector<coopdoor::OnStopStep> v;
-    if (coopdoor::DoorOnStopParse(arg, &v) == 0) return "error dooronstop: usage dooronstop <flip|lock>:<door key|last> ... (1 to 8 doors)";
+    const int show = (arg.compare(0, 5, "show ") == 0) ? 1 : 0;
+    if (coopdoor::DoorOnStopParse(show != 0 ? arg.substr(5) : arg, &v) == 0)
+        return "error dooronstop: usage dooronstop [show] <flip|lock>:<door key|last> | wall:<town wall key>=<damage> | <cage|camp|shop>:<x,y> ... (1 to 8)";
     if (::GetCurrentThreadId() != g_mainThread) return "error dooronstop: not on the main thread";
     if (EngineWritesBlocked()) return "error dooronstop: engine writes blocked (a load or a teardown)";
+    if (show != 0)
+    {
+        for (size_t i = 0; i < v.size(); ++i)
+        {
+            std::vector<std::string> l;
+            std::string said;
+            const std::string name = OnStopName(v[i]);
+            if (v[i].kind == coopdoor::kOnStopCage) CageOnStopShow(v[i].area, &l);
+            else if (v[i].kind == coopdoor::kOnStopShop) ShopOnStopShow(v[i].area, &l);
+            else if (v[i].kind == coopdoor::kOnStopCamp) { (void)CampOnStop(3, v[i].area, &said); l.push_back(said); }
+            else if (v[i].kind == coopdoor::kOnStopWall) { (void)TbOnStopWall(3, v[i].key, 0.0f, &said); l.push_back(said); }
+            else
+            {
+                DoorRow* r = DoorTestRowByKey(v[i].key == "last" ? g_testKey : v[i].key.c_str());
+                l.push_back(r != 0 ? DoorTestLine("live", r->door, r->key) : std::string("no live row"));
+            }
+            if (l.empty()) l.push_back("no record here");
+            for (size_t j = 0; j < l.size(); ++j) DebugLog("[DOORTEST] onstop show " + name + ": " + l[j]);
+        }
+        return "ok dooronstop show";
+    }
     const double age = OnStopMapAge();
     if (age < 0.0 || age >= coopdoor::kOnStopDueS) return "error dooronstop: the world server's area map does not come (" + OnStopAge(age) + ") - it is armed while the server runs";
     std::vector<coopdoor::OnStopStep> ok;
     for (size_t i = 0; i < v.size(); ++i)
     {
+        if (v[i].kind != coopdoor::kOnStopDoor)
+        {
+            std::string said;
+            const int can = OnStopOther(0, v[i], &said);
+            DebugLog(std::string("[DOORTEST] onstop ") + (can != 0 ? "armed " : "NOT armed ") + OnStopName(v[i]) + ": " + said);
+            if (can != 0) ok.push_back(v[i]);
+            continue;
+        }
         if (v[i].key == "last") v[i].key = g_testKey;
         DoorRow* r = v[i].key.empty() ? 0 : DoorTestRowByKey(v[i].key.c_str());
         const int hold = (r != 0) ? DrHoldOfKey(r->key) : -1;
@@ -6255,6 +6822,13 @@ void DoorOnStopTick()
         DebugLog("[DOORTEST] onstop FIRED: the world server is silent, " + OnStopAge(age));
         for (size_t i = 0; i < g_onStop.size(); ++i)
         {
+            if (g_onStop[i].kind != coopdoor::kOnStopDoor)
+            {
+                std::string made;
+                const int did = OnStopOther(1, g_onStop[i], &made);
+                DebugLog("[DOORTEST] onstop " + OnStopName(g_onStop[i]) + (did != 0 ? " CHANGED: " : " NOT changed: ") + made);
+                continue;
+            }
             DoorRow* r = DoorTestRowByKey(g_onStop[i].key.c_str());
             int s = 0, d = 0, l = 0, w = 0, b = 0;
             if (r == 0 || DoorReadPod(r->door, &s, &d, &l, &w, &b) == 0) { DebugLog("[DOORTEST] onstop key=" + g_onStop[i].key + ": the door is gone or did not read"); continue; }
@@ -6270,6 +6844,14 @@ void DoorOnStopTick()
     int waiting = 0;
     for (size_t i = 0; i < g_onStop.size(); ++i)
     {
+        if (g_onStop[i].kind != coopdoor::kOnStopDoor)
+        {
+            std::string said;
+            const int out = OnStopOther(2, g_onStop[i], &said);
+            waiting += out;
+            DebugLog("[DOORTEST] onstop readback " + OnStopName(g_onStop[i]) + (out != 0 ? " | its write is SENT, NOT ANSWERED: " : " | NO write of it is waiting for an answer: ") + said);
+            continue;
+        }
         DoorRow* r = DoorTestRowByKey(g_onStop[i].key.c_str());
         std::map<std::string, DoorRecKept>::const_iterator k = g_drec.find(doorrec::MakeDoorRecId(g_onStop[i].key));
         const int sent = (k != g_drec.end() && k->second.pending != 0 && k->second.r.key == g_onStop[i].key) ? 1 : 0;
@@ -6279,7 +6861,7 @@ void DoorOnStopTick()
                  + (k != g_drec.end() && k->second.have != 0 ? DrRecText(k->second.r) : std::string("no record here")));
     }
     char b[160];
-    _snprintf(b, 159, "[DOORTEST] onstop DONE: %d of %d door(s) with a write sent and not answered, %s%s", waiting, (int)g_onStop.size(), OnStopAge(age).c_str(),
+    _snprintf(b, 159, "[DOORTEST] onstop DONE: %d of %d change(s) with a write sent and not answered, %s%s", waiting, (int)g_onStop.size(), OnStopAge(age).c_str(),
               (age >= 0.0 && age < coopdoor::kOnStopDueS) ? " - A MAP CAME: the world server is not stopped" : "");
     b[159] = 0;
     DebugLog(b);
@@ -6465,6 +7047,90 @@ std::string DoorsKeptApply(void* door, int state, int locked, int wants)
     o[199] = 0;
     return std::string(o);
 }
+/* the door's lock now, by the engine's own test (cooptake1::DoorLockShuts); a door or lock that cannot be read counts as locked. ANY THREAD */
+int DoorsLockShuts(void* door)
+{
+    __try
+    {
+        const char* const d = (const char*)door;
+        const char* const lk = *(const char* const*)(d + kDoorLockPtr);
+        if (lk == 0) return cooptake1::DoorLockShuts(1, 0, 0, 0, 0, 0);
+        return cooptake1::DoorLockShuts(1, 1, *(const unsigned char*)(lk + kLockLocked), *(const unsigned char*)(lk + kDoorRecLockBroken),
+                                        *(const unsigned char*)(d + kDoorBroken), *(const int*)(lk + kDoorRecLockLevel));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return cooptake1::DoorLockShuts(0, 0, 0, 0, 0, 0); }
+}
+/* ---- THE DOORS THAT HOLD A VISITOR IN (wayout.cpp, /unstuck; the rules are common/wayout.h THE LOCKED DOORS) ---- */
+const size_t kDoorSetUp = 0x360;     /* bool isSetupComplete: the three places below are filled in, in game units of the world */
+const size_t kDoorShutAt = 0x3B0, kDoorOuterAt = 0x3BC, kDoorInnerAt = 0x3C8;
+const size_t kDoorHalfSize = 0x288;  /* the second half of the building's box +0x27C (centre, half-size) */
+/* 1 = *v holds the closed door's middle, half its size, its outer and its inner point; 0 = not set up yet, its model not loaded, or unread */
+int DoorPlacePod(const void* door, float* v)
+{
+    static const size_t at[4] = { kDoorShutAt, kDoorHalfSize, kDoorOuterAt, kDoorInnerAt };
+    __try
+    {
+        const char* const d = (const char*)door;
+        if (*(const unsigned char*)(d + kDoorSetUp) == 0) return 0;
+        for (int i = 0; i < 4; ++i) for (int k = 0; k < 3; ++k) v[i * 3 + k] = *(const float*)(d + at[i] + (size_t)k * 4);
+        return v[3] > 0.0f ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* 1 = this door of a loaded house is not open and this game's player may not open it now, by the question the open itself is refused with */
+int DoorHoldsNow(void* door)
+{
+    int s = 0, amount = 0, l = 0, w = 0, b = 0;
+    if (DoorPlausible(door) == 0 || DoorReadPod(door, &s, &amount, &l, &w, &b) == 0 || s == coopdoor::kDoorOpen || s == coopdoor::kDoorOpening) return 0;
+    return PolicyDoorOpenRefused(door, 0, 1, DoorsLockShuts(door)) != 0 ? 1 : 0;
+}
+int DoorsLockedIn(const wayout::Spot& at, int area, wayout::Doors* list)
+{
+    if (RoleIsSingle() || BasePolicyValue() != kPolicyOwner) return 0;   /* PolicyDoorOpenRefused refuses nothing then */
+    Sector sec = SectorOf(at.p[0], at.p[2]);
+    const int part = area == 0 ? 4 : (area <= 4 ? area - 1 : area);   /* the character's own area first: its doors always have room in the list */
+    sec.x += part % 3 - 1; sec.y += part / 3 - 1;
+    if (sec.x < 0 || sec.x > 63 || sec.y < 0 || sec.y > 63 || wayout::AreaAway((unsigned int)(sec.x + 256 * sec.y), at) > wayout::kWide) return 1;
+    static BuildingList houses;
+    int cut = 0;
+    const int n = LoadedBuildingsInSector(sec.x, sec.y, &houses, &cut);
+    if (n < 0 || cut != 0) ++list->unread;
+    for (int i = 0; i < n; ++i)
+    {
+        void* elems[32];
+        int cnt = 0, raw = 0;
+        if (DoorArrayPod(houses[i], elems, 32, &cnt, &raw) == 0) continue;
+        for (int k = 0; k < cnt; ++k)
+        {
+            if (DoorHoldsNow(elems[k]) == 0) continue;
+            float v[12];
+            if (DoorPlacePod(elems[k], v) == 0) { ++list->unread; continue; }
+            wayout::Spot shut;
+            for (int c = 0; c < 3; ++c) shut.p[c] = v[c];
+            if (wayout::FlatDist(shut, at) > wayout::kWide) continue;
+            wayout::Door d;
+            d.door = elems[k]; d.house = houses[i]; d.area[0] = sec.x; d.area[1] = sec.y; d.met = 0;
+            wayout::DoorBox(&d, v, v + 3, v + 6, v + 9);
+            wayout::DoorAdd(list, d);
+        }
+    }
+    return 1;
+}
+int DoorsStillHold(const wayout::Door* doors, int count)
+{
+    static BuildingList houses;
+    int n = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const wayout::Door& d = doors[i];
+        if (i == 0 || d.area[0] != doors[i - 1].area[0] || d.area[1] != doors[i - 1].area[1]) n = LoadedBuildingsInSector(d.area[0], d.area[1], &houses, 0);
+        int here = 0;
+        for (int k = 0; k < n && here == 0; ++k) if (houses[k] == d.house) here = 1;
+        /* the house and the door are read only once the engine lists them */
+        if (here == 0 || DoorOwnerListsPod((void*)d.house, (void*)d.door) == 0 || DoorHoldsNow((void*)d.door) == 0) return 0;
+    }
+    return 1;
+}
 /* KEPT / TEST-ONLY (build.cpp's kept lay, bldstate, bldset): the door's DoorLock (+0x370); 0 = none or unreadable */
 void* DoorsLockOf(void* door)
 {
@@ -6475,7 +7141,6 @@ void* DoorsLockOf(void* door)
 
 /* ---- A BUILT PIECE'S DOORS ON ITS RECORD (build.cpp PcrDoorsRead / PcdApplyDoors / BdDoorHitHere) ---- */
 const size_t kDoorRecHealth = 0x164, kDoorRecHealthMax = 0x188;   /* the door's health (vt+0x228 returns this+0x160; the hit and the repair move +4) and its max */
-const size_t kDoorRecLockLevel = 0x00, kDoorRecLockBroken = 0x21;   /* the DoorLock's level (0..100) and its broken flag */
 const size_t kVtDoorSetBroken = 0x310;   /* DoorStuff::setBroken (1.0.65 0x2ADC60): writes +0x3EC only */
 typedef void (*DoorSetBrokenFn)(void* door, bool broken);
 /* 1 = the door's parent (+0x368) lists it, at *indexOut. ANY THREAD: guarded plain reads and pointer compares only */

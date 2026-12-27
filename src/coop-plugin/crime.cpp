@@ -29,6 +29,8 @@
 #include "net/session.h"    /* IsUidMine, OwnedUidsSnapshot, SendCrime, UidOwnedByPeer, SessionLinkGen */
 #include "../common/crimewire.h"
 #include "../common/bountywire.h"   /* crime5 */
+#include "../common/owncarry.h"     /* the escaped-prisoner mark at a lift out of a cage */
+#include "team.h"                   /* TeamSameAnyThread */
 #include "../common/causelines.h"   /* T-1610 a: the [CRIME] own crime line's gate key */
 #include "replicate.h"      /* T-1610 a: OwnInsideSaid - the building this game last said its character is in */
 #include "zones.h"          /* T-1610 a: SectorOf - the line's area */
@@ -57,6 +59,10 @@ static swlogbudget::Gate s_rlCrimeL202;   /* [CRIME] */
 static swlogbudget::Gate s_rlCrimeL2137;   /* [CRIME] */
 static swlogbudget::Gate s_rlK1Lines;   /* [CRIME] */
 static swlogbudget::Gate s_rlBLines;   /* [BOUNTY] line */
+static swlogbudget::Gate s_rlKidnapMark;   /* [CRIME] carried off */
+#ifdef SW_DEV_BUILD
+static swlogbudget::Gate s_rlWitnessSeen;   /* [TEST] witness */
+#endif
 
 namespace coop {
 /* T-1293: the thread inside ApplyRemoteHit's played hit right now (0 none) - combat.cpp sets it around that one engine call (the
@@ -848,10 +854,44 @@ void detour_timeSet(void* bountyManager, float seconds)
     CrimeEvNoteAs(bountyManager, kCrNoteTimeSet, oldT, newT);
 }
 
+/* A TEAMMATE'S CAGE COUNTS AS THE PLAYER'S OWN: no 'escaped prisoner' mark (owncarry.h CageLiftMarkNoted / CageLiftMarkUndone). The lift order
+   0x34FB80 calls setCrime 12 on the prisoner just before it sets the mark and the pick-up (getPickedUp 0x5CE300) just after: the note is made
+   at the first hook, the mark put back at the second. The thread id is written last and only its own thread uses the note. ANY THREAD. */
+const size_t kCrStateRec = 0x1A0;       /* Character: its state record */
+const size_t kCrRecEscaped = 0xE8;      /* the record: 'escaped prisoner' (a byte), taken off by the engine at the next caging */
+void* volatile g_cageLiftWho = 0;
+volatile DWORD g_cageLiftAt = 0, g_cageLiftTid = 0;
+volatile LONG64 g_cageLiftNoted = 0, g_cageLiftUndone = 0;
+int CrEscapedPod(const void* body, int clear)   /* the mark as read (1 / 0, -1 unread); clear != 0: taken off */
+{
+    __try
+    {
+        unsigned char* const rec = *(unsigned char* const*)((const char*)body + kCrStateRec);
+        if ((uintptr_t)rec < 0x10000u) return -1;
+        const int was = rec[kCrRecEscaped] != 0 ? 1 : 0;
+        if (clear != 0) rec[kCrRecEscaped] = 0;
+        return was;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+void CageLiftNote(const void* bountyManager, int crime, void* cageFaction)
+{
+    if (crime != owncarry::kCrimeEscape) return;
+    const int slot = StandInSlotOf((::Faction*)cageFaction);
+    const void* who = 0;
+    if (slot < 0 || !CrBmCharPod(bountyManager, &who) || who == 0) return;
+    if (!owncarry::CageLiftMarkNoted(crime, TeamSameAnyThread(MySlotForWire(), slot), CrEscapedPod(who, 0))) return;
+    g_cageLiftTid = 0;
+    g_cageLiftWho = (void*)who; g_cageLiftAt = ::GetTickCount();
+    g_cageLiftTid = ::GetCurrentThreadId();
+    ::InterlockedIncrement64(&g_cageLiftNoted);
+}
+
 DWORD g_caughtInNotifyTid = 0;   /* T-1131 fold 2: the main thread inside the caught roll's notifyCrimeWitnessed (0 none) */
 int g_caughtRecorded = 0;         /* ... and the crime its setCrime recorded there (0 = none / refused) */
 bool detour_setCrime(void* bountyManager, int crime, void* againstFaction, const void* againstWho)
 {
+    CageLiftNote(bountyManager, crime, againstFaction);
     if (PvpRefuse(bountyManager, crime, againstFaction))
     {
         ::InterlockedIncrement64(&g_pvpRefused);
@@ -1007,8 +1047,8 @@ int SightPatch(uintptr_t site, const unsigned char* orig, SightCells** out, cons
 struct CopyMark { int crime; DWORD ms; DWORD runOutMs; };
 std::map<unsigned int, CopyMark> g_copyMark;
 std::map<unsigned int, int> g_ownerKnown;
-struct OwnerAt { float expiry; DWORD ms; };
-std::map<unsigned int, OwnerAt> g_ownerKnownAt;   /* the owner's last state's expiry for each copy, and when it was applied here */
+struct OwnerAt { float expiry; DWORD ms; unsigned int victimUid; };
+std::map<unsigned int, OwnerAt> g_ownerKnownAt;   /* the owner's last state's expiry and victim for each copy, and when it was applied here */
 long long g_copyReSent = 0;                        /* kind 1 sent again: re-recorded here while the owner's was near its end */
 std::map<unsigned int, coopcrime::CrimeState> g_copyOut;
 struct K1In { unsigned int uid; coopcrime::CrimeState s; unsigned int fromPeer; };
@@ -1034,7 +1074,7 @@ long long g_ownerK1Recv = 0, g_ownerK1Applied = 0, g_ownerK1Refused = 0, g_owner
           g_ownerK1Bad = 0, g_ownerK1Engine = 0, g_ownerK1NoChar = 0, g_ownerK1Overflow = 0, g_ownerK1Dropped = 0, g_ownerK1NoFaction = 0;
 long long g_clearsKeptLocal = 0, g_localCrimeEnded = 0;
 long long g_k1Lines = 0;
-volatile LONG64 g_witnessEv[4] = { 0, 0, 0, 0 }, g_witnessEvRepl[4] = { 0, 0, 0, 0 };   /* 0x29, 0x2A, 8, 0x11 */
+volatile LONG64 g_witnessEv[5] = { 0, 0, 0, 0, 0 }, g_witnessEvRepl[5] = { 0, 0, 0, 0, 0 };   /* 0x29, 0x2A, 8, 0x11, 0x3A */
 
 void K1Log(const char* what, unsigned int uid, const coopcrime::CrimeState& s, const char* extra)
 {
@@ -1408,6 +1448,7 @@ void CaughtSentLog(const CaughtPend& p, const coopcrime::CrimeState& s, const ch
 void CaughtRunLocal(const CaughtPend& p, void* w, void* t, void* dlg, bool runMem, int sendRc, const char* at)
 {
     unsigned long long er = 0;
+    TalkCopyEventRunsHere(dlg, (int)p.ev);   /* the watcher's own game was not told: the copy's lines act here (speech.cpp) */
     const int evOk = (orig_caughtAlert != 0) ? CaughtCallAlertPod(orig_caughtAlert, dlg, t, (unsigned int)p.ev, p.flag, &er) : 0;
     int memOk = -1;
     if (runMem && p.ev == coopcrime::kCaughtEvCaught && orig_caughtMem != 0) memOk = CaughtCallMemPod(orig_caughtMem, w, t, 4);
@@ -1510,7 +1551,12 @@ unsigned long long CaughtAtRoll(void* dlg, void* who, unsigned int ev, char flag
     const bool route = onMain && wCopy && tMine && hooksReady && net::CaughtRouteOpen(wu);
     const int d = coopcrime::CaughtForwardDecide((int)ev, wCopy, tMine, onMain, route);
     if (d == coopcrime::kCaughtPass) return orig_caughtAlert(dlg, who, ev, flag);
-    if (d == coopcrime::kCaughtLocalOffMain) { ::InterlockedIncrement64(&g_caughtOffMain); return orig_caughtAlert(dlg, who, ev, flag); }
+    if (d == coopcrime::kCaughtLocalOffMain)
+    {
+        ::InterlockedIncrement64(&g_caughtOffMain);
+        TalkCopyEventRunsHere(dlg, (int)ev);   /* not forwarded: the copy's lines act here */
+        return orig_caughtAlert(dlg, who, ev, flag);
+    }
     if (g_caughtPend.active != 0)   /* a held event 8 the crime-record / memory-note calls never ended (not expected: straight-line code) */
     {
         const CaughtPend old = g_caughtPend;
@@ -1525,6 +1571,7 @@ unsigned long long CaughtAtRoll(void* dlg, void* who, unsigned int ev, char flag
         std::sprintf(b, "[CRIME] caught -> watcher uid=%u thief uid=%u ev=0x%X NOT forwarded: %s - the copy's own reaction runs here (as before)",
                      wu, tu, ev, hooksReady ? "no road to the watcher's owner" : "the crime-record hook is not installed");
         DebugLog(std::string(b));
+        TalkCopyEventRunsHere(dlg, (int)ev);   /* not forwarded: the copy's lines act here */
         return orig_caughtAlert(dlg, who, ev, flag);
     }
     ++g_caughtFwd[0];
@@ -1905,8 +1952,14 @@ void CrimeEventDrainTick()
     }
 }
 
+#ifdef SW_DEV_BUILD
+static void WitnessSeenSay(bool drop);
+#endif
 void CrimeTick()
 {
+#ifdef SW_DEV_BUILD
+    WitnessSeenSay(EngineWritesBlocked());
+#endif
     if (EngineWritesBlocked())
     {
         CaughtPendFlush(true);   /* T-1131 (review fold 1 M1): a held event 8 is dropped with a line while the world loads or tears down */
@@ -2067,7 +2120,7 @@ void ApplyRemoteCaught(unsigned int thiefUid, const coopcrime::CrimeState& s, co
 void CrimeNoteWitnessEvent(int what, const void* who)
 {
     int i = -1;
-    if (what == 0x29) i = 0; else if (what == 0x2A) i = 1; else if (what == 8) i = 2; else if (what == 0x11) i = 3;
+    if (what == 0x29) i = 0; else if (what == 0x2A) i = 1; else if (what == 8) i = 2; else if (what == 0x11) i = 3; else if (what == 0x3A) i = 4;
     if (i < 0) return;
     ::InterlockedIncrement64(&g_witnessEv[i]);
     /* `who` is the character the event is about (the offender); counted when it is another player's character's copy */
@@ -2075,6 +2128,47 @@ void CrimeNoteWitnessEvent(int what, const void* who)
     if (who != 0 && CrFactionOf((::Character*)who, &of) && of != 0 && ((void*)of == g_crimePeer || IsPeerFaction(of)))
         ::InterlockedIncrement64(&g_witnessEvRepl[i]);
 }
+#ifdef SW_DEV_BUILD
+/* TEST build only: who raised 0x11 / 0x3A about whom since the last look (kWitSeen pairs; more are counted). Under g_crEvLock. */
+struct WitSeen { int ev; const void* watcher; const void* who; long n; };
+const int kWitSeen = 32;
+static WitSeen g_witSeen[kWitSeen];
+static int g_witSeenN = 0;
+static long g_witSeenLost = 0;
+void CrimeWitnessSeenNote(int what, const void* watcher, const void* who)
+{
+    if ((what != 0x11 && what != 0x3A) || who == 0 || g_crEvLockInit == 0) return;
+    ::EnterCriticalSection(&g_crEvLock);
+    int i = 0;
+    while (i < g_witSeenN && !(g_witSeen[i].ev == what && g_witSeen[i].watcher == watcher && g_witSeen[i].who == who)) ++i;
+    if (i < g_witSeenN) ++g_witSeen[i].n;
+    else if (g_witSeenN < kWitSeen) { WitSeen w; w.ev = what; w.watcher = watcher; w.who = who; w.n = 1; g_witSeen[g_witSeenN++] = w; }
+    else ++g_witSeenLost;
+    ::LeaveCriticalSection(&g_crEvLock);
+}
+/* MAIN THREAD (CrimeTick): the noted pairs, one line each; while a world loads they are dropped */
+static void WitnessSeenSay(bool drop)
+{
+    if (g_crEvLockInit == 0) return;
+    WitSeen w[kWitSeen]; int n = 0; long lost = 0;
+    ::EnterCriticalSection(&g_crEvLock);
+    n = g_witSeenN; std::memcpy(w, g_witSeen, sizeof(w)); lost = g_witSeenLost;
+    g_witSeenN = 0; g_witSeenLost = 0;
+    ::LeaveCriticalSection(&g_crEvLock);
+    if (drop) return;
+    for (int i = 0; i < n; ++i)
+    {
+        const unsigned int wu = w[i].watcher != 0 ? FindSpawnedUid((void*)w[i].watcher) : 0u, u = FindSpawnedUid((void*)w[i].who);
+        ::Character* const c = u != 0 ? FindSpawned(u) : 0;
+        int crime = -1; float left = -1.0f;
+        if (c != 0) CrReadCrime(c, &crime, &left);
+        char b[240];
+        std::sprintf(b, "[TEST] witness ev=0x%X %s about uid=%u by watcher uid=%u watcherMine=%d times=%ld crime=%d expiry=%.1f lost=%ld", (unsigned int)w[i].ev,
+                     w[i].ev == 0x11 ? "intruder" : "carries-off", u, wu, wu != 0 && net::IsUidMine(wu) ? 1 : 0, w[i].n, crime, CrClampForLog(left), lost);
+        SW_RATELOG(s_rlWitnessSeen, "[TEST] witness", u, SW_UIDKEY, std::string(b));
+    }
+}
+#endif
 
 void CrimeNoteMalformed() { ++g_malformed; }
 void CrimeNoteDroppedBlocked() { ++g_droppedBlocked; }
@@ -2205,6 +2299,68 @@ static void CrimeHeldDrain()
     }
 }
 
+/* CARRYING SOMEBODY OFF (crimewire.h KidnapMarkDecide): the engine's 'kidnapped' mark, one byte of the body's state record, set here on a
+   body THIS game runs when the carrier's owner says so by crime 15. Set where the engine's own Kidnap step sets it (0x355270 writes the
+   byte itself, there is no routine for it), at two moments: when that crime arrives, and when the carrier picks the body up here - a body
+   that lay in a bed of its own town had the mark taken off again before the pick-up.
+   ITS END is the engine's own: this game runs the body, so its step 0x851B60 looks at the mark and takes it off once the body is carried by
+   an ally or lies in a bed of its own town. That step finds the carrier by the body's own hand (+0x380), a copy like any other. */
+const size_t kCrRecKidnapped = 0xE9;    /* the state record: the mark (a byte) */
+static long long g_kidnapMark[5] = { 0, 0, 0, 0, 0 };   /* set, had it already, a slave, slave state unread, no record or faulted */
+static int StateMarkPod(void* body, size_t mark)   /* 1 set now, 0 had it already, -1 not written */
+{
+    __try
+    {
+        unsigned char* const rec = *(unsigned char* const*)((const char*)body + kCrStateRec);
+        if ((uintptr_t)rec < 0x10000u) return -1;
+        if (rec[mark] != 0) return 0;
+        rec[mark] = 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static void KidnapMark(int ownerCrime, unsigned int crimeVictim, unsigned int carrierUid, unsigned int bodyUid, const char* when)
+{
+    if (ownerCrime != coopcrime::kCrimeKidnap) return;
+    ::Character* const body = FindSpawned(bodyUid);
+    if (body == 0) return;
+    const int d = coopcrime::KidnapMarkDecide(ownerCrime, crimeVictim, bodyUid, net::IsUidMine(bodyUid), SlaveStateOfCharacter(body));
+    if (d == coopcrime::kKidnapNone) return;
+    if (d == coopcrime::kKidnapSlave) { ++g_kidnapMark[2]; return; }
+    const int r = d == coopcrime::kKidnapSet ? StateMarkPod((void*)body, kCrRecKidnapped) : -1;
+    if (r == 0) { ++g_kidnapMark[1]; return; }
+    ++g_kidnapMark[r == 1 ? 0 : (d == coopcrime::kKidnapUnread ? 3 : 4)];
+    char b[240];
+    std::sprintf(b, "[CRIME] carried off: body uid=%u carrier uid=%u - %s (%s)", bodyUid, carrierUid,
+                 r == 1 ? "marked as kidnapped, so this game's people react to it" : (d == coopcrime::kKidnapUnread ? "NOT marked: slave state unreadable" : "NOT marked: the write did not go through"), when);
+    SW_RATELOG(s_rlKidnapMark, "[CRIME] carried off", bodyUid, SW_UIDKEY, std::string(b));
+}
+void CrimeCarriedOffPickup(unsigned int carrierUid, unsigned int bodyUid)
+{
+    const std::map<unsigned int, int>::const_iterator k = g_ownerKnown.find(carrierUid);
+    const std::map<unsigned int, OwnerAt>::const_iterator at = g_ownerKnownAt.find(carrierUid);
+    if (k != g_ownerKnown.end() && at != g_ownerKnownAt.end()) KidnapMark(k->second, at->second.victimUid, carrierUid, bodyUid, "at the pick-up");
+}
+/* LIFTED OUT OF A CAGE. The engine's lift order 0x34FB80 records crime 7 on the carrier and crime 12 on the prisoner (which setCrime itself
+   refuses while the prisoner is still caged), and sets the prisoner's 'escaped prisoner' mark, all before the pick-up. The carrier's own game
+   runs that order: the crime is recorded there and travels as every crime; the mark does not travel, and every other game lifts its own body or
+   its copy with the pick-up alone, so the mark is set here. */
+int CrimeLiftedFromCage(unsigned int bodyUid)
+{
+    ::Character* const body = FindSpawned(bodyUid);
+    return body != 0 ? StateMarkPod((void*)body, kCrRecEscaped) : -1;
+}
+
+/* the pick-up hook (handoff.cpp detour_lhPickedUp): the lift out of a teammate's cage noted by CageLiftNote just now loses its mark. ANY THREAD */
+void CageLiftPickedUp(void* body)
+{
+    if (g_cageLiftTid == 0 || g_cageLiftTid != ::GetCurrentThreadId()) return;
+    if (!owncarry::CageLiftMarkUndone(g_cageLiftWho == body, true, (int)(::GetTickCount() - g_cageLiftAt))) return;
+    g_cageLiftTid = 0;
+    if (CrEscapedPod(body, 1) == 1) ::InterlockedIncrement64(&g_cageLiftUndone);
+}
+int EscapedMarkOf(const void* body) { return body != 0 ? CrEscapedPod(body, 0) : -1; }
+
 // MAIN THREAD, worker paused (combat.cpp detour_tsRagdollUpdates).
 static void CrimeApplyDrainBody()
 {
@@ -2253,7 +2409,7 @@ static void CrimeApplyDrainBody()
         std::map<unsigned int, int>::const_iterator pk = g_ownerKnown.find(uid);
         const int prevKnown = pk != g_ownerKnown.end() ? pk->second : 0;   /* the owner's previous state for this copy */
         g_ownerKnown[uid] = s.crime;   /* kind 1: what the owner holds for this copy */
-        { OwnerAt at; at.expiry = s.expiry; at.ms = ::GetTickCount(); g_ownerKnownAt[uid] = at; }   /* and how long it has left */
+        { OwnerAt at; at.expiry = s.expiry; at.ms = ::GetTickCount(); at.victimUid = s.victimUid; g_ownerKnownAt[uid] = at; }   /* and how long it has left */
         if (s.crime == 0)
         {
             if (CopyClearKept(uid, before, s)) continue;   /* a crime recorded here, not yet in the owner's state */
@@ -2281,6 +2437,7 @@ static void CrimeApplyDrainBody()
         unsigned int w[5] = { 0, 0, 0, 0, 0 };
         ::Character* v = (s.victimUid != 0) ? FindSpawned(s.victimUid) : 0;
         if (v == 0 || !CrReadOwnHand(v, w)) { ++g_victimNone; std::memset(w, 0, sizeof(w)); }
+        if (v != 0) KidnapMark(s.crime, s.victimUid, uid, s.victimUid, "with the carrier's crime");
         /* the lever's order (speech.cpp CrimeTestDrain): hand(index, serial, type, container, containerStamp) from +0x60.. */
         const hand h(w[3], w[4], (itemType)w[0], w[1], w[2]);
         int exp = (int)(s.expiry + 0.5f);
@@ -2381,8 +2538,8 @@ void ReportCrime()
     std::sprintf(cw, " copySideWrites[queued,sent,applied,refused]=%lld,%lld,%lld,%lld"
                  " copySide[captured,capOverflow,notRecorded,already,playerVictim,gone,dropped,sendRetry,sidTooLong,marks,waiting]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%u,%u"
                  " ownerApplied[kind1,kind2]=%lld,%lld ownerKind1[recv,notMine,playerVictim,bad,engine,noChar,noFaction,overflow,dropped]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " clearsKeptLocal=%lld localCrimeEnded=%lld reSent=%lld trespassSite[state,hits,lookerRefused]=%ld,%lld,%lld witnessEvents[0x29,0x2A,8,0x11]=%lld,%lld,%lld,%lld"
-                 " witnessEventsAboutReplicated[0x29,0x2A,8,0x11]=%lld,%lld,%lld,%lld"
+                 " clearsKeptLocal=%lld localCrimeEnded=%lld reSent=%lld trespassSite[state,hits,lookerRefused]=%ld,%lld,%lld witnessEvents[0x29,0x2A,8,0x11,0x3A]=%lld,%lld,%lld,%lld,%lld"
+                 " witnessEventsAboutReplicated[0x29,0x2A,8,0x11,0x3A]=%lld,%lld,%lld,%lld,%lld"
                  " trespassSetCrime[calls,recorded,onOtherPlayer,recordedOnOtherPlayer]=%lld,%lld,%lld,%lld copyHeldNotes[ownerRefused,bountyAdded]=%lld,%lld",
                  g_copyQueued, g_copySent, g_ownerK1Applied, g_ownerK1Refused,
                  (long long)g_copyCaptured, (long long)g_copyCapOverflow, g_copyNotRecorded, g_copyAlready, g_copyPlayerVictim, g_copyGone,
@@ -2391,13 +2548,15 @@ void ReportCrime()
                  g_ownerK1Engine, g_ownerK1NoChar, g_ownerK1NoFaction, g_ownerK1Overflow, g_ownerK1Dropped,
                  g_clearsKeptLocal, g_localCrimeEnded, g_copyReSent, (long)g_trespassState, g_trespassCells != 0 ? (long long)g_trespassCells->hits : -1LL,
                  g_trespassCells != 0 ? (long long)g_trespassCells->lookerRefused : -1LL,
-                 (long long)g_witnessEv[0], (long long)g_witnessEv[1], (long long)g_witnessEv[2], (long long)g_witnessEv[3],
-                 (long long)g_witnessEvRepl[0], (long long)g_witnessEvRepl[1], (long long)g_witnessEvRepl[2], (long long)g_witnessEvRepl[3],
+                 (long long)g_witnessEv[0], (long long)g_witnessEv[1], (long long)g_witnessEv[2], (long long)g_witnessEv[3], (long long)g_witnessEv[4],
+                 (long long)g_witnessEvRepl[0], (long long)g_witnessEvRepl[1], (long long)g_witnessEvRepl[2], (long long)g_witnessEvRepl[3], (long long)g_witnessEvRepl[4],
                  (long long)g_trespassSet[0], (long long)g_trespassSet[1], (long long)g_trespassSet[2], (long long)g_trespassSet[3],
                  g_copyLiveNote[0], g_copyLiveNote[1]);
-    char rp[160];   /* T-1293 */
-    std::sprintf(rp, " copyCrimeInReplaySkipped=%lld copyReplayHeld[skipped,now]=%lld,%u", (long long)g_copyCrimeInReplaySkipped,
-                 g_copyReplayHeldSkipped, (unsigned int)g_copyReplayHeld.size());
+    char rp[420];
+    std::sprintf(rp, " copyCrimeInReplaySkipped=%lld copyReplayHeld[skipped,now]=%lld,%u carriedOffMark[set,had,slave,slaveUnread,failed]=%lld,%lld,%lld,%lld,%lld"
+                 " teamCageLift[noted,markPutBack]=%lld,%lld",
+                 (long long)g_copyCrimeInReplaySkipped, g_copyReplayHeldSkipped, (unsigned int)g_copyReplayHeld.size(),
+                 g_kidnapMark[0], g_kidnapMark[1], g_kidnapMark[2], g_kidnapMark[3], g_kidnapMark[4], (long long)g_cageLiftNoted, (long long)g_cageLiftUndone);
     char ev[768];   /* T-1442 step 5; fix attempt 2 (F1466): notes by who (the setter's and notify's after-notes), lost time-left records, the setter's hook */
     std::sprintf(ev, " crimeEvent[noted,sent,unchanged,gone,notMine,overflow,already,failed,failedReSet,dropped,notedSetCrime,notedNotifyAfter,notedTimeSet,timeSetLost,timeSetHook,setByLost]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld,%lld"
                  " backstop[expiry,heldBack,pendingNote,lateExpiry,linkReset,fresh,missed,retryAfterFailedSend]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld",

@@ -15,8 +15,10 @@
 #include "../common/areaaway.h"   /* T-1587 (F2577): the AREAMAP's away trailer - areas the world server keeps for a game cut off with them open */
 #include "../common/orphanhold.h"   /* T-306 (owner decision 226; fold 1): when an orphaned zone tick sends its player sector as unknown, swept by the offline suite */
 #include "../common/townverwire.h"   /* TvKey - the placed-town key the world server stores */
+#include "../common/townrefill.h"   /* PlacedTown - TownPlacedList */
 #include "../common/presence.h"   /* M11 C1: is another player in this world - the old link or the roster (PresenceDecide) */
 #include "../common/peergone.h"   /* M8 review F9: the loaded-bit rule of a departure (PeerGoneMaskBits), swept by the offline suite */
+#include "../common/arealook.h"   /* AreaNearKey, StampAdd: a lookup in an area that is not loaded, and the building list kept while nothing changed */
 #include "../common/loadedzones.h"   /* the loaded set from the engine's active-zone list (SectorOfZoneAt, Normalise, CountSources), swept by the offline suite */
 #include "../common/liveowner.h"   /* EngineKeepsAt - the engine's keep rule, swept by the offline suite */
 #include "../common/townnear.h"   /* T-795 step 4: the townnear reply line, swept by the offline suite */
@@ -350,6 +352,7 @@ long long g_posLoadedFault = 0, g_posLoadedNoZm = 0;
 int g_orphanCentreValid = 0; float g_orphanX = 0.0f, g_orphanY = 0.0f, g_orphanZ = 0.0f;
 int g_orphanRun = 0;   /* consecutive orphaned ticks in the current spell, this one included; 0 = the tick is live */
 long long g_orphanTicks = 0, g_orphanEntered = 0, g_orphanEnded = 0, g_orphanSentUnknown = 0;
+int g_areasWorldSaid = 0;   /* T-1724: a regular AREAS of a world is on the wire and that world's end is not (ZonesAreasLeave) */
 int g_areasLastNonEmpty = 0; volatile LONG g_areasLeaveOwed = 0; long long g_areasLeaveSent = 0;   /* M6 fold 1: the last AREAS sent listed sectors / a teardown owes one empty AREAS / how many went (ZonesAreasLeave) */
 /* T-1442 step 1: the holder each applied area map named per area (ApplyRelayAreaMap, an empty map too) - one [ZONES] holder line per
    area whose holder changed, to or from nobody included (-1 = nobody: no row, or a row naming nobody); the first kHolderLinesMax, the
@@ -380,6 +383,7 @@ volatile LONG64 g_areaEvLoaded = 0, g_areaEvUnloaded = 0, g_areaEvUnnamed = 0, g
 int g_earlyHaveRegular = 0, g_earlyLastLoading = 0; float g_earlyLastPy = 0.0f;
 std::vector<loadedzones::Area> g_earlyLastAreas; std::vector<int> g_earlyLastPs;
 std::vector<int> g_lastSentXY; int g_lastSentLoading = 0;
+long long g_areasScreenClosedSent = 0;   /* T-1665: reports sent at once because the new-game character screen closed (ZonesScreenClosedReport) */
 int g_regularThisWorld = 0;   /* T-1547: a regular AREAS of this world is on the wire (ZonesSendLoadingMark builds on it); 0 at the world's teardown */   /* the areas and loading mark of the last AREAS on the wire (regular or early) */
 long long g_areasEarlySent = 0, g_areasEarlySame = 0, g_areasEarlyReads = 0, g_areasEarlyCleared = 0, g_areasRegularSent = 0, g_earlyLines = 0, g_earlyLinesQuiet = 0;
 LONG g_earlyLoggedSeq = -1;
@@ -760,14 +764,15 @@ void ForgetPlayerHaloTS()
 /* T-274 (t274-zone-scan.md S1): ONE zone's walk - the per-zone loop LoadedBuildings and LoadedBuildingsInSector share (one copy of
    it). Every thing of the zone's content that passes BuildingInfoPod is appended to out[written..cap); returns the new count. The
    flags are LoadedBuildings' (see its notes): a content pointer that will not read is skipped UNFLAGGED (the deactivateAll case,
-   P7g L-4), an object array that will not read (or claims more than 20,000 things) raises `truncated` (P7a), and so does a walk
+   P7g L-4), an object array that will not read (or claims more than kZoneThingsSane things) raises `truncated` (P7a), and so does a walk
    that stopped with things unexamined (P7g M-2 - it counts BUILDINGS LOST, not zones that are merely large; the index is hoisted
    for that test, C89 declaration). */
+const unsigned kZoneThingsSane = 200000;   /* one area's objects: a count past this is not a count */
 int ZoneBuildingsOfPod(void* zone, void** out, int cap, int written, int* truncated)
 {
     void* content = ContentOfZonePod(zone); if (!PlausiblePod(content)) return written;
     void** arr = 0; unsigned n = 0;
-    if (!ReadThingsPod(content, &arr, &n) || !PlausiblePod(arr) || n > 20000)
+    if (!ReadThingsPod(content, &arr, &n) || !PlausiblePod(arr) || n > kZoneThingsSane)
     { if (truncated != 0) *truncated = 1; return written; }   /* P7a: a whole zone skipped is a truncation */
     unsigned k = 0;
     for (; k < n && written < cap; ++k)
@@ -779,6 +784,30 @@ int ZoneBuildingsOfPod(void* zone, void** out, int cap, int written, int* trunca
     }
     if (truncated != 0 && k < n) *truncated = 1;   /* the output cap bit: things in this zone unexamined */
     return written;
+}
+/* The same into a list that is first made long enough for everything this zone holds. No memory for it: what fits is written and
+   ZoneBuildingsOfPod raises `truncated` if something did not. */
+int ZoneBuildingsGrow(void* zone, BuildingList* out, int written, int* truncated)
+{
+    void* content = ContentOfZonePod(zone);
+    void** arr = 0; unsigned n = 0;
+    if (PlausiblePod(content) && ReadThingsPod(content, &arr, &n) && n <= kZoneThingsSane) growlist::GrowRoom(out, written, written + (int)n);
+    return ZoneBuildingsOfPod(zone, out->at, out->room, written, truncated);
+}
+/* One zone's object array added to a list's sum, the pointers only. 0 = it did not read. */
+int ZoneStampPod(void* zone, unsigned long long* h)
+{
+    void* content = ContentOfZonePod(zone);
+    *h = arealook::StampAdd(*h, (unsigned long long)(uintptr_t)zone);
+    *h = arealook::StampAdd(*h, (unsigned long long)(uintptr_t)content);
+    if (!PlausiblePod(content)) return 1;   /* a zone that is going: the walk skips it too */
+    void** arr = 0; unsigned n = 0;
+    if (!ReadThingsPod(content, &arr, &n) || !PlausiblePod(arr) || n > kZoneThingsSane) return 0;
+    unsigned long long s = arealook::StampAdd(*h, (unsigned long long)n);
+    __try { for (unsigned k = 0; k < n; ++k) s = arealook::StampAdd(s, (unsigned long long)(uintptr_t)arr[k]); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    *h = s;
+    return 1;
 }
 
 } // namespace
@@ -818,44 +847,45 @@ std::string OwnBuildingCommand() { void* zm = ZoneManagerPtr(); if (!PlausiblePo
 
 // E22c (P6e). See zones.h. `BuildingInfoPod` IS the "is this thing a building" test (it answers 0 for
 // anything whose getDataType is not BUILDING) and it is called here rather than re-implemented, for the
-// reason lesson 11 gives: a predicate kept in step by hand is a predicate that drifts. The 64-zone and
-// 20,000-object bounds are the ones the two existing levers already refuse beyond.
-/* P7a (review-p6t MEDIUM-3). THE THREE SILENT TRUNCATIONS NOW HAVE A SIGNAL. This function gives up in
-   three places and used to tell the caller nothing about any of them: more than 64 active zones, a zone whose
-   object array will not read (or claims more than 20,000 things), and the `cap` on what it writes out. Under
-   any of them a LIVE building is missing from the list - and items.cpp's box resolver uses membership in this
-   list as its LIVENESS TEST, so a missing live building makes it refuse a cache row that was correct and book
-   `boxCacheNotListed`, a counter whose own comment says every one of those is a move into a building the
-   engine no longer had. That sentence is the whole justification for review-p6k HIGH-1, so it must be
-   readable, and it is only true while `*truncated` stays 0. One out-param in the callee rather than a test
-   repeated at each of the three call sites (lesson 11).
-   P7g (review-p7a M-2): THE `cap` TERM USED TO FIRE ON THE ZONE'S RAW THING COUNT, so it could raise the flag
-   on a walk that dropped nothing. It now fires only when the inner loop actually stopped with things still
-   unexamined - it counts BUILDINGS LOST, not zones that are merely large.
-   P7g (review-p7a L-4): "THREE PLACES" IS NOT EXHAUSTIVE AND NEVER WAS. There is a FOURTH skip that raises
-   nothing - a zone whose content pointer will not read (`PlausiblePod(content)` below). It is left unflagged
-   deliberately: that is overwhelmingly the `deactivateAll` case, a zone that is going, so what is missing
-   from the list is not a live building. Named here so the count of three is not read as complete. */
-int LoadedBuildings(void** out, int cap, int* zonesSeen, int* truncated)
+// reason lesson 11 gives: a predicate kept in step by hand is a predicate that drifts.
+/* NOTHING LOADED IS LEFT OUT BY A NUMBER: the list grows zone by zone to hold every object the zone names, and every active zone is
+   walked. items.cpp's box resolver uses membership in this list as its LIVENESS TEST, so a missing live building would make it refuse a
+   cache row that was correct. What can still leave one out raises `truncated`: a zone whose object array will not read, or no memory for
+   the list.
+   P7g (review-p7a L-4): one skip raises nothing - a zone whose content pointer will not read (`PlausiblePod(content)`). It is left
+   unflagged deliberately: that is overwhelmingly the `deactivateAll` case, a zone that is going, so what is missing from the list is not
+   a live building. */
+const unsigned kZonesSane = 4096;   /* the map has 64 x 64 areas: more entries than that is not the engine's list */
+int LoadedBuildings(BuildingList* out, int* zonesSeen, int* truncated)
 {
     if (zonesSeen != 0) *zonesSeen = 0;
     if (truncated != 0) *truncated = 0;
-    if (out == 0 || cap <= 0) return 0;
+    if (out == 0) return 0;
     void* zm = ZoneManagerPtr();
     if (!PlausiblePod(zm)) return 0;
     static lektor<void*> zones; zones.clear();
     if (!FillActiveZonesPod(zm, &zones)) return 0;
-    if (truncated != 0 && zones.size() > 64) *truncated = 1;   /* zones past the 64th are never walked */
+    if (truncated != 0 && zones.size() > kZonesSane) *truncated = 1;
     int written = 0;
-    for (unsigned i = 0; i < zones.size() && i < 64; ++i)
+    for (unsigned i = 0; i < zones.size() && i < kZonesSane; ++i)
     {
         if (zonesSeen != 0) ++(*zonesSeen);
         /* P6w (review-p6n HIGH-1): NO ACTIVITY TEST HERE. Being on this list is the test - deactivateZone
            erases an unloaded zone from the set getAllActiveZones reads. The null content pointer below is
            what catches deactivateAll's entries, as it did before P6n. See the note above ContentOfZonePod. */
-        written = ZoneBuildingsOfPod(zones[i], out, cap, written, truncated);   /* T-274: the per-zone walk, one copy (P7a / P7g flags inside) */
+        written = ZoneBuildingsGrow(zones[i], out, written, truncated);   /* T-274: the per-zone walk, one copy (P7a / P7g flags inside) */
     }
     return written;
+}
+unsigned long long LoadedBuildingsStamp()
+{
+    void* zm = ZoneManagerPtr();
+    if (!PlausiblePod(zm)) return 0;
+    static lektor<void*> zones; zones.clear();
+    if (!FillActiveZonesPod(zm, &zones) || zones.size() > kZonesSane) return 0;
+    unsigned long long h = arealook::StampAdd(1, (unsigned long long)zones.size());
+    for (unsigned i = 0; i < zones.size(); ++i) if (ZoneStampPod(zones[i], &h) == 0) return 0;
+    return (h != 0) ? h : 1;
 }
 
 /* par1 (docs/design-loot2.md rev 2, 0.3-0.4): the SECTOR of every active zone - the same list LoadedBuildings walks, the same
@@ -874,6 +904,20 @@ int ZoneSectorPod(void* m, int* cx, int* cy)
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 }   /* namespace (par1) */
+int ActiveZoneNear(int sx, int sy)
+{
+    void* zm = ZoneManagerPtr();
+    if (!PlausiblePod(zm)) return -1;
+    static lektor<void*> zones; zones.clear();
+    if (!FillActiveZonesPod(zm, &zones) || zones.size() == 0 || zones.size() > kZonesSane) return -1;
+    for (unsigned i = 0; i < zones.size(); ++i)
+    {
+        int cx = 0, cy = 0;
+        if (!PlausiblePod(zones[i]) || ZoneSectorPod(zones[i], &cx, &cy) == 0) return 1;   /* an area that cannot be told apart may be the one */
+        if (arealook::AreaNearKey(cx, cy, sx, sy) != 0) return 1;
+    }
+    return 0;
+}
 int ActiveZoneSectors(int* sx, int* sy, int cap)
 {
     if (sx == 0 || sy == 0 || cap <= 0) return -1;
@@ -895,24 +939,41 @@ int ActiveZoneSectors(int* sx, int* sy, int cap)
    the same zone list (a zone off it is not live), the same per-zone walk (ZoneBuildingsOfPod) and the same `truncated` flag. One
    ZoneMap per sector (ZoneManager + 0xC8 + (sx * 64 + sy) * 0x168), so the first match is the zone. -1 = the zone list could not be
    read; otherwise the count written (0 = no active zone has that sector). MAIN THREAD. */
-int LoadedBuildingsInSector(int sx, int sy, void** out, int cap, int* truncated)
+namespace {
+void* ActiveZoneOfSector(int sx, int sy, int* listRead)   /* the active zone whose area is (sx, sy), 0 = none; *listRead 0 = the zone list did not read */
 {
-    if (truncated != 0) *truncated = 0;
-    if (out == 0 || cap <= 0) return -1;
+    *listRead = 0;
     void* zm = ZoneManagerPtr();
-    if (!PlausiblePod(zm)) return -1;
+    if (!PlausiblePod(zm)) return 0;
     static lektor<void*> zones; zones.clear();
-    if (!FillActiveZonesPod(zm, &zones)) return -1;
-    int written = 0;
+    if (!FillActiveZonesPod(zm, &zones)) return 0;
+    *listRead = 1;
     for (unsigned i = 0; i < zones.size(); ++i)
     {
         if (!PlausiblePod(zones[i])) continue;
         int cx = -1, cy = -1;
-        if (ZoneSectorPod(zones[i], &cx, &cy) == 0 || cx != sx || cy != sy) continue;
-        written = ZoneBuildingsOfPod(zones[i], out, cap, written, truncated);
-        break;
+        if (ZoneSectorPod(zones[i], &cx, &cy) != 0 && cx == sx && cy == sy) return zones[i];
     }
-    return written;
+    return 0;
+}
+}   /* namespace */
+int LoadedBuildingsInSector(int sx, int sy, void** out, int cap, int* truncated)
+{
+    if (truncated != 0) *truncated = 0;
+    if (out == 0 || cap <= 0) return -1;
+    int listRead = 0;
+    void* const zone = ActiveZoneOfSector(sx, sy, &listRead);
+    if (listRead == 0) return -1;
+    return (zone != 0) ? ZoneBuildingsOfPod(zone, out, cap, 0, truncated) : 0;
+}
+int LoadedBuildingsInSector(int sx, int sy, BuildingList* out, int* truncated)
+{
+    if (truncated != 0) *truncated = 0;
+    if (out == 0) return -1;
+    int listRead = 0;
+    void* const zone = ActiveZoneOfSector(sx, sy, &listRead);
+    if (listRead == 0) return -1;
+    return (zone != 0) ? ZoneBuildingsGrow(zone, out, 0, truncated) : 0;
 }
 
 // PROBE-START: P085
@@ -1027,15 +1088,18 @@ static std::string PlayerAreasString(const std::vector<int>& xy)
    world teardown (store.cpp TeardownBroadcastLateLog, the normal path; if an unwind skipped it, the flag ZonesForgetHeldGrid
    raised makes the next tick send it first) and when the tick bails out for no zone manager or no player - only if the last
    AREAS this game sent listed sectors, so it goes ONCE, never every tick. The world server's answer: empty sets and cleared
-   catch-up stamps (whatever this game loads next is caught up in full). MAIN THREAD. */
+   catch-up stamps (whatever this game loads next is caught up in full). T-1724: the teardown's report alone says that the world is
+   left (coopdrop::kAreasFlagWorldLeft), and it goes after an empty last report too, once per world. MAIN THREAD. */
 void ZonesAreasLeave(const char* why)
 {
-    if (g_areasLastNonEmpty == 0) { g_areasLeaveOwed = 0; return; }
+    const int left = g_areasLeaveOwed != 0 ? 1 : 0;   /* a teardown raised it; the bail-outs of ZonesTick alone do not leave a world */
+    if (coopdrop::AreasLeaveDue(g_areasLastNonEmpty, left, g_areasWorldSaid) == 0) { g_areasLeaveOwed = 0; return; }
     for (size_t i = 0; i + 1 < g_lastSentXY.size(); i += 2) GroundAreaReportNote(g_lastSentXY[i], g_lastSentXY[i + 1], 1);   /* T-1587 review fold 3: this empty report ends every holding too - the close records first */
-    if (!StoreSendAreas(0, 0, 0, 0, 0)) return;   /* no notebook link: its PeerGone already dropped the sets; tried again on the next bail-out */
+    if (!StoreSendAreas(0, 0, 0, 0, 0, left)) return;   /* no notebook link: its PeerGone already dropped the sets; tried again on the next bail-out */
     g_areasLastNonEmpty = 0; g_areasLeaveOwed = 0; ++g_areasLeaveSent;
+    if (left != 0) g_areasWorldSaid = 0;
     g_earlyHaveRegular = 0; g_lastSentXY.clear(); g_lastSentLoading = 0; g_regularThisWorld = 0;   /* T-1547: no loading mark builds on the old world; T-1442 step 1b: no early report until a regular one names areas again */
-    DebugLog(std::string("[ZONES] one empty AREAS sent (") + (why != 0 ? why : "?") + ") - the world server stops sending this game AREA traffic now (areasLeaveSent "
+    DebugLog(std::string("[ZONES] one empty AREAS sent (") + (why != 0 ? why : "?") + ") - the world server stops sending this game AREA traffic now" + (left != 0 ? ", and hears that the world is left" : "") + " (areasLeaveSent "
              + N(g_areasLeaveSent) + ")");
 }
 /* One line each time the loaded set names different areas or comes from a different source: how many areas, by the engine's
@@ -1404,6 +1468,22 @@ static void ZonesEarlyReport()
     }
     if (clears != 0) { ZonesAreaEvClear(seq); ++g_areasEarlyCleared; }
 }
+/* T-1665: THE NEW-GAME CHARACTER SCREEN CLOSED - the world server gives this game no area while its last report says that screen is open,
+   so one report goes in the same frame, naming what the last one named (the same areas, player areas and loading mark; nothing is judged
+   here). A send that fails is tried again next frame. Asked every frame between two timed reports; it reads the game only while the
+   last report says open. MAIN THREAD. */
+static void ZonesScreenClosedReport()
+{
+    if (StoreAreasScreenSent() == 0) return;
+    if (coopdrop::NewGameScreenClosedDue(1, StoreNewGameScreenNow(), g_regularThisWorld, g_areasLeaveOwed != 0 ? 1 : 0) == 0) return;
+    const std::vector<int> xy = g_lastSentXY;
+    if (!StoreSendAreas(xy.empty() ? 0 : &xy[0], (int)(xy.size() / 2), g_earlyLastPs.empty() ? 0 : &g_earlyLastPs[0], (int)(g_earlyLastPs.size() / 2), g_lastSentLoading)) return;
+    ++g_areasSent; ++g_areasScreenClosedSent;
+    if (xy.empty()) ++g_areasSentEmpty;
+    if (g_lastSentLoading != 0) ++g_areasSentLoading;
+    DebugLog("[ZONES] AREAS sent at once: the new-game character screen closed - this game can be given areas again; it names the " + N((long long)(xy.size() / 2)) + " area(s) of its last report"
+             + (g_lastSentLoading != 0 ? " (LOADING mark)" : ""));
+}
 long long g_zonesSeconds = 0;   /* T-492, MAIN THREAD: the seconds ZonesTick spent (its once-a-second work ran) */
 /* T-1576 (F2445): THE JOINER'S NO-REPORT LINE, release build. With a session role and the world running, a tick that stops before
    its report (no area manager; no watched character and no last known spot) or a report StoreSendAreas refuses, for 30 s without a
@@ -1441,7 +1521,7 @@ void ZonesTick()
     FarTownStep();   /* T-1469: every frame - reads only, and only when an area's line is due */
     WatchTick();   /* every frame, before the watched character is asked for below: one the engine no longer knows is let go, a dead one gives way to a living one */
     static double lastReport = 0.0; const double nowR = NowSec();
-    if (nowR - lastReport < 1.0) { ZonesEarlyReport(); return; }   /* P4s: once a second by the clock; T-1442 step 1b: between them, the early report of an area loaded / unloaded (no clock state touched) */
+    if (nowR - lastReport < 1.0) { ZonesEarlyReport(); ZonesScreenClosedReport(); return; }   /* P4s: once a second by the clock; T-1442 step 1b: between them, the early report of an area loaded / unloaded (no clock state touched) */
     void* zm = ZoneManagerPtr();
     /* E25.7 (review-p5p MEDIUM-2): a tick that cannot answer "where is my player" must not leave the last answer
        standing as though it still held. Both bail-outs clear the halo, so `ring1` reads 0 rather than granting nine
@@ -1681,6 +1761,7 @@ void ZonesTick()
         if (sentAreas)   /* T-1442 step 1b: what an early report builds on until the next regular one, and the events this read reflects are cleared */
         {
             ++g_areasRegularSent;
+            g_areasWorldSaid = 1;
             g_lastSentXY = xy; g_lastSentLoading = wireMark; g_regularThisWorld = 1;   /* T-1547: the wire's mark */
             g_earlyHaveRegular = fromList == 1 ? 1 : 0;   /* the probe fallback carries no judgements to build on */
             g_earlyLastAreas = areas; g_earlyLastLoading = g_zlLoading; g_earlyLastPy = py; g_earlyLastPs = psXY;
@@ -1690,14 +1771,15 @@ void ZonesTick()
         /* decision 1556: one line whenever what the report names changes - the kept list, the areas left out as leaving, the loading mark */
         std::string named;
         for (size_t i = 0; i < reported.size(); ++i) { if (i) named += " "; named += SectorString(reported[i]); }
-        const std::string shown = (g_zlLoading != 0 ? std::string("L|") : std::string("K|")) + named + "|" + leaving;
+        const std::string shown = (g_zlLoading != 0 ? std::string("L|") : std::string("K|")) + named + "|" + leaving + (StoreAreasScreenSent() != 0 ? "|S" : "");
         if (shown != g_reportShown)
         {
             g_reportShown = shown;
             DebugLog("[ZONES] AREAS names (" + N((long long)reported.size()) + ")=" + named
                      + (g_zlLoading != 0 ? " LOADING mark (zone manager field " + N((long long)g_zlField) + "): every loaded area; the world server changes no holder on it"
                                          : " kept" + (leaving.empty() ? std::string() : " - left out as leaving: " + leaving))
-                     + (g_zlFullKnown == 0 ? " (default lengths unreadable: every loaded area taken as kept)" : std::string()));
+                     + (g_zlFullKnown == 0 ? " (default lengths unreadable: every loaded area taken as kept)" : std::string())
+                     + (StoreAreasScreenSent() != 0 ? " - the new-game character screen is open here: the world server gives this game no area" : ""));
         }
     }
 }
@@ -1827,7 +1909,7 @@ void ReportZones()
              + "," + N(g_zlNotLoaded) + "," + N(g_zlNotInArray) + "," + N(g_zlHeaderDiffers) + "," + N(g_zlUnplaced) + "," + N(g_zlProbeFaults) + "," + N(g_zlChanges)
              + " playerSector=" + SectorString(g_playerSector) + " loaded=" + N((long long)g_loaded.size())
              + " yieldedNearPeer=" + N((long long)g_yieldedNearPeer) + " peerSect[recv,valid,ring1Relay,ring1Puppet,presumedEmptyGranted,preWelcomeIgnored]=" + N((long long)g_peerSectRecv) + "," + N((long long)g_peerSectValid) + "," + N((long long)g_peerSectRing1Relay) + "," + N((long long)g_peerSectRing1Puppet) + "," + N((long long)g_peerSectPresumedEmpty) + "," + N((long long)g_peerSectPreWelcomeIgnored) + " (presumedEmptyGranted is NOT the old presumedEmpty - it counts ring-1 presumptions actually GRANTED, where the old name counted views on which one was on offer; preWelcomeIgnored is PLAYERSECTORS tables dropped because this link's WELCOME had not been processed yet)"
-             + " areasSent=" + N(g_areasSent) + " areasSentEmpty=" + N(g_areasSentEmpty) + " areasSentLoading=" + N(g_areasSentLoading) + " areasSentLeftOut=" + N(g_areasSentLeftOut) + " playerSecSent[entries,capped,unknown]=" + N(g_psSentEntries) + "," + N(g_psSentCapped) + "," + N(g_psSentNone) + " areasLeaveSent=" + N(g_areasLeaveSent) + " holderLines[changes,quiet]=" + N(g_holderChanges) + "," + N(g_holderLinesQuiet) + handover::GameReportToken() + " inventRefusedTeardown=" + N((long long)g_inventRefusedTeardown)
+             + " areasSent=" + N(g_areasSent) + " areasSentEmpty=" + N(g_areasSentEmpty) + " areasSentLoading=" + N(g_areasSentLoading) + " areasSentLeftOut=" + N(g_areasSentLeftOut) + " areasScreen[sent,closedSent,now]=" + N(StoreAreasScreenReports()) + "," + N(g_areasScreenClosedSent) + "," + N((long long)StoreAreasScreenSent()) + " playerSecSent[entries,capped,unknown]=" + N(g_psSentEntries) + "," + N(g_psSentCapped) + "," + N(g_psSentNone) + " areasLeaveSent=" + N(g_areasLeaveSent) + " holderLines[changes,quiet]=" + N(g_holderChanges) + "," + N(g_holderLinesQuiet) + handover::GameReportToken() + " inventRefusedTeardown=" + N((long long)g_inventRefusedTeardown)
              + " areaMapHold[armed,mapsHeld,released,now]=" + N(g_amHoldArmed) + "," + N(g_amHoldMaps) + "," + N(g_amHoldReleased) + "," + N((long long)g_amHoldN)   /* T-1100 TEST-ONLY */
              + " areasEarly[sent,same,reads,cleared,regularSent,lines,linesQuiet]=" + N(g_areasEarlySent) + "," + N(g_areasEarlySame) + "," + N(g_areasEarlyReads) + "," + N(g_areasEarlyCleared) + "," + N(g_areasRegularSent) + "," + N(g_earlyLines) + "," + N(g_earlyLinesQuiet)   /* T-1442 step 1b */
              + " areaEv[loaded,unloaded,unnamed,dropped,owed,hook]=" + N((long long)g_areaEvLoaded) + "," + N((long long)g_areaEvUnloaded) + "," + N((long long)g_areaEvUnnamed) + "," + N((long long)g_areaEvDropped) + "," + N((long long)(g_areaEvSeq != g_areaEvCleared ? 1 : 0)) + "," + N((long long)g_zoneMapUpdateHook) + " areaEvLoadEnd=" + N(g_areaEvLoadEnd)
@@ -2079,6 +2161,15 @@ unsigned AreaMapApplySeqTS()
     ::LeaveCriticalSection(&g_heldLock);
     return seq;
 }
+unsigned AreaMapApplySeqFreshTS(int* fresh)
+{
+    HeldLockInit();
+    ::EnterCriticalSection(&g_heldLock);
+    const unsigned seq = g_areaMapApplySeq;
+    *fresh = (g_hostHeldAt > 0.0 && NowSec() - g_hostHeldAt <= 5.0) ? 1 : 0;
+    ::LeaveCriticalSection(&g_heldLock);
+    return seq;
+}
 int SectorHoldersTS(const Sector& s, unsigned* words, int n)
 {
     for (int w = 0; w < n; ++w) words[w] = 0;
@@ -2161,6 +2252,41 @@ void* TownFindByKey(const std::string& key)
         if (TownKey(r) == key) return tp;
     }
     return 0;
+}
+int TownOnList(const void* town)
+{
+    void* countv = 0; void** ptrs = 0;
+    if (town == 0 || !ReadTownListPod(&countv, &ptrs)) return 0;
+    const unsigned n = (unsigned)(size_t)countv;
+    for (unsigned i = 0; i < n; ++i) { void* tp = 0; if (ReadTownPtrPod(ptrs, i, &tp) && tp == town) return 1; }
+    return 0;
+}
+/* 1 = the town stands at (0,0), where TownRowPod reads no row: no place on the map, not a failed read */
+static int TownAtOriginPod(void* town)
+{
+    __try { void** vt = *(void***)town; float v[3] = { 0, 0, 0 }; ((GetPositionFn)vt[8])(town, v); return (v[0] == 0.0f && v[2] == 0.0f) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* every town of the engine's list as the empty-town repair tells them apart (zones.h) */
+bool TownPlacedList(std::vector<townrefill::PlacedTown>* out)
+{
+    out->clear();
+    void* countv = 0; void** ptrs = 0;
+    if (!ReadTownListPod(&countv, &ptrs)) return false;
+    const unsigned n = (unsigned)(size_t)countv;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        TownRow r; void* tp = 0;
+        if (!ReadTownPtrPod(ptrs, i, &tp)) { out->clear(); return false; }   /* a town left out would make a shared name look like one town's */
+        if (tp == 0) continue;
+        if (!TownRowPod(tp, &r)) { if (TownAtOriginPod(tp) != 0) continue; out->clear(); return false; }
+        if (r.own[0] == 0) continue;   /* no record id: no name to share */
+        townrefill::PlacedTown p;
+        p.key = TownKey(r); p.shown = r.sid; p.x = r.x; p.z = r.z;
+        const Sector s = SectorOf(r.x, r.z); p.sx = s.x; p.sy = s.y;
+        out->push_back(p);
+    }
+    return true;
 }
 /* TEST, read-only: `townparity` - every PLACED town as one sorted [TOWNPARITY] row holding exactly what every game must agree on
    (key, applied version, owner) and nothing that legitimately differs (distance, holder), then one summary line with an FNV-1a
@@ -3397,4 +3523,7 @@ int ZonesLoadField()
     if (ReadZoneMgrFieldPod(zm, &f) == 0 || f < 0 || f > 5) return -1;
     return f;
 }
+#ifdef SW_DEV_BUILD
+int ZonesLoadedCount() { return (int)g_loaded.size(); }
+#endif
 }

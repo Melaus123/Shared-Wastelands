@@ -265,9 +265,18 @@ struct KeptPiece
     int hasTown;                /* 1 = its state record names a town (townTYPE ... townS): the outpost townkeep.h matches it to; read at the
                                    reset, never written to kept-pieces.txt nor carried by a KEPT row */
     int townHand[5];            /* that town's handle words: townTYPE, townC, townCS, townI, townS */
+    int inTown;                 /* 1 = a row made from a piece record that stands in a world town with no handle words to say so (keptpiece.h); never written either */
     KeptPiece() : ownerSlot(-1), floor(0), progress(0), complete(0), destroyed(0), broken(0), has(0), pause(0), getsBattery(0), powerOn(0),
-                  battery(0), production(0), growth(0), death(0), start(0), harvested(0), lockLevel(0), lockLocked(0), lockHardness(0), hasTown(0)
+                  battery(0), production(0), growth(0), death(0), start(0), harvested(0), lockLevel(0), lockLocked(0), lockHardness(0), hasTown(0), inTown(0)
     { pos[0] = pos[1] = pos[2] = 0; rot[0] = 1; rot[1] = rot[2] = rot[3] = 0; for (int i = 0; i < 5; ++i) townHand[i] = 0; }
+};
+/* a building no player owns whose state record names a town: where it stands and that town's handle words */
+struct TownHouse
+{
+    std::string tmpl;
+    float pos[3];
+    int townHand[5];
+    TownHouse() { pos[0] = pos[1] = pos[2] = 0; for (int i = 0; i < 5; ++i) townHand[i] = 0; }
 };
 /* What one area gave, for its log line. */
 struct KeepStats
@@ -296,9 +305,10 @@ struct KeepStats
     int inputsLeftOut;   /* input stocks past kMaxInputs: left out */
     std::set<std::string> worldTowns;   /* the towns (TownHandText) that buildings no player owns name: world towns, where townkeep.h
                                            never joins a kept piece to an outpost by distance nor makes an outpost (a bought house) */
+    std::vector<TownHouse>* townHouses;   /* not 0: each such building is added to it (a reset reading the piece records too, keptpiece.h) */
     KeepStats() : listed(0), kept(0), items(0), nodes(0), nobody(0), writerUnknown(0), ambiguous(0), noState(0), sharedState(0), noKey(0),
                   hostMissing(0), bagItems(0), innerItems(0), nestedBags(0), flattened(0), fieldsFixed(0), packSplit(0), itemsOverCap(0), doors(0),
-                  leftOut(0), inputsLeftOut(0) {}
+                  leftOut(0), inputsLeftOut(0), townHouses(0) {}
 };
 
 /* The engine's world resource nodes (ore rocks): the world places them and they can carry the player faction's mark - never a
@@ -679,7 +689,18 @@ inline bool ExtractKeptPieces(const Container& c, int writerSlot, std::vector<Ke
             int th[5];
             const std::string oid = RecStr(r, "owner faction ID");
             const bool npcOwned = !oid.empty() && oid.compare(0, ::strlen(coopslot::kStandInPrefix), coopslot::kStandInPrefix) != 0;
-            if (npcOwned && TownHandOf(r, th) != 0) st->worldTowns.insert(TownHandText(th));   /* a building a non-player faction owns names a world town (an empty or player-form owner id never does) */
+            if (npcOwned && TownHandOf(r, th) != 0)   /* a building a non-player faction owns names a world town (an empty or player-form owner id never does) */
+            {
+                st->worldTowns.insert(TownHandText(th));
+                if (st->townHouses != 0)
+                {
+                    TownHouse t;
+                    t.tmpl = in.target;
+                    t.pos[0] = in.pos[0]; t.pos[1] = RecHasFloat(r, "world Y pos") ? RecFloat(r, "world Y pos", 0.0f) : in.pos[1]; t.pos[2] = in.pos[2];
+                    for (int j = 0; j < 5; ++j) t.townHand[j] = th[j];
+                    st->townHouses->push_back(t);
+                }
+            }
             continue;
         }
         KeptPiece p;

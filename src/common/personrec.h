@@ -6,7 +6,7 @@
  *     change gives the same bytes whatever squad or member position it was cut from;
  *   - one SHELL: the squad file with every member stripped (char count 0, the engine's own shape for a squad with nobody
  *     in it) plus the members' uid list in member order (ShellCut);
- * and assembled back into one squad file (Assemble) by the existing byte tools (GdcStripChar / GdcAddChar in ownrec.h).
+ * and assembled back into one squad file (Assemble) by the byte tools in ownrec.h (GdcStripChar / GdcAdder).
  * Also: a checksum of a fixed-form person, the codec of one record set (shell + changed persons + gone list), the
  * judges a store uses on shells (which shell owns a uid; a shell that drops a uid nobody else holds), the world
  * server's store of a set (the stored shell, a person's own file, the person index, what a game is sent), and a game's
@@ -44,7 +44,7 @@ const int kAsmWaiting  = 30;   /* a listed person has no bytes yet: keep the pre
 const int kAsmDoubled  = 31;   /* a person listed twice, two person entries under one uid, or one person under two uids */
 const int kAsmPersonBad = 32;  /* a person's bytes are not one person in the fixed layout */
 const int kAsmShellBad = 33;   /* the shell is not a squad file with nobody in it */
-const int kAsmAddRefused = 34; /* GdcAddChar refused a person (*detail its code) */
+const int kAsmAddRefused = 34; /* GdcAdder refused a person (*detail its code) */
 const int kAsmNoUid    = 35;   /* the list holds a 0 (a member with no uid) */
 
 inline const char* WhyName(int w)
@@ -306,7 +306,7 @@ inline int PersonFixedForm(const char* p, const std::vector<gdc::GdcRecSpan>& rs
    record (label "0", only "char count" = 1, his entry), every container-made name renumbered from 1 in file order and the
    header's counter set to the last. The squad record's other fields (money, anchor, settings, members' list) belong to the
    shell and are left out, so an unchanged person gives the same bytes from any squad and any position. Assemble takes only
-   his records and his entry from it (GdcAddChar), so the plain squad record never reaches a game. */
+   his records and his entry from it (GdcAdder), so the plain squad record never reaches a game. */
 inline int PersonCutWho(const char* data, size_t n, const std::string& who, std::vector<char>* out)
 {
     out->clear();
@@ -581,68 +581,109 @@ struct SetPerson
     SetPerson() : uid(0), writtenAt(0) {}
 };
 
-/* ONE SQUAD FILE FROM A SHELL AND ITS PERSONS: each uid of `order` (the shell's list, the leader first) has its person's
-   bytes added (GdcAddChar) in that order, each person's made names first renumbered above every made name already in the
-   file so that no name clashes and none is renamed inside the add; the header's counter is then raised to the highest
+/* ONE SQUAD FILE FROM A SHELL AND ITS PERSONS, in one pass (gdc::GdcAdder: the shell is read once, however many people the squad has): each
+   uid of `order` (the shell's list, the leader first) has its person's bytes added in that order, each person's made names first
+   renumbered above every made name already in the file so that no name clashes and none is renamed inside the add; the header's counter is then raised to the highest
    made name when it is below it (the engine keeps max(counter, header) at a load). Refused, *out empty: a uid listed twice,
    two entries under one uid or one person under two uids (kAsmDoubled, *which the uid); a listed uid with no bytes
    (kAsmWaiting, *which the first such uid in list order - the caller keeps the previous file); a 0 uid (kAsmNoUid); a shell
    that is not an empty squad file (kAsmShellBad); a person's bytes not one person (kAsmPersonBad); an add refused
    (kAsmAddRefused, *detail its code). *newest = the newest writtenAt of the persons used. */
-inline int Assemble(const std::vector<char>& shell, const std::vector<unsigned int>& order, const std::vector<SetPerson>& persons,
-                    std::vector<char>* out, unsigned int* which = 0, int* detail = 0, long long* newest = 0)
+/* what one Assemble read (a test's count): whole squad files, and every byte of them and of the people */
+struct AsmWork
 {
-    out->clear();
-    unsigned int dummyW = 0;
-    int dummyD = 0;
-    if (which == 0) which = &dummyW;
-    if (detail == 0) detail = &dummyD;
-    *which = 0; *detail = 0;
-    std::set<unsigned int> seen;
-    for (size_t i = 0; i < order.size(); ++i)
+    unsigned int       fileReads;
+    unsigned long long bytesRead;
+    AsmWork() : fileReads(0), bytesRead(0) {}
+};
+/* the same work in parts, so that a big squad can be put together over several frames: Begin, AddNext for each person while More, Finish.
+   shell, order and persons stay where they are, unchanged, until Finish. Each part answers kOk or why the squad file cannot be made
+   (which, detail) */
+struct AsmRun
+{
+    const std::vector<unsigned int>* order;
+    const std::vector<SetPerson>*    persons;
+    std::vector<size_t>              at;       /* order's entry i is persons[at[i]] */
+    gdc::GdcAdder                    frame;    /* the shell read once, everybody added to it, and written once in Finish */
+    unsigned long long               top;
+    long long                        late;     /* the newest writtenAt of the persons added */
+    size_t                           next;
+    unsigned int                     which;
+    int                              detail;
+    AsmRun() : order(0), persons(0), top(0), late(0), next(0), which(0), detail(0) {}
+    int Begin(const std::vector<char>& shell, const std::vector<unsigned int>& o, const std::vector<SetPerson>& ps, AsmWork* work = 0)
     {
-        if (order[i] == 0) return kAsmNoUid;
-        if (!seen.insert(order[i]).second) { *which = order[i]; return kAsmDoubled; }
-    }
-    std::vector<size_t> at(order.size(), persons.size());
-    for (size_t i = 0; i < order.size(); ++i)
-        for (size_t j = 0; j < persons.size(); ++j)
+        order = &o; persons = &ps; top = 0; late = 0; next = 0; which = 0; detail = 0;
+        std::set<unsigned int> seen;
+        for (size_t i = 0; i < o.size(); ++i)
         {
-            if (persons[j].uid != order[i]) continue;
-            if (at[i] != persons.size()) { *which = order[i]; return kAsmDoubled; }
-            at[i] = j;
+            if (o[i] == 0) return kAsmNoUid;
+            if (!seen.insert(o[i]).second) { which = o[i]; return kAsmDoubled; }
         }
-    for (size_t i = 0; i < order.size(); ++i)
-        if (at[i] == persons.size() || persons[at[i]].bytes.empty()) { *which = order[i]; return kAsmWaiting; }
-    if (EmptySquadFile(shell) == 0) return kAsmShellBad;
-    std::vector<gdc::GdcRecSpan> rs;
-    size_t end = 0;
-    gdc::GdcSpans(&shell[0], shell.size(), &end, &rs);
-    unsigned long long top = TopMade(rs);
-    long long late = 0;
-    std::vector<char> cur(shell), next, ren;
-    for (size_t i = 0; i < order.size(); ++i)
+        at.assign(o.size(), ps.size());
+        for (size_t i = 0; i < o.size(); ++i)
+            for (size_t j = 0; j < ps.size(); ++j)
+            {
+                if (ps[j].uid != o[i]) continue;
+                if (at[i] != ps.size()) { which = o[i]; return kAsmDoubled; }
+                at[i] = j;
+            }
+        for (size_t i = 0; i < o.size(); ++i)
+            if (at[i] == ps.size() || ps[at[i]].bytes.empty()) { which = o[i]; return kAsmWaiting; }
+        if (shell.size() < 12) return kAsmShellBad;
+        frame.Begin(&shell[0], shell.size());
+        if (work != 0) { ++work->fileReads; work->bytesRead += shell.size(); }
+        if (!frame.parsed || frame.end != shell.size() || frame.lay != gdc::kStripOk || frame.ds[frame.dAt].charCount != 0) return kAsmShellBad;   /* EmptySquadFile's rule */
+        top = TopMade(frame.ds);
+        return kOk;
+    }
+    bool More() const { return order != 0 && next < order->size(); }
+    int AddNext(AsmWork* work = 0)
     {
-        const SetPerson& p = persons[at[i]];
-        if (i == 0 || p.writtenAt > late) late = p.writtenAt;
+        const unsigned int uid = (*order)[next];
+        const SetPerson& p = (*persons)[at[next]];
+        if (next == 0 || p.writtenAt > late) late = p.writtenAt;
         gdc::GdcScanOut so;
         if (!gdc::GdcScan(&p.bytes[0], p.bytes.size(), "asm", &so) || so.chars.size() != 1 || so.chars[0].empty() || so.chars[0][0] == '?')
-        { *which = order[i]; return kAsmPersonBad; }
+        { which = uid; return kAsmPersonBad; }
         unsigned long long last = 0;
-        ren.clear();
-        if (!Renumber(&p.bytes[0], p.bytes.size(), top + 1, &ren, &last)) { *which = order[i]; return kAsmPersonBad; }
+        std::vector<char> ren;
+        if (!Renumber(&p.bytes[0], p.bytes.size(), top + 1, &ren, &last)) { which = uid; return kAsmPersonBad; }
         if (last > top) top = last;
-        next.clear();
-        const int r = gdc::GdcAddChar(&ren[0], ren.size(), &cur[0], cur.size(), so.chars[0], &next);
-        if (r == gdc::kAddPresent) { *which = order[i]; return kAsmDoubled; }
-        if (r != gdc::kStripOk) { *which = order[i]; *detail = r; return kAsmAddRefused; }
-        cur.swap(next);
+        const int r = frame.Add(&ren[0], ren.size(), so.chars[0]);
+        if (work != 0) work->bytesRead += 2 * p.bytes.size() + ren.size();   /* the scan, the renumbering, the add */
+        if (r == gdc::kAddPresent) { which = uid; return kAsmDoubled; }
+        if (r != gdc::kStripOk) { which = uid; detail = r; return kAsmAddRefused; }
+        ++next;
+        return kOk;
     }
-    if (top > 0x7FFFFFFFULL) return kAsmShellBad;
-    if ((long long)HeaderCounter(cur) < (long long)top) SetI32At(&cur[4], (int)top);
-    if (newest) *newest = late;
-    out->swap(cur);
-    return kOk;
+    int Finish(std::vector<char>* out, AsmWork* work = 0)
+    {
+        if (top > 0x7FFFFFFFULL) return kAsmShellBad;
+        std::vector<char> cur;
+        frame.Write(&cur);
+        /* the file the engine loads is read back once: it must hold exactly the people of the list */
+        gdc::GdcScanOut made;
+        if (work != 0) { ++work->fileReads; work->bytesRead += cur.size(); }
+        if (!gdc::GdcScan(&cur[0], cur.size(), "asm", &made) || made.chars.size() != order->size())
+        { if (!order->empty()) which = order->back(); detail = gdc::kStripCheck; return kAsmAddRefused; }
+        if ((long long)HeaderCounter(cur) < (long long)top) SetI32At(&cur[4], (int)top);
+        out->swap(cur);
+        return kOk;
+    }
+};
+inline int Assemble(const std::vector<char>& shell, const std::vector<unsigned int>& order, const std::vector<SetPerson>& persons,
+                    std::vector<char>* out, unsigned int* which = 0, int* detail = 0, long long* newest = 0, AsmWork* work = 0)
+{
+    out->clear();
+    AsmRun a;
+    int r = a.Begin(shell, order, persons, work);
+    while (r == kOk && a.More()) r = a.AddNext(work);
+    if (r == kOk) r = a.Finish(out, work);
+    if (which != 0) *which = a.which;
+    if (detail != 0) *detail = a.detail;
+    if (r == kOk && newest != 0) *newest = a.late;
+    return r;
 }
 
 /* a fixed-form person's checksum: FNV-1a 64 over its bytes */
@@ -837,6 +878,28 @@ inline int SetGoneSends(int writesSquad, unsigned int why, int runsPerson)
     if (writesSquad != 0) return 0;
     if (why == (unsigned int)kSetGoneDeath && runsPerson == 0) return 0;
     return 1;
+}
+/* A PERSON ANOTHER GAME RUNS IS NOT GONE. Only a death or a departure (a hire, a recruit) ends a listing: a person this game's engine
+   deleted here (kSetGoneDeleted) whom another game runs is alive in the squad there. 1 = off the gone list, he stays on the squad's list;
+   0 = the reason stands. Listed he is like any listed person with no body here: his runner's word (a SET_GONE for a death, a hire or a
+   delete there) takes him off the world server's list, and with no such word the squad's next build from its record makes him. */
+inline int GoneStaysListed(unsigned int why, int runsElsewhere) { return (why == (unsigned int)kSetGoneDeleted && runsElsewhere != 0) ? 1 : 0; }
+/* a person of a squad awake here whom the engine deleted ("wandered out of zone"): the other games hear his UNLOAD, and one that has him
+   from its own save takes him over, at once or as its last resort, or puts him to sleep, which it tells nobody. All of that ends within
+   twinsleep.h kBoundSec of the UNLOAD: his gone reason waits longer than that and only then goes on the squad's gone list, so no write in
+   between leaves him out. Taken over by then: he stays listed. A body of him here at the end (he came back): the same. ageMs: the wait
+   so far (GoneWanderAge). othersHere 0: no other game is in the world, nobody can take him - no wait. */
+const unsigned int kGoneWanderMs = 80000u;
+const unsigned int kGoneWanderAloneMs = 10000u;   /* this game alone in the world this long: nobody takes him (games come back one by one after an outage) */
+/* the wait after another look, sinceMs after the last one: it stands still while the world server's link is down, as no answer can come.
+   A look counts for 5 s at most (a frozen or loading game): the store's tick comes every 118 frames, 4 to 6 s at 30 to 20 frames a second */
+inline unsigned int GoneWanderAge(unsigned int ageMs, unsigned int sinceMs, int linkUp) { return linkUp != 0 ? ageMs + (sinceMs < 5000u ? sinceMs : 5000u) : ageMs; }
+enum { kGoneWanderWait = 0, kGoneWanderRunElsewhere = 1, kGoneWanderBack = 2, kGoneWanderGone = 3 };
+inline int GoneWanderStep(unsigned int ageMs, int runsElsewhere, int bodyHere, int othersHere)
+{
+    if (runsElsewhere != 0) return kGoneWanderRunElsewhere;
+    if (ageMs < kGoneWanderMs && othersHere != 0) return kGoneWanderWait;
+    return bodyHere != 0 ? kGoneWanderBack : kGoneWanderGone;
 }
 /* T-1552g fold (F2534 re-check M1): THE SET_GONES A GAME TOLD, sent again at each relink - a reliable send queued when the link fell is
    lost with it. `told`: squad id -> uid -> why, each SET_GONE that passed SetGoneSends, at most kSetMaxUids a squad (SetGoneToldAdd: 1 =
@@ -1266,6 +1329,7 @@ inline void KeepAwayList(const PersonIndex& index, const std::string& key, const
 struct SetKeep
 {
     std::set<unsigned int>    goneElse;
+    std::set<unsigned int>    hold;   /* in: people on their way to a player (personholder.h): reported gone or not, they stay listed until his record holds them */
     std::vector<unsigned int> kept, left, goneHeld;
     int lineCopied, lineMissing, lineCut;   /* T-1552v (F2589): KeptLinesCopy's counts for this write; lines KeptLinesCut took off */
     /* in: the whole squad file this set replaces and its stamp (0: none stored, or a set is); part: 1 = a file of that person's part is
@@ -1698,6 +1762,7 @@ inline int SetForStore(const char* data, size_t n, const std::vector<char>* stor
         std::set<unsigned int> part, goneAll(in.gone.begin(), in.gone.end()), awaySet;
         for (std::map<unsigned int, size_t>::const_iterator c = carried.begin(); c != carried.end(); ++c) part.insert(c->first);
         goneAll.insert(keepAway->goneElse.begin(), keepAway->goneElse.end());
+        for (std::set<unsigned int>::const_iterator h = keepAway->hold.begin(); h != keepAway->hold.end(); ++h) goneAll.erase(*h);
         KeepAwayList(*index, key, in.shellUids, part, goneAll, &keep.shellUids, &awaySet, &keepAway->kept, &keepAway->left);
         AwayParts(in, keepAway, &keep.shellUids, &awaySet, &found);
         for (size_t i = 0; i < keep.shellUids.size(); ++i) if (awaySet.count(keep.shellUids[i]) != 0) keep.gone.push_back(keep.shellUids[i]);
@@ -1732,7 +1797,7 @@ inline int SetForStore(const char* data, size_t n, const std::vector<char>* stor
     shellFile->swap(o);
     writes->swap(w);
     if (gone != 0)   /* T-1575 D-orphan: the uids the set reports gone that its own list does not hold (OrphanBook::Landed recycles them) */
-        for (size_t i = 0; i < in.gone.size(); ++i) if (in.gone[i] != 0 && listed.count(in.gone[i]) == 0) gone->push_back(in.gone[i]);
+        for (size_t i = 0; i < in.gone.size(); ++i) if (in.gone[i] != 0 && listed.count(in.gone[i]) == 0 && (keepAway == 0 || keepAway->hold.count(in.gone[i]) == 0)) gone->push_back(in.gone[i]);
     if (gone != 0 && keepAway != 0)   /* T-1552g fold: a gone reason another game sent, off the stored list now - recycled as a gone uid */
     {
         const std::set<unsigned int> now(keep.shellUids.begin(), keep.shellUids.end()), had(gone->begin(), gone->end());
@@ -2018,13 +2083,13 @@ struct LayCount
     unsigned int carried, kept, leftOut;
     LayCount() : carried(0), kept(0), leftOut(0) {}
 };
-inline int LaySet(const RecordSet& s, const std::map<unsigned int, SetPerson>& kept, const std::set<unsigned int>& elsewhere,
-                  std::vector<char>* out, LayCount* count, std::vector<unsigned int>* missing,
-                  unsigned int* which = 0, int* detail = 0)
+/* LaySet's first half: who is laid, in list order, and each one's bytes; kAsmWaiting with *missing when a listed person has none */
+inline int LayOrder(const RecordSet& s, const std::map<unsigned int, SetPerson>& kept, const std::set<unsigned int>& elsewhere,
+                    std::vector<unsigned int>* orderOut, std::vector<SetPerson>* psOut, LayCount* count, std::vector<unsigned int>* missing, unsigned int* which = 0)
 {
-    out->clear(); *count = LayCount(); missing->clear();
-    std::vector<unsigned int> order;
-    std::vector<SetPerson> ps;
+    std::vector<unsigned int>& order = *orderOut;
+    std::vector<SetPerson>& ps = *psOut;
+    order.clear(); ps.clear(); *count = LayCount(); missing->clear();
     for (size_t i = 0; i < s.shellUids.size(); ++i)
     {
         const unsigned int u = s.shellUids[i];
@@ -2039,7 +2104,17 @@ inline int LaySet(const RecordSet& s, const std::map<unsigned int, SetPerson>& k
         missing->push_back(u);
     }
     if (!missing->empty()) { if (which != 0) *which = (*missing)[0]; return kAsmWaiting; }
-    return Assemble(s.shell, order, ps, out, which, detail);
+    return kOk;
+}
+inline int LaySet(const RecordSet& s, const std::map<unsigned int, SetPerson>& kept, const std::set<unsigned int>& elsewhere,
+                  std::vector<char>* out, LayCount* count, std::vector<unsigned int>* missing,
+                  unsigned int* which = 0, int* detail = 0)
+{
+    out->clear();
+    std::vector<unsigned int> order;
+    std::vector<SetPerson> ps;
+    const int r = LayOrder(s, kept, elsewhere, &order, &ps, count, missing, which);
+    return r != kOk ? r : Assemble(s.shell, order, ps, out, which, detail);
 }
 
 /* the [SET] lines a game logs (one per squad, rate-limited) */

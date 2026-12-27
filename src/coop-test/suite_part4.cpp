@@ -508,27 +508,8 @@ void t_p47_power()
         || powerwire::PowerAskFromOk(3, -1, 1) != 0) Fail("P47: an ask from a game that is not the owner's team");
 }
 
-/* the look queue's gap table in miniature: one window of kPowerMarkProbe slots shared by `pieces` pieces (ids 1..pieces), each
-   stepped once per ms for `ms` ms through powerwire::PowerMarkPick; marks[id] counts the queued looks */
-void P47MarkSim(int pieces, unsigned int ms, int* marks)
-{
-    int owner[powerwire::kPowerMarkProbe];
-    unsigned int at[powerwire::kPowerMarkProbe];
-    for (int i = 0; i < powerwire::kPowerMarkProbe; ++i) { owner[i] = 0; at[i] = 0; }
-    for (int id = 0; id <= pieces; ++id) marks[id] = 0;
-    for (unsigned int now = 1000; now < 1000 + ms; ++now)
-        for (int id = 1; id <= pieces; ++id)
-        {
-            int kind[powerwire::kPowerMarkProbe];
-            unsigned int age[powerwire::kPowerMarkProbe];
-            for (int i = 0; i < powerwire::kPowerMarkProbe; ++i) { kind[i] = owner[i] == id ? 1 : (owner[i] == 0 ? 0 : 2); age[i] = now - at[i]; }
-            const int pick = powerwire::PowerMarkPick(kind, age, powerwire::kPowerMarkProbe, 0);
-            if (pick >= 0) { owner[pick] = id; at[pick] = now; ++marks[id]; }
-        }
-}
-
-/* P47 fix: a stock that reached 0 goes at once (the engine stops the fuel step then); the look queue's gap table (an off-main
-   step marks at most once per kPowerMarkGapMs per slot; pieces that share a window still throttle; a forced mark goes at once) */
+/* P47 fix: a stock that reached 0 goes at once (the engine stops the fuel step then); what a due off-main mark becomes (the pace of the
+   looks themselves: t_t1643_power_round) */
 void t_p47_look_queue()
 {
     /* a stock that reached 0 */
@@ -539,40 +520,7 @@ void t_p47_look_queue()
     if (powerwire::PowerStockEmptied(0.5f, 0.0f) != 0) Fail("P47 fix: a stock that rose from 0 counted as emptied");
     if (powerwire::PowerSendDue(1, 0, powerwire::PowerStockEmptied(0.0f, 0.3f), 1, 0) != 1) Fail("P47 fix: a stock of 0 waited for the level gap");
     if (powerwire::PowerSendDue(1, 0, powerwire::PowerStockEmptied(0.1f, 0.3f), 1, 0) != 0) Fail("P47 fix: a falling stock above 0 skipped the level gap");
-    /* the look queue's gap table: one window (kind 1 = this piece, 0 = empty, 2 = another piece) */
-    const unsigned int G = powerwire::kPowerMarkGapMs;
-    {
-        const int k0[4] = { 2, 0, 1, 0 }; const unsigned int a0[4] = { 0, 0, G - 1, 0 };
-        if (powerwire::PowerMarkPick(k0, a0, 4, 0) != -1) Fail("P47 fix: a piece marked again inside the gap");
-        if (powerwire::PowerMarkPick(k0, a0, 4, 1) != 2) Fail("P47 fix: a forced mark (the mod's own write) held by the gap");
-        const unsigned int a1[4] = { 0, 0, G, 0 };
-        if (powerwire::PowerMarkPick(k0, a1, 4, 0) != 2) Fail("P47 fix: a piece held past the gap");
-        const int k2[4] = { 2, 2, 0, 0 }; const unsigned int a2[4] = { 0, 0, 0, 0 };
-        if (powerwire::PowerMarkPick(k2, a2, 4, 0) != 2) Fail("P47 fix: a piece new to its window did not take the first empty slot");
-        const int k3[4] = { 2, 2, 2, 2 }; const unsigned int a3[4] = { 10, G + 5, G - 1, G + 1 };
-        if (powerwire::PowerMarkPick(k3, a3, 4, 0) != 1) Fail("P47 fix: a full window did not hand over its oldest slot");
-        const unsigned int a4[4] = { 10, G / 2 - 2, G / 2 - 1, 0 };
-        if (powerwire::PowerMarkPick(k3, a4, 4, 0) != -1) Fail("P47 fix: a full window inside half the gap marked anyway");
-        const unsigned int a5[4] = { 10, G / 2 - 2, G / 2, 0 };
-        if (powerwire::PowerMarkPick(k3, a5, 4, 0) != 2) Fail("P47 fix: a full window's slot half a gap old was not handed over");
-        if (powerwire::PowerMarkPick(k3, a4, 4, 1) != 2) Fail("P47 fix: a forced mark on a full window did not take the oldest slot");
-    }
-    {   /* pieces stepped every ms for 1000 ms */
-        const unsigned int ms = 1000;
-        int marks[8];
-        P47MarkSim(2, ms, marks);   /* two pieces whose addresses share a window (the old one-slot table: both marked every step) */
-        if (marks[1] < 1 || marks[2] < 1) Fail("P47 fix: a piece sharing a window was never marked");
-        if (marks[1] > (int)(ms / G) + 1 || marks[2] > (int)(ms / G) + 1) Fail("P47 fix: a piece sharing a window marked more than once per gap");
-        P47MarkSim(6, ms, marks);   /* more pieces than the window holds: they take turns, each slot at most once per half gap */
-        int total = 0;
-        for (int id = 1; id <= 6; ++id)
-        {
-            total += marks[id];
-            if (marks[id] < 1) Fail("P47 fix: a piece of a full window was never marked");
-        }
-        if (total > powerwire::kPowerMarkProbe * ((int)(2 * ms / G) + 1)) Fail("P47 fix: a full window marked more than once per half gap per slot");
-    }
-    if (!(G < 2000)) Fail("P47 fix: the mark gap is not under the row's stale time (2000 ms)");
+    if (!(powerwire::kPowerMarkGapMs < powerwire::kPowerRowStaleMs)) Fail("P47 fix: a bench's look gap is not under the row's stale time");
     /* fold 2 (T1328): a due mark while engine writes are blocked is counted blocked, never as a full queue */
     if (powerwire::PowerMarkOutcome(1, 1, 0) != powerwire::kPowerMarkBlocked) Fail("P47 fold 2: a blocked mark with no room counted as a full queue");
     if (powerwire::PowerMarkOutcome(1, 1, 1) != powerwire::kPowerMarkBlocked) Fail("P47 fold 2: a mark was queued while engine writes are blocked");
@@ -625,7 +573,7 @@ void t_t1455_power_diag()
    live, else none (the step runs, as before); every branch, and what the charge / fuel gate then does */
 void t_p47_offmain_verdict()
 {
-    const unsigned int S = 2000;   /* build.cpp kPwStaleMs */
+    const unsigned int S = powerwire::kPowerRowStaleMs;   /* build.cpp kPwStaleMs */
     /* the live answer knows: it wins over any published verdict, fresh or not */
     if (powerwire::PowerStepSource(1, 1, 2, 0, S) != powerwire::kPowerFromLive || powerwire::PowerStepSource(2, 1, 1, 0, S) != powerwire::kPowerFromLive
         || powerwire::PowerStepSource(2, 0, 0, 0, S) != powerwire::kPowerFromLive) Fail("H-P47a: a live answer lost to the published verdict");
@@ -3002,6 +2950,593 @@ void t_m16_unreliable_passes_the_line()
     if (!b.Take(0, 0, &o) || o.bytes[0] != 'd' || o.channel != coopsb::kChannelReliable) Fail("the merged MOVE did not stay reliable");
     if (!b.Empty() || b.Count() != 0 || b.Bytes() != 0) Fail("the box did not empty");
 }
+/* A SLOW LINE, WORKED OUT STEP BY STEP (no clock, no network, one fixed row of random numbers): the world server's side of one game's link -
+   the shipped Outbox, Rate, Confirmed and Pace, called as store_main.cpp SbOf / SbSend / SbDrainAll call them - over a small copy of
+   ENet's sending (its 64 KB window, its wait before a resend by enetresend.h, its closing rule) and a line of `rate` bytes a second with a
+   queue that throws away what does not fit. The load is T4202's: 400 people, 100 KB/s of positions, 64 KB/s of other live news, and a
+   catch-up of 3 MB from the fifth second on. */
+struct T1226fLine
+{
+    const char* name; double rate, queueSec, roundTrip, loss;
+    int fps; double hitch;         /* the far end takes what came, and answers it, only when its frame runs: this many a second, this share of them 200 to 600 ms long (0 = at once) */
+    int burst;                     /* this many people, all reported in one burst five times a second (0 = 400 people spread over the time) */
+    double goodAt, goodRate;       /* from this second on the line carries this much (0 = it never changes) */
+    int records;                   /* the catch-up's 30 KB records, -1 = 100 */
+    int town;                      /* 1 = the load of a busy town instead: with 400 people's positions 34 KB/s of health states, 10 KB/s of other live news and, from the fifth second on, 70 KB/s of squad records behind the catch-up */
+};
+struct T1226fPart { int kind; int who; double at; size_t bytes; T1226fPart() : kind(0), who(0), at(0.0), bytes(0) {} };   /* kind 1 = a position, 2 = other live news, 3 = records, 4 = a health state */
+struct T1226fCmd
+{
+    bool sure; long long seq; size_t len; std::vector<T1226fPart> parts; unsigned int sends, first, last, wait;
+    T1226fCmd() : sure(false), seq(0), len(0), sends(0), first(0), last(0), wait(0) {}
+};
+struct T1226fAck { double at; long long seq; unsigned int sent; };
+struct T1226fNet   /* ENet's sending side, the line, and what the far end has */
+{
+    T1226fLine line; bool oldWait; double now, busy; unsigned int seed;
+    std::list<T1226fCmd> out, sentSure; std::list<std::pair<double, std::vector<T1226fCmd> > > flying; std::deque<T1226fAck> acks;
+    std::map<long long, T1226fCmd> early; long long nextSeq, wantSeq; double frameAt; unsigned int frameSeed;
+    long long unsent, unsentLoose, transit; unsigned int sends, lost, late, rtt, var, earliest, most, oldest; bool any, closed; double closedAt;
+    long long queueLost, looseGone; double liveWaitMax, catchUpDone; long long catchUp; std::vector<double> have, haveState;
+    T1226fNet(const T1226fLine& l, bool oldRule) : line(l), oldWait(oldRule), now(0.0), busy(0.0), seed(4202u), nextSeq(0), wantSeq(0), frameAt(0.0), frameSeed(77u), unsent(0), unsentLoose(0), transit(0), sends(0), lost(0), late(0),
+        rtt(500), var(0), earliest(0), most(0), oldest(0), any(false), closed(false), closedAt(0.0), queueLost(0), looseGone(0), liveWaitMax(0.0), catchUpDone(-1.0), catchUp(0), have(400, 0.0), haveState(400, 0.0) {}
+    static unsigned int Ms(double t) { return 1000u + (unsigned int)(t * 1000.0 + 0.5); }
+    static double Next(unsigned int* s) { *s = *s * 1103515245u + 12345u; return (double)((*s >> 8) & 0xFFFFu) / 65536.0; }
+    double Random() { return Next(&seed); }
+    bool FarFrame()
+    {
+        if (line.fps == 0) return true;
+        if (now < frameAt) return false;
+        frameAt = now + (Next(&frameSeed) < line.hitch ? 0.2 + 0.4 * Next(&frameSeed) : 1.0 / (double)line.fps);
+        return true;
+    }
+    void Queue(bool sure, size_t len, const std::vector<T1226fPart>& parts)   /* one packet, in commands of up to 1172 bytes; its parts are read with the last */
+    {
+        for (size_t at = 0; at < len; at += 1172)
+        {
+            out.push_back(T1226fCmd()); T1226fCmd& c = out.back();
+            c.sure = sure; c.len = len - at < 1172 ? len - at : 1172; if (sure) c.seq = nextSeq++;
+            if (at + c.len >= len) c.parts = parts;
+            unsent += (long long)c.len; if (!sure) unsentLoose += (long long)c.len;
+        }
+    }
+    void Read(const T1226fCmd& c, double at)
+    {
+        for (size_t i = 0; i < c.parts.size(); ++i)
+        {
+            const T1226fPart& p = c.parts[i];
+            if (p.kind == 1 && p.at > have[p.who]) have[p.who] = p.at;
+            if (p.kind == 4 && p.at > haveState[p.who]) haveState[p.who] = p.at;
+            if (p.kind == 2 && at - p.at > liveWaitMax) liveWaitMax = at - p.at;
+            if (p.kind == 3) { catchUp += (long long)p.bytes; if (catchUp >= 3000000 && catchUpDone < 0.0) catchUpDone = at; }
+        }
+    }
+    void Note(const T1226fCmd& c) { if (c.sends > most) most = c.sends; if (Ms(now) - c.first > oldest) oldest = Ms(now) - c.first; }
+    void Answer(const T1226fAck& a)
+    {
+        const unsigned int r = Ms(now) > a.sent ? Ms(now) - a.sent : 1u;
+        if (!any) { any = true; rtt = r; var = (r + 1) / 2; }
+        else { var -= var / 4; const unsigned int d = r >= rtt ? r - rtt : rtt - r; var += d / 4; if (r >= rtt) rtt += d / 8; else rtt -= d / 8; }
+        earliest = 0;
+        for (int k = 0; k < 2; ++k)
+        {
+            std::list<T1226fCmd>& l = k == 0 ? sentSure : out;
+            for (std::list<T1226fCmd>::iterator i = l.begin(); i != l.end(); ++i)
+            {
+                if (!i->sure || i->seq != a.seq) continue;
+                Note(*i);
+                if (enetresend::CountsLate(true, k == 1, lost, late)) ++late;
+                if (k == 0) transit -= (long long)i->len; else unsent -= (long long)i->len;
+                l.erase(i); return;
+            }
+        }
+        if (enetresend::CountsLate(false, false, lost, late)) ++late;
+    }
+    void Service(double t)
+    {
+        now = t; const unsigned int ms = Ms(now);
+        if (line.goodAt > 0.0 && now >= line.goodAt) line.rate = line.goodRate;
+        const bool frame = FarFrame();
+        while (frame && !flying.empty() && flying.front().first <= now)   /* the line keeps its order */
+        {
+            const double at = line.fps == 0 ? flying.front().first : now; std::vector<T1226fCmd>& v = flying.front().second;
+            for (size_t i = 0; i < v.size(); ++i)
+            {
+                if (!v[i].sure) { Read(v[i], at); continue; }
+                T1226fAck a; a.at = at + line.roundTrip / 2.0; a.seq = v[i].seq; a.sent = v[i].last; acks.push_back(a);
+                if (v[i].seq >= wantSeq) early[v[i].seq] = v[i];
+                while (!early.empty() && early.begin()->first == wantSeq) { Read(early.begin()->second, at); early.erase(early.begin()); ++wantSeq; }
+            }
+            flying.pop_front();
+        }
+        while (!acks.empty() && acks.front().at <= now) { Answer(acks.front()); acks.pop_front(); }
+        std::list<T1226fCmd>::iterator put = out.begin();
+        for (std::list<T1226fCmd>::iterator i = sentSure.begin(); i != sentSure.end(); )
+        {
+            std::list<T1226fCmd>::iterator c = i++;
+            if (ms - c->last < c->wait) continue;
+            if (earliest == 0 || c->last < earliest) earliest = c->last;
+            if (ms - earliest >= 60000u || (enetresend::EnoughSends(c->sends, 32u) && ms - earliest >= 30000u)) { if (!closed) closedAt = now; closed = true; return; }
+            ++lost; Note(*c);
+            c->wait = enetresend::NextWait(c->wait, rtt, var, !oldWait);
+            transit -= (long long)c->len; unsent += (long long)c->len;
+            out.splice(put, sentSure, c);
+        }
+        std::vector<T1226fCmd> gram; size_t size = 40; bool full = false;
+        for (std::list<T1226fCmd>::iterator i = out.begin(); i != out.end(); )
+        {
+            std::list<T1226fCmd>::iterator c = i++;
+            if (c->sure && (full || transit + (long long)c->len > 65536)) { full = true; continue; }
+            if (size + c->len + 8 > 1240) { Wire(&gram, size); size = 40; }
+            unsent -= (long long)c->len; size += c->len + 8;
+            if (!c->sure) { unsentLoose -= (long long)c->len; looseGone += (long long)c->len; gram.push_back(*c); out.erase(c); continue; }
+            ++sends; if (++c->sends == 1) { c->first = ms; c->wait = rtt + 4 * var; }
+            c->last = ms; transit += (long long)c->len; gram.push_back(*c);
+            sentSure.splice(sentSure.end(), out, c);
+        }
+        Wire(&gram, size);
+    }
+    void Wire(std::vector<T1226fCmd>* gram, size_t size)
+    {
+        if (gram->empty()) return;
+        const bool gone = Random() < line.loss;
+        if (busy < now) busy = now;
+        if ((busy - now) * line.rate + (double)size > line.rate * line.queueSec) queueLost += (long long)size;
+        else
+        {
+            busy += (double)size / line.rate;
+            if (!gone) flying.push_back(std::make_pair(busy + line.roundTrip / 2.0, *gram));
+        }
+        gram->clear();
+    }
+};
+struct T1226fResult
+{
+    double queueLostKB, liveWait, posAge, posMean, stateAge, restLeftKB, catchUp, closedAt, fullSec, fullLast, budgetMin; int times; unsigned int most, oldest, lost; bool lastSent; std::vector<unsigned int> trace;
+    T1226fResult() : queueLostKB(0.0), liveWait(0.0), posAge(0.0), posMean(0.0), stateAge(0.0), restLeftKB(0.0), catchUp(-1.0), closedAt(-1.0), fullSec(0.0), fullLast(0.0), budgetMin(0.0), times(0), most(0), oldest(0), lost(0), lastSent(true) {}
+};
+coopsb::Item T1226fFrame(unsigned int inner, unsigned int who, double at, size_t whole, int channel)
+{
+    std::vector<char> f(whole, 0);
+    if (inner == 0) f[0] = (char)28;   /* a record: on the REST line */
+    else
+    {
+        f[0] = (char)livefirst::kTypeLive; f[7] = (char)(unsigned char)inner;
+        const unsigned int len = (unsigned int)(whole - 13); std::memcpy(&f[9], &len, 4); std::memcpy(&f[13], &who, 4); std::memcpy(&f[17], &at, 8);
+    }
+    const unsigned int n = (unsigned int)(whole - 5); std::memcpy(&f[1], &n, 4);
+    coopsb::Item it; it.type = (unsigned char)f[0]; it.channel = channel; it.len = whole; it.line = inner == 0 ? (int)livefirst::kLineRest : (int)livefirst::kLineLive;
+    it.cls = coopsb::ClassOf(it.type, &f[5], whole - 5, coopsb::kDirDown, &it.key);
+    it.bytes.swap(f);
+    return it;
+}
+struct T1226fSender   /* one game's link on the world server (store_main.cpp SbPeer) */
+{
+    T1226fNet net; coopsb::Outbox box; bool pace; double measured;
+    livefirst::Rate rate, rateSure; livefirst::Confirmed all, sure; livefirst::Pace line; long long handed, handedSure;
+    std::vector<T1226fPart> open[2]; size_t openBytes[2]; std::vector<double> lastOut; T1226fResult r;
+    T1226fSender(const T1226fLine& l, bool oldWait, bool paced) : net(l, oldWait), pace(paced), measured(-1.0), handed(0), handedSure(0), lastOut(400, 0.0) { openBytes[0] = 0; openBytes[1] = 0; box.SetLiveFirst(true); r.budgetMin = 1e9; }
+    long long Unsent() const { return net.unsent + (long long)(openBytes[0] + openBytes[1]); }
+    long long Count() const { return (long long)net.out.size() + (openBytes[0] != 0 ? 1 : 0) + (openBytes[1] != 0 ? 1 : 0); }
+    void Look(double now)
+    {
+        box.SetNow(now);
+        if (measured >= 0.0 && now - measured < 0.0099) return;
+        measured = now;
+        rate.Note(now, all.Note(handed, Unsent(), (unsigned int)net.transit), box.RestWaiting()); rate.NoteRoundTrip(now, (double)net.rtt / 1000.0);
+        box.SetBudget(rate.BudgetLowest());
+        if (pace)
+        {
+            const long long loose = net.unsentLoose + (long long)openBytes[1], s = sure.Note(handedSure, Unsent() - loose, (unsigned int)net.transit);
+            rateSure.Note(now, s, box.RestWaiting()); if (!line.Full()) rateSure.NoteRoundTrip(now, (double)net.rtt / 1000.0);
+            livefirst::Pace::Counts c; c.answered = s; c.loose = handed - handedSure - loose; c.replaced = box.PositionsReplaced(); c.sent = net.sends; c.unanswered = net.lost; c.late = net.late;
+            line.Note(now, c, net.transit, box.Count() > box.LooseCount(), box.PositionWaitNow());
+            if (line.Full()) { box.SetBudget(rateSure.BudgetLowest()); r.fullSec += 0.01; r.fullLast = now; }
+            r.times = line.Times();
+            box.SetPace(line.Full(), line.PositionsPerSec());
+        }
+        if (now > 6.0 && box.RestWaiting() && (double)box.Budget() < r.budgetMin) r.budgetMin = (double)box.Budget();
+    }
+    void Seal(int lane) { if (openBytes[lane] != 0) net.Queue(lane == 0, openBytes[lane], open[lane]); open[lane].clear(); openBytes[lane] = 0; }
+    void Hand(const coopsb::Item& x, const std::vector<char>& b)   /* SbToNet: a bundle per lane and step, a longer frame alone */
+    {
+        T1226fPart p; p.bytes = b.size(); const int lane = x.channel == coopsb::kChannelReliable ? 0 : 1;
+        if ((unsigned char)b[0] != livefirst::kTypeLive) { p.kind = 3; if ((unsigned char)b[0] == livefirst::kMsgChunk) p.bytes -= livefirst::kFrameHeader + livefirst::kChunkHeader; }
+        else { p.kind = (unsigned char)b[7] == 12 ? 1 : ((unsigned char)b[7] == 14 ? 4 : 2); std::memcpy(&p.who, &b[13], 4); std::memcpy(&p.at, &b[17], 8); }
+        if (p.kind == 1) { if (p.at < lastOut[p.who]) Fail("t1226 line: an older position went out after a newer one"); lastOut[p.who] = p.at; }
+        handed += (long long)b.size(); if (lane == 0) handedSure += (long long)b.size();
+        r.trace.push_back((unsigned int)(net.now * 200.0 + 0.5) * 7u + (unsigned int)p.kind); r.trace.push_back((unsigned int)b.size() + 65536u * (unsigned int)p.who);
+        if (openBytes[lane] + b.size() > 1172) Seal(lane);
+        open[lane].push_back(p); openBytes[lane] += b.size();
+        if (openBytes[lane] > 1172) Seal(lane);
+    }
+    void Send(const coopsb::Item& it, double now)
+    {
+        Look(now);
+        if (box.Direct(Count(), Unsent() + net.transit, it)) { Hand(it, it.bytes); return; }
+        box.Put(it);
+    }
+    void Drain(double now)
+    {
+        if (box.Empty()) return;
+        Look(now);
+        coopsb::Item x;
+        while (box.Take(Count(), Unsent() + net.transit, &x)) Hand(x, x.bytes);
+    }
+};
+T1226fResult T1226fRun(const T1226fLine& l, bool oldWait, bool paced, double seconds)
+{
+    T1226fSender s(l, oldWait, paced);
+    std::vector<double> newest(400, 0.0); double live = 0.0, health = 0.0, squads = 0.0, ages = 0.0; int ill = 0, looks = 0; const double news = l.town != 0 ? 10000.0 : 64000.0; int records = l.records < 0 ? 0 : 100 - l.records;
+    const int people = l.burst > 0 ? l.burst : 400, steps = (int)(seconds * 200.0 + 0.5);
+    for (int i = 1; i <= steps && !s.net.closed; ++i)
+    {
+        const double now = (double)i * 0.005;
+        if (now >= 1.0 && now < seconds - 5.0)   /* everybody stands still for the last five seconds and nobody reports */
+        {
+            for (int w = 0; w < people; ++w) if (l.burst > 0 ? i % 40 == 0 : (i + w * 7) % 44 == 0) { newest[w] = now; s.Send(T1226fFrame(12u, (unsigned int)w, now, 55, 1), now); }   /* spread: each 4.5 times a second */
+            if (l.town != 0) for (health += 34000.0 * 0.005; health >= 315.0; health -= 315.0) { s.Send(T1226fFrame(14u, (unsigned int)ill, now, 315, 1), now); ill = (ill + 1) % people; }
+            for (live += news * 0.005; live >= 200.0; live -= 200.0) s.Send(T1226fFrame(16u, 1u, now, 200, coopsb::kChannelReliable), now);
+        }
+        if (l.town != 0 && now < 1.0 && i % 20 == 0) s.Send(T1226fFrame(16u, 1u, now, 200, coopsb::kChannelReliable), now);   /* the quiet start in which a link learns its round trip */
+        if (now >= 5.0) for (; records < 100; ++records) s.Send(T1226fFrame(0u, 0u, now, 30000, coopsb::kChannelReliable), now);
+        if (l.town != 0 && now >= 5.0) for (squads += 70000.0 * 0.005; squads >= 6200.0; squads -= 6200.0) s.Send(T1226fFrame(0u, 0u, now, 6200, coopsb::kChannelReliable), now);
+        s.Drain(now);
+        s.Seal(0); s.Seal(1);
+        s.net.Service(now);
+        if (now >= (l.town != 0 ? 15.0 : 3.0) && now < seconds - 5.0 && i % 20 == 0) for (int w = 0; w < people; ++w)
+        {
+            const double age = now - s.net.have[w];
+            if (age > s.r.posAge) s.r.posAge = age;
+            ages += age; ++looks;
+            if (now - s.net.haveState[w] > s.r.stateAge) s.r.stateAge = now - s.net.haveState[w];
+        }
+    }
+    T1226fResult r = s.r;
+    for (int w = 0; w < 400; ++w) if (!s.net.closed && s.lastOut[w] != newest[w]) r.lastSent = false;
+    r.posMean = looks > 0 ? ages / (double)looks : 0.0; r.restLeftKB = (double)s.box.Bytes() / 1024.0;
+    r.queueLostKB = (double)s.net.queueLost / 1024.0; r.liveWait = s.net.liveWaitMax; r.catchUp = s.net.catchUpDone < 0.0 ? -1.0 : s.net.catchUpDone - 5.0;
+    r.closedAt = s.net.closed ? s.net.closedAt : -1.0; r.most = s.net.most; r.oldest = s.net.oldest; r.lost = s.net.lost - s.net.late;
+    return r;
+}
+/* THE WAIT BEFORE A LOST GUARANTEED PACKET IS SENT AGAIN (enetresend.h, called by our copy of ENet) */
+void t_t1226_resend_wait()
+{
+    using namespace enetresend;
+    if (NextWait(300, 200, 25, true) != 600 || NextWait(1200, 200, 25, true) != kWaitMaxMs || NextWait(kWaitMaxMs, 200, 25, true) != kWaitMaxMs) Fail("t1226 resend: the wait does not double up to 2 s and stay there");
+    if (NextWait(2000, 1500, 400, true) != 3100 || NextWait(1000, 1500, 400, true) != 2000) Fail("t1226 resend: a line with a round trip over 2 s is not given its round trip plus four variances");
+    if (NextWait(1200, 200, 25, false) != 2400 || NextWait(16000, 500, 0, false) != 32000) Fail("t1226 resend: a link still being made does not double as before");
+    if (EnoughSends(0, 32) || EnoughSends(5, 32) || !EnoughSends(6, 32) || !EnoughSends(31, 32) || !EnoughSends(33, 32) || !EnoughSends(40, 32) || !EnoughSends(65000, 32)) Fail("t1226 resend: the count of sendings is misread");
+    if (Hopeless(5, 32, 90000, 60000) || Hopeless(40, 32, 59999, 60000) || !Hopeless(33, 32, 60000, 60000)) Fail("t1226 resend: a packet that never arrives is given up at the wrong time");
+    /* a line on which nothing is answered closes 30 to 60 s after its first lost sending, at every first wait; the sixth sending is long out by then */
+    for (unsigned int first = 1; first <= 5000; first = first < 50 ? first + 1 : first + 37)
+    {
+        unsigned int at = 0, wait = first, sends = 1;
+        while (true)
+        {
+            at += wait;
+            if (at >= 60000 || (EnoughSends(sends, 32) && at >= 30000)) break;
+            wait = NextWait(wait, first, 0, true); ++sends;
+        }
+        if (at < 30000 || at > 60000 + 5000) { Fail("t1226 resend: a dead line closes after " + std::to_string((long long)at) + " ms at a first wait of " + std::to_string((long long)first)); break; }
+        if (first <= 2000 && at > 32000) { Fail("t1226 resend: a dead line with a normal round trip closes later than the first resend after 30 s"); break; }
+    }
+    /* late answers: a packet sent `sends` times whose first answer finds it under way (one loss counted fewer) or waiting for its next sending, and
+       which gets `answers` answers in all: what stays lost is the sendings no answer came to */
+    for (unsigned int sends = 1; sends <= 6; ++sends) for (unsigned int answers = 1; answers <= sends; ++answers) for (int waits = 0; waits < 2; ++waits)
+    {
+        const unsigned int lost = waits != 0 ? sends : sends - 1; unsigned int late = 0;
+        for (unsigned int a = 0; a < answers; ++a) if (CountsLate(a == 0, a == 0 && waits != 0, lost, late)) ++late;
+        if (lost - late != sends - answers) Fail("t1226 resend: of " + std::to_string((long long)sends) + " sendings with " + std::to_string((long long)answers) + " answers " + std::to_string((long long)(lost - late)) + " count as lost");
+    }
+    if (CountsLate(false, false, 3, 3) || CountsLate(true, true, 0, 0)) Fail("t1226 resend: more answers are late than sendings were lost");
+    const std::string pc = T313ReadFile("../coop-plugin/third_party/enet/protocol.c");
+    if (pc.find("if (answered && enetresend::CountsLate (outgoingCommand != NULL, ! wasSent, peer -> reliableLost, peer -> reliableLate))") == std::string::npos
+        || pc.find("command -> header.channelID, 1);   /* OURS") == std::string::npos)
+        Fail("t1226 resend: our copy of ENet does not count late answers by this rule");
+    if (pc.find("enetresend::NextWait (outgoingCommand -> roundTripTimeout, peer -> roundTripTime, peer -> roundTripTimeVariance,") == std::string::npos
+        || pc.find("peer -> state == ENET_PEER_STATE_CONNECTED || peer -> state == ENET_PEER_STATE_DISCONNECT_LATER);") == std::string::npos
+        || pc.find("roundTripTimeout *= 2") != std::string::npos || pc.find("enetresend::EnoughSends (outgoingCommand -> sendAttempts, peer -> timeoutLimit)") == std::string::npos
+        || pc.find("ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum)") == std::string::npos
+        || pc.find("enetresend::Hopeless (outgoingCommand -> sendAttempts, peer -> timeoutLimit,") == std::string::npos)
+        Fail("t1226 resend: our copy of ENet does not use this rule");
+}
+/* WHEN A LINE IS FULL (livefirst.h Pace), slot by slot */
+struct T1226fPaceFeed
+{
+    livefirst::Pace p; double now; long long answered, loose, all; unsigned int sent, lost, late;
+    double wait; long long replaced;   /* how long a waiting position has waited, and the bytes replaced in each slot */
+    T1226fPaceFeed() : now(10.0), answered(0), loose(0), sent(0), lost(0), late(0), wait(0.6), replaced(0) { all = 0; Tick(false, false, 0); }
+    void Tick(bool others, bool positions, long long underWay)
+    {
+        livefirst::Pace::Counts c; c.answered = answered; c.loose = loose; c.replaced = all; c.sent = sent; c.unanswered = lost; c.late = late;
+        p.Note(now, c, underWay, others, positions ? wait : 0.0);
+    }
+    /* one slot: bytes answered and gone loose, sendings, losses, late answers */
+    void Slot(long long a, long long l, unsigned int s, unsigned int x, unsigned int y, bool others, bool positions)
+    {
+        for (int i = 0; i < 9; ++i) { now += 0.05; Tick(others, positions, 5000); }
+        now += 0.05; answered += a; loose += l; sent += s; lost += x; late += y; all += replaced; Tick(others, positions, 5000);
+    }
+};
+void t_t1226_line_full()
+{
+    {   /* no loss, whatever is sent and whatever waits */
+        T1226fPaceFeed f;
+        for (int i = 0; i < 200; ++i) f.Slot(1000000, 50000, 900, 0, 0, i % 2 == 0, false);
+        if (f.p.Full()) Fail("t1226 full: a line that loses nothing is called full");
+    }
+    {   /* 2 % spread at random over an hour, on a quiet and on a busy line */
+        unsigned int s = 99u; int full = 0;
+        T1226fPaceFeed q, b;
+        for (int i = 0; i < 7200; ++i)
+        {
+            unsigned int lq = 0, lb = 0;
+            for (int k = 0; k < 330; ++k) { s = s * 1103515245u + 12345u; if (((s >> 8) & 0xFFFFu) < 1311u) { ++lb; if (k < 30) ++lq; } }
+            q.Slot(30000, 50000, 30, lq, 0, false, false); b.Slot(300000, 50000, 330, lb, 0, true, false);
+            if (q.p.Full() || b.p.Full()) ++full;
+        }
+        if (full != 0) Fail("t1226 full: 2 % of random loss made a line full in " + std::to_string((long long)full) + " of 7200 slots");
+    }
+    {   /* two bad slots; a far end that answers nothing for 6 s and then late; losses that were only late */
+        T1226fPaceFeed f;
+        f.Slot(30000, 50000, 40, 20, 0, true, false); f.Slot(30000, 50000, 40, 20, 0, true, false); f.Slot(30000, 50000, 40, 0, 0, true, false); f.Slot(30000, 50000, 40, 0, 0, true, false);
+        if (f.p.Full()) Fail("t1226 full: two bad slots are enough");
+        for (int i = 0; i < 12; ++i) f.Slot(0, 50000, 40, 40, 0, true, false);
+        f.Slot(60000, 50000, 60, 30, 0, true, false);
+        if (f.p.Full()) Fail("t1226 full: a game that answered nothing while it loaded made the line full");
+        for (int i = 0; i < 40; ++i) f.Slot(30000, 50000, 40, 12, 12, true, false);
+        if (f.p.Full()) Fail("t1226 full: answers that only came late count as lost");
+    }
+    {   /* a fifth lost: full after three slots; the quarter while guaranteed messages wait, what they leave otherwise; the end of it */
+        T1226fPaceFeed f; int n = 0;
+        while (!f.p.Full() && n < 10) { f.Slot(30000, 50000, 40, 8, 0, true, true); ++n; }
+        if (n != 3) Fail("t1226 full: a line that loses a fifth is called full after " + std::to_string((long long)n) + " slots, not 3");
+        const double line = (30000.0 + 50000.0 * 0.8) / 0.5;
+        if (f.p.LinePerSec() < line - 1.0 || f.p.LinePerSec() > line + 1.0) Fail("t1226 full: what the line delivers is not the answered bytes and the arrived share of the others");
+        if (f.p.PositionsPerSec() < line / 4.0 - 1.0 || f.p.PositionsPerSec() > line / 4.0 + 1.0) Fail("t1226 full: positions do not take a quarter while guaranteed messages wait");
+        f.Slot(30000, 50000, 40, 8, 0, false, true);
+        if (f.p.PositionsPerSec() < 79999.0 || f.p.PositionsPerSec() > 80001.0) Fail("t1226 full: positions do not get what the guaranteed messages leave (80000)");
+        for (int i = 0; i < 8; ++i) f.Slot(30000, 40000, 40, 0, 0, false, true);
+        if (!f.p.Full()) Fail("t1226 full: a line on which positions still wait is not full any more");
+        double was = f.p.PositionsPerSec();
+        f.Slot(30000, 40000, 40, 0, 0, false, true);
+        if (f.p.PositionsPerSec() < was * 1.099 || f.p.PositionsPerSec() > was * 1.101) Fail("t1226 full: a full line that loses nothing is not tried a little further");
+        for (int i = 0; i < 8; ++i) f.Slot(30000, 40000, 40, 3, 0, false, true);
+        was = f.p.PositionsPerSec(); f.Slot(30000, 40000, 40, 3, 0, false, true);
+        if (!f.p.Full() || f.p.PositionsPerSec() < was * 1.099) Fail("t1226 full: a line with a steady loss of a few per cent is not tried further");
+        f.wait = 0.2; f.replaced = 8000;
+        for (int i = 0; i < 8; ++i) f.Slot(30000, 40000, 40, 0, 0, false, true);
+        if (!f.p.Full()) Fail("t1226 full: a line on which a fifth of the positions is replaced before its turn is let go");
+        f.wait = 0.6; f.replaced = 0; f.Slot(30000, 40000, 40, 0, 0, false, true); f.wait = 0.2;
+        f.Slot(30000, 40000, 40, 2, 0, false, true); f.Slot(30000, 40000, 40, 2, 0, false, true); f.Slot(30000, 40000, 40, 2, 0, false, true);   /* a burst spread over a moment, 5 % lost */
+        if (!f.p.Full()) Fail("t1226 full: the line was let go too early");
+        f.Slot(30000, 40000, 40, 2, 0, false, true);
+        if (f.p.Full()) Fail("t1226 full: a line with room for everything stays full");
+        /* full again soon after: twice the quiet slots are asked for; after a calm minute the four again */
+        for (int turn = 0; turn < 3; ++turn)
+        {
+            if (turn == 2) for (int i = 0; i < 130; ++i) f.Slot(30000, 40000, 40, 0, 0, false, false);
+            while (!f.p.Full() && n < 100) { f.Slot(30000, 40000, 40, 12, 0, false, true); ++n; }
+            n = 0;
+            while (f.p.Full() && n < 100) { f.Slot(30000, 40000, 40, 0, 0, false, false); ++n; }
+            const int quiet = turn == 0 ? 8 : (turn == 1 ? 16 : 4);
+            if (n < quiet || n > quiet + quiet / 4 + 4) Fail("t1226 full: let go after " + std::to_string((long long)n) + " slots without a loss, not about " + std::to_string((long long)quiet));
+            n = 0;
+        }
+        if (f.p.Times() != 4) Fail("t1226 full: the line became full 4 times, counted " + std::to_string((long long)f.p.Times()));
+        f.Slot(30000, 40000, 40, 8, 0, true, true); f.answered = 0; f.loose = 0; f.sent = 0; f.lost = 0; f.late = 0; f.Tick(true, true, 0);
+        f.Slot(30000, 40000, 40, 8, 0, true, true);
+        if (f.p.Full()) Fail("t1226 full: counts that began again are taken for losses");
+    }
+    {   /* a far end that stands still at each slot's end: its answers come in the next slot; beside real losses only those count */
+        T1226fPaceFeed f, g; unsigned int owed = 0;
+        for (int i = 0; i < 60; ++i) { f.Slot(30000, 50000, 60, 20 + (unsigned int)(i % 5) * 5, owed, true, false); owed = 20 + (unsigned int)(i % 5) * 5; if (f.p.Full()) { Fail("t1226 full: losses answered in the next slot count as lost"); break; } }
+        for (int i = 0; i < 5; ++i) g.Slot(30000, 50000, 60, 28, i == 0 ? 0 : 20, true, false);
+        if (!g.p.Full()) Fail("t1226 full: real losses hide behind late answers");
+    }
+    {   /* few guaranteed messages: the slot lasts until it says something, and the line is found full all the same */
+        T1226fPaceFeed f; int n = 0;
+        while (!f.p.Full() && n < 40) { f.Slot(8000, 50000, 10, 2, 0, false, false); ++n; }
+        if (n < 9 || n > 12) Fail("t1226 full: a line with few guaranteed messages is called full after " + std::to_string((long long)n) + " half seconds, not after about 9");
+    }
+}
+/* POSITIONS ON A FULL LINE (sendbound.h SetPace): each waits for its turn, newest per person in the waiting one's place, and the guaranteed lines go in between */
+coopsb::Item T1226fPos(int uid, char tag) { coopsb::Item i = M16Item(coopsb::kClassLatest, 12, uid, tag, 100); i.channel = 1; i.line = livefirst::kLineLive; i.len = 100; return i; }
+void t_t1226_positions_take_turns()
+{
+    coopsb::Outbox b; b.SetLiveFirst(true); b.SetBudget(16384); b.SetNow(5.0);
+    coopsb::Item o;
+    if (!b.Direct(0, 0, T1226fPos(1, 'a')) || b.Paced()) Fail("t1226 turns: a position waits although the line has room");
+    b.SetPace(true, 1000.0);
+    for (int u = 1; u <= 30; ++u) { const coopsb::Item p = T1226fPos(u, 'a'); if (b.Direct(0, 0, p)) Fail("t1226 turns: a position goes straight out on a full line that has given it nothing yet"); b.Put(p); }
+    coopsb::Item live = M16Item(coopsb::kClassMust, 60, 0, 'L', 50); live.line = livefirst::kLineLive; live.len = 50;
+    if (!b.Direct(0, 0, live)) Fail("t1226 turns: a guaranteed live message waits behind positions");
+    coopsb::Item change = M16Item(coopsb::kClassMust, 60, 0, 'C', 50); change.channel = 1; change.line = livefirst::kLineLive; change.len = 50;
+    if (!b.Direct(0, 0, change)) Fail("t1226 turns: an unguaranteed message that is no whole state waits for the positions' turn");
+    const coopsb::Item rec = M16Item(coopsb::kClassMust, 28, 0, 'R', 3000);
+    b.Put(rec);
+    if (!b.Take(0, 0, &o) || o.bytes[0] != 'R') Fail("t1226 turns: positions without a turn hold the record line");
+    /* 10 persons a second; every person is reported anew ten times a second, and still each comes to his turn */
+    std::map<unsigned long long, int> out; std::vector<unsigned long long> order; double now = 5.0; long long bytes = 0;
+    for (int i = 1; i <= 600; ++i)
+    {
+        now = 5.0 + i * 0.01; b.SetNow(now); b.SetPace(true, 1000.0);
+        if (i % 10 == 0) for (int u = 1; u <= 30; ++u) { const coopsb::Item p = T1226fPos(u, 'n'); if (!b.Direct(0, 0, p)) b.Put(p); }
+        if (b.Bytes() != b.Count() * 100 || b.Count() > 30) { Fail("t1226 turns: more than the newest position per person waits, or the counts are wrong"); return; }
+        while (b.Take(0, 0, &o)) { ++out[o.key.c]; order.push_back(o.key.c); bytes += (long long)o.bytes.size(); }
+    }
+    int least = 1000, most = 0;
+    for (std::map<unsigned long long, int>::iterator i = out.begin(); i != out.end(); ++i) { if (i->second < least) least = i->second; if (i->second > most) most = i->second; }
+    if (out.size() != 30 || most - least > 1) Fail("t1226 turns: the persons do not take turns");
+    if (bytes < 5900 || bytes > 6200) Fail("t1226 turns: " + std::to_string(bytes) + " bytes of positions in 6 s at 1000 a second");
+    if (b.TakePositionWaitMax() < 2.5 || b.TakePositionWaitMax() != 0.0) Fail("t1226 turns: the longest wait is not told, or not begun again");
+    {   /* health states on a full line: positions come first, the states take a quarter of the bytes while positions wait and all of them otherwise */
+        coopsb::Outbox h; h.SetLiveFirst(true); h.SetBudget(16384); h.SetNow(5.0); h.SetPace(true, 4000.0);
+        long long got[2] = { 0, 0 }; std::map<unsigned long long, int> told;
+        for (int i = 1; i <= 2000; ++i)
+        {
+            h.SetNow(5.0 + i * 0.01); h.SetPace(true, 4000.0);
+            if (i % 20 == 0 && i <= 1000) for (int u = 1; u <= 40; ++u) { const coopsb::Item p = T1226fPos(u, 'm'); if (!h.Direct(0, 0, p)) h.Put(p); }
+            if (i % 100 == 0) for (int u = 1; u <= 40; ++u)
+            {
+                coopsb::Item s = T1226fPos(u, 's'); s.type = coopsb::kTypeState; s.key.a = coopsb::kTypeState; s.bytes.assign(300, 's'); s.len = 300;
+                if (!h.Direct(0, 0, s)) h.Put(s);
+            }
+            if (h.Count() > 80 || h.LooseCount() != h.Count()) { Fail("t1226 turns: more than the newest state and position per person wait"); return; }
+            while (h.Take(0, 0, &o)) { got[o.bytes[0] == 's' ? 1 : 0] += (long long)o.bytes.size(); if (o.bytes[0] == 's') ++told[o.key.c]; }
+            if (i == 1000)
+            {
+                if (got[1] < 7000 || got[1] > 12500 || got[0] + got[1] > 42500 || got[0] + got[1] < 37500) Fail("t1226 turns: of 40000 bytes health states took " + std::to_string(got[1]) + ", not about a quarter");
+                if (h.TakePositionWaitMax() > 1.6) Fail("t1226 turns: a position waits longer than its turn behind health states");
+                if (h.TakeStateWaitMax() < 2.0 || h.TakeStateWaitMax() != 0.0) Fail("t1226 turns: the longest wait of a health state is not told, or not begun again");
+                got[0] = 0; got[1] = 0;
+            }
+        }
+        if (told.size() != 40) Fail("t1226 turns: somebody's health state never came to its turn");
+        if (got[1] < 34000) Fail("t1226 turns: health states do not get what the positions leave");
+    }
+    /* nobody is reported any more: what waits is each one's newest, and all of it goes out */
+    out.clear();
+    for (int i = 1; i <= 400; ++i) { b.SetNow(now + i * 0.01); b.SetPace(true, 1000.0); while (b.Take(0, 0, &o)) { if (o.bytes[0] != 'n') Fail("t1226 turns: an older position went out"); ++out[o.key.c]; } }
+    if (!b.Empty() || out.empty()) Fail("t1226 turns: a waiting position is never sent when nothing newer comes");
+    /* a guaranteed position (a sector crossing) waiting: the newer one joins it, as on any line; the pace ends: everything goes at once */
+    coopsb::Item cross = T1226fPos(7, 'x'); cross.channel = coopsb::kChannelReliable;
+    b.Put(cross); if (!b.Put(T1226fPos(7, 'y')) || b.LooseCount() != 0) Fail("t1226 turns: a newer position did not join a waiting guaranteed one");
+    if (!b.Take(0, 0, &o) || o.bytes[0] != 'y' || o.channel != coopsb::kChannelReliable) Fail("t1226 turns: the joined position is not guaranteed");
+    b.SetPace(true, 1.0); while (b.Direct(0, 0, T1226fPos(1, 'a'))) {}
+    b.Put(T1226fPos(1, 'p')); b.Put(T1226fPos(2, 'q'));
+    if (b.Take(0, 0, &o)) Fail("t1226 turns: a position goes out without a turn");
+    if (!b.TakeAny(&o) || o.bytes[0] != 'p') Fail("t1226 turns: a closing link does not hand over what waits");
+    b.SetPace(false, 0.0);
+    if (!b.Take(0, 0, &o) || o.bytes[0] != 'q' || !b.Empty()) Fail("t1226 turns: what waits does not go when the line is no longer full");
+    /* the guaranteed live line keeps to the budget on a full line, and only there */
+    if (!b.Direct(0, 16384, live)) Fail("t1226 turns: a live message waits for the budget on a line with room");
+    b.SetPace(true, 1000.0);
+    if (b.Direct(0, 16384, live)) Fail("t1226 turns: a live message passes the budget of a full line");
+    b.Put(live);
+    if (b.Take(0, 16384, &o) || !b.Take(0, 16383, &o) || o.bytes[0] != 'L') Fail("t1226 turns: the live line does not keep to the budget of a full line");
+    /* a 30 KB record goes whole on a line with room and in pieces on a full one, and is the same record at the far end */
+    std::vector<char> f(30000, 'k'); f[0] = (char)28; const unsigned int n = 29995u; std::memcpy(&f[1], &n, 4);
+    coopsb::Item big; big.type = 28; big.len = f.size(); big.bytes = f;
+    if (b.Direct(0, 0, big)) Fail("t1226 turns: a record of twice the budget goes whole on a full line");
+    b.Put(big);
+    livefirst::Joiner j; std::vector<char> whole; int pieces = 0, got = 0;
+    while (b.Take(0, 8192, &o) && pieces < 100) { ++pieces; if (o.type != livefirst::kMsgChunk || o.bytes.size() > 8300) { Fail("t1226 turns: a piece is longer than the room"); break; } if (pieces == 2) b.SetPace(false, 0.0); if (j.Feed(&o.bytes[5], o.bytes.size() - 5, &whole) == livefirst::kJoinDone) ++got; }
+    if (got != 1 || whole != f || pieces < 3) Fail("t1226 turns: the record cut on a full line does not join back");
+    if (!b.Direct(0, 0, big)) Fail("t1226 turns: a 30 KB record is cut on a line with room");
+}
+/* THE LINE MODEL'S TABLE, the old rule beside the new one (T1226fRun above) */
+void t_t1226_slow_line()
+{
+    const T1226fLine lines[4] = { { "1 Mbit/s", 125000.0, 0.25, 0.03, 0.0, 0, 0.0, 0, 0.0, 0.0, -1 }, { "20 Mbit/s", 2500000.0, 0.25, 0.03, 0.0, 0, 0.0, 0, 0.0, 0.0, -1 },
+        { "20 Mbit/s, 200 ms", 2500000.0, 0.25, 0.20, 0.0, 0, 0.0, 0, 0.0, 0.0, -1 }, { "20 Mbit/s, 1.5 % loss", 2500000.0, 0.25, 0.03, 0.015, 0, 0.0, 0, 0.0, 0.0, -1 } };
+    std::printf("t1226 line model: 400 people, 100 KB/s positions, 64 KB/s live news, 3 MB catch-up (KB lost at the queue / longest wait of live news s / oldest position s / catch-up s / link closed at s; -1 = never)\n");
+    for (int i = 0; i < 4; ++i)
+    {
+        const double seconds = i == 0 ? 170.0 : 40.0;
+        const T1226fResult was = T1226fRun(lines[i], true, false, seconds), cap = T1226fRun(lines[i], false, false, seconds), is = T1226fRun(lines[i], false, true, seconds);
+        const T1226fResult* const three[3] = { &was, &cap, &is }; const char* const word[3] = { "old", "resend rule only", "new" };
+        for (int k = 0; k < 3; ++k)
+            std::printf("t1226 %-22s %-17s %8.0f %7.2f %7.2f %7.1f %7.1f   most sends %u, longest unanswered %u ms, full %.0f s\n", lines[i].name, word[k], three[k]->queueLostKB, three[k]->liveWait, three[k]->posAge,
+                        three[k]->catchUp, three[k]->closedAt, three[k]->most, three[k]->oldest, three[k]->fullSec);
+        const std::string at = std::string("t1226 line, ") + lines[i].name + ": ";
+        if (!is.lastSent) Fail(at + "a person's newest position never went out");
+        if (is.closedAt >= 0.0) Fail(at + "the link is closed");
+        if (i == 0)
+        {
+            if (was.closedAt < 0.0) Fail(at + "setup - the old rule no longer closes the link, the model does not show the fault");
+            if (is.queueLostKB * 10.0 > was.queueLostKB) Fail(at + "the queue still loses over a tenth of what it lost");
+            if (is.liveWait > 5.0 || is.oldest > 5000 || is.posAge > 2.5) Fail(at + "live news or a person's position waits too long");
+            if (is.catchUp < 0.0) Fail(at + "the catch-up never comes through");
+            if (is.budgetMin < 16384.0) Fail(at + "the budget fell under its floor");
+            if (is.times != 1) Fail(at + "the line went in and out of the full state");
+            continue;
+        }
+        /* a line with room: every message handed to the network in the same step and order as without the pace, at the same budget */
+        if (is.fullSec != 0.0) Fail(at + "a line with room is called full");
+        if (is.trace != cap.trace || is.trace.empty()) Fail(at + "the order or the time of the messages changed");
+        if (is.budgetMin != cap.budgetMin || is.budgetMin < 65536.0) Fail(at + "the budget changed");
+        if (is.liveWait > was.liveWait + 0.001 || is.catchUp > was.catchUp + 0.001 || is.posAge > was.posAge + 0.001) Fail(at + "something waits longer than under the old rule");
+    }
+}
+/* A FAR END THAT WORKS IN FRAMES and stands still for 200 to 600 ms in some of them, on a line that loses nothing: never full, nothing counted lost */
+void t_t1226_far_end_stands_still()
+{
+    const double trip[3] = { 0.002, 0.03, 0.1 };
+    for (int f = 0; f < 2; ++f) for (int h = 0; h < 2; ++h) for (int r = 0; r < 3; ++r)
+    {
+        const T1226fLine l = { "", 2500000.0, 0.25, trip[r], 0.0, f == 0 ? 30 : 100, h == 0 ? 0.03 : 0.10, 0, 0.0, 0.0, -1 };
+        const T1226fResult is = T1226fRun(l, false, true, 60.0);
+        const std::string at = "t1226 frames, " + std::to_string((long long)l.fps) + " a second, " + (h == 0 ? "3" : "10") + " % long, round trip " + std::to_string((long long)(trip[r] * 1000.0 + 0.5)) + " ms: ";
+        if (is.times != 0) Fail(at + "a line that loses nothing became full " + std::to_string((long long)is.times) + " times");
+        if (is.lost > 20) Fail(at + std::to_string((long long)is.lost) + " sendings count as lost");   /* those not answered yet at the end */
+        if (is.most < 3) Fail(at + "setup - no packet was sent three times, the model does not show the case");
+    }
+}
+/* A BUSY TOWN ON 1 Mbit/s (T1226fLine town): positions first, health states in a turn of their own, the records and live news as well as before;
+   on a line with room everything goes out as without the pace */
+void t_t1226_busy_town()
+{
+    for (int b = 0; b < 2; ++b)
+    {
+        const T1226fLine l = { "", 125000.0, 0.25, 0.03, 0.0, 0, 0.0, b == 0 ? 0 : 400, 0.0, 0.0, -1, 1 };
+        T1226fLine fast = l; fast.rate = 2500000.0;
+        const T1226fResult is = T1226fRun(l, false, true, 120.0), free = T1226fRun(fast, false, false, 40.0), paced = T1226fRun(fast, false, true, 40.0);
+        const std::string at = std::string("t1226 town, ") + (b == 0 ? "spread" : "in bursts") + ": ";
+        std::printf("t1226 town, 1 Mbit/s, %-9s %8.0f %7.2f %7.2f %7.1f %7.1f   mean position %.2f s, oldest health %.1f s, lost sendings %u, longest unanswered %u ms, full %.0f s\n", b == 0 ? "spread" : "in bursts", is.queueLostKB, is.liveWait,
+                    is.posAge, is.catchUp, is.closedAt, is.posMean, is.stateAge, is.lost, is.oldest, is.fullSec);
+        if (is.closedAt >= 0.0) Fail(at + "the link is closed");
+        if (is.posAge > 1.5 || is.posMean > 1.0) Fail(at + "a person's position is " + std::to_string((long long)(is.posAge * 1000.0)) + " ms old at the most");
+        if (is.stateAge > 30.0) Fail(at + "a person's health state is over 30 s old");
+        if (is.liveWait > 5.0 || is.oldest > 5000 || is.lost > 400) Fail(at + "live news waits too long, or too much is lost");
+        if (is.catchUp < 0.0 || is.catchUp > 60.0) Fail(at + "the arrival's records do not come through in a minute");
+        if (paced.times != 0 || paced.trace != free.trace || paced.trace.empty()) Fail(at + "a line with room does not send as without the pace");
+    }
+}
+/* A FULL LINE THAT BECOMES GOOD at the 25th second, everybody reported in one burst five times a second: it is let go within ten seconds, and not full again;
+   and a line only just too small for its load does not go on and off */
+void t_t1226_full_line_let_go()
+{
+    const int people[3] = { 50, 140, 400 };
+    for (int k = 0; k < 3; ++k) for (int x = 0; x < 2; ++x)
+    {
+        const T1226fLine l = { "", people[k] == 400 ? 100000.0 : 40000.0, 0.25, 0.03, x == 0 ? 0.0 : 0.05, 0, 0.0, people[k], 25.0, 2500000.0, -1 };
+        const T1226fResult is = T1226fRun(l, false, true, 60.0);
+        const std::string at = "t1226 let go, " + std::to_string((long long)people[k]) + " people, " + (x == 0 ? "0" : "5") + " % loss: ";
+        if (is.times < 1 || is.fullLast < 25.0) Fail(at + "setup - the line is not full when it becomes good");
+        if (is.fullLast > 35.0) Fail(at + "still full " + std::to_string((long long)(is.fullLast - 25.0)) + " s after it became good");
+        if (is.times > 1) Fail(at + "full again after it was let go");
+    }
+    for (int x = 0; x < 2; ++x)
+    {
+        const T1226fLine l = { "", 158000.0, 0.25, 0.03, x == 0 ? 0.0 : 0.03, 0, 0.0, 0, 0.0, 0.0, -1 };
+        const T1226fResult is = T1226fRun(l, false, true, 200.0);
+        if (is.times < 1 || is.times > 4) Fail("t1226 let go: a line only just too small became full " + std::to_string((long long)is.times) + " times in 200 s");
+    }
+}
+/* both ends feed the pace from the guaranteed bytes and ENet's own counts */
+void t_t1226_line_wiring()
+{
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp"), et = T313ReadFile("../coop-plugin/net/enet_transport.cpp");
+    if (sm.find("s.confirmedSure.Note(s.handedSure, s.netBytes - loose, (unsigned int)p->reliableDataInTransit);") == std::string::npos
+        || sm.find("pc.answered = sure; pc.loose = s.handed - s.handedSure - loose; pc.replaced = s.box.PositionsReplaced(); pc.sent = p->reliableSent; pc.unanswered = p->reliableLost; pc.late = p->reliableLate;") == std::string::npos
+        || sm.find("if (s.pace.Full()) s.box.SetBudget(s.rateSure.BudgetLowest());\n        s.box.SetPace(s.pace.Full(), s.pace.PositionsPerSec());") == std::string::npos
+        || sm.find("s.pace = livefirst::Pace();") == std::string::npos || sm.find("NetThrottleToken() + LineStateToken();") == std::string::npos)
+        Fail("t1226 wiring: the world server does not measure whether a game's line is full, or does not say it");
+    size_t handed = 0, sure = 0;
+    for (size_t i = sm.find("handed += (long long)"); i != std::string::npos; i = sm.find("handed += (long long)", i + 1)) { ++handed; const size_t e = sm.find("\n", i); if (sm.substr(i, e - i).find("if (ch == kChReliable) ") != std::string::npos) ++sure; }
+    if (handed != 3 || sure != 3) Fail("t1226 wiring: a road to the network does not count its guaranteed bytes apart");
+    if (et.find("if ((p->flags & ENET_PACKET_FLAG_RELIABLE) != 0) q->freedSure += (long long)p->dataLength;") == std::string::npos
+        || et.find("pc.answered = netq_.freedSure; pc.loose = netq_.freedBytes - netq_.freedSure; pc.replaced = box_.PositionsReplaced(); pc.sent = peer_->reliableSent; pc.unanswered = peer_->reliableLost; pc.late = peer_->reliableLate;") == std::string::npos
+        || et.find("if (lfPace_.Full()) box_.SetBudget(lfRateSure_.BudgetLowest());\n        box_.SetPace(lfPace_.Full(), lfPace_.PositionsPerSec());") == std::string::npos
+        || et.find("lfRateSure_.ForgetRoundTrip(); lfPace_ = livefirst::Pace();") == std::string::npos)
+        Fail("t1226 wiring: the game does not measure whether its line to the world server is full");
+    if (sm.find("s.pace.Note(now, pc, (long long)p->reliableDataInTransit, s.box.Count() > s.box.LooseCount(), s.box.PositionWaitNow());\n        if (s.pace.Times() > fullBefore) ++g_lineFullTimes[SlotOf(p)];") == std::string::npos
+        || et.find("lfPace_.Note(now, pc, (long long)peer_->reliableDataInTransit, box_.Count() > box_.LooseCount(), box_.PositionWaitNow());") == std::string::npos
+        || et.find("+ LfToken() + UpLineToken();") == std::string::npos)
+        Fail("t1226 wiring: how often a line became full is not counted or not said");
+}
 void t_m16_must_deliver_never_dropped()
 {
     coopsb::Outbox b;
@@ -3705,7 +4240,8 @@ void t_t969_take_access_gate()
     if (AccessTakeRuns(1, 1) != 1 || AccessTakeRuns(0, 0) != 1) Fail("T-969: an allowed (or not asked) take did not run");
 }
 /* T-1199 (decision 1348 a; owner 1480): Owner only protects another player's box, machine and door whether or not the owner is in
-   the world. GateDecide's table (policy x this game writes x owner), the window-move decision, the door decision, and the call sites. */
+   the world. GateDecide's table (policy x this game writes x owner), the window-move decision, the door decision (a locked door only:
+   the owner, 2026-12-25), and the call sites. */
 void t_t1199_owner_away()
 {
     using namespace cooptake1;
@@ -3749,18 +4285,29 @@ void t_t1199_owner_away()
             Fail("T-1199 f1: a box was refused under Everyone / locked / not known");
     }
     if (OpenRefuse(kT1PolicyOwner, 0, 0, 0, 0) != 0) Fail("T-1199 f1: this player's own / an NPC's box was refused");
-    /* the door: player x NPC opener, owner present / away / unresolved, teammate, the applier */
+    /* the door's lock as the engine tests it: locked, neither broken, a level above 0; no lock = not locked; unread = locked */
+    for (int m = 0; m < 64; ++m)
+    {
+        const int read = m & 1, has = (m >> 1) & 1, lk = (m >> 2) & 1, lb = (m >> 3) & 1, db = (m >> 4) & 1, lv = ((m >> 5) & 1) != 0 ? 20 : 0;
+        const int want = read == 0 ? 1 : ((has == 1 && lk == 1 && lb == 0 && db == 0 && lv > 0) ? 1 : 0);
+        if (DoorLockShuts(read, has, lk, lb, db, lv) != want) Fail("T-1704: a door's lock was judged otherwise than the engine judges it");
+    }
+    if (DoorLockShuts(1, 1, 255, 0, 0, 1) != 1 || DoorLockShuts(1, 1, 1, 0, 0, -1) != 0) Fail("T-1704: a lock byte that is not 1, or a level below 0, was misread");
+    /* the door: player x NPC opener, owner present / away / unresolved, teammate, the applier; locked, then not locked */
     for (int oi = 0; oi < 3; ++oi)
     {
         const int o = owners[oi];
-        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 0, 1) != 1) Fail("T-1199 f1: this player's open of a non-teammate's door was let through");
-        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 0, 0) != 0) Fail("T-1199 f1: an NPC's / a copy's open of a player's door was refused");
-        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 1, 1) != 0) Fail("T-1199 f1: a teammate's door was refused");
-        if (DoorOpenRefuse(kT1PolicyOwner, 1, o, 0, 1) != 0) Fail("T-1199 f1: the door applier's / purchase replay's open was refused");
-        if (DoorOpenRefuse(kT1PolicyShared, 0, o, 0, 1) != 0 || DoorOpenRefuse(kT1PolicyLocked, 0, o, 0, 1) != 0 || DoorOpenRefuse(kT1PolicyUnknown, 0, o, 0, 1) != 0)
+        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 0, 1, 1) != 1) Fail("T-1199 f1: this player's open of a non-teammate's locked door was let through");
+        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 0, 1, DoorLockShuts(0, 0, 0, 0, 0, 0)) != 1) Fail("T-1704: a door whose lock could not be read was let through");
+        for (int m = 0; m < 32; ++m)   /* not locked: nobody is refused, whatever the setting, the opener and the team */
+            if (DoorOpenRefuse(pols[m & 3], (m >> 2) & 1, o, (m >> 3) & 1, (m >> 4) & 1, 0) != 0) Fail("T-1704: a door that is not locked was refused");
+        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 0, 0, 1) != 0) Fail("T-1199 f1: an NPC's / a copy's open of a player's door was refused");
+        if (DoorOpenRefuse(kT1PolicyOwner, 0, o, 1, 1, 1) != 0) Fail("T-1199 f1: a teammate's door was refused");
+        if (DoorOpenRefuse(kT1PolicyOwner, 1, o, 0, 1, 1) != 0) Fail("T-1199 f1: the door applier's / purchase replay's open was refused");
+        if (DoorOpenRefuse(kT1PolicyShared, 0, o, 0, 1, 1) != 0 || DoorOpenRefuse(kT1PolicyLocked, 0, o, 0, 1, 1) != 0 || DoorOpenRefuse(kT1PolicyUnknown, 0, o, 0, 1, 1) != 0)
             Fail("T-1199 f1: a door was refused under Everyone / locked / not known");
     }
-    if (DoorOpenRefuse(kT1PolicyOwner, 0, 0, 0, 1) != 0) Fail("T-1199 f1: an NPC faction's / this player's own door was refused");
+    if (DoorOpenRefuse(kT1PolicyOwner, 0, 0, 0, 1, 1) != 0) Fail("T-1199 f1: an NPC faction's / this player's own door was refused");
     if (RepeatSays(1) != 1 || RepeatSays(2) != 1 || RepeatSays(4) != 1 || RepeatSays(64) != 1) Fail("T-1199 f1: a repeat line was not written at a power of two");
     if (RepeatSays(0) != 0 || RepeatSays(3) != 0 || RepeatSays(6) != 0 || RepeatSays(65) != 0) Fail("T-1199 f1: a repeat line written between powers of two");
     /* wiring */
@@ -3788,13 +4335,20 @@ void t_t1199_owner_away()
     if (po.find("const int r = cooptake1::OpenRefuse(pol, 0, node, other, mate);") == std::string::npos) Fail("T-1199 f1: the box open decision is not OpenRefuse");
     if (po.find("return cooptake1::OtherPlayerOwner(si, (si == 0) ? StandInRecordSlot((::Faction*)fac) : -1, MySlotForWire());") == std::string::npos)
         Fail("T-1199 f1: an unresolved saved player's faction is not read by its record");
-    if (po.find("return cooptake1::DoorOpenRefuse(pol, applying, other, mate, openerMine);") == std::string::npos) Fail("T-1199 f1: the door decision is not DoorOpenRefuse with the opener");
+    if (po.find("return cooptake1::DoorOpenRefuse(pol, applying, other, mate, openerMine, locked);") == std::string::npos) Fail("T-1199 f1: the door decision is not DoorOpenRefuse with the opener and the lock");
     if (po.find("ownOnlyOpenRefused=") == std::string::npos) Fail("T-1199 f1: the box open refusals are not on the report");
     {
         const size_t a = dr.find("unsigned char detour_openDoor(void* door)");
         const size_t g = dr.find("if (openerMine != 0 && PolicyDoorOpenRefused(door,", a == std::string::npos ? 0 : a);
         const size_t o = dr.find("orig_openDoor(door)", a == std::string::npos ? 0 : a);
         if (a == std::string::npos || g == std::string::npos || o == std::string::npos || g > o) Fail("T-1199: the door refusal is not before the engine's open");
+        /* T-1704: the lock is read at the open itself; a panel press (its button has just taken the lock off) counts as locked */
+        const size_t l = dr.find("(fromPanel != 0) ? 1 : DoorsLockShuts(door)) != 0)", a == std::string::npos ? 0 : a);
+        if (l == std::string::npos || l < g || l > o) Fail("T-1704: the door's lock is not read at the open");
+        const size_t b = dr.find("void detour_lockButton(void* door, void* panelLine)");
+        const size_t p = dr.find("0, 1, 1) != 0)", b == std::string::npos ? 0 : b);
+        const size_t k = dr.find("orig_lockButton(door, panelLine);", b == std::string::npos ? 0 : b);
+        if (b == std::string::npos || p == std::string::npos || k == std::string::npos || p > k) Fail("T-1704: a stranger's lock press is not refused before the engine's lock button");
     }
     if (dr.find("ret == (uintptr_t)kDoorOpenButtonRet) ? 1 : ((DoorOpenerNow() == kOpenerMine) ? 1 : 0);") == std::string::npos) Fail("T-1199 f1: the door's opener is not the panel or the action's character");
     if (dr.find("void detour_doorOpenAct(void* task, void* who) { DoorOpenActRun(orig_doorOpenAct, task, who); }") == std::string::npos
@@ -3873,6 +4427,202 @@ void t_t1199_owner_away()
         const size_t f = sp.find("if (!CrimeFactionOf(ch, &f) || f == 0 || IsPlayerFaction(f) || IsPeerFaction(f)) continue;", a == std::string::npos ? 0 : a);
         if (a == std::string::npos || m == std::string::npos || f == std::string::npos || m - a > 1200 || f - a > 1200)
             Fail("T-1199 f2: the npc opener is not this game's own non-player character");
+    }
+}
+/* T-1370 (owner 1648, 2248): Owner only's gaps. The pick-lock order on a chest or a door and the take with no owner known both follow the box
+   window's decision (OpenRefuse); a take whose owner reads is judged whatever the area map's age. */
+void t_t1370_owner_only_gaps()
+{
+    using namespace cooptake1;
+    const int pols[4] = { kT1PolicyUnknown, kT1PolicyShared, kT1PolicyOwner, kT1PolicyLocked };
+    const int kinds[4] = { kT1LockOther, kT1LockChest, kT1LockDoor, kT1LockCage };
+    /* who: 0 the owner, 1 a teammate, 2 a stranger, 3 an owner that cannot be read (or an NPC's) - as PolicyBoxOpenRefused feeds OpenRefuse */
+    for (int pi = 0; pi < 4; ++pi)
+        for (int who = 0; who < 4; ++who)
+        {
+            const int shut = OpenRefuse(pols[pi], 0, 0, (who == 1 || who == 2) ? 1 : 0, who == 1 ? 1 : 0);
+            const int want = (pols[pi] == kT1PolicyOwner && who == 2) ? 1 : 0;
+            if (shut != want) Fail("T-1370: the window's decision is not 'a stranger under Owner only'");
+            for (int ki = 0; ki < 4; ++ki)
+            {
+                const int r = PickOrderRefuse(kT1TaskPickLock, kinds[ki], shut);
+                if (PickOrderRefuse(kT1TaskCutLock, kinds[ki], shut) != r || PickOrderRefuse(kT1TaskForceLock, kinds[ki], shut) != r) Fail("T-1370: an order to cut or force a lock is judged otherwise than one to pick it");
+                if (r != ((want != 0 && (kinds[ki] == kT1LockChest || kinds[ki] == kT1LockDoor)) ? 1 : 0)) Fail("T-1370: a pick-lock order was judged wrong for its setting, player or lock");
+            }
+            /* no owner known to the gate: the window's answer; the setting `shared` / unknown never gets that far */
+            const int g = GateDecide(pols[pi], 0, kT1OwnUnreadable, 0, 0, 1);
+            const int t = GateAfterWindow(g, shut);
+            if (want != 0 && t != kT1GateRefuse) Fail("T-1370: a stranger's take with no owner known ran where the window stays shut");
+            if (want == 0 && t == kT1GateRefuse) Fail("T-1370: a take with no owner known was refused where the window opens");
+        }
+    if (kT1TaskPickLock != cooprison::kLockTaskPick) Fail("T-1370: the pick-lock task number differs from the prison road's");
+    if (PickOrderRefuse(26, kT1LockChest, 1) != 0 || PickOrderRefuse(96, kT1LockChest, 1) != 0) Fail("T-1370: an order that is no lock pick was refused");
+    /* the lock's kind: a cage first, then a door (its name read or not), a name that cannot be read never a chest, an inventory makes a chest */
+    if (LockKindOf(1, 1, 0, 1) != kT1LockDoor || LockKindOf(1, 0, 0, 0) != kT1LockDoor || LockKindOf(1, 1, 1, 1) != kT1LockCage
+        || LockKindOf(0, 1, 1, 1) != kT1LockCage || LockKindOf(0, 0, 0, 1) != kT1LockCage
+        || LockKindOf(0, 1, 0, 1) != kT1LockChest || LockKindOf(0, 1, 0, 0) != kT1LockOther) Fail("T-1370: a lock's kind is wrong");
+    /* the owner read from the box is known with or without a fresh area map */
+    if (OwnerNamed(kT1OwnMe, -1) != 1 || OwnerNamed(kT1OwnMe, 0) != 1 || OwnerNamed(kT1OwnNone, -1) != 1 || OwnerNamed(kT1OwnShared, -1) != 1 || OwnerNamed(kT1OwnPeer, 2) != 1)
+        Fail("T-1370: an owner that was read counts as not known");
+    if (OwnerNamed(kT1OwnPeer, -1) != 0 || OwnerNamed(kT1OwnUnreadable, -1) != 0 || OwnerNamed(kT1OwnUnknown, -1) != 0) Fail("T-1370: an owner that was not read counts as known");
+    /* a known owner's answer is never changed by the window: this player's own box, a teammate's, nobody's (a town shop's) */
+    if (GateAfterWindow(GateDecide(kT1PolicyOwner, OwnerNamed(kT1OwnMe, 0), kT1OwnMe, 0, 0, 1), 1) != kT1GateRun
+        || GateAfterWindow(GateDecide(kT1PolicyOwner, OwnerNamed(kT1OwnPeer, 2), kT1OwnPeer, 0, 1, 1), 1) != kT1GateRunMate
+        || GateAfterWindow(GateDecide(kT1PolicyOwner, OwnerNamed(kT1OwnNone, -1), kT1OwnNone, 0, 0, 1), 1) != kT1GateRun)
+        Fail("T-1370: the window's answer changed the take from a box whose owner is known");
+    if (GateAfterWindow(GateDecide(kT1PolicyOwner, OwnerNamed(kT1OwnPeer, 2), kT1OwnPeer, 0, 0, 1), 0) != kT1GateRefuse) Fail("T-1370: a known stranger's take ran");
+    /* wiring */
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const std::string bd = T313ReadFile("../coop-plugin/build.cpp");
+    if (it.empty() || bd.empty()) { Fail("T-1370: a source file could not be read"); return; }
+    {
+        const size_t a = it.rfind("int ItTakeAccessRefused(void* inv)");
+        const size_t k = (a == std::string::npos) ? a : it.find("known = cooptake1::OwnerNamed(cls, slot);", a);
+        const size_t g = (k == std::string::npos) ? k : it.find("int d = cooptake1::GateDecide(pol, known, cls, writes, mate, PolicyPeerIsPlayer());", k);
+        const size_t w = (g == std::string::npos) ? g : it.find("d = cooptake1::GateAfterWindow(d, PolicyBoxOpenRefused(owner, &wslot));", g);
+        const size_t u = (w == std::string::npos) ? w : it.find("if (d == cooptake1::kT1GateRunUnread) { ::InterlockedIncrement64(&g_takeGateUnread); return 0; }", w);
+        if (u == std::string::npos || u - a > 4000) Fail("T-1370: the take gate does not ask the window when no owner is known");
+    }
+    {
+        const size_t o = bd.find("void detour_order(void* pi,");
+        const size_t og = (o == std::string::npos) ? o : bd.find("if (BdPickLockGate(t, subject, road) != 0) return;", o);
+        const size_t oe = (og == std::string::npos) ? og : bd.find("orig_order(pi, indoors, task, subject, shift, addDontClear, location);", og);
+        const size_t j = (oe == std::string::npos) ? oe : bd.find("void detour_job(void* pi,", oe);
+        const size_t jg = (j == std::string::npos) ? j : bd.find("if (BdPickLockGate(t, subject, \"a Shift job\") != 0) return;", j);
+        const size_t je = (jg == std::string::npos) ? jg : bd.find("orig_job(pi, task, subject, shift, add, location);", jg);
+        if (je == std::string::npos) Fail("T-1370: the pick-lock order is not judged before the engine's order and Shift job");
+    }
+}
+/* T-1704 (owner 2251): under Owner only nothing a player outside the owner's team does damages the owner's walls, doors and gates. */
+void t_t1704_owner_only_blows()
+{
+    using namespace cooptake1;
+    const int pols[4] = { kT1PolicyUnknown, kT1PolicyShared, kT1PolicyOwner, kT1PolicyLocked };
+    /* the relation: nobody before all, no player's faction next, then the owner, a teammate, a stranger */
+    for (int m = 0; m < 16; ++m)
+    {
+        const int a = m & 1, p = (m >> 1) & 1, o = (m >> 2) & 1, t = (m >> 3) & 1;
+        const int want = a == 0 ? kT1AtkNobody : (p == 0 ? kT1AtkNpc : (o != 0 ? kT1AtkOwner : (t != 0 ? kT1AtkTeammate : kT1AtkStranger)));
+        if (AttackerRelation(a, p, o, t) != want) Fail("T-1704: an attacker's relation to the owner is wrong");
+    }
+    /* setting x relation x owner: one combination of 40 is refused */
+    int refused = 0;
+    for (int pi = 0; pi < 4; ++pi)
+        for (int rel = kT1AtkNobody; rel <= kT1AtkStranger; ++rel)
+            for (int own = 0; own < 2; ++own)
+            {
+                const int want = (pols[pi] == kT1PolicyOwner && rel == kT1AtkStranger && own != 0) ? 1 : 0;
+                if (BlowRefuse(pols[pi], rel, own) != want) Fail("T-1704: a blow was judged wrong for its setting, attacker or owner");
+                refused += BlowRefuse(pols[pi], rel, own);
+            }
+    if (refused != 1) Fail("T-1704: more or less than a stranger's blow under Owner only is refused");
+    /* whose the two sides are (BlowSidesRefuse): slots, the team, one player's two factions */
+    {
+        BlowSides s;
+        std::memset(&s, 0, sizeof s);
+        s.mySlot = 0; s.ownerSlot = 1; s.atkSlot = -1; s.ownerOther = 1; s.atkMine = 1;   /* this game's character at slot 1's piece */
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 1 || BlowOwnerSlot(s) != 1 || BlowAttackerSlot(s) != 0) Fail("T-1704: this player's blow on another player's piece was let through");
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 1) != 0) Fail("T-1704: a teammate's blow was refused");
+        if (BlowSidesRefuse(kT1PolicyShared, s, 0) != 0 || BlowSidesRefuse(kT1PolicyLocked, s, 0) != 0 || BlowSidesRefuse(kT1PolicyUnknown, s, 0) != 0) Fail("T-1704: a blow was refused under another setting");
+        s.mySlot = -1;   /* this game's own slot not known: no team can be told, another player's piece stays protected */
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 1 || BlowSidesRefuse(kT1PolicyOwner, s, 1) != 1 || BlowAttackerSlot(s) != -1) Fail("T-1704: a blow with this game's slot unknown was judged wrong");
+        s.ownerOther = 0; s.ownerMine = 1; s.ownerSlot = -1;   /* the own piece, the own slot still unknown: by the faction, or by both being mine */
+        s.sameFaction = 1;
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 0) Fail("T-1704: the owner's own blow was refused with the slot unknown");
+        s.sameFaction = 0;
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 0) Fail("T-1704: two unknown slots of this game's player were taken for two players");
+    }
+    {
+        BlowSides s;   /* the owner known only by the saved record (not met this session): ownerOther and the slot come from the record */
+        std::memset(&s, 0, sizeof s);
+        s.mySlot = 0; s.ownerOther = OtherPlayerOwner(0, 2, 0); s.ownerSlot = 2; s.atkMine = 1; s.atkSlot = -1;
+        if (s.ownerOther != 1 || BlowSidesRefuse(kT1PolicyOwner, s, 0) != 1) Fail("T-1704: a piece whose owner is known only by the saved record was not protected");
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 1) != 0) Fail("T-1704: a teammate known only by the saved record was refused");
+        s.atkMine = 0; s.atkOther = 1; s.atkSlot = 2;   /* that owner's own character, by a stand-in beside the record: one slot, one player */
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 0) Fail("T-1704: the owner's character was refused at its own piece (record and stand-in)");
+        s.atkSlot = 3;
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 1 || BlowSidesRefuse(kT1PolicyOwner, s, 1) != 0) Fail("T-1704: a third player's blow, or their teammate's, was judged wrong");
+        s.ownerSlot = -1; s.atkSlot = -1;   /* both slots unread: not one player, no team */
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 1) != 1) Fail("T-1704: two unread slots were taken for one player or a team");
+        s.atkOther = 0;   /* an NPC */
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 0) Fail("T-1704: an NPC's blow was refused");
+        s.atkMine = 1; s.ownerOther = 0;   /* an NPC's piece */
+        if (BlowSidesRefuse(kT1PolicyOwner, s, 0) != 0) Fail("T-1704: a blow on an NPC's piece was refused");
+    }
+    /* the jobs: the smash three and the pick-lock three, no other task number */
+    const int kinds[4] = { kT1LockOther, kT1LockChest, kT1LockDoor, kT1LockCage };
+    for (int t = 0; t < 400; ++t)
+    {
+        const bool smash = (t == 123 || t == 226 || t == 290), pick = (t == 76 || t == 285 || t == 286);
+        if (SmashTask(t) != smash || LockOrderTask(t) != (smash || pick)) Fail("T-1704: the list of smash and pick-lock orders is wrong");
+        for (int ki = 0; ki < 4; ++ki)
+        {
+            const int want = (smash || (pick && (kinds[ki] == kT1LockChest || kinds[ki] == kT1LockDoor))) ? 1 : 0;
+            if (LockOrderRefuse(t, kinds[ki], 1) != want || LockOrderRefuse(t, kinds[ki], 0) != 0) Fail("T-1704: an order at a lock was judged wrong");
+        }
+    }
+    /* the menu: a locked door's four entries go, the rest keep their order and place; not refused = untouched; a cage keeps its picks */
+    {
+        int door[7] = { 77, 76, 285, 9, 286, 226, 96 }, removed = -1;
+        if (FilterForShutLock(door, 7, kT1LockDoor, 1, &removed) != 3 || removed != 4 || door[0] != 77 || door[1] != 9 || door[2] != 96) Fail("T-1704: a shut door's menu lost or moved another entry");
+        int gate[3] = { 290, 72, 73 };
+        if (FilterForShutLock(gate, 3, kT1LockDoor, 1, 0) != 2 || gate[0] != 72 || gate[1] != 73) Fail("T-1704: a gate's Smash stayed or another entry went");
+        int open[4] = { 76, 285, 286, 226 };
+        if (FilterForShutLock(open, 4, kT1LockDoor, 0, &removed) != 4 || removed != 0 || open[0] != 76 || open[3] != 226) Fail("T-1704: a menu the setting does not touch was changed");
+        int cage[3] = { 110, 76, 226 };
+        if (FilterForShutLock(cage, 3, kT1LockCage, 1, &removed) != 2 || cage[0] != 110 || cage[1] != 76) Fail("T-1704: a cage lost its pick-lock entry");
+        int none[4] = { 76, 285, 286, 226 };
+        if (FilterForShutLock(none, 4, kT1LockDoor, 1, &removed) != 0 || removed != 4) Fail("T-1704: a list of refused entries only is not empty");
+        if (FilterForShutLock(0, 3, kT1LockDoor, 1, 0) != 0 || FilterForShutLock(open, -1, kT1LockDoor, 1, 0) != -1) Fail("T-1704: an unreadable list was not left as it is");
+    }
+    /* the lines: one per attacker and piece, the oldest pair replaced when the table is full */
+    {
+        BlowPair t[4];
+        std::memset(t, 0, sizeof t);
+        int next = 0;
+        if (BlowPairFirst(t, 4, &next, 7, 100) != 1 || BlowPairFirst(t, 4, &next, 7, 100) != 0 || BlowPairFirst(t, 4, &next, 7, 101) != 1 || BlowPairFirst(t, 4, &next, 8, 100) != 1)
+            Fail("T-1704: a pair's first blow is not the one written");
+        if (BlowPairFirst(t, 4, &next, 9, 1) != 1 || BlowPairFirst(t, 4, &next, 9, 2) != 1 || BlowPairFirst(t, 4, &next, 7, 100) != 1 || BlowPairFirst(t, 4, &next, 8, 100) != 0)
+            Fail("T-1704: the full table does not replace its oldest pair");
+    }
+    /* wiring */
+    const std::string bd = T313ReadFile("../coop-plugin/build.cpp"), dr = T313ReadFile("../coop-plugin/doors.cpp"), po = T313ReadFile("../coop-plugin/policy.cpp");
+    if (bd.empty() || dr.empty() || po.empty()) { Fail("T-1704: a source file could not be read"); return; }
+    if (po.find("if (cooptake1::BlowSidesRefuse(pol, s, (os >= 0 && as >= 0 && TeamSameAnyThread(as, os)) ? 1 : 0) == 0) return 0;") == std::string::npos) Fail("T-1704: the blow is not judged by BlowSidesRefuse");
+    const char* const hook[2] = { "unsigned long long detour_wallHit(void* t,", "unsigned long long detour_doorHit(void* t," };
+    const char* const orig[2] = { "orig_wallHit(t, hand, dmg, attacker, five, six);", "orig_doorHit(t, hand, dmg, attacker, five, six);" };
+    for (int i = 0; i < 2; ++i)
+    {
+        const size_t h = bd.find(hook[i]);
+        const size_t e = (h == std::string::npos) ? h : bd.find(orig[i], h);
+        const size_t a = (h == std::string::npos) ? h : bd.find("if (BdBlowRefused(t, attacker, replay) != 0) return ", h);
+        const size_t d = (h == std::string::npos) ? h : bd.find("BgPlayerHitDropCopy(", h);
+        const size_t q = (h == std::string::npos) ? h : bd.find("BdQueueEvent(", h);
+        const size_t g = (h == std::string::npos) ? h : bd.find("BdHitDamagePod(", h);
+        if (e == std::string::npos || a == std::string::npos || !(a < g && g < d && d < q && q < e)) Fail(std::string("T-1704: a refused blow is not asked first in ") + hook[i]);
+    }
+    {
+        const size_t s = dr.find("void detour_bashStep(void* task, void* who)");
+        const size_t j = (s == std::string::npos) ? s : dr.find("PolicyBlowRefused(ch, piece, &as, &os) != 0", s);
+        const size_t n = (j == std::string::npos) ? j : dr.find("PolicyBlowRefusedNote(ch, piece, as, os, 1, DoorTaskEndPod(who));", j);
+        const size_t r = (n == std::string::npos) ? n : dr.find("return;", n);
+        const size_t o = (s == std::string::npos) ? s : dr.find("orig_bashStep(task, who);", s);
+        if (r == std::string::npos || o == std::string::npos || !(r < o)) Fail("T-1704: the bash step does not end the refused character's job before the engine's step");
+    }
+    {   /* a lock that arrives mid-swing is written in the waiting arm; the swing's own-lock flag is taken from the row's old words */
+        const size_t w = dr.find("if (act == coopdoor::kDoorActWaitMidSwing)");
+        const size_t m = (w == std::string::npos) ? w : dr.find("(void)DoorApplyLock(r, h, 1);", w);
+        const size_t e = (w == std::string::npos) ? w : dr.find("if (act == coopdoor::kDoorActReport)", w);
+        const size_t o = dr.find("coopdoor::DoorSwingLockOwn((int)r->lockOwn, was, state, self, (int)r->locked, word)");
+        const size_t l = (o == std::string::npos) ? o : dr.find("::InterlockedExchange(&r->locked, (long)word);", o);
+        if (m == std::string::npos || e == std::string::npos || m > e || l == std::string::npos || l - o > 400) Fail("T-1704: a lock that arrives while a door swings waits for its landing");
+    }
+    {
+        const size_t f = po.find("void detour_menuFill(void* menu, void* list, void* name, unsigned long long sub)");
+        const size_t s = (f == std::string::npos) ? f : po.find("if (list != 0 && shut) MenuListPod(list, 3, (int)g_menuShutKind, sub);", f);
+        const size_t o = (f == std::string::npos) ? f : po.find("orig_menuFill(menu, list, name, sub);", f);
+        if (s == std::string::npos || o == std::string::npos || !(s < o) || po.find("m = cooptake1::FilterForShutLock(d, n, cage, 1, &removed);") == std::string::npos)
+            Fail("T-1704: the menu's list is not filtered before the engine's fill");
     }
 }
 /* T-969 fold 2 (review): GateDecide - the same decision on every thread (off the main thread its inputs come from the owner table;
@@ -4928,7 +5678,7 @@ void t_p105g_settle_action()
     if (SettleAction(0, kGroundReasonNotHolder, 0, 0, 1, 0) != kSgHeldHere) Fail("P105g: not holder and ours now - the pickup stands");
     if (SettleAction(0, kGroundReasonBusy, 0, 0, 0, 50) != kSgReask) Fail("P105g: busy - asked again whatever the tries (T-1181: its own bound)");
     if (SettleAction(0, kGroundReasonUnreadable, 0, 0, 0, kReaskMax - 1) != kSgReask) Fail("P105g: unreadable under the cap - asked again");
-    if (SettleAction(0, kGroundReasonUnreadable, 0, 0, 0, kReaskMax) != kSgKeepStop) Fail("P105g: unreadable at the cap - kept, counted");
+    if (SettleAction(0, kGroundReasonUnreadable, 0, 0, 0, kReaskMax) != kSgRemove) Fail("P105g: unreadable at the cap - back on the ground, the holder has it");
     if (SettleAction(0, 0, 0, 0, 0, kReaskMax) != kSgKeepStop) Fail("P105g: an unnamed refusal at the cap - kept, counted");
 }
 /* T-1181: a pickup whose holder answers "busy" without end (a full kept table, a claim never released) ends after kBusyMax busy
@@ -5298,6 +6048,227 @@ void t_p105b3_merged_give_split()
     const int lifted = 5, now = 15;
     if (MergedGiveSplit(1, lifted, now, &restore) != 0) { ours = lifted; theirs = restore; } else { ours = now; theirs = 0; }
     if (ours != 5 || theirs != 10 || ours + theirs != 15) Fail("P105b3 merged give: after the put-back nothing exists twice and nothing is lost");
+    /* 4 dropped onto their 18 at a limit of 20: the square holds 20, 2 of theirs are on the cursor - 16 are rebuilt, 4 are ours */
+    if (MergedGiveSplit(kMgRest, 4, 20, &restore) != 1 || restore != 16) Fail("P105b3: their stack filled up - only our 4 come back, 16 are rebuilt");
+}
+/* A give that fills their stack up: both do not fit one stack, so the engine fills the dropped item to the limit and what is left of
+   their stack goes onto the giver's cursor. dropped, theirs, limit: before the drop. The facts HdMergedAt reads, then the put-back's
+   rule, the answer, and the three places on the giver's game: its pack, their square, the cursor. */
+static void T1614Give(int dropped, int theirs, int limit, int sameKind, int yes, int* shape, int* pack, int* square, int* cursor)
+{
+    using namespace ownpick;
+    const int moved = (sameKind == 0) ? 0 : ((dropped + theirs <= limit) ? theirs : limit - dropped);
+    const int left = theirs - moved;                 /* on the cursor; 0 = their stack went in whole */
+    const int now = dropped + moved;                 /* the object in the square */
+    *shape = MergeShape((theirs > 0 && left == 0) ? 1 : 0, (left > 0) ? 1 : 0, (moved > 0) ? 1 : 0);
+    int restore = 0;
+    const int split = MergedGiveSplit(*shape, dropped, now, &restore);
+    const int ours = (split != 0) ? dropped : now;   /* what leaves the square for the answer */
+    *square = restore; *pack = 0; *cursor = left;
+    if (yes != 0) *square += ours; else *pack = ours;
+}
+void t_t1614_give_fills_stack()
+{
+    int sh = 0, pack = 0, sq = 0, cur = 0;
+    T1614Give(4, 18, 20, 1, 1, &sh, &pack, &sq, &cur);
+    if (sh != ownpick::kMgRest) Fail("T-1614: 4 onto their 18 (limit 20) is not read as a stack filled up");
+    if (pack != 0 || sq != 20 || cur != 2) Fail("T-1614 yes: their square does not hold the full 20 with 2 on the cursor");
+    T1614Give(4, 20, 20, 1, 1, &sh, &pack, &sq, &cur);
+    if (sh != ownpick::kMgRest || sq != 20 || cur != 4) Fail("T-1614 yes: 4 onto a full 20 - 20 in the square, 4 on the cursor");
+}
+void t_t1614_give_fills_stack_refused()
+{
+    int sh = 0, pack = 0, sq = 0, cur = 0;
+    T1614Give(4, 18, 20, 1, 0, &sh, &pack, &sq, &cur);
+    if (pack != 4) Fail("T-1614 refused: the giver does not get exactly the 4 it gave");
+    if (sq != 16 || cur != 2 || pack + sq + cur != 22) Fail("T-1614 refused: their stack is not 16 in the square and 2 on the cursor");
+}
+void t_t1614_give_swap()
+{
+    int sh = 0, pack = 0, sq = 0, cur = 0;
+    T1614Give(1, 20, 20, 0, 0, &sh, &pack, &sq, &cur);
+    if (sh != ownpick::kMgNone) Fail("T-1614 swap: another item on the cursor and no units moved reads as a merge");
+    if (pack != 1 || sq != 0 || cur != 20) Fail("T-1614 swap: the dropped item goes back whole, their item stays on the cursor");
+    if (ownpick::MergeShape(0, 0, 0) != ownpick::kMgNone) Fail("T-1614: a free square reads as a merge");
+    if (ownpick::MergeShape(0, 0, 1) != ownpick::kMgNone) Fail("T-1614: a rise with no item of theirs on the cursor reads as a merge");
+}
+void t_t1614_give_full_merge()
+{
+    int sh = 0, pack = 0, sq = 0, cur = 0;
+    T1614Give(5, 10, 20, 1, 0, &sh, &pack, &sq, &cur);
+    if (sh != ownpick::kMgWhole || pack != 5 || sq != 10 || cur != 0) Fail("T-1614 full merge refused: 5 back to the giver, their 10 stand");
+    T1614Give(5, 10, 20, 1, 1, &sh, &pack, &sq, &cur);
+    if (sh != ownpick::kMgWhole || pack != 0 || sq != 15 || cur != 0) Fail("T-1614 full merge: 15 in the square, nothing on the cursor");
+}
+/* the rest on the cursor: units off the stack that stands in its square again */
+void t_t1614_rest_is_split()
+{
+    using namespace ownpick;
+    if (RestIsSplit(0, 1, 1, 0) != 1) Fail("T-1614 rest: their stack stands in its square and the rest is not held as units off it");
+    if (RestIsSplit(1, 1, 1, 0) != 0) Fail("T-1614 rest: the rest of a stack of this game's own needs no road back to a writer");
+    if (RestIsSplit(0, 0, 1, 0) != 0) Fail("T-1614 rest: off the cursor already");
+    if (RestIsSplit(0, 1, 0, 0) != 0) Fail("T-1614 rest: no stack of its kind in the square - it is a whole item");
+    if (RestIsSplit(0, 1, 1, 1) != 0) Fail("T-1614 rest: another split's row is overwritten");
+}
+/* units given and shown go onto the lone journal's base; the rest taken afterwards comes off it - the base then equals the box shown */
+void t_t1614_given_units_in_base()
+{
+    using namespace coopbrec;
+    std::vector<cooppar::ParityItem> base, out;
+    cooppar::ParityItem it;
+    it.section = "main"; it.x = 0; it.y = 0; it.baseSid = "ore"; it.quantity = 18;
+    base.push_back(it);
+    std::vector<BoxLoneUnits> held(1);
+    held[0].section = "main"; held[0].x = 0; held[0].y = 0; held[0].sid = "ore"; held[0].units = -4;
+    if (BoxLoneTakeOff(base, held, &out) != 1 || out.size() != 1 || out[0].quantity != 22) Fail("T-1614 base: 4 given units are not on the stack");
+    held.push_back(held[0]);
+    held[1].units = 2;
+    if (BoxLoneTakeOff(base, held, &out) != 1 || out.size() != 1 || out[0].quantity != 20) Fail("T-1614 base: 18, 4 given, 2 taken is not 20");
+    if (base[0].quantity != 18) Fail("T-1614 base: the journal's own base was changed, not a copy");
+    held.resize(1); held[0].sid = "bow";
+    if (BoxLoneTakeOff(base, held, &out) != 0) Fail("T-1614 base: units given onto a stack the base lacks read as placed");
+}
+/* EVERY WAY A STACK GIVEN ONTO A STACK CAN END, small numbers, through the rules items.cpp calls (DropMerge, MergedGiveSplit, GiveRestUnits,
+   GiveShowStep, RestIsSplit; holdwire.h HeldDropRoad, KeepServe, KeepRefusedStep). The engine's drop is folded as it rings it. Two games: the
+   other game's chest (w) with the units lifted for the giver's cursor (hold), and the giver's own copy (seen), pack, cursor, another chest of
+   theirs (other) and escrow. w and seen each change by their own game's steps only and are compared, never set from each other. */
+static void T1614One(int limit, int theirs, int given, int kept, int answer, int role, int end, int refused)
+{
+    using namespace ownpick;
+    const int total = theirs + given + kept;
+    const int moved = (given + theirs <= limit) ? theirs : limit - given;
+    const int left = theirs - moved, now = given + moved;
+    DropRow r[4];
+    std::memset(r, 0, sizeof(r));
+    int n = 0;
+    if (theirs > 0) { r[n].op = 1; r[n].box = 1; r[n].square = 1; r[n].item = 7ull; r[n].toCursor = (left > 0) ? 1 : 0; r[n].taken = r[n].toCursor; ++n; }
+    if (moved > 0) { r[n].op = 2; r[n].box = 1; r[n].item = 9ull; r[n].from = 7ull; r[n].before = given; r[n].now = now; ++n; }
+    r[n].op = 0; r[n].box = 1; r[n].square = 1; r[n].item = 9ull; ++n;
+    unsigned long long rest = 0ull;
+    const int shape = DropMerge(r, n, n - 1, &rest);
+    if ((rest == 7ull) != (left > 0 && moved > 0)) Fail("T-1614 sweep: the stack on the cursor is not named as the rest");
+    if (r[n - 1].claim != 0) Fail("T-1614 sweep: the drop's own filing is claimed");
+    /* the put-back on the giver's game: units off a stack (kept > 0) take exactly themselves off the grown object, a whole item asks the rule */
+    int restore = 0, rebuilt = 0, escrow = 0;
+    if (kept > 0) { restore = now - given; rebuilt = (restore > 0) ? 1 : 0; escrow = given; }
+    else { rebuilt = MergedGiveSplit(shape, given, now, &restore); escrow = (rebuilt != 0) ? given : now; }
+    int seen = restore, pack = kept, cursor = left, other = 0;
+    if (escrow != given || seen != moved) Fail("T-1614 sweep: the giver holds more or less than the units given");
+    const int restUnits = GiveRestUnits(shape, rebuilt, seen);
+    if ((restUnits > 0) != (left > 0 && moved > 0)) Fail("T-1614 sweep: the rest's stack is not kept for the yes");
+    /* the writer: role 1 = it moved before the hold and the give came (both refused) */
+    int w = theirs, hold = 0;
+    if (left > 0 && role != 1) { w -= left; hold = left; }
+    if (answer == 1) w += given;
+    int mine = (role == 1 || role == 2) ? 1 : 0;
+    if (answer == 1) { escrow = 0; if (GiveShowStep((restUnits > 0) ? 1 : 0, mine) != kGsNone) seen += given; }
+    else { pack += escrow; escrow = 0; }
+    if (role == 3) mine = 1;
+    if (left > 0)
+    {
+        if (seen != moved + ((answer == 1) ? given : 0)) Fail("T-1614 sweep: the chest on the giver's game is not the writer's while the rest is carried");
+        if (seen > 0 && RestIsSplit(0, 1, 1, 0) != 1) Fail("T-1614 sweep: the rest is not held as units off the stack in its square");
+        const int road = coophold::HeldDropRoad(mine, (end != 1 || mine != 0) ? 1 : 0, (end == 1 && mine == 0) ? 1 : 0, 0, 0);
+        if ((road == coophold::kDrKeep) != (mine != 0)) Fail("T-1614 sweep: the game that writes the chest now does not decide the drop");
+        const int units = cursor;
+        cursor = 0;
+        if (road == coophold::kDrKeep)
+        {   /* this game's own move: the units go down here; the old writer ends its hold, or refuses to (it still believes it writes the chest) */
+            int* const down = (end == 0) ? &pack : (end == 1) ? &seen : &other;
+            *down += units;
+            if (coophold::KeepServe(refused) == coophold::kKsServe)
+            {
+                w -= units - hold;   /* the stack's count published here: units the old writer never lifted leave its copy too */
+                if (end == 1) w += units;   /* the drop's own move */
+                hold = 0;
+            }
+            else
+            {
+                const int back = coophold::KeepRefusedStep(0, coophold::kReasonBusy, (end == 1) ? 1 : 0);
+                if (back == coophold::kKrLandBack) { *down -= units; w += hold; seen += hold; hold = 0; }   /* the copy put down here goes, the writer's stack gets them */
+                else if (back == coophold::kKrCommit) hold = 0;   /* handed over: the units put down here are the ones */
+            }
+        }
+        else if (road == coophold::kDrLand) { w += hold; seen += units; hold = 0; }
+        else if (road == coophold::kDrCommit) { if (end == 0) pack += hold; else other += hold; hold = 0; }
+    }
+    else if (answer == 1) seen += given;   /* nothing on the cursor: the writer's own answer shows them */
+    if (w != seen) Fail("T-1614 sweep: the two games show different chests at the end");
+    if (hold != 0 || escrow != 0 || cursor != 0 || w + pack + other != total) Fail("T-1614 sweep: units doubled or lost");
+    if (answer != 1 && pack != given + kept + ((left > 0 && end == 0) ? left : 0)) Fail("T-1614 sweep: a refused give did not return exactly the giver's units");
+    if (w > limit) Fail("T-1614 sweep: a stack above its limit");
+}
+void t_t1614_every_end_sums()
+{
+    int cases = 0;
+    for (int limit = 2; limit <= 6; ++limit)
+        for (int theirs = 0; theirs <= limit; ++theirs)
+            for (int given = 1; given <= limit; ++given)
+                for (int kept = 0; given + kept <= limit && kept <= 2; ++kept)
+                    for (int answer = 0; answer < 3; ++answer)   /* no, yes, no answer */
+                        for (int role = 0; role < 4; ++role)     /* the writer: stays; moves here before the hold's yes, before the give's yes is back, after it */
+                            for (int end = 0; end < 3; ++end)    /* the rest: the pack, the chest, another chest of the giver's */
+                                for (int refused = 0; refused < 2; ++refused)   /* the old writer still believes it writes the chest: the keep is refused */
+                                {
+                                    const int full = (given == limit && theirs > 0) ? 1 : 0;       /* a full stack dropped: a swap, no units move */
+                                    const int rest = (given + theirs > limit) ? 1 : 0;
+                                    const int over = (rest != 0 && end == 1 && answer == 1) ? 1 : 0;   /* the filled stack has no room for the rest */
+                                    if (full != 0 || over != 0 || (role == 1 && answer == 1) || (rest == 0 && (role != 0 || end != 0))) continue;
+                                    if (refused != 0 && role < 2) continue;   /* no keep goes out, or that game already refused the hold as not its own */
+                                    T1614One(limit, theirs, given, kept, answer, role, end, refused);
+                                    ++cases;
+                                }
+    if (cases == 0) Fail("T-1614 sweep: no case ran");
+}
+/* one drop's rows: entries of another container or square, a claimed one, and a rise from another object are not the drop's rest */
+void t_t1614_drop_rows()
+{
+    using namespace ownpick;
+    DropRow r[3];
+    unsigned long long rest = 0ull;
+    std::memset(r, 0, sizeof(r));
+    r[0].op = 1; r[0].box = 1; r[0].square = 1; r[0].item = 7ull; r[0].taken = 1; r[0].toCursor = 1;
+    r[1].op = 2; r[1].box = 1; r[1].item = 9ull; r[1].from = 7ull; r[1].before = 4; r[1].now = 20;
+    r[2].op = 0; r[2].box = 1; r[2].square = 1; r[2].item = 9ull;
+    if (DropMerge(r, 3, 2, &rest) != kMgRest || rest != 7ull || r[1].claim != 1 || r[0].claim != 0) Fail("T-1614 rows: the filled-up drop is not read");
+    r[1].claim = 0; r[1].from = 5ull;
+    if (DropMerge(r, 3, 2, &rest) != kMgNone || rest != 0ull) Fail("T-1614 rows: a rise from another object reads as the rest's");
+    r[1].claim = 0; r[1].from = 7ull; r[0].square = 0;
+    if (DropMerge(r, 3, 2, &rest) != kMgNone) Fail("T-1614 rows: an item lifted off another square reads as the rest");
+    r[1].claim = 0; r[0].square = 1; r[0].toCursor = 0;
+    if (DropMerge(r, 3, 2, &rest) != kMgNone) Fail("T-1614 rows: a claimed removal that is not the cursor's reads as a merge");
+    r[1].claim = 0; r[0].taken = 0;
+    if (DropMerge(r, 3, 2, &rest) != kMgWhole || r[0].claim != 1 || r[1].claim != 1) Fail("T-1614 rows: a full merge does not claim the stack's removal and the rise");
+    r[0].claim = r[1].claim = 0; r[0].box = r[1].box = 0;
+    if (DropMerge(r, 3, 2, &rest) != kMgNone || r[0].claim != 0 || r[1].claim != 0) Fail("T-1614 rows: moves of another container are claimed");
+}
+/* the yes to a give that filled their stack up; and items.cpp: units off a stack that changed its writer end as this game's own drop */
+void t_t1614_yes_step()
+{
+    using namespace ownpick;
+    if (GiveShowStep(0, 1) != kGsNone || GiveShowStep(1, 0) != kGsNoted || GiveShowStep(1, 1) != kGsOurs) Fail("T-1614 yes: the wrong step");
+    std::string s = T313ReadFile("../coop-plugin/items.cpp");
+    if (s.find("HdSplitBecomesOwn(cur, s_uid[k], s_mine[k], s_box[k], turnMerge);") == std::string::npos) Fail("T-1614: a drop of units off a stack that is ours by now is not our own");
+    if (s.find("ownMerge = HdMergedAt(idx, n, s_consumed, ownSplitAdd, s_toCursor, &restItem);") == std::string::npos) Fail("T-1614: units off our own stack do not ask what the drop did");
+}
+/* items.cpp: only the give roads tell HdMergedAt about the cursor; the rest's row is marked, and turned after the staged row's install;
+   a yes shows the units */
+void t_t1614_wiring()
+{
+    std::string s = T313ReadFile("../coop-plugin/items.cpp");
+    if (s.empty()) { Fail("T-1614 wiring: items.cpp not read"); return; }
+    if (s.find("giveMergeHeld = HdMergedAt(idx, n, s_consumed, heldAdd, s_toCursor, &restItem);") == std::string::npos
+        || s.find("s_giveMerge[g1] = HdMergedAt(idx, n, s_consumed, s_pair[g1], s_toCursor, &restItem);") == std::string::npos
+        || s.find("s_giveMerge[g0] = HdMergedAt(idx, n, s_consumed, a0, s_toCursor);") == std::string::npos)
+        Fail("T-1614 wiring: a give does not tell the merge test which removal is the cursor's");
+    const size_t st = s.find("s_toCursor[c1] = 1;");
+    const size_t mk = (st == std::string::npos) ? st : s.find("stage.re.item == restItem) stage.restOfStack = 1;", st);
+    const size_t in = (mk == std::string::npos) ? mk : s.find("std::memcpy(&g_heldPend, &stage, sizeof(ItHeldPend));", mk);
+    const size_t sp = (in == std::string::npos) ? in : s.find("    HdRestAsSplit();", in);
+    if (sp == std::string::npos || s.find("    ItSplitRelease();", sp) == std::string::npos) Fail("T-1614 wiring: the rest's row is not marked, installed, then turned, in that order");
+    const size_t body = s.find("void ItShowSettleBody(");
+    const size_t gone = (body == std::string::npos) ? body : s.find("a given item's escrow - the other game has it now", body);
+    if (gone == std::string::npos || s.find("            ItGiveRestShow(p);", gone) == std::string::npos) Fail("T-1614 wiring: a yes does not show the units on their stack");
 }
 /* T-1079: a move made without the cursor (the right-click; rcgive.h - the header items.cpp's ItRcGiveDrainPass / ItRcGiveRun call). Each
    case folds the destination changes the engine rings for it (decomp_713150: one unit per call; a stack copies a unit and lowers the
@@ -5769,8 +6740,8 @@ void t_t1266_wiring()
         Fail("T-1266 wiring (N4): an exit prices an unresolved far box as free");
     const size_t rt = it.find("    const int refundTrade = (trade != 0) ? trade :"), pb = it.find("    const int putRoad = rcgive::PutBackRoad(undone, dir);");
     if (rt == std::string::npos || pb == std::string::npos || rt > pb) Fail("T-1266 wiring (M2): the put-back exit cannot see the charge");
-    if (it.find("const int shopKind = ItShopMoveNotIntercepted(tradeOpen, tradeSide, ghostBldAtGate, &sideFacade);") == std::string::npos
-        || it.find("shopHere = (ItShopMoveNotIntercepted(openHere, sideHere, bldHere, 0) != 0) ? 1 : 0;") == std::string::npos
+    if (it.find("const int shopKind = ItShopMoveNotIntercepted(tradeOpen, tradeSide, ghostBldAtGate, mineUid, &sideFacade);") == std::string::npos
+        || it.find("shopHere = (ItShopMoveNotIntercepted(openHere, sideHere, bldHere, mineUid, 0) != 0) ? 1 : 0;") == std::string::npos
         || it.find("ItShopPieceBuildingAny(ghostBldAtGate)") != std::string::npos)
         Fail("T-1266 wiring (M2): the gate and the half-missing exit do not ask one shop rule");
     /* N3: the right-click fallback */
@@ -8113,6 +9084,14 @@ void t_m6f1_catchup_rejoin_window()
     if (M6f1Report(&st, &del, none, 29.0, &f) != 0 || !del.empty() || !st.empty()) Fail("an empty report (the game left its world) did not empty the delivery set and the stamps");
     if (M6f1Report(&st, &del, ab, 30.0, &f) != 2) Fail("after an empty report the next sectors were not all new (a reloaded game lost its copies)");
     if (M6f1Report(&st, &del, a, 60.0, &f) != 1 || st.size() != 1) Fail("a game silent past the window was not caught up in full, or old stamps were kept");
+    {   /* T-1226: a late report of the same sectors asks for nothing until the grace is over; a sector it did not have before is new */
+        std::map<int, double> ls; std::set<int> ld;
+        if (M6f1Report(&ls, &ld, a, 0.0, &f) != 1) Fail("t1226: the first report did not make its sector new");
+        if (M6f1Report(&ls, &ld, ab, 7.0, &f) != 1 || f[0] != B) Fail("t1226: a report 7 s late did not make exactly the added sector new");
+        if (M6f1Report(&ls, &ld, ab, 17.0, &f) != 0) Fail("t1226: a report exactly at the grace's end asked for a catch-up");
+        if (M6f1Report(&ls, &ld, ab, 27.2, &f) != 2) Fail("t1226: a game silent past the grace was not caught up in full");
+        if (M6f1Report(&ls, &ld, a, 28.0, &f) != 0 || M6f1Report(&ls, &ld, ab, 35.0, &f) != 1 || f[0] != B) Fail("t1226: a sector gone from the previous report for 7 s was not caught up");
+    }
     std::set<int> one; one.insert(cooplive::AreaKey(20, 20)); std::set<int> step; step.insert(cooplive::AreaKey(21, 20));
     std::map<int, double> s2; std::set<int> d2;
     cooplive::AreaReportNewlyIn(&s2, one, cooplive::kAreaMargin, 0.0, cooplive::kCatchupRejoinSec, &d2, &f);
@@ -8780,6 +9759,21 @@ void t_hire_done_to_every_game()
     if (HireDoneToEveryGame(0, 1) != 1) Fail("this game's own hire (joined): not every game");
     if (HireDoneToEveryGame(0, 0) != 0) Fail("an abandoned take went to every game - only the owner's promise is cleared");
     if (cooplive::SideRouteOf(cooplive::kInnerHire, 1, false) != cooplive::kSideRouteWorld) Fail("a DONE with no asker does not go WORLD");
+}
+/* A recruit's copy joins the hirer's copy's squad only while that copy is in the faction the recruit goes to (src/common/hirewire.h
+   HireJoinsHirerSquad), and hire.cpp Finish asks it. */
+void t_t1600_recruit_squad_faction()
+{
+    using namespace coophire;
+    if (HireJoinsHirerSquad(1, 1) != 1) Fail("t1600: the hirer's own squad is not used");
+    if (HireJoinsHirerSquad(1, 0) != 0) Fail("t1600: a recruit joins a squad of another faction (the hirer named is a fellow recruit not moved yet)");
+    if (HireJoinsHirerSquad(0, 0) != 0 || HireJoinsHirerSquad(0, 1) != 0) Fail("t1600: a squad without the hirer's copy");
+    const std::string s = T313ReadFile("../coop-plugin/hire.cpp");
+    if (s.empty()) { Fail("t1600: hire.cpp can not be read"); return; }
+    const size_t f = s.find("void Finish(const coophire::HireMsg& m");
+    const size_t q = f == std::string::npos ? f : s.find("void* platoon = coophire::HireJoinsHirerSquad(", f);
+    const size_t u = q == std::string::npos ? q : s.find("SetFactionPod(c, peerFac, Plaus(platoon) ? platoon : 0)", q);
+    if (u == std::string::npos) Fail("t1600: Finish does not ask whose squad the recruit joins");
 }
 /* The stale-squad sweep waits for a world and then runs whoever is in the world by then (src/common/squadwriter.h): no player-count
    input, so an arrival whose player has left before the world was ready takes the same step as one still present. */
@@ -9592,30 +10586,30 @@ void t_t1549_land()
     /* the exact square: an empty footprint is tried first and takes the whole stack */
     int n = LandRoad(1, 1, 1, kUnderEmpty, 0, 0, road);
     if (n < 1 || road[0] != kLandExact) Fail("t1549: an empty dropped square is not the first step");
-    if (n != 5 || road[1] != kLandWindow || road[2] != kLandOwn || road[3] != kLandFeet || road[4] != kLandKept)
-        Fail("t1549: the empty square's road is not square, window, own, feet, kept (the put-back's road, never another square)");
+    if (n != 4 || road[1] != kLandWindow || road[2] != kLandOwn || road[3] != kLandKept)
+        Fail("t1549: the empty square's road is not square, window, own, kept (never another square, never the ground)");
     room[kLandExact] = 5;
     if (LandUnits(road, n, room, 5, took) != 0 || took[kLandExact] != 5 || took[kLandOwn] != 0) Fail("t1549: the dropped square did not take the bought stack");
     room[kLandExact] = 0;
     /* the square holding one other item: the drop's swap, then the put-back's road (the window), never another square of the section */
     n = LandRoad(1, 1, 1, kUnderOther, 0, 0, road);
-    if (n != 5 || road[0] != kLandSwap || road[1] != kLandWindow || road[2] != kLandOwn) Fail("t1549: a square holding another item is not the swap, then the window");
+    if (n != 4 || road[0] != kLandSwap || road[1] != kLandWindow || road[2] != kLandOwn) Fail("t1549: a square holding another item is not the swap, then the window");
     for (int i = 0; i < n; ++i) if (road[i] == kLandSection) Fail("t1549: a swap not made went to another square of the section");
     if (std::string(LandName(kLandSwap)) != "swap") Fail("t1549: the swap step's name");
     /* a square the drop would refuse by the time of the confirmation: no square step at all - the window */
     n = LandRoad(1, 1, 1, kUnderRefused, 0, 0, road);
-    if (n != 4 || road[0] != kLandWindow || road[1] != kLandOwn) Fail("t1549: a square the drop would refuse is not the put-back's road (window, own)");
+    if (n != 3 || road[0] != kLandWindow || road[1] != kLandOwn) Fail("t1549: a square the drop would refuse is not the put-back's road (window, own)");
     /* the pack taken off before the confirmation: its inventory no longer leads to the buyer - the character's own inventory */
     n = LandRoad(1, 0, 1, kUnderEmpty, 0, 0, road);
-    if (n != 3 || road[0] != kLandOwn || road[1] != kLandFeet || road[2] != kLandKept) Fail("t1549: a pack no longer carried did not fall back to the character");
+    if (n != 2 || road[0] != kLandOwn || road[1] != kLandKept) Fail("t1549: a pack no longer carried did not fall back to the character");
     n = LandRoad(0, 0, 0, kUnderUnread, 0, 0, road);
-    if (n != 3 || road[0] != kLandOwn) Fail("t1549: a buy with no dropped square is not the whole-inventory add as before");
+    if (n != 2 || road[0] != kLandOwn) Fail("t1549: a buy with no dropped square is not the whole-inventory add as before");
     n = LandRoad(1, 1, 0, kUnderUnread, 0, 0, road);
     if (road[0] != kLandWindow || road[1] != kLandOwn) Fail("t1549: a section not found again does not go to that window, then the character");
     n = LandRoad(1, 1, 1, kUnderEmpty, 1, 0, road);
     for (int i = 0; i < n; ++i) if (road[i] == kLandOwn) Fail("t1549: the character's own window was offered twice");
     n = LandRoad(1, 1, 1, kUnderEmpty, 0, 1, road);
-    for (int i = 0; i < n; ++i) if (road[i] == kLandFeet || road[i] == kLandKept) Fail("t1549: the kept retry dropped the item at the feet or kept it again");
+    for (int i = 0; i < n; ++i) if (road[i] == kLandKept) Fail("t1549: the kept retry kept the item again");
     /* a merge with leftover: onto the matching stack up to its limit, the rest to the section's first free square */
     /* review fold: addQuantity's part units (+0x118 / +0x114, decomp_75d6e0) - whole part units carry (count + added), part units
        that do not make a whole one become one unit (count + added - 1) */
@@ -9635,12 +10629,9 @@ void t_t1549_land()
     if (LandUnits(road, n, room, 5, took) != 0 || took[kLandWindow] != 5) Fail("t1549: a merge not made did not take the put-back's road (the window)");
     n = LandRoad(1, 1, 1, kUnderUnread, 0, 0, road);
     if (road[0] != kLandWindow) Fail("t1549: a cover list unread at the confirmation did not take the put-back's road");
-    /* all full: the feet, and when the ground does not take it either, kept */
+    /* what no inventory takes is kept, never put on the ground */
     for (int i = 0; i <= kLandKept; ++i) room[i] = 0;
     n = LandRoad(1, 1, 1, kUnderEmpty, 0, 0, road);
-    room[kLandFeet] = 4;
-    if (LandUnits(road, n, room, 4, took) != 0 || took[kLandFeet] != 4 || took[kLandKept] != 0) Fail("t1549: a full inventory did not drop the bought stack at the feet");
-    room[kLandFeet] = 0;
     if (LandUnits(road, n, room, 4, took) != 0 || took[kLandKept] != 4) Fail("t1549: nothing taking it did not keep the bought stack");
     if (LandUnits(road, n - 1, room, 4, took) != 4) Fail("t1549: a road without the kept step lost count of the units nobody took");
 }
@@ -9856,6 +10847,220 @@ void t_t1549_fit()
         const size_t b2 = (b == std::string::npos) ? itx.find("int ShopPendSaveTakeOut(ShopPend* p);   /* a save hold taken out first (below) */\nint ShopSettle(") : b;
         if (a == std::string::npos || b2 == std::string::npos || itx.substr(a, b2 - a).find("ItTakerAdd") != std::string::npos)
             Fail("t1549: the landing uses ItTakerAdd (it destroys on a refusal)");
+    }
+}
+
+/* T-861 (owner decision 1333, pure): a bought item with no room on arrival is refunded and undone; one that landed, landed in part, or
+   whose landing faulted never is */
+void t_t861_arrive_units()
+{
+    using namespace coopshop;
+    if (ArriveRefund(1, 1, 1, kFitNoRoom, 0, 0, 3, 3) != 1) Fail("t861: no room for the whole amount did not give the money back");
+    if (ArriveRefund(1, 1, 1, kFitNoRoom, 0, 0, 3, -1) != 1) Fail("t861: no room, nothing tried, needs the item's quantity to read");
+    if (ArriveRefund(1, 1, 1, kFitSend, 1, 3, 3, 0) != 0) Fail("t861: a landed buy was refunded (a free item)");
+    if (ArriveRefund(1, 1, 1, kFitSend, 0, 0, 3, 3) != 1) Fail("t861: a wrong room count with nothing placed did not give the money back");
+    if (ArriveRefund(1, 1, 1, kFitSend, 0, 2, 3, 1) != 0) Fail("t861: a stack placed in part was refunded whole (free units)");
+    if (ArriveRefund(1, 1, 1, kFitSend, 0, 0, 3, 5) != 0) Fail("t861: an item that took old units of the buyer's stack was destroyed with them");
+    if (ArriveRefund(1, 1, 1, kFitSend, 0, 0, 3, -1) != 0) Fail("t861: an item whose quantity did not read was refunded after a landing was tried");
+    if (ArriveRefund(1, 1, 1, kFitSend, -1, 0, 3, 3) != 0 || ArriveRefund(1, 1, 1, kFitSend, -2, 0, 3, 3) != 0) Fail("t861: a faulted or unread landing was refunded");
+    if (ArriveRefund(1, 0, 1, kFitNoRoom, 0, 0, 3, 3) != 0 || ArriveRefund(1, 1, 0, kFitNoRoom, 0, 0, 3, 3) != 0) Fail("t861: a buyer not here or a price not reserved took the refund road");
+    if (ArriveRefund(0, 1, 1, kFitNoRoom, 0, 0, 3, -1) != 1) Fail("t861: an item that could not be built still cost the money");
+    if (ArriveRefund(0, 0, 1, kFitNoRoom, 0, 0, 3, -1) != 0 || ArriveRefund(0, 1, 0, kFitNoRoom, 0, 0, 3, -1) != 0) Fail("t861: an item not built was refunded with no buyer here, or with no price reserved");
+    /* a box that filled up during the wait: the landing offers the item to the box, then to the buyer's own pack, so both rooms count */
+    int road[kLandRoadCap];
+    const int steps = LandRoad(1, 1, 1, KeptRetryUnder(kUnderOther), 0, 0, road);
+    if (steps != 3 || road[0] != kLandWindow || road[1] != kLandOwn || road[2] != kLandKept) Fail("t861: a buy into a box does not go box, own pack, kept");
+    if (BuyFitTwo(1, 3, 0, 1, 0, 0, 3) != kFitSend || BuyFitTwo(1, 1, 0, 1, 2, 0, 3) != kFitSend) Fail("t861: a full box refused a buy the own pack has room for");
+    if (BuyFitTwo(1, 0, 0, 1, 0, 0, 1) != kFitNoRoom || BuyFitTwo(1, 1, 0, 1, 1, 0, 3) != kFitNoRoom) Fail("t861: a buy neither the box nor the own pack holds was let through");
+    /* the holder: a further revoke of a trade revoked before is no missing record; the first one still undoes, an ack is untouched */
+    if (RecordOnTail(0, kTailRevoke, 1) != kRecRevokeAgain || RecordOnTail(0, kTailRevoke, 0) != kRecRevokeMissed) Fail("t861: a further revoke and a missing record are not told apart");
+    if (RecordOnTail(1, kTailRevoke, 1) != kRecUndo || RecordOnTail(0, kTailAck, 1) != kRecAckMissed) Fail("t861: a revoke with a record, or an ack, changed its meaning");
+    if (SettledAsTrade(1, 0) != 1 || SettledAsTrade(1, 1) != 1 || SettledAsTrade(1, kSettledNoRoom) != 0 || SettledAsTrade(0, 0) != 0 || SettledAsTrade(0, 1) != 0)
+        Fail("t861: which answers stand as the trade");
+    /* noted as a refusal, a further ok of the same request asks for the undo again and is never acked */
+    if (DupAnswer(SettledAsTrade(1, kSettledNoRoom), 1) != kDupRevoke) Fail("t861: a repeated ok after the refund is not answered by the undo");
+}
+/* T-861 (wiring): the room is asked before anything is placed; the refund comes before the item goes and once; no road puts a bought item on
+   the ground; each caller that settles an ok sends the ack only for a trade that stands, else the undo, after the note the cancel names */
+void t_t861_arrive_wiring()
+{
+    const size_t np = std::string::npos;
+    std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    it.erase(std::remove(it.begin(), it.end(), '\r'), it.end());
+    const size_t st = it.find("int ShopSettle(ShopPend* p, int ok, const ItemConfirmMsg* cf, const char* why, int lapsed = 0)");
+    const size_t en = (st == np) ? np : it.find("    if ((act & coopshop::kActRefund) != 0)\n", st);
+    if (st == np || en == np) { Fail("t861 wiring: the settle's buy part was not found"); return; }
+    const std::string buy = it.substr(st, en - st);
+    const size_t fit = buy.find("ShopArriveFit(p->tgt, (void*)mine, inv, (void*)it, ShopDescOfMove(mm), mm.quantity)");
+    const size_t land = buy.find("const int added = (fit == coopshop::kFitSend) ? ShopLandBought(");
+    const size_t dec = buy.find("int noRoom = coopshop::ArriveRefund((it != 0) ? 1 : 0, (inv != 0) ? 1 : 0, p->held, fit, added, buyUnits, mm.quantity, unitsLeft);");
+    const size_t pay = buy.find("if (noRoom != 0 && ItPursePay(mine, -p->price) != 1)");
+    const size_t sq = buy.find("if (noRoom == 0 && cf->shop.price != p->price && mine != 0)");
+    const size_t end = buy.find("ok = 0; forcedRefusal = 1; gbf = coopshop::kSettledNoRoom;");
+    if (fit == np || land == np || dec == np || pay == np || sq == np || end == np || fit > land || land > dec || dec > pay || pay > sq || sq > end)
+        Fail("t861 wiring: not the room test, the landing, the decision, the money back, then the end as a refusal");
+    /* an item that was not built: the same end, no destroy and no "No room", its own log words */
+    const size_t made = buy.find("            if (it != 0)\n            {\n                ItDestroyPod((void*)it, ", end);
+    const size_t shown = buy.find("                ShopShowResultPod(coopshop::kTrNoRoom);\n            }\n            else\n            {\n                ++g_shopCreateFailed;\n", end);
+    const size_t words = buy.find("did += \" notBuiltOnArrival n=\"", end), stands = buy.find("else if (added == 1)", end);
+    if (end == np || made == np || shown == np || words == np || stands == np || made > shown || shown > words || words > stands
+        || buy.substr(shown + 60, stands - shown - 60).find("ShopShowResultPod") != np) Fail("t861 wiring: an item not built is destroyed, called no room, or not refunded");
+    if (buy.find("ItShowDropAtFeetPod") != np) Fail("t861 wiring: a bought item can still be put on the ground");
+    if (buy.find("ShopShowResultPod(coopshop::kTrNoRoom);", end) == np) Fail("t861 wiring: the buyer is not shown the engine's own no-room text");
+    const size_t af = it.find("int ShopArriveFit("), afEnd = (af == np) ? np : it.find("\n}\n", af);
+    const std::string ask = (afEnd == np) ? std::string() : it.substr(af, afEnd - af);
+    if (ask.find("coopshop::BuyFitTwo(read, cells, room, tgtRead, tgtCells, tgtRoom, n)") == np || ask.find("ShopTgtBoxInv(t) == (::Inventory*)t.inv") == np
+        || ask.find(": ShopInvLeadsTo(t.inv, mine);") == np || ask.find("ShopBuyerRoom(own, item, want, n, &cells, &room, &unread)") == np
+        || ask.find("    if (second != 0)\n        tgtRead = ShopBuyerRoom((::Inventory*)t.inv, item,") == np) Fail("t861 wiring: the arrival does not ask the click's room test over the landing's inventories");
+    /* the three callers with an ok */
+    if (it.find("ShopDoneNote(cf.id, trade, &doneInfo);   /* T-1007 (J2) */\n    if (ok != 0 && trade == 0) ShopNoRoomCancel(cf.id);\n") == np
+        || it.find("    if (trade != 0) ShopSendAck(cf.id);   /* fold 2 (MED 2)") == np
+        || it.find("if (trade != 0) ShopSendAck(cf.id); else ShopNoRoomCancel(cf.id);\n") == np
+        || it.find("ShopDoneNote(id, trade, &info);\n        if (trade == 0) ShopNoRoomCancel(id);\n        else if (!net::ItemAskedGameGone(id)) ShopSendAck(id);") == np)
+        Fail("t861 wiring: an ok with no room is acked, or noted as the trade, or its undo is not asked after the note");
+    const size_t cn = it.find("void ShopNoRoomCancel(unsigned int id)\n{\n"), cnEnd = (cn == np) ? np : it.find("\n}\n", cn);
+    const std::string can = (cnEnd == np) ? std::string() : it.substr(cn, cnEnd - cn);
+    const size_t route = can.find("if (ShopCancelRoute(id, "), rev = can.find("net::SendShopTail(id, ShopEpoch(), coopshop::kTailRevoke)");
+    if (route == np || rev == np || route > rev) Fail("t861 wiring: the undo is not the kept cancel for a home shop, else the revoke");
+    /* the holder notes a revoked trade as revoked, and asks that note before it counts a missing record */
+    const size_t ra = it.find("int ShopRevokeApplied(unsigned int id, unsigned int fromPeer, unsigned int epoch, int kind)\n{"), raEnd = (ra == np) ? np : it.find("\n}\n", ra);
+    const std::string rv = (raEnd == np) ? std::string() : it.substr(ra, raEnd - ra);
+    if (rv.find("if (g_shopAcked[i].revoked != 0 && coopshop::SameRecord(") == np || rv.find("coopshop::RecordOnTail(at != g_shopApplied.size() ? 1 : 0, kind, before)") == np
+        || rv.find("ShopAckedNote(a.peerSlot, a.epoch, a.id, 1);") == np) Fail("t861 wiring: a further revoke is still counted as a missing record");
+}
+
+/* T-1707: a right-click out of (or into) a worn backpack (rcgive.h PackEnd / SamePack / PackUncounted - items.cpp ItRcGiveSide,
+   ItRcSameSide, ItRcGiveJobBuild). The engine lowers a stack in a pack by a raw write and rings nothing there, so the click's own record
+   is the unit's only origin. */
+void t_t1707_pack_click()
+{
+    using namespace rcgive;
+    for (int p = 0; p < 2; ++p) for (int m = 0; m < 2; ++m)
+        if (PackEnd(p, m) != ((p == 1 && m == 1) ? 1 : 0)) Fail("T-1707: a pack is an end of a click on the main thread only");
+    /* the containers of one carrier: 0 its own grid, else the pack */
+    const unsigned long long where[3] = { 0, 0xB1, 0xB2 };
+    for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b)
+        if (SamePack(a != 0, where[a], b != 0, where[b]) != (a == b ? 1 : 0)) Fail("T-1707: the grid and each pack of one carrier are different containers");
+    if (SamePack(0, 0xB1, 0, 0) != 1) Fail("T-1707: a pack named by an entry that is in none says nothing");
+    if (PackUncounted(0, 1) != 0 || PackUncounted(0, 0) != 0 || PackUncounted(1, 0) != 0 || PackUncounted(1, 1) != 1)
+        Fail("T-1707: only the net leaves a change in a pack out");
+    /* one unit off a stack of 3 in a pack: into an empty bench (op 0), onto a stack of 2 there (op 2) */
+    const int same[4] = { 1, 1, 1, 1 };
+    for (int onto = 0; onto < 2; ++onto)
+    {
+        Piece pc[4];
+        int count = 0;
+        const int units = UnitsMoved(3, 1, 2);
+        const int un = AddEntry(pc, &count, 4, 0xC1, onto != 0 ? 2 : 0, onto != 0 ? 3 : 1, onto != 0 ? 2 : 0, PackUncounted(0, 0)) != 0 ? 0 : 1;
+        if (units != 1 || Decide(units, 1, un, pc, count, same) != kPair || pc[0].gain != 1) Fail("T-1707: one unit off a stack in a pack is not asked of the bench's writer");
+        if (PieceRoad(1, 0, onto != 0 ? 3 : 1, 1) != kPrSplit) Fail("T-1707: before the ask the unit goes back onto the pack's stack");
+    }
+    /* a shift-click of the whole stack: every unit, the last as the object itself, whose removal in that pack is the row's source */
+    {
+        int ops[4], qty[4], before[4], count = 0;
+        unsigned long long obj[4];
+        Piece pc[4];
+        const int units = RcWholeStack(3, ops, qty, before, obj);
+        const int un = RcFold(ops, qty, before, obj, 3, pc, &count);
+        if (Decide(units, 3, un, pc, count, same) != kPair || pc[0].gain != 3) Fail("T-1707: a shift-click out of a pack asks for all of its units");
+        if (JobRole(0, 0, 1, 1, 1, SamePack(1, 0xB1, 1, 0xB1), 0, 0, 0, 0) != kJobSource) Fail("T-1707: the last unit's removal in the pack is the click's");
+        if (JobRole(0, 0, 1, 1, 1, SamePack(0, 0, 1, 0xB1), 0, 0, 0, 0) != kJobNone) Fail("T-1707: a removal in the carrier's own grid is not the pack's");
+    }
+    /* into a pack: the change in the clicked pack counts, one in the carrier's grid or in another pack is not the click's */
+    for (int at = 0; at < 3; ++at)
+    {
+        const int role = JobRole(0, 0, 1, 0, 0, 0, SamePack(at != 0, where[at], 1, 0xB1), 0, 1, 1);
+        if (role != (at == 1 ? kJobDest : kJobNone)) Fail("T-1707: a click into a pack counts what that pack gained and nothing else");
+    }
+    {
+        Piece pc[4];
+        int count = 0;
+        if (AddEntry(pc, &count, 4, 0xC1, 0, 1, 0, PackUncounted(0, 1)) != 1 || count != 1) Fail("T-1707: a unit clicked into a pack is not listed");
+        count = 0;
+        if (AddEntry(pc, &count, 4, 0xC1, 0, 1, 0, PackUncounted(1, 1)) != 0 || count != 0) Fail("T-1707: the net listed a change in a pack");
+    }
+}
+/* T-1707: the rest of a click's ends (rcgive.h SourceGone / RefuseUnnamedPack / PackCountOwed / OriginIsTheRow) */
+void t_t1707_click_ends()
+{
+    using namespace rcgive;
+    /* the stack at the piece's turn, as its row recorded it (gone) and as it is read (read, still) */
+    for (int net = 0; net < 2; ++net) for (int gone = 0; gone < 2; ++gone) for (int read = 0; read < 2; ++read) for (int still = 0; still < 2; ++still)
+    {
+        const int want = (gone == 1 || (net == 0 && read == 1 && still == 0)) ? 1 : 0;
+        if (SourceGone(net, gone, read, still) != want) Fail("T-1707: a click's stack is gone when it is no longer in its cell, a net row's as recorded");
+    }
+    /* a stack of 5 shift-clicked into a pack (3) and its carrier's grid (2, the last unit): both rows go whole, neither back onto a stack that is gone */
+    {
+        const int gone[2] = { 0, 1 }, gain[2] = { 3, 2 };
+        for (int row = 0; row < 2; ++row) for (int give = 0; give < 2; ++give)
+        {
+            if (PieceRoad(give, SourceGone(0, gone[row], 1, 0), gain[row], gain[row]) != kPrWhole) Fail("T-1707: a row of a stack split over two containers is not moved whole");
+            if (PieceRoad(give, SourceGone(0, gone[row], 1, 0), gain[row] + 4, gain[row]) != (give != 0 ? kPrMergedGive : kPrMergedTake))
+                Fail("T-1707: a row of such a stack that joined a stack is not split off it");
+        }
+        if (PieceRoad(1, SourceGone(0, 0, 1, 1), 3, 3) != kPrSplit) Fail("T-1707: units off a stack that stays go back onto it");
+    }
+    for (int p = 0; p < 2; ++p) for (int s = 0; s < 2; ++s) for (int d = 0; d < 2; ++d) for (int o = 0; o < 2; ++o)
+        if (RefuseUnnamedPack(p, s, d, o) != ((p == 1 && s == 0 && d == 1 && o == 1) ? 1 : 0))
+            Fail("T-1707: only a click out of an unnamed pack into another game's container is refused");
+    for (int s = 0; s < 2; ++s) for (int d = 0; d < 2; ++d) for (int p = 0; p < 2; ++p)
+        if (PackCountOwed(s, d, p) != ((s == 1 && d == 1 && p == 1) ? 1 : 0)) Fail("T-1707: a count alone is owed only for a pack's stack moved into our own");
+    for (int m = 0; m < 32; ++m)
+        if (OriginIsTheRow(m & 1, (m >> 1) & 1, (m >> 2) & 1, (m >> 3) & 1, (m >> 4) & 1) != (m == 31 ? 1 : 0))
+            Fail("T-1707: a gain is a dropped row's only when every test holds");
+}
+void t_t1707_pack_wiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1707 wiring: items.cpp not read"); return; }
+    const char* const fn[][6] = {
+        { "\nint ItRcGiveSide(void* gui, ItEntry* e, void** invOut)\n{", "if (ItRcSide(gui, e, invOut) != 0) return 1;",
+          "if (rcgive::PackEnd((why == kOwnBackpack) ? 1 : 0, ItOnMainThread()) == 0) return 0;",
+          "if (ItAddressee(inv, e) == 0 || ItBagResolveEntry(e) == 0", "*invOut = inv;", 0 },
+        { "\nvoid ItRcGiveBegin(ItRcGiveArm* a, void* gui, const void* sectionStr, void* sendingTo)\n{",
+          "if (ItRcGiveSide(gui, &a->src, &sinv) == 0) { a->refusePack = ItRcUnnamedPack(gui, sendingTo); return; }",
+          "if (ItRcGiveSide(sendingTo, &a->dst, &dinv) == 0) return;", "const int thisRoad = (srcOurs != dstOurs) ? 1 : 0;",
+          "a->countOnly = rcgive::PackCountOwed(srcOurs, dstOurs, a->src.bagPath.has);", "if (thisRoad == 0 && a->countOnly == 0) return;" },
+        { "\nint ItRcUnnamedPack(void* gui, void* sendingTo)\n{", "if (why != kOwnBackpack) return 0;",
+          "const int named = ItRcGiveSide(sendingTo, &to, &tinv);",
+          "return rcgive::RefuseUnnamedPack(1, 0, named, (named != 0) ? ItRcOtherWrites(to) : 0);", 0, 0 },
+        { "\nint* detour_rclickTrade(", "if (offMain != 0 || rg.refusePack != 0 || rcgive::RefuseUnrecorded(", "ret[0] = kRcRefusedResult;",
+          "ItChargeBegin(&a, tradecharge::kRouteRClick", "ItRcGiveEnd(&rg, result);", 0 },
+        { "\nvoid ItRcGiveBeginItem(ItRcGiveArm* a, int x, int y)\n{", "a->armed = (a->countOnly != 0) ? 0 : 1;", 0, 0, 0, 0 },
+        { "\nvoid ItRcGiveEnd(const ItRcGiveArm* a, int result)\n{", "if (a->countOnly != 0) { ItRcGiveCountEnd(a, result); return; }",
+          "if (a->armed == 0) return;", "r.dropped = 0;", 0, 0 },
+        { "\nvoid ItRcGiveCountEnd(const ItRcGiveArm* a, int result)\n{", "if (a->item == 0 || result != 0) return;", "|| now != a->item) return;",
+          "if (units <= 0) return;", "ItOwnSplitCount(h, a->ourUid);", 0 },
+        { "\nstatic int ItGuiHeldSquad(void* gui)\n{", "if (why == kOwnBackpack)",
+          "(ItRcGiveSide(gui, &e, &pinv) != 0 && e.kind == kKindChar) ? ItCharHeldSquad(e.ch) : 0;",
+          "return (why == kOwnChar && owner != 0) ? ItCharHeldSquad(owner) : 0;", 0, 0 },
+        { "\nvoid ItRcGiveDrainPass(const int* idx, int n, int* consumed, int* first)\n{", "r.dropped = 0;", "if (r.used == 0) continue;",
+          "{ ItRcDropRow(r); r.dropped = 1; }", 0, 0 },
+        { "\n    static unsigned int s_src[kRing];", "g_ownSplitHeld.cloneItem == tie", "const int rj = ItRcDroppedOrigin(be, s_srcSid[k0]);",
+          "s_src[k0] = g_rcRow[rj].ourUid;", "std::strncpy(s_srcSec[k0], g_rcRow[rj].section, kSecCap - 1);",
+          "BoxJrnLedNote(hk, s_src[k], s_srcSec[k], cur, units," },
+        { "\nvoid ItRcGiveRun(int j, int* consumed, int curK)\n{", "rcgive::PieceRoad(r.give, ItRcSourceGone(r, jb.srcUid), rp.now, rp.gain);", 0, 0, 0, 0 },
+        { "\nint ItRcGiveRowFor(const ItRcGiveArm* a, int* merge)\n{",
+          "|| ItRcSamePack(r.src, a->src) == 0 || ItRcSamePack(r.dst, a->dst) == 0) continue;", "*merge = 1;", 0, 0, 0 },
+        { "\nint ItRcSameSide(const ItEntry& e, const ItEntry& side)\n{", "if (ItRcSamePack(e, side) == 0) return 0;",
+          "if (side.kind == kKindBox)", 0, 0, 0 },
+        { "\nint ItRcGiveJobBuild(", "ItRcSameSide(e, r.src), onDst = ItRcSameSide(e, r.dst);",
+          "rcgive::PackUncounted(r.net, e.bagPath.has)) == 0) { ++uncounted; continue; }", 0, 0, 0 },
+        { "\nint ItRcMoveBack(", "(r.src.bagPath.has == 0) ? (void*)sinv : (ItObj(sc) ? (void*)ItInventoryOf(sc) : 0);",
+          "ItShowDropAtFeetPod(feet, it);", 0, 0, 0 } };
+    for (size_t f = 0; f < sizeof(fn) / sizeof(fn[0]); ++f)
+    {
+        const size_t b = it.find(fn[f][0]), e = (b == std::string::npos) ? b : it.find("\n}\n", b);
+        if (e == std::string::npos) { Fail(std::string("t1707 wiring: items.cpp lacks ") + fn[f][0]); continue; }
+        const std::string body = it.substr(b, e - b);
+        size_t at = 0;
+        for (int i = 1; i < 6 && fn[f][i] != 0; ++i)
+        {
+            const size_t h = body.find(fn[f][i], at);
+            if (h == std::string::npos) { Fail(std::string("t1707 wiring: lacks, or has out of order: ") + fn[f][i]); break; }
+            at = h + 1;
+        }
     }
 }
 

@@ -7,6 +7,8 @@
 #include "suite.h"
 #include "areafresh.h"   /* T-1279 (T2290): the AREA_FRESH kinds */
 #include "keeprunning.h"   /* the kept world's router lines (RouterLine) */
+#include "../common/worldsaveui.h"   /* SAVES OF <WORLD>, SAVE GAME, the set-back line: their words and decisions */
+#include "../common/serverlog.h"   /* the world server's log in a player's bug report */
 
 namespace suite {
 
@@ -121,7 +123,7 @@ void t_t985s2a_ledger_index()
     struct Want { const char* text; size_t n; };
     const Want want[] = { { "AoiSent(to, aoi::kRoadPreload, r, AoiFullStamp(r), b);", 1 }, { "if (aoiSentOk) AoiSent(to, aoi::kRoadFeed, r, coopfeed::FeedHeldHeaderStamp(", 1 },
                           { "AoiSent(to, aoi::kRoadFeed, r, AoiFullStamp(r), b);", 1 }, { "if (SbSend(p, buf, false, kChReliable, answer ? (int)livefirst::kLineAnswerBulk : -1, !answer))", 1 }, { "AoiSent(p, aoi::kRoadForward, r,", 1 }, { "AoiSent(", 5 },
-                          { "AoiIndexPut(", 8 }, { "AoiIndexErase(", 3 }, { "AoiFirstAreas(", 2 }, { "AoiGameGone(", 2 }, { "if (aoiGoneSlot >= 0) AoiGameGone(aoiGoneSlot, p);", 1 },
+                          { "AoiIndexPut(", 9 }, { "AoiIndexErase(", 3 }, { "AoiFirstAreas(", 2 }, { "AoiGameGone(", 2 }, { "if (aoiGoneSlot >= 0) AoiGameGone(aoiGoneSlot, p);", 1 },
                           { "+ AoiReportGroup());", 1 }, { "\"preload@firstAreas\"", 1 }, { "NowSec() - la->second.at <= kGraceSec) loaded = &la->second.loaded;", 1 } };
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); ++i)
     {
@@ -1011,7 +1013,7 @@ void t_t1279_answer_line()
     if (server.find("const int line = livefirst::AreaAnswerLine(kind, onRest, onBulk);") == std::string::npos || server.find("sent = SbSend(to, buf, true, kChReliable, line);") == std::string::npos)
         Fail("t1279 answer line: AfSend does not send each kind on its line");
     if (server.find("SbZoneRecordLines(to, areafresh::Key(x, y), &onRest, &onBulk);") == std::string::npos || server.find("const int hold = s.answerGate.HoldOf(&buf[0], buf.size());") == std::string::npos
-        || server.find("if (ch == kChReliable) s.answerGate.Waits(hold, s.box);") == std::string::npos || server.find("return s.answerGate.Holds(key, s.box);") == std::string::npos)
+        || server.find("if (ch == kChReliable) s.answerGate.Waits(hold, s.box);") == std::string::npos || server.find("*onRest = s.answerGate.HoldsRest(key, s.box) ? 1 : 0;") == std::string::npos)
         Fail("t1279 answer line: a CANT is not kept behind a waiting record of its area");
     const std::string bridge = T313ReadFile("../coop-plugin/net/steam_transport.cpp");
     if (bridge.empty()) { Fail("t1279 answer line: could not read steam_transport.cpp"); return; }
@@ -4040,7 +4042,7 @@ void t_t1401b_nearby_reply()
     if (cooplive::kInnerLogReply != 208u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerLogReply) || cooplive::LiveInnerAccepted(cooplive::kInnerLogReply)
         || cooplive::kInnerLogReply == cooplive::kInnerMapDots || cooplive::kInnerLogReply == cooplive::kInnerLogAsk || cooplive::kInnerLogReply == cooplive::kInnerLogPart)
         Fail("t1401b: LOG_REPLY is not inner type 208, the store layer's own");
-    if (hovrec::kGameProtocol != 265u) Fail("t1401b: the game-to-game protocol is not 265 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
+    if (hovrec::kGameProtocol != 267u) Fail("t1401b: the game-to-game protocol is not 267 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
     /* the queue: oldest first, at most 4, a slot waiting once */
     AskQueue q;
     AskWaiting w;
@@ -5850,7 +5852,7 @@ void t_playerstab_rows()
     if (r.cell[0] != "#5cb473Kim") Fail("remembered name");
     in.rememberedName = "  "; r = RowFor(in);
     if (r.cell[0] != "#5cb473Player 3") Fail("placeholder name: " + r.cell[0]);
-    /* unread directions count as neutral (the tag's rule), and the YOU column then reads Neutral */
+    /* unread directions count as neutral (the tag's rule), and the YOUR STANCE column then reads Neutral */
     in.you = nametag::kUnknown; in.them = nametag::kUnknown; r = RowFor(in);
     if (r.cell[2] != "Neutral" || r.cell[3] != "Neutral" || r.you != nametag::kNeutral || r.cell[0].compare(0, 7, "#f0cd57") != 0) Fail("unread row");
     /* a '#' typed in a name or a faction is shown, never read as a colour */
@@ -5894,6 +5896,22 @@ void t_playerstab_bottom_and_press()
         }
     if (PressFor(3, 0) != kPressNothing || PressFor(-1, 0) != kPressNothing) Fail("no such button");
 }
+/* the row the PLAYERS tab selects by itself: the first other player while nothing is selected, never over the player's own choice */
+void t_playerstab_first_row()
+{
+    using namespace playerstab;
+    std::vector<RowView> rows;
+    if (FirstRowToSelect(rows, -1, false) != -1 || FirstRowToSelect(rows, 4, false) != -1) Fail("a row selected with nobody else there");
+    rows.resize(3);
+    rows[0].slot = 2; rows[1].slot = 4; rows[2].slot = 7;
+    if (FirstRowToSelect(rows, -1, false) != 0) Fail("the tab opens with nothing selected");
+    for (int i = 0; i < 3; ++i)
+        if (FirstRowToSelect(rows, rows[(size_t)i].slot, false) != -1 || FirstRowToSelect(rows, rows[(size_t)i].slot, true) != -1) Fail("a refresh takes the selection from slot " + I(rows[(size_t)i].slot));
+    if (FirstRowToSelect(rows, 5, false) != 0) Fail("the selected player left and the first one is not selected");
+    if (FirstRowToSelect(rows, -1, true) != -1) Fail("a selection the player took off comes back while the tab is open");
+    /* the row it answers is one the click's own view shows the controls for */
+    if (!BottomFor(rows, rows[0].slot).selected) Fail("the first row shows no controls");
+}
 void t_playerstab_words()
 {
     using namespace playerstab;
@@ -5903,7 +5921,7 @@ void t_playerstab_words()
     if (MyLine(0, "Iron Wolves") != "You are now allies of Iron Wolves.") Fail("ally line");
     if (MyLine(1, "Iron Wolves") != "You are now neutral towards Iron Wolves.") Fail("neutral line");
     if (StanceLine("the rusty blades") != "YOUR STANCE TOWARDS THE RUSTY BLADES") Fail("stance line in capitals");
-    const char* heads[5] = { "PLAYER", "FACTION", "YOU", "THEM", "STATUS" };
+    const char* heads[5] = { "PLAYER", "FACTION", "YOUR STANCE", "THEIR STANCE", "STATUS" };
     for (int c = 0; c < kColumns; ++c) if (std::string(ColumnHead(c)) != heads[c]) Fail("column " + I(c));
     const int widths[6] = { 400, 657, 1200, 33, 0, -50 };
     for (int i = 0; i < 6; ++i)
@@ -5913,6 +5931,16 @@ void t_playerstab_words()
         int sum = 0;
         for (int c = 0; c < kColumns; ++c) { if (cw[c] < 0) Fail("a negative column for width " + I(widths[i])); sum += cw[c]; }
         if (sum != (widths[i] > 0 ? widths[i] : 0)) Fail("columns fill the width " + I(widths[i]) + " (" + I(sum) + ")");
+    }
+    /* the two stance heads fit whole: the widest one's text and its head's frame, at 1280x720 (inner width 525) and 1920x1080 (805) */
+    {
+        const int inner[2] = { 525, 805 }, need[2] = { 76 + 4, 104 + 6 };
+        for (int i = 0; i < 2; ++i)
+        {
+            int cw[kColumns];
+            ColumnWidths(inner[i], cw);
+            if (cw[2] < need[i] || cw[3] < need[i]) Fail("a stance head is cut at inner width " + I(inner[i]) + ": " + I(cw[2]) + " / " + I(cw[3]));
+        }
     }
     /* out of range: nothing */
     if (std::string(ButtonCaption(3)) != "" || std::string(ButtonCaption(-1)) != "") Fail("button caption out of range");
@@ -6129,7 +6157,7 @@ void t_t546h_boxes()
 {
     using namespace teamscreen;
     if (std::string(BoxTitle(kBoxInvite)) != "FACTION INVITATION" || std::string(BoxLeft(kBoxInvite)) != "DECLINE" || std::string(BoxRight(kBoxInvite)) != "ACCEPT") Fail("B7.3 frame");
-    if (BoxText(kBoxInvite, "The Rusty Blades", "Alex") != "Alex invites you to join The Rusty Blades. Members share research and faction standings and can enter each other's bases. Your characters and money stay yours.") Fail("B7.3 words");
+    if (BoxText(kBoxInvite, "The Rusty Blades", "Alex") != "Alex invites you to join The Rusty Blades. Members share research and faction standings, see each other on the map and can enter each other's bases. Your characters and money stay yours.") Fail("B7.3 words");
     if (std::string(BoxTitle(kBoxLeave)) != "LEAVE FACTION" || std::string(BoxLeft(kBoxLeave)) != "CANCEL" || std::string(BoxRight(kBoxLeave)) != "LEAVE") Fail("B7.4 frame");
     if (BoxText(kBoxLeave, "The Rusty Blades", "") != "Leave The Rusty Blades? You keep your research. Your faction standings go back to before you joined.") Fail("B7.4 words");
     if (std::string(BoxTitle(kBoxRemove)) != "REMOVE FROM FACTION" || std::string(BoxLeft(kBoxRemove)) != "CANCEL" || std::string(BoxRight(kBoxRemove)) != "REMOVE") Fail("B7.5 frame");
@@ -6765,7 +6793,7 @@ pausemenu::KenshiRows PmKenshi()
 bool PmSame(const pausemenu::Placement& a, const pausemenu::Placement& b)
 {
     return a.hosting == b.hosting && a.newGame == b.newGame && a.saveGame == b.saveGame && a.loadGame == b.loadGame && a.options == b.options && a.exitGame == b.exitGame
-        && a.multiplayer == b.multiplayer && a.bug == b.bug && a.resume == b.resume && a.panelTop == b.panelTop && a.panelHeight == b.panelHeight;
+        && a.save == b.save && a.multiplayer == b.multiplayer && a.bug == b.bug && a.resume == b.resume && a.panelTop == b.panelTop && a.panelHeight == b.panelHeight;
 }
 void t_pausemenu_kenshi_layout_outside_multiplayer()
 {
@@ -7050,6 +7078,122 @@ void t_pausemenu_multiplayer_row()
             Fail(tag + "MULTIPLAYER off is not the placement without it");
         if (q.options != p.options || q.exitGame != p.exitGame - p.pitch || q.resume != p.resume - p.pitch || q.panelHeight != p.panelHeight - p.pitch)
             Fail(tag + "MULTIPLAYER is not exactly one row");
+    }
+}
+/* SAVE GAME directly below HOSTING on the hosting game's menu: HOSTING, SAVE GAME, OPTIONS, MULTIPLAYER, EXIT GAME, REPORT A BUG, RESUME at
+   Kenshi's pitch and gap - every row from OPTIONS down one pitch lower than without it, the panel one pitch taller around the same centre.
+   With and without the other rows; single player's own SAVE GAME row (Placement::saveGame) is never the mod's. */
+void t_pausemenu_save_game_row()
+{
+    const pausemenu::KenshiRows k = PmKenshi();
+    pausemenu::Placement p, q, r;
+    if (!pausemenu::Place(k, true, true, true, true, true, 368, 344, &p)) { Fail("SAVE GAME refused"); return; }
+    if (p.hosting != 15 || p.save != 65 || p.options != 115 || p.multiplayer != 165 || p.exitGame != 215 || p.bug != 285 || p.resume != 355)
+        Fail("host rows " + I(p.hosting) + " " + I(p.save) + " " + I(p.options) + " " + I(p.multiplayer) + " " + I(p.exitGame) + " " + I(p.bug) + " " + I(p.resume));
+    if (p.panelHeight != 414 || p.panelTop != 333) Fail("host panel " + I(p.panelTop) + "/" + I(p.panelHeight));
+    for (int c = 0; c < 8; ++c)
+    {
+        const bool bug = (c & 1) != 0, host = (c & 2) != 0, mp = (c & 4) != 0;
+        const std::string tag = "case " + I(c) + ": ";
+        if (!pausemenu::Place(k, true, bug, host, true, mp, 368, 344, &p) || !pausemenu::Place(k, true, bug, host, mp, 368, 344, &q)) { Fail(tag + "refused"); continue; }
+        if (p.save != 15 + (host ? 50 : 0) || p.options != p.save + p.pitch) Fail(tag + "SAVE GAME is not between HOSTING and OPTIONS");
+        if (p.options != q.options + p.pitch || p.exitGame != q.exitGame + p.pitch || p.resume != q.resume + p.pitch || p.panelHeight != q.panelHeight + p.pitch
+            || (mp && p.multiplayer != q.multiplayer + p.pitch) || (bug && p.bug != q.bug + p.pitch))
+            Fail(tag + "SAVE GAME is not exactly one row");
+        if (p.panelHeight - p.resume != 344 - 285 || p.panelTop + p.panelHeight / 2 != 368 + 344 / 2) Fail(tag + "margin or centre moved");
+        if (!pausemenu::Place(k, true, bug, host, true, mp, p.panelTop, p.panelHeight, &r) || !PmSame(p, r)) Fail(tag + "a second call moved something");
+    }
+}
+/* THE SAVES WINDOW'S WORDS: the approved sentences letter for letter; a save's time with the year only when it is another year's. */
+std::tm SvTime(int y, int mo, int d, int h, int mi)
+{
+    std::tm t = std::tm();
+    t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi;
+    return t;
+}
+void t_worldsaveui_words()
+{
+    using namespace saveui;
+    if (WhenText(SvTime(2026, 12, 26, 18, 12), 2026) != "26 December, 18:12") Fail("when: " + WhenText(SvTime(2026, 12, 26, 18, 12), 2026));
+    if (WhenText(SvTime(2025, 1, 3, 4, 5), 2026) != "3 January 2025, 04:05") Fail("when, another year: " + WhenText(SvTime(2025, 1, 3, 4, 5), 2026));
+    if (!WhenText(SvTime(2026, 13, 1, 0, 0), 2026).empty() || !WhenText(SvTime(2026, 1, 0, 0, 0), 2026).empty() || !WhenText(SvTime(2026, 1, 1, 24, 0), 2026).empty())
+        Fail("when: a time that is no date has words");
+    if (std::string(HowText(worldsave::kAuto)) != "Autosave" || std::string(HowText(worldsave::kManual)) != "Manual save") Fail("how");
+    if (SizeText(48ULL * 1048576ULL) != "48 MB" || SizeText(0) != "1 MB" || SizeText(1572863ULL) != "1 MB" || SizeText(1572864ULL) != "2 MB" || SizeText(5000ULL * 1048576ULL) != "5000 MB")
+        Fail("size: " + SizeText(48ULL * 1048576ULL) + " " + SizeText(0) + " " + SizeText(1572863ULL) + " " + SizeText(1572864ULL));
+    std::vector<std::string> taken;
+    taken.push_back("our world");
+    if (LoadQuestion("Our World", "24 December, 21:40", worldsave::OldWorldPick("Our World", taken))
+        != "Load \"Our World\" from 24 December, 21:40? Everything since then is gone, for every player. The world as it is now is kept as \"Our World - before loading 1\".")
+        Fail("the LOAD SAVE question: " + LoadQuestion("Our World", "24 December, 21:40", worldsave::OldWorldPick("Our World", taken)));
+    taken.push_back("our world - before loading 1");
+    if (worldsave::OldWorldPick("Our World", taken) != "Our World - before loading 2") Fail("the question names a world that is there already");
+    if (DeleteQuestion("24 December, 21:40") != "Delete the save of 24 December, 21:40?") Fail("the DELETE SAVE question");
+    if (WentBackLine("Our World", "24 December, 21:40", 1) != "\"Our World\" was set back to 24 December, 21:40. Your squad is as it was then.") Fail("the set-back line");
+    if (WentBackLine("Our World", "24 December, 21:40", 0) != "\"Our World\" was set back to 24 December, 21:40.") Fail("the set-back line of a player who was not in the save");
+    if (!WentBackLine("Our World", "", 1).empty()) Fail("the set-back line with no time");
+    if (std::string(kListLine) != "Autosave: one each time you host, the last " + worldsave::Num(worldsave::kKeepAutos) + " are kept.") Fail("the list's line and worldsave::kKeepAutos disagree");
+    if (ListStatus("") != kListLine || ListStatus("x") != std::string(kListLine) + "\n\nx") Fail("the list's line with a job's under it");
+    if (coopui::PanelCapitals("Our World 2") != "OUR WORLD 2" || coopui::PanelCapitals("\xc3\xa9t\xc3\xa9") != "\xc3\xa9T\xc3\xa9") Fail("a world's name in capitals");
+}
+/* Every exit code of --load-save and --delete-save has an outcome and a line; only 0 reads as done, and no line keeps a <mark>. */
+void t_worldsaveui_outcomes()
+{
+    using namespace saveui;
+    const long long codes[] = { 0, 1, 2, swformat::kServerExitWorldLocked, 6, 7, worldsave::kExitDiskFull, worldsave::kExitLoadHalfway, -1, 3221225477LL };
+    const int want[] = { kDone, kNotDone, kAskAgain, kInUse, kNotDone, kNotDone, kDiskFull, kHalfway, kNotDone, kNotDone };
+    for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i)
+    {
+        const std::string tag = "exit code " + worldsave::Num((unsigned long long)codes[i]) + ": ";
+        if (FinishedCode(codes[i], true) != codes[i] || LoadOutcome(FinishedCode(codes[i], false)) == kDone) Fail(tag + "a load finished later, by whether the world as it was still has its folder");
+        if (LoadOutcome(codes[i]) != want[i]) Fail(tag + "outcome " + I(LoadOutcome(codes[i])));
+        const std::string l = LoadLine("W", "1 May, 10:00", codes[i]), d = DeleteLine("1 May, 10:00", codes[i]);
+        if (l.empty() || l.find('<') != std::string::npos || d.find('<') != std::string::npos) Fail(tag + "'" + l + "' / '" + d + "'");
+        if ((l == "\"W\" was set back to 1 May, 10:00.") != (codes[i] == 0)) Fail(tag + "load says '" + l + "'");
+        if (d.empty() != (codes[i] == 0 || codes[i] == 2)) Fail(tag + "delete says '" + d + "'");
+        if (std::string(OutcomeName(LoadOutcome(codes[i]))).empty()) Fail(tag + "no words for the log");
+    }
+}
+/* What a press does: SAVES, LOAD and DELETE lit; the row picked after a read; SAVE GAME's press and answer. */
+void t_worldsaveui_presses()
+{
+    using namespace saveui;
+    for (int m = 0; m < 8; ++m)
+        if (SavesLit(m & 1, m & 2, m & 4) != (m == 1 ? 1 : 0)) Fail("SAVES lit at case " + I(m));
+    if (RowBtnLit(1, 1) != 1 || RowBtnLit(0, 1) != 0 || RowBtnLit(1, 0) != 0) Fail("LOAD / DELETE lit");
+    std::vector<worldsave::SaveRow> rows(2);
+    rows[0].folder = "20261226-171200-auto"; rows[1].folder = "20261224-204000-manual";
+    if (PickAfterRead(rows, "") != rows[0].folder || PickAfterRead(rows, rows[1].folder) != rows[1].folder || PickAfterRead(rows, "gone") != rows[0].folder
+        || !PickAfterRead(std::vector<worldsave::SaveRow>(), "gone").empty()) Fail("the row picked after a read");
+    if (AfterAsk(1) != kSayWait || AfterAsk(-2) != kSayNothing || AfterAsk(0) != kSayFailed || AfterAsk(-1) != kSayFailed) Fail("SAVE GAME's press");
+    if (AfterState(-2) != kSayWait || AfterState(worldsave::kSaveDone) != kSaySaved || AfterState(worldsave::kSaveDiskFull) != kSayDiskFull) Fail("SAVE GAME's answer");
+    const int bad[] = { -1, -3, worldsave::kSaveNotOwner, worldsave::kSaveRunning, worldsave::kSaveFailed, worldsave::kSaveStopping, 99 };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) if (AfterState(bad[i]) != kSayFailed) Fail("SAVE GAME's answer " + I(bad[i]));
+    if (std::string(SaveSayLine(kSaySaved)) != "World saved." || SaveSayLine(kSayNothing)[0] != 0 || SaveSayLine(kSayWait)[0] != 0
+        || SaveSayLine(kSayFailed)[0] == 0 || SaveSayLine(kSayDiskFull)[0] == 0) Fail("SAVE GAME's lines");
+}
+/* At both window sizes: the LOAD SAVE question with the longest names fits its text area, each column of the list holds its words, and
+   DELETE, BACK and LOAD hold their captions. */
+void t_worldsaveui_fits()
+{
+    using namespace coopui;
+    const int sizes[2][2] = { { 1280, 720 }, { 1920, 1080 } };
+    const std::string name(48, 'W');
+    std::vector<std::string> none;
+    const std::string q = saveui::LoadQuestion(name, "24 September 2025, 21:40", worldsave::OldWorldPick(name, none));
+    for (int s = 0; s < 2; ++s)
+    {
+        const std::string at = I(sizes[s][0]) + "x" + I(sizes[s][1]);
+        const PanelGeom g = PanelGeomIn(sizes[s][0], sizes[s][1]);
+        const int wq = PanelLayoutInnerWIn(g, kLayDeleteWorld), lines = NoticeLinesFor(q, wq / kPanelTextCharW);
+        const int room = PanelSlotBand(kLayDeleteWorld, kSlotDlgText, g.rowH).h / kPanelTextLinePx;
+        if (lines > room) Fail("the longest LOAD SAVE question needs " + I(lines) + " lines, there is room for " + I(room) + " at " + at);
+        const int w = PanelLayoutInnerWIn(g, kLaySaves), inner = w - 32, c0 = (inner * 39) / 100, c1 = (inner * 35) / 100;
+        if (c0 < 24 * kPanelTextCharW || c1 < 11 * kPanelTextCharW || inner - c0 - c1 < 7 * kPanelTextCharW)
+            Fail("a column of the saves list is too narrow at " + at + ": " + I(c0) + " " + I(c1) + " " + I(inner - c0 - c1));
+        if (PanelRowBtnAt(w, PanelGapOf(g.rowH), 3, 2).w < 6 * kPanelTextCharW || PanelBottomBtnW(w) < 4 * kPanelTextCharW) Fail("a button of the saves window at " + at);
+        if (!PanelLayoutFits(kLaySaves, sizes[s][0], sizes[s][1])) Fail("the saves window does not fit " + at);
+        if (NoticeLinesFor(saveui::kListLine, w / kPanelTextCharW) != 1) Fail("the list's line takes more than one line at " + at);
     }
 }
 /* T-1153 (owner 1245): tags.cfg's three keys (src/common/tagcfg.h) - every part on when the file or a key is missing, a bad line
@@ -7723,7 +7867,7 @@ swfallen::LiveChar T556Live(unsigned int serial, const char* name, const char* t
 void t_t556_fallen_reconcile()
 {
     using namespace swfallen;
-    std::vector<Fallen> listed; std::vector<PendWire> pend; std::vector<LiveChar> live; Reconciled out;
+    std::vector<Fallen> listed; std::vector<PendWire> pend; std::vector<LiveChar> live; std::vector<unsigned int> alive;
     Fallen alex = T556Snap(1, "alex"); alex.handSerial = 501; alex.unique = 0;
     Fallen sam = T556Snap(2, "sam"); sam.handSerial = 502; sam.unique = 0;
     Fallen noHand = T556Snap(3, "unread"); noHand.handSerial = 0; noHand.unique = 0;
@@ -7734,10 +7878,9 @@ void t_t556_fallen_reconcile()
     live.push_back(T556Live(504, "Seto", "Seto", "Shek"));
     live.push_back(T556Live(505, "rex", "Garru", "Garru"));   /* the pup's serial on another kind of character */
     live.push_back(T556Live(0, "zero", "Greenlander", "Greenlander"));
-    Reconcile(listed, pend, live, false, &out);
-    if (out.alive.size() != 1 || out.alive[0] != 1) Fail("ALIVE: same serial and kind only; never an unread handle, never a named row, never another kind on the same serial");
-    if (!out.saved.empty() || !out.undo.empty() || !out.held.empty()) Fail("between loads only the ALIVE check runs");
-    /* pending, once per load */
+    Reconcile(listed, live, &alive);
+    if (alive.size() != 1 || alive[0] != 1) Fail("ALIVE: same serial and kind only; never an unread handle, never a named row, never another kind on the same serial");
+    /* pending: none of them in a record of a settled load or in its save */
     PendWire bySerial; bySerial.uid = 10; bySerial.newSerial = 610; bySerial.row = T556Snap(10, "ana"); bySerial.row.unique = 0; bySerial.row.handSerial = 410;
     PendWire byName; byName.uid = 11; byName.newSerial = 611; byName.row = T556Snap(11, "ben"); byName.row.unique = 0; byName.row.handSerial = 411;
     PendWire onlyOriginal; onlyOriginal.uid = 12; onlyOriginal.newSerial = 612; onlyOriginal.row = T556Snap(12, "cal"); onlyOriginal.row.unique = 0; onlyOriginal.row.handSerial = 412;
@@ -7750,15 +7893,33 @@ void t_t556_fallen_reconcile()
     live.push_back(T556Live(9999, "ben", "Greenlander", "Greenlander"));      /* ben by name, template and race under another serial */
     live.push_back(T556Live(412, "cal", "Greenlander", "Greenlander"));       /* cal's ORIGINAL character: not the bring-back */
     live.push_back(T556Live(415, "Burn", "Greenlander", "Greenlander"));      /* Burn's original alive: the save predates the death */
-    Reconcile(std::vector<Fallen>(), pend, live, true, &out);
-    if (out.saved.size() != 2 || out.saved[0] != 10 || out.saved[1] != 11) Fail("a bring-back is in the loaded world by its new serial, or by name + template + race");
-    if (out.undo.size() != 3 || out.undo[0] != 12 || out.undo[1] != 13 || out.undo[2] != 15) Fail("UNDO: the row's own original is not the bring-back; an absent one is undone; a named one only with its original alive");
-    if (out.held.size() != 1 || out.held[0] != 14) Fail("a named bring-back with no proof the save predates it stays pending");
+    std::vector<PendVerdict> pv;
+    PendJudge(pend, std::vector<int>(pend.size(), (int)kPendRecNone), std::vector<Fallen>(), live, &pv);
+    if (pv.size() != 6 || pv[0].verdict != kPendSaved || pv[1].verdict != kPendSaved) Fail("a bring-back is in the loaded world by its new serial, or by name + template + race");
+    {   /* ben moved squads after the world server was told his serial, so he is here under a new one; a namesake is one the loaded save lists -
+           ben is in no finished save. A name counts only when the save's people are known */
+        std::vector<LiveChar> two(1, T556Live(9999, "ben", "Greenlander", "Greenlander"));
+        const std::vector<PendWire> b1(1, byName);
+        const int facts[4] = { kPendRecNone, kPendRecClose, kPendRecUnknown, kPendRecSaveUnread };
+        for (int s = 0; s < 2; ++s) for (int f = 0; f < 4; ++f)
+        {
+            two[0].inSave = s;
+            std::vector<PendVerdict> v1;
+            PendJudge(b1, std::vector<int>(1, facts[f]), std::vector<Fallen>(), two, &v1);
+            if (v1.size() != 1 || v1[0].verdict != (f >= 2 ? kPendWait : s != 0 ? kPendUndo : kPendSaved)) Fail("a name-only match: the moved ben is saved, a namesake of the save never stands for him");
+        }
+        two[0].inSave = 1; two.push_back(T556Live(611, "ben", "Greenlander", "Greenlander")); two[1].inSave = 1;
+        std::vector<PendVerdict> v2;
+        PendJudge(b1, std::vector<int>(1, (int)kPendRecSave), std::vector<Fallen>(), two, &v2);
+        if (v2.size() != 1 || v2[0].verdict != kPendSaved) Fail("his own serial counts whatever the save lists");
+    }
+    if (pv.size() == 6 && (pv[2].verdict != kPendUndo || pv[3].verdict != kPendUndo || pv[4].verdict != kPendUndo || pv[5].verdict != kPendUndo))
+        Fail("UNDO: the row's own original is not the bring-back; an absent one is undone, named or not");
     /* the unanswered TAKE / ALIVE carried over a teardown */
     Taken take; take.kind = kUpTake; take.newSerial = 610;
-    Taken alive; alive.kind = kUpAlive; alive.rowSerial = 412;
+    Taken back; back.kind = kUpAlive; back.rowSerial = 412;
     Taken absent; absent.kind = kUpTake; absent.newSerial = 777;
-    if (!TakenStillTrue(take, live) || !TakenStillTrue(alive, live) || TakenStillTrue(absent, live)) Fail("a carried-over TAKE / ALIVE is kept only while true in the new world");
+    if (!TakenStillTrue(take, live) || !TakenStillTrue(back, live) || TakenStillTrue(absent, live)) Fail("a carried-over TAKE / ALIVE is kept only while true in the new world");
     Taken noSerial; noSerial.kind = kUpAlive;
     if (TakenStillTrue(noSerial, live)) Fail("a carried-over message with no serial is dropped");
     /* T-1492: an unanswered REMOVE is the player's choice about the list - kept in any loaded world, then sent again */
@@ -8057,20 +8218,24 @@ void t_t556_tab_price_lines()
     std::vector<std::string> none, one(1, "Tama"), two, nine;
     two.push_back("Tama"); two.push_back("Hobbs");
     nine = two; for (int i = 0; i < 7; ++i) nine.push_back("X");
-    PriceLines p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, two);
+    PriceLines p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, two, 0);
     if (!p.shown || p.line[0] != "PRICE c.4,000 (the host's steep rule: c.1,000 x 2 x 2)" || p.line[1] != "2 characters you brought back are alive: Tama, Hobbs.") Fail("steep, two alive");
-    p = PriceLinesFor(1, 1000, swfee::kGrowthSteady, one);
+    p = PriceLinesFor(1, 1000, swfee::kGrowthSteady, one, 0);
     if (p.line[0] != "PRICE c.1,000 (the host's steady rule: c.1,000 x 1)" || p.line[1] != "1 character you brought back is alive: Tama.") Fail("steady, one alive");
-    p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, nine);
+    p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, nine, 0);
     if (p.line[0] != "PRICE c.81,000 (the host's steep rule: c.1,000 x 9 x 9)" || p.line[1] != "9 characters you brought back are alive: Tama, Hobbs and 7 more.") Fail("nine alive: two names and 7 more");
     std::vector<std::string> three(two); three.push_back("Mira");
     if (AliveNames(three) != "Tama, Hobbs, Mira") Fail("three names are all listed");
-    p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, none);
+    p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, none, 0);
     if (p.line[0] != "PRICE: free" || p.line[1] != "None of the characters you brought back is alive.") Fail("none alive: free");
-    p = PriceLinesFor(1, 0, swfee::kGrowthSteep, two);
+    p = PriceLinesFor(1, 0, swfee::kGrowthSteep, two, 0);
     if (p.line[0] != "PRICE: free" || p.line[1] != "The host has made bringing back free.") Fail("amount 0: free");
-    p = PriceLinesFor(0, 1000, swfee::kGrowthSteep, two);
+    p = PriceLinesFor(0, 1000, swfee::kGrowthSteep, two, 0);
     if (p.shown || !p.line[0].empty()) Fail("off: the price lines are hidden");
+    p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, two, 1);
+    if (p.line[0] != "PRICE: free" || p.line[1] != "You can't pay, and all your characters are captive.") Fail("a price not asked: free, and why");
+    p = PriceLinesFor(1, 1000, swfee::kGrowthSteep, none, 1);
+    if (p.line[1] != "None of the characters you brought back is alive.") Fail("free by the rule keeps the rule's line");
     if (ButtonCaption(1, 4000) != "BRING BACK  c.4,000" || ButtonCaption(1, 0) != "BRING BACK" || ButtonCaption(0, 4000) != "BRING BACK") Fail("the button");
     if (BesideLabel("Ruka") != "BRING RUKA BACK BESIDE" || MateItem("Beep", "Hub Crew") != "Beep  (Hub Crew)" || MateItem("Beep", "") != "Beep") Fail("the label and the drop-down's items");
 }
@@ -8090,7 +8255,7 @@ void t_t556_tab_box_and_lines()
     if (std::string(kBoxTitle) != "BRING BACK" || std::string(kBoxCancel) != "CANCEL" || std::string(kBoxConfirm) != "BRING BACK") Fail("the box's title and buttons");
     if (ProgressLine("Ruka") != "Bringing Ruka back..." || DoneLine("Ruka", "Beep", 4000) != "Ruka is back, beside Beep. Paid c.4,000." || DoneLine("Ruka", "Beep", 0) != "Ruka is back, beside Beep.")
         Fail("the progress and done lines");
-    if (RefusalWords(kRefOff, "Ruka", "Beep", 0, 0) != "The host has turned off resurrection in this world."
+    if (RefusalWords(kRefOff, "Ruka", "Beep", 0, 0) != "Resurrection is off in this world."
         || RefusalWords(kRefShort, "Ruka", "Beep", 4000, 1000) != "You need c.4,000 to bring back Ruka. You have c.1,000."
         || RefusalWords(kRefNoMate, "Ruka", "", 0, 0) != "You need a living character for Ruka to come back beside."
         || RefusalWords(kRefEnemy, "Ruka", "Beep", 0, 0) != "Enemies are near Beep."
@@ -9582,4 +9747,709 @@ void t_t546d_fold1()
     if (std::string(EventName(kEvResearchWhole)) != "research-whole" || std::string(EventName(kEvResearchOwn)) != "research-own") Fail("the research refusals are named");
 }
 
+namespace {
+swfallen::PendWire T1471Pend(unsigned int uid, unsigned int oldSerial, unsigned int newSerial, unsigned int diedUid, const char* name)
+{
+    swfallen::PendWire p; p.uid = uid; p.newSerial = newSerial; p.diedUid = diedUid; p.row = T556Snap(uid, name); p.row.unique = 0; p.row.handSerial = oldSerial;
+    return p;
+}
+swfallen::PendRec T1471Rec(const char* key, int state, const char* a, const char* b, int unread)
+{
+    swfallen::PendRec r; r.key = key; r.sid = std::string(key) + "-sid"; r.seq = 5; r.state = state; r.unread = unread;
+    if (a != 0) r.chars.push_back(a);
+    if (b != 0) r.chars.push_back(b);
+    return r;
+}
+int T1471Fact(const swfallen::PendRec& r, std::string* key, std::vector<std::string>* close) { return swfallen::PendRecJudge(true, std::vector<swfallen::PendRec>(1, r), false, false, 610, key, close); }
+/* "<uid><S|U|W>" per verdict, in order */
+std::string T1471Say(const std::vector<swfallen::PendWire>& pend, const std::vector<swfallen::PendVerdict>& v)
+{
+    std::ostringstream o;
+    for (size_t i = 0; i < v.size(); ++i) o << (i ? " " : "") << pend[v[i].at].uid << (v[i].verdict == swfallen::kPendSaved ? "S" : v[i].verdict == swfallen::kPendUndo ? "U" : "W");
+    return o.str();
+}
+}
+void t_t1471_record_judge()
+{
+    using namespace swfallen;
+    std::string key; std::vector<std::string> close;
+    const std::vector<PendRec> none;
+    if (PendRecJudge(false, none, false, false, 610, &key, &close) != kPendRecUnknown) Fail("t1471 record: a load whose records are not known answers nothing");
+    if (PendRecJudge(true, none, false, false, 0, &key, &close) != kPendRecNoSerial) Fail("t1471 record: a hand that was not read can be asked of no record");
+    if (PendRecJudge(true, none, true, false, 610, &key, &close) != kPendRecSave) Fail("t1471 record: the loaded save lists him");
+    if (PendRecJudge(true, none, false, true, 610, &key, &close) != kPendRecSaveUnread) Fail("t1471 record: an unread save file could list him");
+    if (PendRecJudge(true, none, false, false, 610, &key, &close) != kPendRecNone) Fail("t1471 record: nowhere after a settled, known load");
+    /* he is listed: every state's own answer; a record no load can lay does not count, a template's record closes only when he is alone in it */
+    const int state[6] = { kPrLaid, kPrBuild, kPrNext, kPrWrite, kPrNever, kPrClose };
+    const int him[6] = { kPendRecLaid, kPendRecBuild, kPendRecNext, kPendRecWrite, kPendRecNone, kPendRecClose };
+    const int two[6] = { kPendRecLaid, kPendRecBuild, kPendRecNext, kPendRecWrite, kPendRecNone, kPendRecOthers };
+    for (int i = 0; i < 6; ++i)
+    {
+        std::ostringstream n; n << "t1471 record: state " << state[i];
+        if (T1471Fact(T1471Rec("k", state[i], "S=610;T=1;I=2", 0, 0), &key, &close) != him[i]) Fail(n.str() + ", he alone");
+        if (close.size() != (state[i] == kPrClose ? 1u : 0u) || (state[i] == kPrClose && close[0] != "k-sid")) Fail(n.str() + ": the squads to close");
+        if (T1471Fact(T1471Rec("k", state[i], "S=7;T=1;I=2", "S=610;T=1", 0), &key, &close) != two[i] || !close.empty()) Fail(n.str() + ", he and another");
+        if (T1471Fact(T1471Rec("k", state[i], "S=6100;T=1;I=2", "S=61;T=1", 0), &key, &close) != kPendRecNone) Fail(n.str() + ", others whose numbers only look like his");
+        if (T1471Fact(T1471Rec("k", state[i], 0, 0, 1), &key, &close) != (state[i] == kPrNever ? (int)kPendRecNone : (int)kPendRecUnread)) Fail(n.str() + ", its people unread");
+        if (T1471Fact(T1471Rec("k", state[i], "?1", 0, 0), &key, &close) != (state[i] == kPrNever ? (int)kPendRecNone : (int)kPendRecNoHand)) Fail(n.str() + ", a person whose hand did not read");
+    }
+    /* a record that can still bring him beats one to close, in either order: nothing is closed */
+    for (int o = 0; o < 2; ++o)
+    {
+        std::vector<PendRec> r;
+        r.push_back(T1471Rec("c", kPrClose, "S=610;T=1", 0, 0)); r.push_back(T1471Rec("n", kPrNext, "S=610;T=1", 0, 0));
+        if (o != 0) std::swap(r[0], r[1]);
+        if (PendRecJudge(true, r, false, false, 610, &key, &close) != kPendRecNext || !close.empty() || key != "n") Fail("t1471 record: a record tried again waits, nothing closed");
+    }
+    if (PendRecJudge(true, std::vector<PendRec>(1, T1471Rec("c", kPrClose, "S=610;T=1", 0, 0)), false, true, 610, &key, &close) != kPendRecSaveUnread || !close.empty()) Fail("t1471 record: an unread save file: nothing closed");
+    /* what store.cpp met -> the state: without a copy to come, with one */
+    const int fate[12][3] = { { kPfIndexLine, kPrNext, kPrNext }, { kPfCheckValue, kPrNever, kPrNext }, { kPfSquadCap, kPrWrite, kPrWrite }, { kPfCopyFail, kPrWrite, kPrNext },
+        { kPfRoster, kPrWrite, kPrNext }, { kPfRosterRebuilt, kPrNext, kPrNext }, { kPfRebuilt, kPrBuild, kPrBuild }, { kPfNoRebuildNever, kPrNever, kPrNever },
+        { kPfNoRebuildNext, kPrNext, kPrNext }, { kPfNoRebuildClose, kPrClose, kPrClose }, { kPfLoaded, kPrLaid, kPrLaid }, { kPfNotLoaded, kPrWrite, kPrWrite } };
+    for (int i = 0; i < 12; ++i)
+        if (PendRecState(fate[i][0], false) != fate[i][1] || PendRecState(fate[i][0], true) != fate[i][2]) { std::ostringstream n; n << "t1471 record: the state of fate " << fate[i][0]; Fail(n.str()); }
+    if (coopown::SquadKeyFamily("pp.squad.Nameless_2_1.871e4cf5") != "pp.squad.Nameless" || coopown::SquadKeyFamily("pp.squad.x") != "pp.squad.x") Fail("t1471 record: the shared part of a player's squad keys");
+}
+void t_t1471_pending_judge()
+{
+    using namespace swfallen;
+    const std::vector<Fallen> noList; const std::vector<LiveChar> nobody;
+    std::vector<PendVerdict> v;
+    std::vector<LiveChar> mate(1, T556Live(1, "mate", "Shek", "Shek")), him(1, T556Live(610, "ana", "Greenlander", "Greenlander")), twin(1, T556Live(610, "rex", "Garru", "Garru"));
+    /* one row: every fact x who is alive x known dead */
+    for (int f = 0; f <= kPendRecOther; ++f) for (int w = 0; w < 4; ++w) for (int d = 0; d < 3; ++d)
+    {
+        const std::vector<PendWire> p(1, T1471Pend(10, 410, 610, d == 1 ? 77u : 0u, "ana"));
+        std::vector<Fallen> list;
+        if (d == 2) { Fallen own = T556Snap(78, "ana"); own.handSerial = 610; list.push_back(own); }   /* his own death is listed, the mark is not set */
+        PendJudge(p, std::vector<int>(1, f), list, w == 0 ? nobody : w == 1 ? mate : w == 2 ? him : twin, &v);
+        const int want = f == kPendRecOther ? kPendWait : w == 2 ? kPendSaved : d != 0 ? kPendWait : w == 3 ? kPendWait : (f == kPendRecNone || f == kPendRecClose) ? kPendUndo : kPendWait;
+        std::ostringstream n; n << "t1471 pending: fact " << f << " alive " << w << " dead " << d;
+        if (v.size() != 1 || v[0].verdict != want) Fail(n.str());
+        else if (std::string(PendWhyWords(v[0].why)) == "?") Fail(n.str() + ": its reason has no words");
+    }
+    /* the order seen in the game: a squad rebuilt from its record shows him many seconds after the load, with a teammate there or nobody */
+    std::vector<PendWire> one(1, T1471Pend(10, 410, 610, 0, "ana"));
+    for (int m = 0; m < 2; ++m)
+    {
+        PendJudge(one, std::vector<int>(1, (int)kPendRecUnknown), noList, m ? mate : nobody, &v);
+        if (T1471Say(one, v) != "10W") Fail("t1471 late: judged before the load is settled");
+        PendJudge(one, std::vector<int>(1, (int)kPendRecBuild), noList, m ? mate : nobody, &v);
+        if (T1471Say(one, v) != "10W") Fail("t1471 late: a squad still built from its record is not an absence");
+        std::vector<LiveChar> all = him; if (m) all.push_back(mate[0]);
+        PendJudge(one, std::vector<int>(1, (int)kPendRecBuild), noList, all, &v);
+        if (T1471Say(one, v) != "10S") Fail("t1471 late: he appears and is saved");
+    }
+    /* a chain: 410 died, back as 610; 610 died (row 11), back as 710. Rows listed oldest first and newest first */
+    for (int o = 0; o < 2; ++o)
+    {
+        std::vector<PendWire> c; c.push_back(T1471Pend(10, 410, 610, 0, "ana")); c.push_back(T1471Pend(11, 610, 710, 0, "ana"));
+        if (o != 0) std::swap(c[0], c[1]);
+        const size_t oldAt = o == 0 ? 0 : 1, newAt = 1 - oldAt;
+        std::vector<int> f(2, (int)kPendRecNone);
+        PendJudge(c, f, noList, nobody, &v);
+        if (T1471Say(c, v) != "11U 10U") Fail("t1471 chain: both undone, the newest first: " + T1471Say(c, v));
+        /* the world server's book after those two: one row, the first death */
+        Book bk; Pend pd; int cut = 0;
+        for (size_t i = 0; i < c.size(); ++i) { Pend q; q.row = c[i].row; q.newSerial = c[i].newSerial; bk.pending["p"].push_back(q); }
+        for (size_t i = 0; i < v.size(); ++i) if (!BookUndo(&bk, "p", c[v[i].at].uid, &pd, &cut)) Fail("t1471 chain: an undo found no row");
+        if (BookList(bk, "p").size() != 1 || BookList(bk, "p")[0].uid != 10) Fail("t1471 chain: one person has one row after both undos");
+        f[newAt] = kPendRecNext;
+        PendJudge(c, f, noList, nobody, &v);
+        if (T1471Say(c, v) != "11W 10W") Fail("t1471 chain: the newer waits, so the older waits: " + T1471Say(c, v));
+        PendJudge(c, std::vector<int>(2, (int)kPendRecNone), noList, std::vector<LiveChar>(1, T556Live(710, "ana", "Greenlander", "Greenlander")), &v);
+        if (v.size() != 2 || v[0].at != newAt || v[0].verdict != kPendSaved || v[1].verdict == kPendUndo) Fail("t1471 chain: none earlier than a saved one is undone");
+        f[newAt] = kPendRecNone; f[oldAt] = kPendRecNext;
+        PendJudge(c, f, noList, nobody, &v);
+        if (T1471Say(c, v) != "11U 10W") Fail("t1471 chain: the newer undone, the older waits for its own record: " + T1471Say(c, v));
+        /* the mark names the later death: the older is never undone, the newer goes back - one row */
+        c[oldAt].diedUid = 11;
+        PendJudge(c, std::vector<int>(2, (int)kPendRecNone), noList, nobody, &v);
+        if (T1471Say(c, v) != "11U 10W" || v[1].why != kPendWhyDied) Fail("t1471 chain: a row with a known death stays: " + T1471Say(c, v));
+    }
+    /* two rows that name each other as the later one end, and are answered once each */
+    std::vector<PendWire> ring; ring.push_back(T1471Pend(10, 710, 610, 0, "ana")); ring.push_back(T1471Pend(11, 610, 710, 0, "ana"));
+    PendJudge(ring, std::vector<int>(2, (int)kPendRecNone), noList, nobody, &v);
+    if (v.size() != 2 || v[0].at == v[1].at || v[0].verdict != kPendWait) Fail("t1471 chain: a ring of rows is not undone");
+    /* refused for good: no record of his counts any more - he goes back on the list with nobody alive */
+    std::string key; std::vector<std::string> close;
+    const int f = PendRecJudge(true, std::vector<PendRec>(1, T1471Rec("k", kPrNever, "S=610;T=1", 0, 0)), false, false, 610, &key, &close);
+    PendJudge(one, std::vector<int>(1, f), noList, nobody, &v);
+    if (T1471Say(one, v) != "10U") Fail("t1471 refused for good: back on the list");
+    PendJudge(one, std::vector<int>(1, (int)kPendRecClosing), noList, nobody, &v);
+    if (T1471Say(one, v) != "10W") Fail("t1471 closing: not undone before the record is closed");
+}
+/* a record's living person of the row's template under a serial nobody knows: he can only make the row wait */
+void t_t1471_lookalike()
+{
+    using namespace swfallen;
+    std::string key; std::vector<std::string> close;
+    PendWire p = T1471Pend(10, 410, 610, 0, "ana");
+    const std::vector<PendWire> pend(1, p); const std::vector<BackRow> noBack;
+    const std::set<unsigned int> dead = PendEarlierDead(p, pend, noBack);
+    if (dead.size() != 1 || dead.count(410) != 1) Fail("t1471 kind: the row's own dead one");
+    /* the person's serial: a new one / the dead one's / the row's own; his template; in the save; alive here; the record's state; still in the record */
+    for (int s = 0; s < 3; ++s) for (int t = 0; t < 3; ++t) for (int sv = 0; sv < 2; ++sv) for (int al = 0; al < 2; ++al) for (int st = kPrLaid; st <= kPrClose; ++st) for (int in = 0; in < 2; ++in)
+    {
+        const int serial = s == 0 ? 910 : s == 1 ? 410 : 610;
+        PendRec r = T1471Rec("k", st, in == 0 ? "S=7;T=1;I=1" : serial == 910 ? "S=910;T=1;I=2" : serial == 410 ? "S=410;T=1;I=2" : "S=610;T=1;I=2", 0, 0);
+        r.kinds.push_back(std::make_pair(serial, std::string(t == 1 ? "another" : p.row.sid.c_str())));
+        PendWire q = p; if (t == 2) q.row.sid.clear();
+        std::set<int> save; if (sv) save.insert(serial);
+        const std::vector<LiveChar> live(al ? 1 : 0, T556Live((unsigned int)serial, "rex", "Garru", "Garru"));
+        const std::vector<PendRec> recs(1, r);
+        std::string key0; std::vector<std::string> close0;
+        const int plain = PendRecJudge(true, recs, save.count(610) != 0, false, 610, &key0, &close0);
+        const bool kind = (plain == kPendRecNone || plain == kPendRecClose) && s == 0 && t == 0 && sv == 0 && al == 0 && st != kPrNever && in == 1;
+        const int f = PendRowJudge(true, recs, save, false, q, dead, live, &key, &close);
+        std::ostringstream n; n << "t1471 kind: serial " << serial << " template " << t << " save " << sv << " alive " << al << " state " << st << " in " << in;
+        if (f != (kind ? (int)kPendRecKind : plain) || (kind ? key != "k" || !close.empty() : close != close0)) Fail(n.str());
+        if (PendRowJudge(false, recs, save, false, q, dead, live, &key, &close) != kPendRecUnknown) Fail(n.str() + ": an unknown load");
+        if (sv == 0 && plain == kPendRecNone && PendRowJudge(true, recs, save, true, q, dead, live, &key, &close) != kPendRecSaveUnread) Fail(n.str() + ": an unread save file");
+    }
+    /* a record of his own to close beside the other person's: nothing is closed, in either order */
+    for (int o = 0; o < 2; ++o)
+    {
+        std::vector<PendRec> r; r.push_back(T1471Rec("c", kPrClose, "S=610;T=1", 0, 0)); r.push_back(T1471Rec("n", kPrBuild, "S=910;T=1;I=2", 0, 0));
+        r[1].kinds.push_back(std::make_pair(910, p.row.sid));
+        if (o != 0) std::swap(r[0], r[1]);
+        if (PendRowJudge(true, r, std::set<int>(), false, p, dead, std::vector<LiveChar>(), &key, &close) != kPendRecKind || !close.empty() || key != "n") Fail("t1471 kind: a record is closed while he could be in another");
+        /* he appears: under his name he is saved, under another the row goes on without him */
+        for (int w = 0; w < 2; ++w)
+        {
+            const std::vector<LiveChar> live(1, w == 0 ? T556Live(910, "ana", "Greenlander", "Greenlander") : T556Live(910, "bob", "Greenlander", "Greenlander"));
+            const int f = PendRowJudge(true, r, std::set<int>(), false, p, dead, live, &key, &close);
+            std::vector<PendVerdict> v;
+            PendJudge(pend, std::vector<int>(1, f), std::vector<Fallen>(), live, &v);
+            if (f != kPendRecClose || T1471Say(pend, v) != (w == 0 ? "10S" : "10U")) Fail("t1471 kind: the wait ends when that person appears");
+        }
+    }
+    /* a human is made on a race look-alike of his template: the record names the look-alike, or the row does (he died again), or both */
+    {
+        const std::string own = "1533662-rebirth.mod", la = own + "~rf17-gamedata.quack", imp = own + "~i2", impLa = imp + "~rm17-gamedata.quack";
+        const std::string pair[8][2] = { { own, la }, { la, own }, { la, own + "~rm17-gamedata.quack" }, { imp, impLa }, { impLa, imp }, { own, imp }, { la, impLa }, { own, "9-other.mod~rf17-gamedata.quack" } };
+        for (int i = 0; i < 8; ++i)
+        {
+            PendWire q = p; q.row.sid = pair[i][0];
+            PendRec r = T1471Rec("k", kPrBuild, "S=910;T=1;I=2", 0, 0); r.kinds.push_back(std::make_pair(910, pair[i][1]));
+            if (PendRowJudge(true, std::vector<PendRec>(1, r), std::set<int>(), false, q, dead, std::vector<LiveChar>(), &key, &close) != (i < 5 ? kPendRecKind : kPendRecNone)) Fail("t1471 kind: row " + pair[i][0] + ", record " + pair[i][1]);
+            Pend a; a.row = T556Snap(10, "Beep"); a.row.sid = pair[i][0]; a.takenUnix = 100;
+            Pend b2; b2.row = T556Snap(11, "Beep"); b2.row.sid = pair[i][1]; b2.takenUnix = 200;
+            Book bk; bk.pending["taker"].push_back(b2);
+            if (NamedNewerRow(bk, a) != (i < 5)) Fail("t1471 named: a later bring-back, row " + pair[i][0] + ", the other " + pair[i][1]);
+        }
+    }
+    /* those he was before: 210 died and came back as 310, 310 as 410 - one row final, one pending; another's rows do not count */
+    std::vector<PendWire> ps(1, p); ps.push_back(T1471Pend(8, 310, 410, 0, "ana")); ps.push_back(T1471Pend(9, 55, 56, 0, "ana"));
+    BackRow b; b.uid = 7; b.origSerial = 210; b.newSerial = 310;
+    const std::set<unsigned int> was = PendEarlierDead(p, ps, std::vector<BackRow>(1, b));
+    if (was.size() != 3 || was.count(210) != 1 || was.count(310) != 1 || was.count(410) != 1) Fail("t1471 kind: his earlier deaths");
+    PendWire no = p; no.row.handSerial = 0; no.newSerial = 0;
+    if (!PendEarlierDead(no, std::vector<PendWire>(1, no), std::vector<BackRow>(1, BackRow())).empty()) Fail("t1471 kind: hands that did not read link nobody");
+}
+/* one living person settles one row */
+void t_t1471_namesakes()
+{
+    using namespace swfallen;
+    const std::vector<Fallen> noList;
+    const std::vector<int> none(2, (int)kPendRecNone);
+    std::vector<PendVerdict> v;
+    for (int o = 0; o < 2; ++o)
+    {
+        std::vector<PendWire> p; p.push_back(T1471Pend(10, 410, 610, 0, "rex")); p.push_back(T1471Pend(20, 420, 620, 0, "rex"));
+        if (o != 0) std::swap(p[0], p[1]);
+        const std::string first = o == 0 ? "10" : "20", second = o == 0 ? "20" : "10";
+        /* one namesake under a serial of no row: one row final, the other back on the list */
+        std::map<unsigned int, unsigned int> claims;
+        const std::vector<LiveChar> one(1, T556Live(910, "rex", "Greenlander", "Greenlander"));
+        PendJudge(p, none, noList, one, &v, &claims);
+        if (T1471Say(p, v) != first + "S " + second + "U") Fail("t1471 namesake: one living person settles two rows: " + T1471Say(p, v));
+        /* the next looks of the same world: the first is answered, the second not - then the first is asked again */
+        std::vector<int> f = none; f[0] = kPendRecOther;
+        PendJudge(p, f, noList, one, &v, &claims);
+        if (T1471Say(p, v) != first + "W " + second + "U") Fail("t1471 namesake: he settles a second row at a later look: " + T1471Say(p, v));
+        PendJudge(std::vector<PendWire>(1, p[1]), std::vector<int>(1, (int)kPendRecNone), noList, one, &v, &claims);
+        if (v.size() != 1 || v[0].verdict != kPendUndo) Fail("t1471 namesake: he settles a second row after the first is final");
+        PendJudge(p, none, noList, one, &v, &claims);
+        if (T1471Say(p, v) != first + "S " + second + "U") Fail("t1471 namesake: the row he settled is asked again: " + T1471Say(p, v));
+        /* a new world: the living namesake's own row is final, in no save - he settles no other row */
+        BackRow fin; fin.uid = 30; fin.newSerial = 910; fin.origSerial = 430;
+        std::map<unsigned int, unsigned int> fresh;
+        PendClaimsSeed(p, std::vector<BackRow>(1, fin), &fresh);
+        if (fresh.size() != 3 || fresh[910] != 30 || fresh[610] != 10 || fresh[620] != 20) Fail("t1471 namesake: the claims before a look");
+        PendJudge(p, none, noList, one, &v, &fresh);
+        if (T1471Say(p, v) != first + "U " + second + "U") Fail("t1471 namesake: a final row's character settles another row after a reload: " + T1471Say(p, v));
+        /* the living one is the other row's own new character */
+        for (int w = 0; w < 2; ++w)
+        {
+            PendJudge(p, none, noList, std::vector<LiveChar>(1, T556Live(w == 0 ? 610u : 620u, "rex", "Greenlander", "Greenlander")), &v);
+            for (size_t i = 0; i < v.size(); ++i)
+                if (v[i].verdict != (p[v[i].at].uid == (w == 0 ? 10u : 20u) ? kPendSaved : kPendUndo)) Fail("t1471 namesake: another row's character settles this one: " + T1471Say(p, v));
+        }
+        /* two living namesakes, two rows */
+        std::vector<LiveChar> two = one; two.push_back(T556Live(911, "rex", "Greenlander", "Greenlander"));
+        PendJudge(p, none, noList, two, &v);
+        if (T1471Say(p, v) != first + "S " + second + "S") Fail("t1471 namesake: two living, two rows: " + T1471Say(p, v));
+        /* two rows with one new serial: one is final, the other is never undone on it */
+        p[0].newSerial = p[1].newSerial = 610;
+        PendJudge(p, none, noList, std::vector<LiveChar>(1, T556Live(610, "rex", "Greenlander", "Greenlander")), &v);
+        if (T1471Say(p, v) != first + "S " + second + "W") Fail("t1471 namesake: two rows of one serial: " + T1471Say(p, v));
+    }
+    if (PendAskDue(3, 1000, 3, 1000 + kPendAskMs - 1) || !PendAskDue(3, 1000, 3, 1000 + kPendAskMs) || !PendAskDue(2, 1000, 3, 1000) || PendAskDue(2, 1000, -1, 1000) || !PendAskDue(3, 0xFFFFFFF0u, 3, kPendAskMs)) Fail("t1471: an answered row still pending is asked again after the delay, on a new link at once");
+}
+void t_t1471_named_undo()
+{
+    using namespace swfallen;
+    for (int s = 0; s < 3; ++s) for (int n = 0; n < 2; ++n) for (int l = 0; l < 2; ++l) for (int u = 0; u < 2; ++u)
+        if (NamedUndoVerdict(s, n != 0, l, u) != (s == 0 ? kNamedUndo : (n != 0 || l != 0) ? kNamedKeep : u != 0 ? kNamedUnsure : kNamedUndo)) Fail("t1471 named: the undo's verdict");
+    Pend p; p.row = T556Snap(10, "Beep"); p.takenUnix = 100;
+    Book b; b.pending["giver"].push_back(p);
+    if (NamedNewerRow(b, p)) Fail("t1471 named: his own row is not a later one");
+    for (int d = 0; d < 2; ++d) for (int t = 0; t < 3; ++t)   /* another player's later bring-back of him: pending, then final */
+    {
+        Pend q; q.row = T556Snap(11, "Beep"); q.takenUnix = 99 + t; q.diedUid = d ? 5u : 0u;
+        Book c = b; c.pending["taker"].push_back(q);
+        if (NamedNewerRow(c, p) != (d == 0 && t == 2)) Fail("t1471 named: a later pending bring-back, not known dead");
+        c = b; c.back["taker"].push_back(BackOf(q));
+        if (NamedNewerRow(c, p) != (d == 0 && t == 2)) Fail("t1471 named: a later final bring-back, not known dead");
+    }
+    Pend o; o.row = T556Snap(12, "Ruka"); o.row.sid = "9-other.mod"; o.row.templateName = "Ruka"; o.takenUnix = 200;
+    b.pending["taker"].push_back(o); b.back["taker"].push_back(BackOf(o));
+    if (NamedNewerRow(b, p)) Fail("t1471 named: another named character's bring-back");
+}
+void t_t1471_refused_rebuild()
+{
+    using namespace coopown;
+    for (int b = 0; b < 16; ++b)
+    {
+        const bool hb = (b & 1) != 0, hs = (b & 2) != 0, rb = (b & 4) != 0, rs = (b & 8) != 0;
+        const int never[] = { kRestoreNoHead, kRestoreHeadGone, kRestoreHeadOther, kRestoreHeadUnfilled };
+        for (int i = 0; i < 4; ++i) if (NewSquadLater(never[i], kNsNotCandidate, hb, hs, rb, rs) != kNsLaterNever) Fail("t1471 rebuild: a squad with no usable head is never rebuilt");
+        if (NewSquadLater(kRestoreHeadBad, kNsNotCandidate, hb, hs, rb, rs) != (!hb && hs ? kNsLaterNext : kNsLaterNever)) Fail("t1471 rebuild: a damaged head comes back only from the world server");
+        if (NewSquadLater(kRestoreYes, kNsRecordBad, hb, hs, rb, rs) != (!rb && rs ? kNsLaterNext : kNsLaterNever)) Fail("t1471 rebuild: a damaged record comes back only from the world server");
+        if (NewSquadLater(kRestoreYes, kNsNoTemplate, hb, hs, rb, rs) != kNsLaterClose) Fail("t1471 rebuild: a missing template can return, so its record is closed");
+        if (NewSquadLater(kRestoreYes, kNsCopyFail, hb, hs, rb, rs) != kNsLaterNext || NewSquadLater(kRestoreYes, kNsNoEngineRows, hb, hs, rb, rs) != kNsLaterNext) Fail("t1471 rebuild: the next load tries again");
+        if (NewSquadLater(kRestoreYes, kNsNoPosition, hb, hs, rb, rs) != kNsLaterNever) Fail("t1471 rebuild: a head without a place is never rebuilt");
+    }
+}
+void t_t1471_wiring()
+{
+    const std::string rs = T313ReadFile("../coop-plugin/resurrect.cpp"), st = T313ReadFile("../coop-plugin/store.cpp");
+    const size_t at = rs.find("void SettlePending(int gen)"), end = at == std::string::npos ? at : rs.find("void ResurrectSaveFinished(", at);
+    if (at == std::string::npos || end == std::string::npos || st.empty()) { Fail("t1471 wiring: SettlePending or store.cpp not read"); return; }
+    const std::string s = rs.substr(at, end - at);
+    if (s.find("live.empty()") != std::string::npos) Fail("t1471 wiring: a player with nobody alive is not judged");
+    if (s.find("g_unsaved.end()") == std::string::npos || s.find("g_savedOwed.end()") == std::string::npos) Fail("t1471 wiring: a bring-back made in this world, or owed a SAVED, is judged by the load");
+    const size_t cl = s.find("OwnBackClose("), un = s.find("swfallen::EncodeUndo(");
+    if (cl == std::string::npos || un == std::string::npos || cl > un) Fail("t1471 wiring: a row is undone before its record is closed");
+    const size_t sig = s.find("g_pendSig = PendSig();"), ask = s.find("OwnBackRecordOf(");
+    if (sig == std::string::npos || ask == std::string::npos || sig > ask) Fail("t1471 wiring: an event between the answers and the mark is lost");
+    if (s.find("swfallen::PendEarlierDead(g_pendWire[i], g_pendWire, g_back), live, ") == std::string::npos || s.find("PendJudge(g_pendWire, facts, deaths, live, &out, &claims);") == std::string::npos
+        || s.find("g_pendClaims.swap(claims);") == std::string::npos || s.find("swfallen::PendClaimsSeed(g_pendWire, g_back, &g_pendClaims);") == std::string::npos || rs.find("PendAskAgain(gen, ::GetTickCount());") == std::string::npos) Fail("t1471 wiring: the row's kind, the claims of this world and the second asking");
+    size_t kinds = 0; for (size_t p = st.find("OwnBackKindsOf(l.key, rec"); p != std::string::npos; p = st.find("OwnBackKindsOf(l.key, rec", p + 1)) ++kinds;
+    if (kinds != 3 || st.find("return swfallen::PendRowJudge(known, recs, g_ownBackSave, ") == std::string::npos) Fail("t1471 wiring: a record's living people are not read");
+    /* a build without the TEST-ONLY tools needs the declaration too */
+    {
+        const std::string sc = T313ReadFile("../coop-plugin/spawn.cpp");
+        const size_t de = sc.find("void ResurrectLeftForGood(unsigned int uid, const char* how);"), pr = sc.find("void P169NoteCopyDestroy(unsigned int uid);");
+        if (de == std::string::npos || pr == std::string::npos || de > pr) Fail("t1471 wiring: ResurrectLeftForGood is declared in a test build only");
+    }
+    size_t calls = 0; for (size_t p = rs.find("SettlePending(gen);"); p != std::string::npos; p = rs.find("SettlePending(gen);", p + 1)) ++calls;
+    if (calls != 2 || rs.find("if (g_pendWaiting != 0 && !blocked && PendSig() != g_pendSig) g_pendWanted = true;") == std::string::npos) Fail("t1471 wiring: judged at the tick, at a TABLE and on an event");
+    if (st.find("const bool known = g_ownBackKnown != 0 && OwnOverlaySettled() != 0;") == std::string::npos) Fail("t1471 wiring: records are asked before the load is settled and known");
+    size_t forget = 0; for (size_t p = st.find("    OwnBackForget();"); p != std::string::npos; p = st.find("    OwnBackForget();", p + 1)) ++forget;
+    if (forget != 2) Fail("t1471 wiring: one load's records reach the next world");
+    /* each refusal of store.cpp gives its own fate, beside the refusal it is */
+    static const char* const fates[9] = { "idxUnparsed > 0)\n    {\n        OwnBackRecAdd(coopown::IndexFile(), std::string(), 0, 0, swfallen::PendRecState(swfallen::kPfIndexLine, false));",
+        "OwnSaveUsed(\"record unusable (length / check value)\", l.key);\n            OwnBackRecAdd(l.key, std::string(), l.seq, 0, swfallen::PendRecState(swfallen::kPfCheckValue, OwnBackServerHas(l.key)));",
+        "OwnSaveUsed(\"cap\", l.key); OwnBackRecAdd(l.key, sv->second, l.seq, &rs.chars, swfallen::PendRecState(swfallen::kPfSquadCap, false));",
+        "OwnSaveUsed(\"load copy not written\", l.key); OwnBackRecAdd(l.key, sv->second, l.seq, &rs.chars, swfallen::PendRecState(swfallen::kPfCopyFail, OwnBackServerHas(l.key)));",
+        "swfallen::PendRecState(swfallen::kPfNoRebuildNever + later, false)", "swfallen::PendRecState(sq[i].restore ? swfallen::kPfRosterRebuilt : swfallen::kPfRoster, g_ownSqServerWins.count(sq[i].key) != 0)",
+        "&g_ownNewSq[i].chars, swfallen::PendRecState(swfallen::kPfRebuilt, false));", "== 1 ? swfallen::kPfLoaded : swfallen::kPfNotLoaded, false)", "else g_ownBackSaveUnread = 1;   /* a person whose hand did not read" };
+    std::string stLf; for (size_t i = 0; i < st.size(); ++i) if (st[i] != '\r') stLf += st[i];
+    for (int i = 0; i < 9; ++i) if (stLf.find(fates[i]) == std::string::npos) Fail(std::string("t1471 wiring: store.cpp's refusal has lost its fate: ") + fates[i]);
+    /* a character who leaves this player: the gift and the hire at the release, every other road at the faction sweep */
+    const std::string hi = T313ReadFile("../coop-plugin/hire.cpp"), sp = T313ReadFile("../coop-plugin/spawn.cpp"), sm = T313ReadFile("../coop-store/store_main.cpp");
+    if (hi.find("ResurrectLeftForGood(m.uid, ") == std::string::npos || sp.find("ResurrectLeftForGood(uid, \"left the player's faction\");") == std::string::npos) Fail("t1471 wiring: a brought-back character who leaves the player is not final");
+    const size_t na = sm.find("FallenNamedUndoAsk(me, p)"), nm = sm.find("if (named && !FallenUniqueMove(p.row, false,");
+    if (na == std::string::npos || nm == std::string::npos || na > nm) Fail("t1471 wiring: a named character is made dead before it is asked who has him");
+}
+/* THE WORLD SERVER'S LOG IN A PLAYER'S BUG REPORT (serverlog.h) AND THE FOLDER SCRUB EVERY LOG GETS (bugreport.h) */
+void t_t1246_path_scrub()
+{
+    const char* const kCase[][2] =
+    {
+        { "dir C:\\Users\\Bob\\AppData\\Local\\kenshi", "dir C:\\Users\\[user]\\AppData\\Local\\kenshi" },
+        { "C:\\Users\\Name With Spaces\\x y", "C:\\Users\\[user]\\x y" },
+        { "C:/Users/Bob Q/AppData/Local/x", "C:/Users/[user]/AppData/Local/x" },
+        { "d:\\users\\bob\\a E:\\USERS\\Bob\\b", "d:\\users\\[user]\\a E:\\USERS\\[user]\\b" },
+        { "\\\\srv\\share\\Users\\bob\\x", "\\\\srv\\share\\Users\\[user]\\x" },
+        { "//srv/share/Users/bob/x", "//srv/share/Users/[user]/x" },
+        { "/c/Users/bob/x", "/c/Users/[user]/x" },
+        { "C:\\\\Users\\\\bob\\\\x", "C:\\\\Users\\\\[user]\\\\x" },
+        { "home is C:\\Users\\Bob Smith", "home is C:\\Users\\[user]" },
+        { "C:\\Users\\Bob Smith\r\nnext line", "C:\\Users\\[user]\r\nnext line" },
+        { "(in 'C:\\Users\\Bob')", "(in 'C:\\Users\\[user]')" },
+        { "\"C:\\Users\\Bob\" there", "\"C:\\Users\\[user]\" there" },
+        { "C:\\Users\\Bob: gone", "C:\\Users\\[user]: gone" },
+        { "C:\\Users\\Bob\\AppData\\Local -> C:\\Users\\Bob\\AppData\\Roaming", "C:\\Users\\[user]\\AppData\\Local -> C:\\Users\\[user]\\AppData\\Roaming" },
+        { "E:\\Profiles\\bob b\\AppData\\Local\\w", "E:\\Profiles\\[user]\\AppData\\Local\\w" },
+        { "E:\\Profiles\\bob\\AppData\\LocalLow\\w", "E:\\Profiles\\[user]\\AppData\\LocalLow\\w" },
+        { "file:///C:/Users/Bob/x", "file:///C:/Users/[user]/x" },
+        /* kept as written */
+        { "%USERPROFILE%\\AppData\\Local\\x", "%USERPROFILE%\\AppData\\Local\\x" },
+        { "..\\AppData\\Local\\x", "..\\AppData\\Local\\x" },
+        { "C:\\Users\\Public\\x C:\\Users\\Default\\y", "C:\\Users\\Public\\x C:\\Users\\Default\\y" },
+        { "http://x.org/users/bob/a and https://a.b/c/users/bob/", "http://x.org/users/bob/a and https://a.b/c/users/bob/" },
+        { "and/or/users/list, 10 users/hour", "and/or/users/list, 10 users/hour" },
+        { "C:\\Users\\", "C:\\Users\\" },
+        { "C:\\Kenshi\\mods\\kenshi_api.cfg", "C:\\Kenshi\\mods\\kenshi_api.cfg" },
+        { "[STORE] LIVE sector 20,32 key=3384-TwoStorey.mod@20,32@-511924", "[STORE] LIVE sector 20,32 key=3384-TwoStorey.mod@20,32@-511924" },
+        { "", "" }
+    };
+    std::string out, twice;
+    for (size_t i = 0; i < sizeof(kCase) / sizeof(kCase[0]); ++i)
+    {
+        coopbug::ScrubPaths(kCase[i][0], 0, &out);
+        if (out != kCase[i][1]) Fail(std::string("t1246 paths: '") + kCase[i][0] + "' became '" + out + "'");
+        coopbug::ScrubPaths(out, 0, &twice);
+        if (twice != out) Fail(std::string("t1246 paths: a second pass changed '") + out + "'");
+    }
+    if (coopbug::ScrubPaths("C:\\Users\\a\\x D:\\Users\\b\\y C:\\Users\\Public\\z", 0, &out) != 2) Fail("t1246 paths: the count is not the names replaced");
+
+    /* the folders a program names: any letter case, any separators, whole folders only, the inner one by its own tag */
+    coopbug::ScrubWords w;
+    if (w.Add("D:", "[x]") || w.Add("D:\\", "[x]") || w.Add("", "[x]") || w.Add("worlds", "[x]") || w.Add("\\games", "[x]")) Fail("t1246 words: a text that is no folder of its own was taken");
+    if (!w.Add("D:\\Games", "[outer]") || !w.Add("D:\\Games\\My Worlds\\", coopbug::kWorldFolderTag) || !w.Add("D:\\Games", "[outer]") || w.folders.size() != 2) Fail("t1246 words: the list");
+    const char* const kWord[][2] =
+    {
+        { "dir D:\\Games\\My Worlds\\Alpha x", "dir [world folder]\\Alpha x" },
+        { "d:/games/my worlds/Alpha", "[world folder]/Alpha" },
+        { "D:\\\\Games\\\\My Worlds", "[world folder]" },
+        { "D:\\Games\\My Worlds2\\x", "[outer]\\My Worlds2\\x" },
+        { "D:\\Games2\\x", "D:\\Games2\\x" },
+        { "D:\\Games.old\\x", "D:\\Games.old\\x" },
+        { "XD:\\Games\\x", "XD:\\Games\\x" }
+    };
+    for (size_t i = 0; i < sizeof(kWord) / sizeof(kWord[0]); ++i)
+    {
+        coopbug::ScrubPaths(kWord[i][0], &w, &out);
+        if (out != kWord[i][1]) Fail(std::string("t1246 words: '") + kWord[i][0] + "' became '" + out + "'");
+    }
+    coopbug::ScrubWords p;
+    p.AddProfile("C:\\Users\\Bob Smith"); p.AddProfile("C:\\Users\\Bob Smith\\AppData\\Local"); p.AddProfile("");
+    if (!p.folders.empty()) Fail("t1246 words: a profile the path rule finds itself was named");
+    p.AddProfile("E:\\Home\\Bob Smith");
+    coopbug::ScrubPaths("E:\\home\\bob smith\\Documents\\x", &p, &out);
+    if (p.folders.size() != 1 || out != "[user folder]\\Documents\\x") Fail("t1246 words: a profile outside Users is not replaced");
+
+    /* the whole scrub: paths, addresses and identity codes in one line; ScrubIps' own count and texts stay */
+    size_t ids = 0;
+    if (coopbug::ScrubLog("C:\\Users\\Bob\\x from 8.8.8.8 id 0123456789abcdef0123456789ABCDEF", 0, &out, &ids) != 1 || ids != 1
+        || out != "C:\\Users\\[user]\\x from [ip] id 01234567...") Fail("t1246 scrub: paths and addresses together: " + out);
+
+    /* long odd texts: the work stays in step with the length, the text grows by a fixed factor at most */
+    const char* const kOdd[] = { ":a\\AppData\\Local", "\\Users\\a", "\\", "/a", "//", "\\Users\\Public", "Users/", "D:\\Games\\My Worlds " };
+    const clock_t t0 = std::clock();
+    for (size_t i = 0; i < sizeof(kOdd) / sizeof(kOdd[0]); ++i)
+    {
+        std::string big;
+        while (big.size() < 1000000) big += kOdd[i];
+        coopbug::ScrubPaths(big, &w, &out);
+        if (out.size() > big.size() * 4) Fail(std::string("t1246 paths: a text of '") + kOdd[i] + "' grew more than fourfold");
+    }
+    if ((double)(std::clock() - t0) / CLOCKS_PER_SEC > 20.0) Fail("t1246 paths: 8 MB of odd text took more than 20 s");
+}
+void t_t1246_thread_wire()
+{
+    srvlog::ReportThread t, d;
+    std::vector<char> b;
+    if (srvlog::ReportThreadEncode(&b, t)) Fail("t1246 wire: an empty label and thread were written");
+    for (size_t i = 0; i < coopbug::kLogLabelBytes; ++i) t.label[i] = (unsigned char)(i * 7);
+    t.thread = 71234567890123456ull;
+    if (!srvlog::ReportThreadEncode(&b, t) || b.size() != 32 || srvlog::kReportThreadBytes != 32) { Fail("t1246 wire: 32 bytes"); return; }
+    if (!srvlog::ReportThreadDecode(&b[0], b.size(), &d) || d.thread != t.thread || d.test != 0 || std::memcmp(d.label, t.label, sizeof(t.label)) != 0) Fail("t1246 wire: there and back");
+    t.test = 1;
+    std::vector<char> m;
+    if (!srvlog::ReportThreadEncode(&m, t) || !srvlog::ReportThreadDecode(&m[0], m.size(), &d) || d.test != 1) Fail("t1246 wire: the test mark");
+    if (srvlog::ReportThreadDecode(0, 32, &d) || srvlog::ReportThreadDecode(&b[0], 31, &d) || srvlog::ReportThreadDecode(&b[0], 0, &d)) Fail("t1246 wire: a short message was read");
+    std::vector<char> x = b; x.push_back(0);
+    if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: a long message was read");
+    x = b; x[0] = 2; if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: another version was read");
+    x = b; x[4] = 2; if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: an unknown flag was read");
+    x = b; x[7] = (char)0x80; if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: an unknown high flag was read");
+    x = b; std::memset(&x[8], 0, 16); if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: a label of zeros was read");
+    x = b; std::memset(&x[24], 0, 8); if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: thread 0 was read");
+    x = b; std::memset(&x[28], 0, 4); if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: a thread of too few digits was read");
+    x = b; std::memset(&x[24], (char)0xFF, 8); if (srvlog::ReportThreadDecode(&x[0], x.size(), &d)) Fail("t1246 wire: a thread past 2^63 was read");
+    t.thread = srvlog::kThreadMin - 1; if (srvlog::ReportThreadEncode(&x, t)) Fail("t1246 wire: 16 digits were written");
+    t.thread = srvlog::kThreadMin; if (!srvlog::ReportThreadEncode(&x, t)) Fail("t1246 wire: 17 digits were refused");
+    if (srvlog::kMsgReportThread != 116) Fail("t1246 wire: the message number");
+}
+void t_t1246_limits()
+{
+    using namespace srvlog;
+    const unsigned long long k0 = 5000ull, min = 60000ull;
+    {   /* one at a time, one a player in 10 minutes, each thread once; a refusal uses nothing up */
+        Gate g;
+        if (g.Ask("a", 1, false, k0) != kGateTake) Fail("t1246 limits: the first");
+        if (g.Ask("b", 2, true, k0 + 1) != kGateBusy) Fail("t1246 limits: a second while one runs");
+        if (g.Ask("b", 2, false, k0 + 2) != kGateTake) Fail("t1246 limits: another player once it has ended");
+        if (g.Ask("a", 3, false, k0 + 10 * min - 1) != kGatePlayerSoon) Fail("t1246 limits: the same player within 10 minutes");
+        if (g.Ask("c", 1, false, k0 + 3) != kGateThreadDone || g.Ask("c", 1, true, k0 + 3) != kGateThreadDone) Fail("t1246 limits: a thread twice");
+        if (g.Ask("a", 3, false, k0 + 10 * min) != kGateTake) Fail("t1246 limits: the same player after 10 minutes");
+        if (g.Ask("a", 1, false, k0 + 500 * min) != kGateThreadDone) Fail("t1246 limits: a thread twice, hours later");
+    }
+    {   /* six an hour, whoever asks */
+        Gate g;
+        const char* const who[] = { "a", "b", "c", "d", "e", "f", "g" };
+        for (int i = 0; i < 6; ++i) if (g.Ask(who[i], 10 + (unsigned long long)i, false, k0 + (unsigned long long)i * min) != kGateTake) Fail("t1246 limits: six in an hour");
+        if (g.Ask("g", 20, false, k0 + 30 * min) != kGateHourFull || g.Ask("a", 21, false, k0 + 60 * min - 1) != kGateHourFull) Fail("t1246 limits: a seventh in an hour");
+        if (g.Ask("g", 20, false, k0 + 60 * min) != kGateTake || g.Ask("a", 21, false, k0 + 60 * min) != kGateHourFull) Fail("t1246 limits: the hour's end frees one place");
+    }
+    {   /* the lists stay bounded */
+        Gate g;
+        for (unsigned long long i = 0; i < 1100; ++i) if (g.Ask("a", 100 + i, false, k0 + i * 11 * min) != kGateTake) Fail("t1246 limits: one every 11 minutes");
+        if (g.threads.size() != kThreadsKept || g.byPlayer.size() != 1 || g.hour.size() > kPerHour) Fail("t1246 limits: a list grew without a bound");
+    }
+    RefusalLines r;
+    unsigned long long before = 9;
+    if (!r.Say(1, &before) || before != 0 || r.Say(2, &before) || r.Say(10000, &before) || !r.Say(10001, &before) || before != 2 || !r.Say(30000, &before) || before != 0)
+        Fail("t1246 limits: the refusal lines (one in 10 s, the rest counted)");
+}
+void t_t1246_waiting()
+{
+    using namespace srvlog;
+    const std::string w = "world-a";
+    if (WaitingDecide(w, w, 0) != kWaitSend || WaitingDecide(w, w, 30u * 60u * 1000u) != kWaitSend) Fail("t1246 waiting: its world is there");
+    if (WaitingDecide(w, "", 5) != kWaitStill || WaitingDecide(w, "world-b", 5) != kWaitStill) Fail("t1246 waiting: no world, another world");
+    if (WaitingDecide(w, w, 30u * 60u * 1000u + 1) != kWaitDrop || WaitingDecide(w, "world-b", 30u * 60u * 1000u + 1) != kWaitDrop) Fail("t1246 waiting: past 30 minutes");
+    if (WaitingDecide("", "", 0) != kWaitDrop || WaitingDecide("", w, 0) != kWaitDrop) Fail("t1246 waiting: a thread with no world goes nowhere");
+    /* the report holds this server's log already */
+    const std::string log = "C:\\data\\worlds\\Alpha\\shared-wastelands-server.log";
+    if (!ReportHoldsServerLog(true, log, "C:\\data\\worlds\\Alpha") || !ReportHoldsServerLog(true, log, "c:/data/worlds/alpha/")) Fail("t1246 holds: the same world server");
+    if (ReportHoldsServerLog(false, log, "C:\\data\\worlds\\Alpha") || ReportHoldsServerLog(true, log, "C:\\data\\worlds\\Beta") || ReportHoldsServerLog(true, log, "C:\\data\\worlds")
+        || ReportHoldsServerLog(true, log, "") || ReportHoldsServerLog(true, "", "C:\\data\\worlds\\Alpha")) Fail("t1246 holds: not in the zip, another server, a friend's server");
+}
+/* entry `at` of a zip read from its start: its name and its bytes; the next entry's place, 0 = not an entry */
+size_t T1246Entry(const std::vector<unsigned char>& z, size_t at, std::string* name, std::vector<unsigned char>* data)
+{
+    if (at + 30 > z.size() || z[at] != 'P' || z[at + 1] != 'K' || z[at + 2] != 3) return 0;
+    const size_t n = coopbug::GetLe32((const char*)&z[at + 18]), nameLen = (size_t)z[at + 26] + 256u * (size_t)z[at + 27];
+    if (at + 30 + nameLen + n > z.size()) return 0;
+    name->assign((const char*)&z[at + 30], nameLen);
+    data->assign(z.begin() + (long)(at + 30 + nameLen), z.begin() + (long)(at + 30 + nameLen + n));
+    return at + 30 + nameLen + n;
+}
+void t_t1246_newest_part()
+{
+    using namespace srvlog;
+    if (coopbug::TailStart(100, 200) != 0 || coopbug::TailStart(200, 200) != 0 || coopbug::TailStart(70000000ull, kLogReadMax) != 70000000ull - 20971520ull) Fail("t1246 cut: where the newest 20 MB begin");
+    std::string raw;
+    for (int i = 0; i < 40000; ++i)
+    {
+        char b[160];
+        std::sprintf(b, "line %06d dir C:\\Users\\Bob Smith\\AppData\\Local\\w from 203.0.113.7:27016 n=%u\r\n", i, (unsigned)i * 2654435761u);
+        raw += b;
+    }
+    coopbug::ScrubWords w;
+    std::vector<unsigned char> all, z, data;
+    unsigned long long kept = 0;
+    std::string name, text;
+    if (!BuildServerZip(raw, raw.size() + 1000, 1000, w, "server.log", "HEAD", 0, 0, kZipMax, 0, &all, &kept) || kept == 0) { Fail("t1246 zip: the whole text"); return; }
+    size_t at = T1246Entry(all, 0, &name, &data);
+    const std::string rep(data.empty() ? "" : (const char*)&data[0], data.size());
+    if (at == 0 || name != "report.txt" || rep.find("HEAD\r\n") != 0 || rep.find("its oldest 1000 bytes are not included") == std::string::npos) Fail("t1246 zip: report.txt: " + rep);
+    at = T1246Entry(all, at, &name, &data);
+    if (at == 0 || name != "server.log" || !T461Inflate(data, &text) || text.size() != kept) { Fail("t1246 zip: the log's entry"); return; }
+    if (text.find("Bob") != std::string::npos || text.find("203.0") != std::string::npos || text.find("line 000000 dir C:\\Users\\[user]\\AppData\\Local\\w from [ip]:27016") != 0) Fail("t1246 zip: the log is not scrubbed");
+    /* a smaller limit: the newest whole lines that fit */
+    const unsigned int cap = (unsigned int)(all.size() / 2 + kZipSlack);
+    unsigned long long keptLess = 0;
+    std::string less;
+    if (!BuildServerZip(raw, raw.size(), 0, w, "server.log", "HEAD", 0, 0, cap, 0, &z, &keptLess) || z.size() > cap || keptLess == 0 || keptLess >= kept) { Fail("t1246 zip: the limit"); return; }
+    at = T1246Entry(z, T1246Entry(z, 0, &name, &data), &name, &data);
+    if (at == 0 || !T461Inflate(data, &less) || less.size() != keptLess || less != text.substr(text.size() - less.size()) || less.compare(0, 5, "line ") != 0) Fail("t1246 zip: not the newest whole lines");
+    /* stopped, nothing to pack, a limit under the slack: no zip */
+    const volatile long stop = 1;
+    if (BuildServerZip(raw, raw.size(), 0, w, "server.log", "HEAD", 0, 0, kZipMax, &stop, &z, &kept) || !z.empty() || kept != 0) Fail("t1246 zip: made although stopped");
+    if (BuildServerZip("", 0, 0, w, "server.log", "HEAD", 0, 0, kZipMax, 0, &z, &kept) || BuildServerZip(raw, raw.size(), 0, w, "server.log", "HEAD", 0, 0, kZipSlack, 0, &z, &kept)) Fail("t1246 zip: made of nothing");
+    /* a stop leaves PackLogNewest's pack as it was */
+    coopbug::LogPack p;
+    if (coopbug::PackLogNewest(raw, &p, kZipMax, 0, &stop) || !p.segs.empty() || p.rawDropped != 0 || p.ipsScrubbed != 0) Fail("t1246 zip: a stopped pack holds something");
+}
+void t_t1246_relay_choice()
+{
+    using namespace srvlog;
+    /* a normal world server: the real service for a player's game, nothing for a test game */
+    if (RelayChoice(0, 0, 0) != kUseReal || RelayChoice(0, 31026, 0) != kUseReal || RelayChoice(0, 0, 1) != kRefuseTestGame || RelayChoice(0, 31026, 1) != kRefuseTestGame) Fail("t1246 relay: a normal world server");
+    /* a world server in test mode: never the real one, whatever the port and the game */
+    const int ports[] = { -1, 0, 1, 31026, 65535, 65536 };
+    const std::string real = coopbug::RelayUrlFor(coopbug::kRelayReal), testUrl = coopbug::RelayUrlFor(coopbug::kRelayTest);
+    for (size_t i = 0; i < sizeof(ports) / sizeof(ports[0]); ++i)
+        for (int game = 0; game < 2; ++game)
+        {
+            const int c = RelayChoice(1, ports[i], game);
+            const std::string url = RelayAddressOf(c, ports[i]);
+            if (c == kUseReal || (!real.empty() && url == real) || (!testUrl.empty() && url == testUrl)) Fail("t1246 relay: a test world server reaches an outside service");
+            if (!url.empty() && url.compare(0, 17, "http://127.0.0.1:") != 0) Fail("t1246 relay: a test world server's address is not this computer");
+            if (url.empty() != (game == 0 || ports[i] < 1 || ports[i] > 65535)) Fail("t1246 relay: a test world server uploads / refuses");
+        }
+    if (RelayAddressOf(kUseLocal, 31026) != "http://127.0.0.1:31026/" || !RelayAddressOf(kUseLocal, 0).empty()) Fail("t1246 relay: the local address");
+    if (!RelayAddressOf(kRefuseTestGame, 31026).empty() || !RelayAddressOf(kRefuseNotTestGame, 31026).empty() || !RelayAddressOf(kRefuseNoPort, 31026).empty() || RelayAddressOf(kUseReal, 31026) != real) Fail("t1246 relay: a refusal has an address");
+    if (LocalPortParse("31026") != 31026 || LocalPortParse("65535") != 65535 || LocalPortParse("65536") != 0 || LocalPortParse("0") != 0 || LocalPortParse("") != 0 || LocalPortParse(0) != 0
+        || LocalPortParse("-1") != 0 || LocalPortParse("80x") != 0 || LocalPortParse("99999999999999999999") != 0) Fail("t1246 relay: the option's value");
+}
+void t_t1246_wiring()
+{
+    std::string sm = T313ReadFile("../coop-store/store_main.cpp"), rs = T313ReadFile("../common/reportsend.h"), br = T313ReadFile("../coop-plugin/bugreport.cpp"),
+                ui = T313ReadFile("../coop-plugin/ui.cpp"), sl = T313ReadFile("../common/serverlog.h");
+    std::string* const files[] = { &sm, &rs, &br, &ui, &sl };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) files[i]->erase(std::remove(files[i]->begin(), files[i]->end(), '\r'), files[i]->end());
+    if (sm.find("const int MSG_REPORT_THREAD = 116;") == std::string::npos || sm.find("else if (type == MSG_REPORT_THREAD) OnReportThread(peer, payload);") == std::string::npos) Fail("t1246 wiring: the message is not handled");
+    /* the server's part: decided on the loop, no plain line, no message to a game */
+    const size_t a = sm.find("struct ReportLogJob\n{"), b = sm.find("void QuitDrainBody(const std::string& why)\n{"), c = sm.find("void OnReportThread(ENetPeer* from,"), d = sm.find("void ReportLogPrepare(");
+    if (a == std::string::npos || b == std::string::npos || a > b || c == std::string::npos || d == std::string::npos || c > d) { Fail("t1246 wiring: the server's part"); return; }
+    const std::string part = sm.substr(a, b - a), on = sm.substr(c, d - c);
+    if (sm.find("g_rlWords.Add(upbackup::BackupsTopFor(ResetFullPath(g_dir)), coopbug::kWorldFolderTag);", d) == std::string::npos) Fail("t1246 wiring: the backups folder of a world kept elsewhere stays in the sent log");
+    const char* const no[] = { "Plain(", "SendMsg(", "enet_", "g_peer", "g_slot", "kUseReal", "RelayUrlFor" };
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); ++i) if (part.find(no[i]) != std::string::npos) Fail(std::string("t1246 wiring: the upload's thread names ") + no[i]);
+    if (on.find("Plain(") != std::string::npos || on.find("SendMsg(") != std::string::npos || on.find("enet_") != std::string::npos) Fail("t1246 wiring: the ask is answered or shown");
+    const size_t o1 = on.find("slot < 0"), o2 = on.find("srvlog::ReportThreadDecode("), o3 = on.find("srvlog::RelayChoice(g_rlTest, g_rlPort, t.test)"), o4 = on.find("g_rlGate.Ask("), o5 = on.find("ReportLogStart(j");
+    if (o1 == std::string::npos || o2 == std::string::npos || o3 == std::string::npos || o4 == std::string::npos || o5 == std::string::npos || !(o1 < o2 && o2 < o3 && o3 < o4 && o4 < o5))
+        Fail("t1246 wiring: admitted, well formed, the right service, the limits, then the upload - in this order");
+    /* a stop: the upload is told first, waited for after the saves, and a process it still holds is ended outright at each door */
+    const size_t q = sm.find("void QuitDrain(const std::string& why)\n{"), q1 = sm.find("ReportLogStopBegin();", q), q2 = sm.find("QuitDrainBody(why);", q), q3 = sm.find("ReportLogStopWait();", q);
+    if (q == std::string::npos || q1 == std::string::npos || q2 == std::string::npos || q3 == std::string::npos || !(q1 < q2 && q2 < q3)) Fail("t1246 wiring: the stop's order");
+    size_t ends = 0;
+    for (size_t p = sm.find("    ExitProcess(0);"); p != std::string::npos; p = sm.find("    ExitProcess(0);", p + 1))
+    {
+        ++ends;
+        const std::string call = "    ReportLogEndIfStuck();\n";
+        if (p < call.size() || sm.compare(p - call.size(), call.size(), call) != 0) Fail("t1246 wiring: an end of the process does not look at the upload");
+    }
+    if (ends != 2 || sm.find("    ReportLogEndIfStuck();\n    return FALSE;") == std::string::npos) Fail("t1246 wiring: the ends of the process");
+    /* test mode is set wherever the option stands, before the parse; a hosting test game always hands it over */
+    if (sm.find("if (!strcmp(argv[i], srvlog::kArgLocalRelay)) g_rlTest = 1;") == std::string::npos || ui.find("if (ConfigBugRelay() != 0)\n    {\n        const size_t used = ::wcslen(wWalk);") == std::string::npos
+        || ui.find("L\" --bugrelay-local %d\", ConfigBugRelayPort()") == std::string::npos || std::string(srvlog::kArgLocalRelay) != "--bugrelay-local") Fail("t1246 wiring: test mode is not handed over");
+    if (br.find("w.t.test = ConfigBugRelay() != coopbug::kRelayReal ? 1 : 0;") == std::string::npos) Fail("t1246 wiring: a test game does not mark its message");
+    /* one sender: only the shared header posts, and it knows no screen, no log and no state of its own */
+    if (br.find("::WinHttpSendRequest(") != std::string::npos || sm.find("WinHttpSendRequest(") != std::string::npos || rs.find("::WinHttpSendRequest(") == std::string::npos) Fail("t1246 wiring: a second sender");
+    if (rs.find("MyGUI") != std::string::npos || rs.find("SetPhase(") != std::string::npos || rs.find("DebugLog") != std::string::npos || rs.find("g_sh") != std::string::npos) Fail("t1246 wiring: the shared sender is not free of the game");
+    if (sl.find("<windows.h>") != std::string::npos || sl.find("WinHttp") != std::string::npos || sl.find("DebugLog") != std::string::npos) Fail("t1246 wiring: serverlog.h is not pure");
+    /* every log is scrubbed of the folders this computer names */
+    if (br.find("ScrubIps(") != std::string::npos || br.find("PackLog(raw, &p, stop)") != std::string::npos) Fail("t1246 wiring: a log is packed without the folder scrub");
+}
+/* T-1712 / T-1716 / T-1717: three texts, and the room each has at 1280x720 */
+void t_t1712_texts_fit()
+{
+    using namespace teamscreen;
+    /* a player's and a faction's name at the wire's limits */
+    const std::string text = BoxText(kBoxInvite, std::string(64, 'W'), std::string(swteam::kMaxName, 'W'));
+    if (text.empty()) Fail("t1712: no words for the longest names");
+    /* the box as playerstab.cpp OpenBox makes it at 1280x720: 384 wide, inside a management window about 530 tall, estimated at 9 px a letter */
+    const int h = coopui::NoticeBoxH(text, 1280 * 30 / 100);
+    if (h > 530 - 16) Fail("t1712: the invitation does not fit the management window at 1280x720 (" + I(h) + ")");
+    /* the chat's empty line at the least width the chat allows */
+    chatwire::WinLayout l;
+    chatwire::WindowLayout(chatwire::kMinW, chatwire::kMinH, 40, 75, 80, &l);
+    if ((int)std::string(chatwire::TypeHint()).size() * 9 > l.hint.w) Fail("t1716: the chat's empty line is cut in the narrowest window (" + I(l.hint.w) + ")");
+    if (swtab::RefusalWords(swtab::kRefOff, "", "", 0, 0) != "Resurrection is off in this world.") Fail("t1717: the words");
+}
+/* T-1719: the title screen's note is shown only while no window of the mod and no CREDITS panel is open - every set of windows */
+void t_t1719_title_note()
+{
+    using namespace swtitle;
+    const int all = kTwPanel | kTwBox | kTwIdentity | kTwModsAsk | kTwBugReport;
+    if (all != 31) Fail("t1719: two windows share a bit");
+    for (int w = 0; w <= all; ++w)
+        for (int c = 0; c < 2; ++c)
+            if (std::string(TitleNoteHideWhy(w, c)).empty() != (w == 0 && c == 0)) Fail("t1719: windows " + I(w) + " credits " + I(c));
+    const std::string br = T313ReadFile("../coop-plugin/bugreport.cpp"), ui = T313ReadFile("../coop-plugin/ui.cpp");
+    if (br.find("swtitle::TitleNoteHideWhy(UiTitleWindowsUp() | (g_st != kStClosed ? (int)swtitle::kTwBugReport : 0),") == std::string::npos) Fail("t1719 wiring: the note does not ask the windows");
+    const size_t f = ui.find("int UiTitleWindowsUp()"), e = ui.find("return up;", f);
+    const std::string b = f == std::string::npos || e == std::string::npos ? std::string() : ui.substr(f, e - f);
+    if (b.find("g_panelBuiltOk") == std::string::npos || b.find("NM().notice") == std::string::npos || b.find("kIdBoxName") == std::string::npos || b.find("g_mtUp") == std::string::npos)
+        Fail("t1719 wiring: a window is not looked at");
+}
+/* T-1715: when the mods question comes on HOST GAME, and when it is left to the game */
+void t_t1715_title_decide()
+{
+    using namespace coopmods;
+    ModsTitleFacts n;   /* a brand-new world this game starts */
+    n.startsServer = 1; n.idKnown = 1; n.ownWhole = 1; n.tell = kMtNoList;
+    if (ModsTitleAskDecide(n) != kMqAskNoList) Fail("t1715: a new world's host is not asked on HOST GAME");
+    ModsTitleFacts f = n; f.startsServer = 0; if (ModsTitleAskDecide(f) != kMqWait) Fail("t1715: asked for a world this press does not start");
+    f = n; f.idKnown = 0; if (ModsTitleAskDecide(f) != kMqWait) Fail("t1715: asked without the world's id");
+    f = n; f.held = 1; f.tell = kMtNothing; if (ModsTitleAskDecide(f) != kMqWait) Fail("t1715: asked about a mods.txt nobody could read");
+    f = n; f.ticked = 1; if (ModsTitleAskDecide(f) != kMqNothing) Fail("t1715: a ticked world asks");
+    f = n; f.ownWhole = 0; if (ModsAskIsQuestion(ModsTitleAskDecide(f))) Fail("t1715: asked although YES would be refused");
+    f = n; f.tell = kMtNothing; if (ModsTitleAskDecide(f) != kMqNothing) Fail("t1715: an empty mods.txt asks");
+    f = n; f.tell = kMtUnreadable; if (ModsTitleAskDecide(f) != kMqAskUnreadable) Fail("t1715: a list that can't be read does not ask");
+    f = n; f.haveList = 1; f.tell = kMtNothing; f.same = 1; if (ModsTitleAskDecide(f) != kMqNothing) Fail("t1715: asked although the list matches");
+    f.same = 0; if (ModsTitleAskDecide(f) != kMqAskDiffers) Fail("t1715: a list that differs does not ask");
+    f.ownWhole = 0; if (ModsAskIsQuestion(ModsTitleAskDecide(f))) Fail("t1715: a differing list asks a host whose own list is not whole");
+    for (int v = kMqWait; v <= kMqAskUnreadable; ++v)
+        if (ModsAskIsQuestion(v) != (v >= kMqAskDiffers ? 1 : 0)) Fail("t1715: verdict " + I(v));
+}
+/* T-1715: the box's end, the answer used once, and the stay it holds for */
+void t_t1715_title_answer()
+{
+    using namespace coopmods;
+    if (ModsTitleStep(kMaNone, 1) != kMtsStay || ModsTitleStep(kMaClose, 1) != kMtsBack || ModsTitleStep(kMaNo, 1) != kMtsGo || ModsTitleStep(kMaYes, 1) != kMtsGo) Fail("t1715 step");
+    for (int a = kMaNone; a <= kMaClose; ++a)
+    {
+        if (ModsTitleStep(a, 0) != kMtsDrop) Fail("t1715 step: an answer without HOST GAME under it counts");
+        if (a != kMaYes && ModsTitleUse(a, 1, 0, "none", "none") == kMtuWrite) Fail("t1715 use: a list is set without YES");
+        if (ModsTitleUse(a, 0, 0, "none", "none") != kMtuAskInGame) Fail("t1715 use: an answer given for another world is used");
+    }
+    if (ModsTitleUse(kMaYes, 1, 0, "none", "none") != kMtuWrite || ModsTitleUse(kMaNo, 1, 0, "none", "none") != kMtuDone) Fail("t1715 use: the two answers");
+    if (ModsTitleUse(kMaYes, 1, 0, "none", "list-1") != kMtuAskInGame || ModsTitleUse(kMaYes, 1, 0, "", "") != kMtuAskInGame || ModsTitleUse(kMaYes, 1, 1, "none", "none") != kMtuAskInGame)
+        Fail("t1715 use: YES writes over what its player was not shown");
+    /* the same stay does not ask in the game; the next one may */
+    ModsNoticeState q;
+    q.asked = 1;   /* StoreModsAskedAtTitle */
+    if (ModsNoticeOnWelcome(&q, 1, ModNoListAdminText(), kMwJoinNoList) != 1 || !q.asked) Fail("t1715 stay: the welcome");
+    ModsAskFacts a; a.what = q.what; a.standingKnown = 1; a.admin = 1; a.worldKnown = 1; a.ownWhole = 1; a.asked = q.asked;
+    if (ModsAskDecide(a) != kMqNothing) Fail("t1715 stay: NO on HOST GAME is asked again in the game");
+    ModsNoticeNewStay(&q); a.asked = q.asked;
+    if (ModsAskDecide(a) != kMqAskNoList) Fail("t1715 stay: the next stay cannot ask");
+    /* a NO on HOST GAME, then the list changed by another admin while the join's text still waits: told, not asked and not silent; a
+       player not asked yet is asked about the new list */
+    for (int asked = 0; asked < 2; ++asked)
+    {
+        ModsNoticeState c;
+        c.asked = asked;
+        ModsNoticeOnWelcome(&c, 1, ModNoListAdminText(), kMwJoinNoList);
+        if (ModsNoticeOnWelcome(&c, 1, "changed", kMwChange) != 1 || c.pending != "changed") Fail("t1715 change: not queued");
+        ModsAskFacts x; x.what = c.what; x.standingKnown = 1; x.admin = 1; x.worldKnown = 1; x.ownWhole = 1; x.haveList = 1; x.asked = c.asked;
+        if (ModsAskDecide(x) != (asked ? kMqNotice : kMqAskDiffers)) Fail("t1715 change: asked before = " + I(asked));
+        x.same = 1;
+        if (ModsAskDecide(x) != kMqNothing) Fail("t1715 change: told of a list that matches");
+    }
+    /* the list as written on HOST GAME is the list the greeting carries: it matches, whatever the rows hold */
+    ModList own; own.known = 1; own.hash = "00aa"; own.active.push_back("Newwworld.mod|1|11112222"); own.active.push_back(std::string(600, 'x') + "|1|33334444"); own.plugins.push_back("a.dll|55556666");
+    ModList sent, back; std::string by, at;
+    if (!ModListAsSent(own, &sent) || sent.active.size() != 2) Fail("t1715 list: not carried");
+    if (!ModListFromText(ModListToText(sent, "Alex", "2026-12-26"), &back, &by, &at) || by != "Alex" || at != "2026-12-26") Fail("t1715 list: mods.txt does not read back");
+    if (ModsShownOf(1, 0, back) != ModsShownOf(1, 0, sent)) Fail("t1715 list: mods.txt says something else than the greeting");
+}
+/* T-1715: asked before anything is started; YES written after rules.txt and before the world server's process exists */
+void t_t1715_wiring()
+{
+    const std::string ui = T313ReadFile("../coop-plugin/ui.cpp"), st = T313ReadFile("../coop-plugin/store.cpp");
+    const size_t p = ui.find("static void PanelHostPress()"), q = ui.find("if (ModsTitleAskStart(*r) != 0) return;", p), b = ui.find("StoreUpdateBackupStartHost(", p), g = ui.find("PanelHostGo(r->name);", p);
+    if (p == std::string::npos || q == std::string::npos || b == std::string::npos || g == std::string::npos || !(q < b && b < g)) Fail("t1715 wiring: HOST starts something before it asks");
+    const size_t s = ui.find("if (!StoreWriteWorldPassword(sdir, worldArg, true, firstRows, keep != 0))"), u = ui.find("const int modsAnswered = ModsTitleAnswerUse(", s),
+                 c = ui.find("const BOOL ok = ::CreateProcessW(", s), k = ui.find("if (modsAnswered != 0) StoreModsAskedAtTitle();", s);
+    if (s == std::string::npos || u == std::string::npos || c == std::string::npos || k == std::string::npos || !(u < c && c < k)) Fail("t1715 wiring: the answer is not used just before the world server starts");
+    const size_t up = ui.find("::InterlockedExchange(&g_mtUp, 1);"), md = ui.find("im->addWidgetModal(box);"), nm = ui.find("g_mtFolder = r.folder; g_mtWorldId = worldId;");
+    if (up == std::string::npos || md == std::string::npos || nm == std::string::npos || !(nm < up && up < md)) Fail("t1715 wiring: the box takes the mouse before it is polled");
+    const size_t tk = ui.find("static void ModsTitleAskTick("), go = ui.find("    g_mtGo = 0;", tk), rt = ui.find("return;", tk), bk = ui.find("if (step == coopmods::kMtsBack)", tk), ts = ui.find("UiModsAskTickStore(g_mtWorldId)", tk);
+    if (tk == std::string::npos || go > rt || bk == std::string::npos || ts == std::string::npos || ts < bk) Fail("t1715 wiring: the tick of an unanswered question is stored, or a fault leaves the press repeating");
+    if (ui.find("const int lock = answer == coopmods::kMaYes ? PanelWorldLockHeld(folder) : 0;") == std::string::npos) Fail("t1715 wiring: YES writes under a running world server");
+    if (ui.find("if (UiModsTitleAskTakesEscape() != 0) return true;") == std::string::npos) Fail("t1715 wiring: Escape over the question closes HOST GAME or quits");
+    if (ui.find("UiModsTitleAskDrop(\"the UI shut itself off after a fault\");") == std::string::npos) Fail("t1715 wiring: the box keeps the mouse after a fault");
+    if (st.find("void StoreModsAskedAtTitle() { g_modsNotice.asked = 1; }") == std::string::npos || st.find("if (inWorld) UiModsTitleAskDrop(") == std::string::npos) Fail("t1715 wiring: the game's side");
+}
 }   /* namespace suite */

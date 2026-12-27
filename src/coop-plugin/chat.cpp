@@ -1,19 +1,28 @@
-// chat.cpp - IN-GAME TEXT CHAT, as the approved mock-up build/pages/text-chat-mockup.html shows it.
+// chat.cpp - IN-GAME TEXT CHAT, as version A of build/pages/chatwindow/index.html shows it.
 //
-// WHAT THE PLAYER SEES. Enter (in a world, with no text box focused, no pause menu and no modal window up) opens CHAT: Kenshi's
-// window header with CHAT at its left, then OPACITY and a slider that fades only the window's background, then the close X;
-// the lines, each row on a dark band; then TO [ EVERYONE v ], the button as wide as its words; then [ type a message... ] and
-// [ SEND ] at the bottom. Enter (or SEND) sends and closes; Esc closes without sending and the pause menu does
+// WHAT THE PLAYER SEES. The chat has no box. The chat key (row "Chat" on Kenshi's Controls page: Enter until changed; in a world, with
+// no text box focused, no pause menu and no modal window up) opens it: the messages, each row on a dark strip, and under them one row,
+// [ EVERYONE v ] (the who-to button, as wide as its words) and [ type a message or /help... ] to the right edge. While the mouse is
+// over the chat's rectangle - or during a drag, with the who-to list or CHAT OPTIONS open (chatwire::BarShows) - a thin bar (CHAT,
+// OPTIONS, X) stands over the messages and an even ground lies behind them; the chat is dragged by the bar and resized at its
+// bottom-right corner. Their room is always kept, so they come and go without moving anything. While they do not show, the messages
+// and the bar's room take no clicks and no wheel: those are the game's. The wheel over the messages scrolls them while the chat is open.
+// Enter sends and closes; Esc closes without sending and the pause menu does
 // not open (ui.cpp detour_pauseMenuShow asks ChatTakesEscape first). Tab steps EVERYONE -> MY FACTION -> the last player
-// messaged -> EVERYONE. The TO button opens a list with a search line; clicking a player's name on a chat line sets TO to that
-// player; the PLAYERS tab's MESSAGE button opens the chat with TO set to its selected player. Closed, the window's frame and
-// controls go and only the lines (on their bands) stay where the window was, each fading after 10 seconds; the feed takes no clicks. The
-// window's place, size and opacity are kept in chat.cfg in the data folder. A message that cannot go leaves a grey line and
-// the typed text in the box.
+// messaged -> EVERYONE. The up and down arrows bring back this player's own last sent lines (chatrecall.h; never one that may hold a
+// password). The who-to button opens a list with a search line; clicking a player's name on a chat line sets the who-to to that
+// player; the PLAYERS tab's MESSAGE button opens the chat with its selected player set. A talk line's name is gold, the words round it
+// white (everyone), green (faction) or pink (private); the who-to word and the typed text have the colour the message will have. Closed,
+// only the messages (on their strips) stay, exactly where they were, each fading after 10 seconds; nothing of them takes a click.
+// A message that cannot go leaves a grey line and the typed text in the box.
 //
-// OPTIONS AND SOUNDS (T-815, owner 865 / 870 / 871). The header's OPTIONS button (between the slider and the X) opens CHAT
+// THE PLACE. Until the player drags or resizes the chat it stands just above Kenshi's character panel, whose top edge is read off the
+// screen (PanelTop) twice a second: it goes up at once when the panel would be under it, and down again only while nothing of it
+// shows. Place, size and opacity are kept in chat.cfg in the data folder, with whether the player chose the place.
+//
+// OPTIONS AND SOUNDS. The bar's OPTIONS button opens CHAT
 // OPTIONS, a Kenshi_WindowC with one row per message kind - its label at the left, a Kenshi_TickBoxSkin tick box at the right -
-// and CLOSE. A received message plays its kind's sound (chatwire::SoundToPlay: every kind Prospect_Click, owner 2026-10-17) when that kind's tick is on and the window is closed; there is no rate limit. The game's own interface
+// then OPACITY with its slider (how dark the strips and the ground are; the strips never go), and CLOSE. A received message plays its kind's sound (chatwire::SoundToPlay: every kind Prospect_Click, owner 2026-10-17) when that kind's tick is on and the chat is closed; there is no rate limit. The game's own interface
 // clicks are posted the same way: AK::SoundEngine::PostEvent(event, object 0x6E, ...) - table row SoundPostEvent (1.0.65
 // 0xA860C0, 1.0.68 0xA86F90; e.g. the game's Prospect_Click at 1.0.65 0x720E07). The three switches are kept in chat.cfg
 // (sound_everyone, sound_faction, sound_direct), read apart from the window's keys so a damaged place never loses them.
@@ -68,6 +77,8 @@
 #include "../common/playerstab.h"          /* playerstab::EscapeHash */
 #include "../common/slotwire.h"            /* coopslot::PlaceholderName */
 #include "../common/pingwire.h"          /* T-1393: a ping's chat words */
+#include "modkeyread.h"                    /* the chat key, as the player has bound it */
+#include "../common/chatrecall.h"         /* the player's own last sent lines, for the arrows */
 #include "../common/chatlink.h"           /* CHATLINK: item links - the words, the colours, the bytes */
 #include "items.h"                        /* CHATLINK: ItemLinkUnderMouse - the item under the mouse */
 
@@ -80,24 +91,25 @@
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
 static swlogbudget::Gate s_rlEnterOpenSwallowed;   /* [CHAT] the Enter that */
 static swlogbudget::Gate s_rlLinkMiss;   /* [CHAT] link click */
+static swlogbudget::Gate s_rlPlace;   /* [CHAT] place above */
 
 namespace coop {
 
 namespace {
 
 /* the widgets: one name each, all "SWChat..." */
-const char* const kBg       = "SWChatBg";         /* the background, a sibling of the root so its alpha fades nothing else */
+const char* const kBg       = "SWChatBg";         /* what lies behind: a root under the chat's own, holding the two even fills */
+const char* const kGround   = "SWChatGround";     /* the fill behind the messages */
+const char* const kBarBg    = "SWChatBarGround";  /* the fill behind the bar */
 const char* const kRoot     = "SWChatRoot";
-const char* const kHead     = "SWChatHead";
+const char* const kHead     = "SWChatHead";       /* the bar: CHAT, OPTIONS, X; dragging it moves the chat */
 const char* const kTitle    = "SWChatTitle";
 const char* const kClose    = "SWChatClose";
 const char* const kView     = "SWChatLines";
 const char* const kCanvas   = "SWChatCanvas";
-const char* const kToLbl    = "SWChatToLabel";
 const char* const kToBtn    = "SWChatToBtn";
 const char* const kEdit     = "SWChatEdit";
 const char* const kHint     = "SWChatHint";
-const char* const kSend     = "SWChatSend";
 const char* const kOpLbl    = "SWChatOpacityLabel";
 const char* const kOpBar    = "SWChatOpacity";
 const char* const kGrip     = "SWChatGrip";
@@ -106,13 +118,12 @@ const char* const kPop      = "SWChatToList";
 const char* const kPopEdit  = "SWChatToSearch";
 const char* const kPopHint  = "SWChatToSearchHint";
 const char* const kPopRows  = "SWChatToRows";
-const char* const kOptBtn   = "SWChatOptionsBtn";  /* the header's OPTIONS */
+const char* const kOptBtn   = "SWChatOptionsBtn";  /* the bar's OPTIONS */
 const char* const kOpt      = "SWChatOptions";     /* the CHAT OPTIONS window */
 const char* const kOptClose = "SWChatOptionsClose";
 const char* const kOptLbl[3]  = { "SWChatOptLabel0", "SWChatOptLabel1", "SWChatOptLabel2" };   /* by chatwire::Kind */
 const char* const kOptTick[3] = { "SWChatOptTick0", "SWChatOptTick1", "SWChatOptTick2" };
 
-const int kHeadH = 38;    /* Kenshi_WindowCX's header: 38 tall, its close X 31 x 32 at 5 from the top */
 const int kPad = 8;
 const int kCtlH = 30;
 
@@ -130,10 +141,12 @@ std::string N(long long v) { char b[32]; _snprintf(b, 31, "%lld", v); b[31] = 0;
 int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 /* ---- what the player pressed: written by the handlers, taken by the tick ---- */
-enum { kActNone = 0, kActSend = 1, kActClose = 2, kActToList = 3, kActSearchPick = 4, kActAccept = 5, kActOptions = 6, kActOptClose = 7 };   /* kActAccept: Enter in the typing line; kActSend: the SEND button; kActOptions: OPTIONS; kActOptClose: CHAT OPTIONS' CLOSE */
+enum { kActNone = 0, kActClose = 2, kActToList = 3, kActSearchPick = 4, kActAccept = 5, kActOptions = 6, kActOptClose = 7 };   /* kActAccept: Enter in the typing line; kActOptions: OPTIONS; kActOptClose: CHAT OPTIONS' CLOSE */
 volatile LONG g_act = kActNone;
 volatile LONG g_esc = 0;          /* an ESC meant for the open window */
 volatile LONG g_tabN = 0;         /* Tab presses while typing */
+volatile LONG g_recallN = 0;      /* arrow presses while typing: up minus down */
+volatile LONG g_wheelN = 0;       /* wheel turns over a clickable name on a message: up minus down */
 volatile LONG g_uiUp = 0;         /* the window is open: ESC is the chat's */
 volatile LONG g_off = 0;          /* the chat took itself down after a fault */
 volatile LONG g_escTook = 0;      /* pause-menu shows refused while the window was open */
@@ -148,7 +161,6 @@ const DWORD kEscHoldMs = 500;
 volatile LONG g_tickFlip[3] = { 0, 0, 0 };   /* clicks on CHAT OPTIONS' tick boxes, by chatwire::Kind, taken by the tick */
 volatile LONG g_soundOff = 0;                /* the sound call faulted once: no message sound for the rest of the process */
 
-void OnSend(MyGUI::Widget*)          { ::InterlockedExchange(&g_act, kActSend); }
 void OnAccept(MyGUI::EditBox*)       { ::InterlockedExchange(&g_act, kActAccept); }
 void OnClose(MyGUI::Widget*)         { ::InterlockedExchange(&g_act, kActClose); }
 void OnToBtn(MyGUI::Widget*)         { ::InterlockedExchange(&g_act, kActToList); }
@@ -164,6 +176,27 @@ void OnKey(MyGUI::Widget*, MyGUI::KeyCode key, MyGUI::Char)
     if (key == MyGUI::KeyCode::Escape) ::InterlockedExchange(&g_esc, 1);
     else if (key == MyGUI::KeyCode::Tab) ::InterlockedIncrement(&g_tabN);
 }
+/* the typing line's keys. The press that opened the chat, and its repeats while it is held, are not typing (modkeys::OpenPress): MyGUI
+   has already put the letter in at the cursor when it tells us, so it is taken out again here, before anything is drawn. */
+modkeys::OpenPress g_openPress;
+long long g_openLetters = 0;
+void OnLineKey(MyGUI::Widget* w, MyGUI::KeyCode key, MyGUI::Char c)
+{
+    if (!g_openPress.Takes((unsigned)key.getValue()))
+    {
+        if (key == MyGUI::KeyCode::ArrowUp) ::InterlockedIncrement(&g_recallN);
+        else if (key == MyGUI::KeyCode::ArrowDown) ::InterlockedDecrement(&g_recallN);
+        else OnKey(w, key, c);
+        return;
+    }
+    MyGUI::EditBox* e = w != 0 ? w->castType<MyGUI::EditBox>(false) : 0;
+    if (e == 0 || c < 32 || e->getTextLength() == 0) return;
+    const size_t at = e->getTextCursor();
+    if (at == 0) return;
+    e->eraseText(at - 1, 1);
+    ++g_openLetters;
+}
+void OnLineKeyUp(MyGUI::Widget*, MyGUI::KeyCode key) { g_openPress.Released((unsigned)key.getValue()); }
 void PickFrom(MyGUI::Widget* w, const char* key, LONG why)
 {
     if (w == 0) return;
@@ -175,6 +208,7 @@ void PickFrom(MyGUI::Widget* w, const char* key, LONG why)
 }
 void OnPickRow(MyGUI::Widget* w)   { PickFrom(w, "to", 1); }
 void OnNameClick(MyGUI::Widget* w) { PickFrom(w, "slot", 2); }
+void OnNameWheel(MyGUI::Widget*, int rel) { if (rel > 0) ::InterlockedIncrement(&g_wheelN); else if (rel < 0) ::InterlockedDecrement(&g_wheelN); }
 void DragStart(int left, int top, LONG kind)
 {
     ::InterlockedExchange(&g_pressX, left); ::InterlockedExchange(&g_pressY, top);
@@ -203,6 +237,12 @@ long long g_cfgDirtyMs = 0;
 int g_vw = 0, g_vh = 0;
 bool g_linesDirty = false, g_layoutDirty = false;
 int g_builtW = -1;
+bool g_over = false;              /* the bar and the ground show (chatwire::BarShows) */
+bool g_overLever = false;         /* TEST-ONLY `chat over on`: they show without the mouse */
+int g_panelTop = 0, g_panelTopVh = 0;   /* the panel's top edge as last read, and the screen height it was read at */
+long long g_placeMs = 0;          /* when the character panel's place was last read */
+chatrecall::Recall g_recall;
+unsigned g_shownRgb = 0;          /* the typing line's colour as last set, 0xRRGGBB */
 int g_rowH = 22;
 bool g_pop = false, g_popDirty = false;
 std::string g_search;
@@ -210,7 +250,8 @@ std::vector<int> g_in;            /* the other players in the world at the last 
 bool g_needSeed = true;
 long long g_inMs = 0;
 bool g_enterWas = false;
-/* The box was opened by an Enter press and no later Enter press has been seen. The game can hand that same press to the
+coop::ModKeyRead g_chatKey(modkeys::kChat);   /* the key that opens the chat: Kenshi's Controls page, row "Chat", Enter until the player changes it */
+/* The box was opened by an Enter press (Enter being the chat key) and no later Enter press has been seen. The game can hand that same press to the
    typing line a frame later, once the line has the keys; taken as a send of an empty line it would close the box at once.
    While this is set, an Enter in an EMPTY typing line does nothing; the next real Enter press clears it. */
 bool g_enterOpenHeld = false;
@@ -419,13 +460,16 @@ void CfgLoad(int vw, int vh)
     DebugLog("[CHAT] sounds " + SoundWords() + (read ? " (chat.cfg)" : " (no chat.cfg: all on)"));
     if (read && chatwire::CfgParse(text, &c))
     {
-        g_cfg = chatwire::FitRect(c, vw, vh);
-        DebugLog("[CHAT] place " + PlaceWords(g_cfg) + " read opacity=" + N(g_cfg.opacity));
+        const bool chosen = chatwire::PlaceChosen(c, vw, vh);
+        g_cfg = chosen ? chatwire::FitRect(c, vw, vh) : chatwire::FirstRect(vw, vh, chatwire::PanelTopGuess(vh));
+        g_cfg.chosen = chosen ? 1 : 0;
+        g_cfg.opacity = c.opacity;
+        DebugLog("[CHAT] place " + PlaceWords(g_cfg) + (chosen ? " read opacity=" : " first (chat.cfg holds no place of the player's own) opacity=") + N(g_cfg.opacity));
     }
     else
     {
-        g_cfg = chatwire::DefaultRect(vw, vh);
-        DebugLog("[CHAT] place " + PlaceWords(g_cfg) + " default opacity=" + N(g_cfg.opacity) + " (no chat.cfg)");
+        g_cfg = chatwire::FirstRect(vw, vh, chatwire::PanelTopGuess(vh));
+        DebugLog("[CHAT] place " + PlaceWords(g_cfg) + " first opacity=" + N(g_cfg.opacity) + " (no chat.cfg)");
     }
 }
 void CfgSave()
@@ -435,6 +479,69 @@ void CfgSave()
     if (path.empty() || !WriteSmall(path, chatwire::CfgFormat(g_cfg, g_sounds)))
     { ErrorLog("[CHAT] place " + PlaceWords(g_cfg) + " NOT saved (chat.cfg could not be written)"); return; }
     DebugLog("[CHAT] place " + PlaceWords(g_cfg) + " saved opacity=" + N(g_cfg.opacity) + " sounds " + SoundWords());
+}
+
+/* ---- the first place: above Kenshi's character panel ---- */
+/* `w`'s child from one of Kenshi's layout files: its name is the layout's own, after a prefix the game puts before a '_' */
+MyGUI::Widget* LayoutChild(MyGUI::Widget* w, const char* name)
+{
+    if (w == 0) return 0;
+    const std::string want(name);
+    const size_t n = w->getChildCount();
+    for (size_t i = 0; i < n; ++i)
+    {
+        MyGUI::Widget* c = w->getChildAt(i);
+        if (c == 0) continue;
+        const std::string& s = c->getName();
+        if (s == want) return c;
+        if (s.size() > want.size() && s[s.size() - want.size() - 1] == '_' && s.compare(s.size() - want.size(), want.size(), want) == 0) return c;
+    }
+    return 0;
+}
+/* the top edge of the character panel on screen (Kenshi_MainPanel.layout): the highest of its name plate, its health panel and, while
+   it shows, its bounty plate. The name plate moves up when the player unfolds the panel. false = not found, or not a place such
+   a panel can have. */
+bool PanelTop(MyGUI::Gui* gui, int vh, int* top)
+{
+    MyGUI::EnumeratorWidgetPtr roots = gui->getEnumerator();
+    while (roots.next())
+    {
+        MyGUI::Widget* r = roots.current();
+        MyGUI::Widget* ext = LayoutChild(LayoutChild(r, "InformationPanel"), "ExtendingPanel");
+        MyGUI::Widget* name = LayoutChild(ext, "NamePanel");
+        MyGUI::Widget* med = LayoutChild(r, "MedicalPanel");
+        if (name == 0 || med == 0) continue;
+        MyGUI::Widget* bounty = LayoutChild(ext, "BountyPanel");
+        int t = name->getAbsoluteTop();
+        if (med->getAbsoluteTop() < t) t = med->getAbsoluteTop();
+        if (bounty != 0 && bounty->getInheritedVisible() && bounty->getAbsoluteTop() < t) t = bounty->getAbsoluteTop();
+        if (t < vh / 4 || t > vh) return false;
+        *top = t;
+        return true;
+    }
+    return false;
+}
+/* the chat's place while the player has not chosen one, looked at twice a second (always when `force`: the screen's size is new):
+   up at once when the panel rose, down only while nothing of the chat shows */
+void PlaceTick(MyGUI::Gui* gui, long long now, bool force)
+{
+    if (g_cfg.chosen == 1 || ::InterlockedCompareExchange(&g_drag, 0, 0) != 0) return;
+    if (!force && now - g_placeMs < 500) return;
+    g_placeMs = now;
+    int top = 0;
+    const bool read = PanelTop(gui, g_vh, &top);
+    if (read) { g_panelTop = top; g_panelTopVh = g_vh; }
+    else if (g_panelTopVh == g_vh) top = g_panelTop;   /* not to be read just now: where it was last, so the chat does not jump */
+    else top = chatwire::PanelTopGuess(g_vh);
+    chatwire::Cfg c = chatwire::FirstRect(g_vw, g_vh, top);
+    c.opacity = g_cfg.opacity;
+    if (c.x == g_cfg.x && c.y == g_cfg.y && c.w == g_cfg.w && c.h == g_cfg.h) return;
+    MyGUI::Widget* root = Find(gui, kRoot);
+    if (!force && root != 0 && root->getVisible() && c.y > g_cfg.y) return;
+    g_cfg = c;
+    g_layoutDirty = true; g_linesDirty = true;
+    if (const int sw_qd = QuietLogDecide(&s_rlPlace, "[CHAT] place above", 0, 0))
+        RateLogOut(sw_qd, "[CHAT] place " + PlaceWords(g_cfg) + " above the character panel (its top " + N(top) + (read ? ", read off the screen)" : ", the safe measure: the panel was not found)"));
 }
 
 /* ---- building ---- */
@@ -464,62 +571,58 @@ void DropAll(MyGUI::Gui* gui)
     MyGUI::Widget* b = Find(gui, kBg);
     if (b != 0) gui->destroyWidget(b);
     g_pieces.clear(); g_piecesW = -1; g_builtW = -1; g_shownTo.clear(); g_rectShown.clear(); g_partsShown.clear();
+    g_over = false; g_shownRgb = 0;
 }
 bool BuildAll(MyGUI::Gui* gui)
 {
     DropAll(gui);
     const MyGUI::IntCoord c(g_cfg.x, g_cfg.y, g_cfg.w, g_cfg.h);
-    MyGUI::Widget* bg = MkRoot(gui, "Kenshi_GenericWindowSkin", c, kBg);
+    MyGUI::Widget* bg = MkRoot(gui, "PanelEmpty", c, kBg);
     if (bg == 0) return false;
     MyGUI::Widget* root = MkRoot(gui, "PanelEmpty", c, kRoot);
     if (root == 0) { gui->destroyWidget(bg); return false; }
-    MyGUI::Widget* head  = Mk(root, "Widget", "Kenshi_GenericWindowHeaderSkin", 0, 0, c.width, kHeadH, kHead);
-    MyGUI::Widget* title = Mk(head, "TextBox", "Kenshi_TextboxPaintedText", 3, 3, c.width - 46, kHeadH - 4, kTitle);
-    MyGUI::Widget* close = Mk(head, "Button", "Kenshi_CloseButtonSkin", c.width - 40, 5, 31, 32, kClose);
-    MyGUI::Widget* view  = Mk(root, "ScrollView", "Kenshi_ScrollViewEmpty", kPad, kHeadH + 4, c.width - 2 * kPad, 60, kView);
-    MyGUI::Widget* toL   = Mk(root, "TextBox", "Kenshi_TextboxPaintedText", 0, 0, 30, kCtlH, kToLbl);
-    MyGUI::Widget* toB   = Mk(root, "Button", "Kenshi_Button1", 0, 0, 100, kCtlH, kToBtn);
-    MyGUI::Widget* edit  = Mk(root, "EditBox", "Kenshi_EditBox", 0, 0, 100, kCtlH, kEdit);
-    MyGUI::Widget* hint  = Mk(root, "TextBox", "Kenshi_TextboxStandardText", 0, 0, 100, kCtlH, kHint);
-    MyGUI::Widget* send  = Mk(root, "Button", "Kenshi_Button1", 0, 0, 80, kCtlH, kSend);
-    /* OPACITY and its slider sit in the header: its children, so they draw above it and go with it; a press on the slider is
-       the slider's, a press on the header's empty part or the title is the drag */
-    MyGUI::Widget* opL   = Mk(head, "TextBox", "Kenshi_TextboxPaintedText", 0, 0, 90, kCtlH, kOpLbl);
-    MyGUI::Widget* opB   = Mk(head, "ScrollBar", "Kenshi_ScrollBar", 0, 0, 100, kCtlH, kOpBar);
-    MyGUI::Widget* optB  = Mk(head, "Button", "Kenshi_Button1", 0, 0, 90, kCtlH, kOptBtn);
-    MyGUI::Widget* grip  = Mk(root, "Widget", "PanelEmpty", 0, 0, 18, 18, kGrip);
+    const int kRow = chatwire::kRowH, kBar = chatwire::kBarH;
+    MyGUI::Widget* ground = Mk(bg, "Widget", "WhiteSkin", 0, kBar, c.width, 60, kGround);
+    MyGUI::Widget* barBg = Mk(bg, "Widget", "WhiteSkin", 0, 0, c.width, kBar, kBarBg);
+    MyGUI::Widget* view  = Mk(root, "ScrollView", "Kenshi_ScrollViewEmpty", 0, kBar, c.width, 60, kView);
+    MyGUI::Widget* head  = Mk(root, "Widget", "PanelEmpty", 0, 0, c.width, kBar, kHead);
+    MyGUI::Widget* title = Mk(head, "TextBox", "Kenshi_TextboxPaintedText", 0, 0, 60, kBar, kTitle);
+    MyGUI::Widget* optB  = Mk(head, "Button", "Kenshi_Button1", 0, 0, 64, 24, kOptBtn);
+    MyGUI::Widget* close = Mk(head, "Button", "Kenshi_CloseButtonSkin", 0, 0, 24, 24, kClose);
+    MyGUI::Widget* toB   = Mk(root, "Button", "Kenshi_Button1", 0, 0, 100, kRow, kToBtn);
+    MyGUI::Widget* edit  = Mk(root, "EditBox", "Kenshi_EditBox", 0, 0, 100, kRow, kEdit);
+    MyGUI::Widget* hint  = Mk(root, "TextBox", "Kenshi_TextboxStandardText", 0, 0, 100, kRow, kHint);
+    MyGUI::Widget* grip  = Mk(root, "Widget", "PanelEmpty", 0, 0, chatwire::kGripSize, chatwire::kGripSize, kGrip);   /* after the typing line: it lies on its corner */
     MyGUI::Widget* meas  = Mk(root, "TextBox", "Kenshi_TextboxStandardText", 0, 0, 10, 10, kMeasure);
     MyGUI::EditBox* e = As<MyGUI::EditBox>(edit);
     MyGUI::ScrollView* sv = As<MyGUI::ScrollView>(view);
-    MyGUI::ScrollBar* sb = As<MyGUI::ScrollBar>(opB);
-    if (head == 0 || As<MyGUI::TextBox>(title) == 0 || As<MyGUI::Button>(close) == 0 || sv == 0 || As<MyGUI::TextBox>(toL) == 0
-        || As<MyGUI::Button>(toB) == 0 || e == 0 || As<MyGUI::TextBox>(hint) == 0 || As<MyGUI::Button>(send) == 0
-        || As<MyGUI::TextBox>(opL) == 0 || sb == 0 || As<MyGUI::Button>(optB) == 0 || grip == 0 || As<MyGUI::TextBox>(meas) == 0)
+    if (ground == 0 || barBg == 0 || head == 0 || As<MyGUI::TextBox>(title) == 0 || As<MyGUI::Button>(close) == 0 || sv == 0
+        || As<MyGUI::Button>(toB) == 0 || e == 0 || As<MyGUI::TextBox>(hint) == 0
+        || As<MyGUI::Button>(optB) == 0 || grip == 0 || As<MyGUI::TextBox>(meas) == 0)
     { DropAll(gui); return false; }
     bg->setNeedMouseFocus(false);
+    ground->setNeedMouseFocus(false); barBg->setNeedMouseFocus(false);
+    ground->setColour(MyGUI::Colour(24.0f / 255.0f, 19.0f / 255.0f, 16.0f / 255.0f, 1.0f));
+    barBg->setColour(MyGUI::Colour(42.0f / 255.0f, 40.0f / 255.0f, 37.0f / 255.0f, 1.0f));
+    barBg->setAlpha(chatwire::kBarAlpha);
+    root->setNeedMouseFocus(false);    /* ShowOver says what of it takes the mouse */
     Style(title, chatwire::WindowTitle(), MyGUI::Align::Left | MyGUI::Align::VCenter, Lit());
-    title->setNeedMouseFocus(false);   /* a press on the title reaches the header under it: the drag */
-    Style(toL, chatwire::ToLabel(), MyGUI::Align::Left | MyGUI::Align::VCenter, Lit());
-    Style(opL, chatwire::OpacityWord(), MyGUI::Align::Left | MyGUI::Align::VCenter, Lit());
+    title->setNeedMouseFocus(false);   /* a press on the title reaches the bar under it: the drag */
     Style(hint, chatwire::TypeHint(), MyGUI::Align::Left | MyGUI::Align::VCenter, Dim());
     hint->setNeedMouseFocus(false);
-    toL->setNeedMouseFocus(false); opL->setNeedMouseFocus(false);
     meas->setNeedMouseFocus(false); meas->setAlpha(0.0f);
-    As<MyGUI::Button>(send)->setCaption(MyGUI::UString(chatwire::SendWord()));
-    As<MyGUI::Button>(send)->setTextColour(Lit());
-    As<MyGUI::Button>(toB)->setTextColour(Lit());
     As<MyGUI::Button>(optB)->setCaption(MyGUI::UString(chatwire::OptionsWord()));
     As<MyGUI::Button>(optB)->setTextColour(Lit());
     optB->eventMouseButtonClick += MyGUI::newDelegate(OnOptBtn);
     optB->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
     sv->setVisibleHScroll(false);
+    sv->setCanvasAlign(MyGUI::Align::Left | MyGUI::Align::Top);   /* the messages keep their place when the scroll bar comes and goes */
     e->setEditMultiLine(false);
     e->setMaxTextLength(chatwire::kMaxChars);
     e->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
     e->eventEditSelectAccept += MyGUI::newDelegate(OnAccept);
-    e->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
-    send->eventMouseButtonClick += MyGUI::newDelegate(OnSend);
-    send->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
+    e->eventKeyButtonPressed += MyGUI::newDelegate(OnLineKey);
+    e->eventKeyButtonReleased += MyGUI::newDelegate(OnLineKeyUp);
     close->eventMouseButtonClick += MyGUI::newDelegate(OnClose);
     toB->eventMouseButtonClick += MyGUI::newDelegate(OnToBtn);
     toB->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
@@ -529,11 +632,6 @@ bool BuildAll(MyGUI::Gui* gui)
     grip->eventMouseButtonPressed += MyGUI::newDelegate(OnGripPress);
     grip->eventMouseDrag += MyGUI::newDelegate(OnDrag);
     grip->eventMouseButtonReleased += MyGUI::newDelegate(OnRelease);
-    sb->setScrollRange(101);
-    sb->setScrollPage(5);
-    sb->setScrollPosition((size_t)Clamp(g_cfg.opacity, 0, 100));
-    sb->eventScrollChangePosition += MyGUI::newDelegate(OnOpacity);
-    sb->eventMouseButtonReleased += MyGUI::newDelegate(OnRelease);
     g_linesDirty = true; g_layoutDirty = true;
     return true;
 }
@@ -545,8 +643,69 @@ int Measure(MyGUI::TextBox* m, const std::string& s)
     return m->getTextSize().width;
 }
 
+/* one row of the messages, measured the same way */
+int RowH(MyGUI::TextBox* m)
+{
+    m->setCaption(MyGUI::UString("Ag"));
+    return Clamp(m->getTextSize().height + 2, 14, 48);
+}
+
+/* the bar, the ground, the messages' scroll bar and whether the messages take the mouse: all follow g_over. Nothing here moves. */
+void ShowOver(MyGUI::Gui* gui)
+{
+    const bool open = g_st == kStOpen, on = open && g_over;
+    MyGUI::Widget* root = Find(gui, kRoot);
+    MyGUI::Widget* bg = Find(gui, kBg);
+    MyGUI::Widget* head = Find(gui, kHead);
+    MyGUI::ScrollView* sv = As<MyGUI::ScrollView>(Find(gui, kView));
+    if (bg != 0) bg->setVisible(on);
+    if (head != 0) head->setVisible(on);
+    MyGUI::Button* opt = on ? As<MyGUI::Button>(Find(gui, kOptBtn)) : 0;
+    if (opt != 0) opt->setTextColour(Lit());   /* its skin dulls the word once the mouse has been on it */
+    if (sv == 0) return;
+    if (root != 0) { root->setNeedMouseFocus(on); root->setInheritsPick(open && !on); }   /* with the bar the gaps between the parts are the chat's too; without it only the who-to button and the typing line are; closed, nothing is */
+    sv->setVisibleVScroll(on);
+    if (!on)
+    {
+        /* MyGUI hides a scroll bar that shows only when the canvas fits the view: one pixel high for a moment, then as it was */
+        const MyGUI::IntSize cs = sv->getCanvasSize();
+        const MyGUI::IntPoint at = sv->getViewOffset();
+        sv->setCanvasSize(cs.width, 1);
+        sv->setCanvasSize(cs.width, cs.height);
+        sv->setViewOffset(at);
+    }
+    sv->setNeedMouseFocus(on);     /* the wheel, the names and the scroll bar; else a click or a wheel turn there is the game's */
+}
+void ShowOpacity(MyGUI::Gui* gui)
+{
+    MyGUI::Widget* ground = Find(gui, kGround);
+    if (ground != 0) ground->setAlpha(chatwire::GroundAlpha(g_cfg.opacity));
+    g_fadeMs = 0;                  /* the strips take it at the next FadeTick */
+}
+/* does the bar show? The mouse is over the chat when MyGUI's own mouse position is inside the chat's rectangle (g_cfg) - no widget is
+   asked, as the messages take the mouse only while the answer is yes. */
+void OverTick(MyGUI::Gui* gui)
+{
+    chatwire::BarFacts f;
+    f.open = g_st == kStOpen; f.lever = g_overLever; f.drag = ::InterlockedCompareExchange(&g_drag, 0, 0) != 0;
+    f.list = g_pop; f.options = g_optOpen; f.was = g_over;
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    if (im != 0)
+    {
+        const MyGUI::IntPoint p = im->getMousePosition();
+        f.modal = im->isModalAny();
+        f.inside = chatwire::RectHas(g_cfg, p.left, p.top);
+        if (im->isCaptureMouse() && Inside(im->getMouseFocusWidget(), Find(gui, kRoot))) f.drag = true;   /* a press that began on the chat (its scroll bar) and slid past the edge */
+    }
+    f.button = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 || (::GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+    const bool on = chatwire::BarShows(f);
+    if (on == g_over) return;
+    g_over = on;
+    ShowOver(gui);
+}
+
 /* THE PLACE OF EVERYTHING, from g_cfg, the mode and the measured words (chatwire::WindowLayout). Closed (the feed) keeps the
-   lines exactly where the open window shows them. */
+   lines exactly where the open chat shows them. */
 void Layout(MyGUI::Gui* gui)
 {
     g_layoutDirty = false;
@@ -556,25 +715,26 @@ void Layout(MyGUI::Gui* gui)
     const bool open = g_st == kStOpen;
     const int W = g_cfg.w, H = g_cfg.h;
     root->setCoord(MyGUI::IntCoord(g_cfg.x, g_cfg.y, W, H));
-    bg->setCoord(MyGUI::IntCoord(g_cfg.x, g_cfg.y + kHeadH, W, H - kHeadH));
-    bg->setAlpha((float)Clamp(g_cfg.opacity, 0, 100) / 100.0f);
-    bg->setVisible(open);
-    root->setNeedMouseFocus(open);    /* closed: nothing of the feed is picked, clicks go through to the game */
-    /* the TO button as wide as its caption (the narrowest until UpdateOpenBits first sets it), SEND as its word, the slider
-       what the header has left */
+    bg->setCoord(MyGUI::IntCoord(g_cfg.x, g_cfg.y, W, H));
+    /* the who-to button as wide as its caption (the narrowest until UpdateOpenBits first sets it), the typing line what is left */
     MyGUI::TextBox* m = As<MyGUI::TextBox>(Find(gui, kMeasure));
     const int titleW = m != 0 ? Measure(m, chatwire::WindowTitle()) : 40;
-    const int opW = m != 0 ? Measure(m, chatwire::OpacityWord()) : 70;
     const int optW = m != 0 ? Measure(m, chatwire::OptionsWord()) : 75;
     const int toW = m != 0 && !g_shownTo.empty() ? Measure(m, g_shownTo) : 0;
-    const int sendW = m != 0 ? Measure(m, chatwire::SendWord()) : 40;
     chatwire::WinLayout L;
-    chatwire::WindowLayout(W, H, titleW, opW, optW, toW, sendW, &L);
-    struct Place { const char* name; chatwire::WinBox b; };
+    chatwire::WindowLayout(W, H, titleW, optW, toW, &L);
+    /* the messages' area holds whole rows only, its bottom edge kept: with no box round it a row cut in half would hang in the air */
+    MyGUI::ScrollView* sv = As<MyGUI::ScrollView>(Find(gui, kView));
+    if (sv != 0 && m != 0)
+    {
+        g_rowH = RowH(m);
+        const int in = L.view.h - (sv->getHeight() - sv->getViewCoord().height);   /* less its skin's own edges */
+        if (in > g_rowH) { L.view.y += in % g_rowH; L.view.h -= in % g_rowH; }
+    }
+    struct Place { const char* name; chatwire::WinBox b; int row; };   /* row: 1 = shown exactly while the chat is open */
     const Place ps[] = {
-        { kHead, L.head }, { kTitle, L.title }, { kOpLbl, L.opWord }, { kOpBar, L.opBar }, { kOptBtn, L.opt }, { kClose, L.close },
-        { kView, L.view }, { kToLbl, L.toWord }, { kToBtn, L.toBtn }, { kEdit, L.edit }, { kHint, L.hint }, { kSend, L.send },
-        { kGrip, L.grip }
+        { kGround, L.ground, 0 }, { kBarBg, L.bar, 0 }, { kHead, L.bar, 0 }, { kTitle, L.title, 0 }, { kOptBtn, L.opt, 0 }, { kClose, L.close, 0 },
+        { kView, L.view, 0 }, { kToBtn, L.toBtn, 1 }, { kEdit, L.edit, 1 }, { kHint, L.hint, 1 }, { kGrip, L.grip, 1 }
     };
     for (size_t i = 0; i < sizeof(ps) / sizeof(ps[0]); ++i)
     {
@@ -582,19 +742,19 @@ void Layout(MyGUI::Gui* gui)
         if (w == 0) continue;
         const chatwire::WinBox& b = ps[i].b;
         w->setCoord(MyGUI::IntCoord(b.x, b.y, b.w > 1 ? b.w : 1, b.h > 1 ? b.h : 1));
-        if (ps[i].name != kView) w->setVisible(open);
+        if (ps[i].row != 0) w->setVisible(open);
     }
-    MyGUI::ScrollView* sv = As<MyGUI::ScrollView>(Find(gui, kView));
-    if (sv != 0) sv->setVisibleVScroll(open);
+    ShowOver(gui);
+    ShowOpacity(gui);
     root->setVisible(true);
-    g_fadeMs = 0;
     if (open)
     {
         const MyGUI::IntCoord c = root->getAbsoluteCoord();
         const std::string r = "x=" + N(c.left) + " y=" + N(c.top) + " w=" + N(c.width) + " h=" + N(c.height);
         if (r != g_rectShown) { g_rectShown = r; DebugLog("[UI] rect chat " + r); }
-        const std::string parts = "slider x=" + N(L.opBar.x) + " w=" + N(L.opBar.w) + " edit x=" + N(L.edit.x) + " w=" + N(L.edit.w)
-                                + " to w=" + N(L.toBtn.w) + " send w=" + N(L.send.w) + " options x=" + N(L.opt.x) + " w=" + N(L.opt.w);
+        const std::string parts = "bar h=" + N(L.bar.h) + " options x=" + N(L.opt.x) + " w=" + N(L.opt.w) + " close x=" + N(L.close.x)
+                                + " lines y=" + N(L.view.y) + " h=" + N(L.view.h) + " row y=" + N(L.edit.y) + " h=" + N(L.edit.h)
+                                + " to w=" + N(L.toBtn.w) + " edit x=" + N(L.edit.x) + " w=" + N(L.edit.w);
         if (parts != g_partsShown) { g_partsShown = parts; DebugLog("[UI] rect chat parts " + parts); }
     }
 }
@@ -744,8 +904,8 @@ const std::vector<Piece>& PiecesOf(MyGUI::TextBox* m, const chatwire::Entry& e, 
     if (!pre.empty()) { Piece p; p.x = x; p.row = 0; p.w = Measure(m, pre); p.colour = colour; p.slot = -1; p.click = false; p.text = pre; ps.push_back(p); x += p.w; }
     if (!nm.empty())
     {
-        Piece p; p.x = x; p.row = 0; p.w = Measure(m, nm); p.colour = colour; p.slot = e.slot; p.text = nm;
-        p.click = e.slot >= 0 && e.slot != me;   /* another player's name: clicking it sets TO to that player */
+        Piece p; p.x = x; p.row = 0; p.w = Measure(m, nm); p.colour = chatwire::NameColour(e.lineKind, e.kind); p.slot = e.slot; p.text = nm;
+        p.click = e.slot >= 0 && e.slot != me;   /* another player's name: clicking it sets the who-to to that player */
         ps.push_back(p); x += p.w;
     }
     if (chatlink::HasLink(post)) { LinkFlow(m, post, x, cw, colour, &ps); return ps; }   /* CHATLINK */
@@ -757,6 +917,13 @@ const std::vector<Piece>& PiecesOf(MyGUI::TextBox* m, const chatwire::Entry& e, 
     }
     return ps;
 }
+/* the width the messages are wrapped to: the scroll bar's room is left free whether it shows or not, so opening, closing and the
+   mouse coming over the chat never wrap a line anew */
+int LinesW(MyGUI::ScrollView* sv)
+{
+    const int w = sv->getWidth() - chatwire::kScrollW;
+    return w > 40 ? w : 40;
+}
 void RebuildLines(MyGUI::Gui* gui, long long now)
 {
     MyGUI::ScrollView* sv = As<MyGUI::ScrollView>(Find(gui, kView));
@@ -765,10 +932,9 @@ void RebuildLines(MyGUI::Gui* gui, long long now)
     MyGUI::Widget* old = Find(gui, kCanvas);
     if (old != 0) gui->destroyWidget(old);
     const MyGUI::IntCoord vc = sv->getViewCoord();
-    const int cw = vc.width > 40 ? vc.width : 40;
+    const int cw = LinesW(sv);
     if (cw != g_piecesW) { g_pieces.clear(); g_piecesW = cw; }
-    m->setCaption(MyGUI::UString("Ag"));
-    g_rowH = Clamp(m->getTextSize().height + 2, 14, 48);
+    g_rowH = RowH(m);
     const int me = StoreMySlot();
     /* names first seen before they were known (a line that came in before its sender's name) */
     for (size_t i = 0; i < g_ring.lines.size(); ++i)
@@ -786,7 +952,7 @@ void RebuildLines(MyGUI::Gui* gui, long long now)
     }
     const int total = rows * g_rowH;
     const int canvasH = total > vc.height ? total : vc.height;
-    const int top = canvasH - total;   /* few lines sit at the bottom, by the controls (or where they were) */
+    const int top = canvasH - total;   /* few lines sit at the bottom, by the typing line (or where it was) */
     MyGUI::Widget* canvas = Mk(sv, "Widget", "PanelEmpty", 0, 0, cw, canvasH, kCanvas);
     if (canvas == 0) return;
     canvas->setInheritsPick(true);   /* the canvas itself is never picked; a name label on it is */
@@ -803,8 +969,8 @@ void RebuildLines(MyGUI::Gui* gui, long long now)
             if (p.row > most) most = p.row;
             if (k == 0 || ps[k - 1].row != p.row)
             {
-                /* the row's dark band, made before its words so it draws under them: from 3 before the first word to 3 past the last
-                   word's end (words sit 3 in from the canvas's left, so the band shows on both sides), the row's full height. WhiteSkin is the game's own flat fill (common_skins.xml), tinted black. It
+                /* the row's dark strip, made before its words so it draws under them: from 3 before the first word to 3 past the last
+                   word's end (words sit 3 in from the canvas's left, so the strip shows on both sides), the row's full height. WhiteSkin is the game's own flat fill (common_skins.xml), tinted black. It
                    takes no clicks, so a name on it still does; FadeTick fades it with its line ("band"). */
                 int left = 0, right = 0;
                 bool any = false;
@@ -819,7 +985,7 @@ void RebuildLines(MyGUI::Gui* gui, long long now)
                 if (band != 0)
                 {
                     band->setColour(MyGUI::Colour(0.0f, 0.0f, 0.0f, 1.0f));
-                    band->setAlpha(chatwire::kLineBandAlpha);
+                    band->setAlpha(chatwire::StripAlpha(g_cfg.opacity));
                     band->setNeedMouseFocus(false);
                     band->setUserString("ms", ms);
                     band->setUserString("band", "1");
@@ -833,7 +999,7 @@ void RebuildLines(MyGUI::Gui* gui, long long now)
             l->setUserString("ms", ms);
             l->setUserString("seq", seq);
             l->setNeedMouseFocus(p.click);
-            if (p.click) { l->setUserString("slot", N(p.slot)); l->eventMouseButtonClick += MyGUI::newDelegate(OnNameClick); }
+            if (p.click) { l->setUserString("slot", N(p.slot)); l->eventMouseButtonClick += MyGUI::newDelegate(OnNameClick); l->eventMouseWheel += MyGUI::newDelegate(OnNameWheel); }
         }
         y += (most + 1) * g_rowH;
     }
@@ -852,10 +1018,20 @@ void RebuildLines(MyGUI::Gui* gui, long long now)
 int ViewW(MyGUI::Gui* gui)
 {
     MyGUI::ScrollView* sv = As<MyGUI::ScrollView>(Find(gui, kView));
-    return sv != 0 ? sv->getViewCoord().width : -1;
+    return sv != 0 ? LinesW(sv) : -1;
+}
+/* wheel turns over a player's name, which takes the mouse for its click: the messages scroll as they do beside it */
+void WheelTick(MyGUI::Gui* gui)
+{
+    const LONG n = ::InterlockedExchange(&g_wheelN, 0);
+    MyGUI::ScrollView* sv = n != 0 && g_st == kStOpen ? As<MyGUI::ScrollView>(Find(gui, kView)) : 0;
+    if (sv == 0) return;
+    int y = sv->getViewOffset().top + (int)n * 50;
+    if (y > 0) y = 0;
+    sv->setViewOffset(MyGUI::IntPoint(0, y));   /* MyGUI clamps to the bottom */
 }
 /* closed: each line fully shown for 10 s, then faded out; the feed hidden when nothing shows. Open: every line at full. A
-   row's band fades with its line, at kLineBandAlpha of the line's alpha, and is not counted: `shown` counts words only. */
+   row's strip fades with its line, at StripAlpha of the line's alpha, and is not counted: `shown` counts words only. */
 int FadeTick(MyGUI::Gui* gui, long long now, bool force)
 {
     if (!force && g_fadeMs != 0 && now - g_fadeMs < 100) return -1;
@@ -872,7 +1048,7 @@ int FadeTick(MyGUI::Gui* gui, long long now, bool force)
         const float a = g_st == kStOpen ? 1.0f : chatwire::FadeAlpha(now - _atoi64(l->getUserString("ms").c_str()));
         const bool band = !l->getUserString("band").empty();
         if (a > 0.0f && !band) ++shown;
-        const float want = band ? a * chatwire::kLineBandAlpha : a;
+        const float want = band ? a * chatwire::StripAlpha(g_cfg.opacity) : a;
         const float was = l->getAlpha();
         if (was - want > 0.01f || want - was > 0.01f) l->setAlpha(want);
     }
@@ -880,7 +1056,7 @@ int FadeTick(MyGUI::Gui* gui, long long now, bool force)
     return shown;
 }
 
-/* ---- the TO list ---- */
+/* ---- the who-to list ---- */
 struct PopRow { int to; std::string text; bool sep; };
 void FillPopRows(MyGUI::Gui* gui, long long now)
 {
@@ -922,7 +1098,7 @@ void FillPopRows(MyGUI::Gui* gui, long long now)
         l->setUserString("to", N(rows[i].to));
         l->eventMouseButtonClick += MyGUI::newDelegate(OnPickRow);
     }
-    /* above the TO button (the window sits low on the screen), below it when there is no room above */
+    /* above the who-to button (the chat sits low on the screen), below it when there is no room above */
     const MyGUI::IntCoord tc = toB->getAbsoluteCoord();
     int y = tc.top - H;
     if (y < 0) y = tc.top + tc.height;
@@ -953,10 +1129,12 @@ void OpenPop(MyGUI::Gui* gui, long long now)
     if (im != 0) im->setKeyFocusWidget(se);
 }
 
-/* ---- CHAT OPTIONS (owner 870): Kenshi_WindowC with a capitals title; per row the label (Kenshi_GenericTextBoxFlat) at the left
-   and a Kenshi_TickBoxSkin tick box (35 x 33, selected = on) at the right; CLOSE (Kenshi_Button1) bottom-right. Centred over the
-   chat window, kept on screen. The tick boxes only count clicks (OnTick0..2); the tick flips the switches and shows them. ---- */
+/* ---- CHAT OPTIONS: Kenshi_WindowC with a capitals title; per message kind a row with the label (Kenshi_GenericTextBoxFlat) at the left
+   and a Kenshi_TickBoxSkin tick box (35 x 33, selected = on) at the right; then a row with OPACITY and its slider; CLOSE (Kenshi_Button1)
+   bottom-right. Over the middle of the chat but never lower than its bottom, kept on screen. The tick boxes only count clicks (OnTick0..2); the tick flips the switches and shows them. ---- */
 const int kTickW = 35, kTickH = 33, kOptRowH = 40;
+const int kOptRows = chatwire::kSoundKinds + 1;
+const int kOptBarW = 188, kOptBarH = 24;   /* the slider with its two arrows */
 bool OpenOpt(MyGUI::Gui* gui)
 {
     DropOpt(gui);
@@ -968,18 +1146,20 @@ bool OpenOpt(MyGUI::Gui* gui)
         if (w > labelW) labelW = w;
     }
     const int closeW = Clamp((m != 0 ? Measure(m, chatwire::CloseWord()) : 50) + 40, 100, 200);
-    const int W = Clamp(labelW + kTickW + 64, 360, 640);
+    const int opW = (m != 0 ? Measure(m, chatwire::OpacityWord()) : 70) + 16;
+    const int W = Clamp((labelW > opW + kOptBarW - kTickW ? labelW : opW + kOptBarW - kTickW) + kTickW + 64, 360, 640);
     MyGUI::Widget* raw = MkRootT(gui, "Window", "Kenshi_WindowC", MyGUI::IntCoord(g_cfg.x, g_cfg.y, W, 240), kOpt);
     MyGUI::Window* win = As<MyGUI::Window>(raw);
     MyGUI::Widget* cl = win != 0 ? win->getClientWidget() : 0;
     if (cl == 0) { if (raw != 0) gui->destroyWidget(raw); return false; }
     win->setMovable(false);
     win->setCaption(MyGUI::UString(chatwire::OptionsTitle()));
-    /* the window as tall as its frame and the rows, over the middle of the chat window, wholly on screen */
-    const int clientH = kPad + chatwire::kSoundKinds * kOptRowH + kPad + kCtlH + kPad;
+    /* the window as tall as its frame and the rows; a chat lower than the window has it end where the chat does, so it is not over the
+       character panel when the chat is not */
+    const int clientH = kPad + kOptRows * kOptRowH + kPad + kCtlH + kPad;
     const int H = clientH + (raw->getHeight() - cl->getHeight());
     const int x = Clamp(g_cfg.x + (g_cfg.w - W) / 2, 0, g_vw > W ? g_vw - W : 0);
-    const int y = Clamp(g_cfg.y + (g_cfg.h - H) / 2, 0, g_vh > H ? g_vh - H : 0);
+    const int y = Clamp(g_cfg.h > H ? g_cfg.y + (g_cfg.h - H) / 2 : g_cfg.y + g_cfg.h - H, 0, g_vh > H ? g_vh - H : 0);
     raw->setCoord(MyGUI::IntCoord(x, y, W, H));
     const int cw = cl->getWidth(), ch = cl->getHeight();
     typedef void (*TickFn)(MyGUI::Widget*);
@@ -996,6 +1176,16 @@ bool OpenOpt(MyGUI::Gui* gui)
         tick->eventMouseButtonClick += MyGUI::newDelegate(kTickFns[k]);
         tick->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
     }
+    const int opTop = kPad + chatwire::kSoundKinds * kOptRowH, opX = cw - 12 - kOptBarW;
+    MyGUI::Widget* opL = Mk(cl, "TextBox", "Kenshi_GenericTextBoxFlat", 12, opTop, opX - 12 - 4, kTickH, kOpLbl);
+    MyGUI::ScrollBar* opB = As<MyGUI::ScrollBar>(Mk(cl, "ScrollBar", "Kenshi_ScrollBar", opX, opTop + (kTickH - kOptBarH) / 2, kOptBarW, kOptBarH, kOpBar));
+    if (As<MyGUI::TextBox>(opL) == 0 || opB == 0) { gui->destroyWidget(raw); return false; }
+    Style(opL, chatwire::OpacityWord(), MyGUI::Align::Left | MyGUI::Align::VCenter, Lit());
+    opL->setNeedMouseFocus(false);
+    opB->setScrollRange(101);
+    opB->setScrollPage(5);
+    opB->setScrollPosition((size_t)Clamp(g_cfg.opacity, 0, 100));
+    opB->eventScrollChangePosition += MyGUI::newDelegate(OnOpacity);
     MyGUI::Button* close = As<MyGUI::Button>(Mk(cl, "Button", "Kenshi_Button1", cw - 12 - closeW, ch - kPad - kCtlH, closeW, kCtlH, kOptClose));
     if (close == 0) { gui->destroyWidget(raw); return false; }
     close->setCaption(MyGUI::UString(chatwire::CloseWord()));
@@ -1004,7 +1194,8 @@ bool OpenOpt(MyGUI::Gui* gui)
     close->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
     g_optOpen = true;
     const MyGUI::IntCoord c = raw->getAbsoluteCoord();
-    DebugLog("[UI] rect chat options x=" + N(c.left) + " y=" + N(c.top) + " w=" + N(c.width) + " h=" + N(c.height) + " client h=" + N(ch));
+    DebugLog("[UI] rect chat options x=" + N(c.left) + " y=" + N(c.top) + " w=" + N(c.width) + " h=" + N(c.height) + " client h=" + N(ch)
+             + " slider x=" + N(opB->getAbsoluteLeft()) + " y=" + N(opB->getAbsoluteTop()) + " w=" + N(opB->getWidth()) + " h=" + N(opB->getHeight()));
     return true;
 }
 /* the clicks on the tick boxes since the last tick: an odd count flips that kind's switch (saved about a second later), and the
@@ -1057,13 +1248,18 @@ void Open(MyGUI::Gui* gui, const char* how, int to, long long now)
 void Close(MyGUI::Gui* gui, const char* why, bool clearText)
 {
     g_enterOpenHeld = false;
+    g_openPress.End();
     DropPop(gui);
     DropOpt(gui);
     if (clearText) { MyGUI::EditBox* e = As<MyGUI::EditBox>(Find(gui, kEdit)); if (e != 0) e->setCaption(MyGUI::UString("")); }
     MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
     MyGUI::Widget* r = Find(gui, kRoot);
     if (im != 0 && r != 0 && Inside(im->getKeyFocusWidget(), r)) im->resetKeyFocusWidget();   /* the game's keys work again */
+    if (im != 0 && r != 0 && Inside(im->getMouseFocusWidget(), r)) im->_resetMouseFocusWidget();   /* a wheel turn or a click with the mouse at rest is the game's at once */
+    g_recall.End();
     g_st = kStFeed;
+    g_over = false;
+    g_linesDirty = true;   /* the newest lines in view again, when the player had scrolled up */
     Layout(gui);
     ::InterlockedExchange(&g_uiUp, 0);
     DebugLog(std::string("[CHAT] box closed (") + why + ")");
@@ -1148,7 +1344,7 @@ int SendText(const std::string& typed, long long now, std::string* wire = 0)
     if (wire != 0) *wire = text;
     return SendWire(text, now);
 }
-/* the typing line sent (Enter or SEND): returns the plan, -1 when there was no line or nothing typed, kSentCommand when the line was a
+/* the typing line sent (Enter): returns the plan, -1 when there was no line or nothing typed, kSentCommand when the line was a
    command taken by this game (admin.cpp AdminTyped) and sent as no chat; *wire as SendText's */
 const int kSentCommand = -2;
 int SendFromBox(MyGUI::Gui* gui, long long now, std::string* wire = 0)
@@ -1160,7 +1356,8 @@ int SendFromBox(MyGUI::Gui* gui, long long now, std::string* wire = 0)
     if (adminauth::SlashLine(text))
     {   /* a line starting with '/' is a command, never chat - in every world, linked or not. The box is cleared and closed first, so a
            /login password leaves the typing line at once; every copy of the line made here is wiped (admin.cpp keeps the password
-           only until its proof is made). */
+           only until its proof is made). Keep takes only a known command that carries no password. */
+        g_recall.Keep(text);
         g_links.clear();
         Close(gui, "a command (not sent as chat)", true);
         if (!raw.empty()) ::SecureZeroMemory(&raw[0], raw.size());
@@ -1170,8 +1367,10 @@ int SendFromBox(MyGUI::Gui* gui, long long now, std::string* wire = 0)
         return kSentCommand;
     }
     if (text.empty()) { Close(gui, "nothing typed", true); return -1; }
-    const int plan = SendText(text, now, wire);
-    if (plan == chatwire::kPlanSend || plan == chatwire::kPlanSelfOnly) Close(gui, "sent", true);
+    std::string went;
+    const int plan = SendText(text, now, &went);
+    if (wire != 0) *wire = went;
+    if (plan == chatwire::kPlanSend || plan == chatwire::kPlanSelfOnly) { g_recall.Keep(went, g_to); Close(gui, "sent", true); }   /* kept with its links' codes */
     /* gone / not connected: the window stays open with the text in the line, to send again */
     return plan;
 }
@@ -1188,7 +1387,7 @@ void PickFirst(MyGUI::Gui* gui, long long now)
         if (chatwire::SearchMatch(WordsOf(g_in[i], now).name, g_search)) { Pick(gui, g_in[i], "search"); return; }
 }
 
-/* ---- Enter, from the key's state (as tags.cpp's Insert): only on the press, only for this game's own window ---- */
+/* ---- Enter, which sends the line, from the key's state: only on the press. The key that OPENS the chat is g_chatKey ---- */
 bool EnterPressed()
 {
     const bool down = (::GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
@@ -1207,13 +1406,11 @@ bool OtherBusy()
     MyGUI::EditBox* e = w != 0 ? w->castType<MyGUI::EditBox>(false) : 0;
     return e != 0 && !e->getEditReadOnly();
 }
-bool EnterMayOpen()
+bool KeyMayOpen()
 {
-    HWND fg = ::GetForegroundWindow();
-    DWORD pid = 0;
-    if (fg == 0 || (::GetWindowThreadProcessId(fg, &pid), pid) != ::GetCurrentProcessId()) return false;
+    if (!coop::ModKeyOwnWindow()) return false;
     /* typing elsewhere or a modal window up - this tick or at the end of the last one, so the Enter that confirms another
-       text field or closes a message box does not open the chat on the same press */
+       text field or closes a message box does not open the chat on the same press (the chat key being Enter) */
     if (OtherBusy() || g_busyPrev) return false;
     if (UiPauseMenuVisible() == 1) return false;
     return true;
@@ -1262,7 +1459,8 @@ void TakeDown(MyGUI::Gui* gui, const char* why)
     const bool had = g_st != kStNone || !g_ring.lines.empty();
     if (g_cfgDirtyMs != 0) CfgSave();   /* a change of the last second (opacity, a sound switch) is not lost with the world */
     if (gui != 0) DropAll(gui);
-    g_optOpen = false;
+    g_optOpen = false; g_overLever = false; g_over = false;
+    g_recall.Clear();
     g_ring.Clear(); g_in.clear(); g_needSeed = true; g_words.clear(); g_inRate.clear();
     g_to = chatwire::kToEveryone; g_lastSlot = -1;   /* the last player messaged is not kept past the session */
     g_st = kStNone; g_pop = false;
@@ -1270,6 +1468,60 @@ void TakeDown(MyGUI::Gui* gui, const char* why)
     if (had) DebugLog(std::string("[CHAT] taken down (") + why + ")");
 }
 
+/* the typed text and the who-to word in the colour the message will have. Set every frame: a button's skin gives its caption its own
+   colour each time the mouse comes or goes. The codes after item links in the typing line follow the colour (chatwire::Recolour). */
+void LineColourTick(MyGUI::Gui* gui)
+{
+    const int c = chatwire::ToColour(g_to);
+    const unsigned rgb = chatwire::ColourHex(c);
+    MyGUI::EditBox* e = As<MyGUI::EditBox>(Find(gui, kEdit));
+    if (rgb != g_shownRgb)
+    {
+        if (e != 0 && !g_links.empty())
+        {
+            const std::string was = e->getCaption().asUTF8(), is = chatwire::Recolour(was, g_shownRgb, rgb);
+            if (is != was) { const size_t at = e->getTextCursor(); e->setCaption(MyGUI::UString(is)); e->setTextCursor(at); }
+        }
+        g_shownRgb = rgb;
+    }
+    if (e != 0) e->setTextColour(Col(c));
+    MyGUI::Button* b = As<MyGUI::Button>(Find(gui, kToBtn));
+    if (b != 0) b->setTextColour(Col(c));
+}
+/* the arrows pressed since the last frame (up minus down): the typing line shows the player's own earlier or later sent line, or at the
+   end what they were typing, with its item links as links again. A line that may hold a password stays where it is, uncopied. */
+void RecallTick(MyGUI::Gui* gui, int steps)
+{
+    MyGUI::EditBox* e = steps != 0 ? As<MyGUI::EditBox>(Find(gui, kEdit)) : 0;
+    if (e == 0) return;
+    std::string raw = e->getCaption().asUTF8(), line = coopbug::CaptionToPlain(raw);
+    if (!raw.empty()) ::SecureZeroMemory(&raw[0], raw.size());
+    if (chatrecall::Secret(line)) { if (!line.empty()) ::SecureZeroMemory(&line[0], line.size()); return; }
+    if (!g_links.empty()) line = chatlink::Expand(line, chatlink::Prune(line, g_links), chatwire::kMaxBytes);
+    std::string show;
+    bool changed = false;
+    int to = g_to;
+    for (int i = 0; i < 40 && steps != 0; ++i)
+    {
+        if (!g_recall.Step(steps > 0, line, &show, &to)) break;
+        changed = true;
+        steps += steps > 0 ? -1 : 1;
+    }
+    if (!changed) return;
+    if (to != g_to) { g_to = to; DebugLog("[CHAT] to=" + ToLog(g_to) + " (with the recalled line)"); }
+    LineColourTick(gui);
+    g_links.clear();
+    std::string caption;
+    const std::vector<chatlink::Seg> segs = chatlink::Split(show);
+    for (size_t s = 0; s < segs.size(); ++s)
+    {
+        if (!segs[s].link) { caption += playerstab::EscapeHash(segs[s].text); continue; }
+        caption += chatlink::Tagged(segs[s].k, g_shownRgb);
+        g_links.push_back(segs[s].k);
+    }
+    e->setCaption(MyGUI::UString(caption));
+    e->setTextCursor(e->getTextLength());
+}
 void UpdateOpenBits(MyGUI::Gui* gui, long long now)
 {
     MyGUI::EditBox* e = As<MyGUI::EditBox>(Find(gui, kEdit));
@@ -1280,10 +1532,11 @@ void UpdateOpenBits(MyGUI::Gui* gui, long long now)
         g_shownTo = to;
         MyGUI::Button* b = As<MyGUI::Button>(Find(gui, kToBtn));
         if (b != 0) b->setCaption(MyGUI::UString(playerstab::EscapeHash(to)));
-        Layout(gui);   /* the TO button takes its new caption's width; Layout shows every control, so the hint is set after it */
+        Layout(gui);   /* the who-to button takes its new caption's width; Layout shows the whole row, so the hint is set after it */
     }
+    LineColourTick(gui);
     if (e != 0 && hint != 0) hint->setVisible(e->getTextLength() == 0);
-    /* typing goes to the chat while it is open: the box, or the TO list's search line */
+    /* typing goes to the chat while it is open: the box, or the who-to list's search line */
     MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
     MyGUI::Widget* root = Find(gui, kRoot);
     MyGUI::Widget* pop = Find(gui, kPop);
@@ -1305,6 +1558,7 @@ void DragTick(MyGUI::Gui* gui)
         chatwire::Cfg c = g_dragFrom;
         if (kind == 1) { c.x += dx; c.y += dy; } else { c.w += dx; c.h += dy; }
         c.opacity = g_cfg.opacity;
+        c.chosen = 1;   /* the player's own place from the first pixel on */
         c = chatwire::FitRect(c, g_vw, g_vh);
         if (c.x != g_cfg.x || c.y != g_cfg.y || c.w != g_cfg.w || c.h != g_cfg.h) { g_cfg = c; Layout(gui); }
     }
@@ -1317,7 +1571,8 @@ std::string StateLine(MyGUI::Gui* gui, long long now)
          + " opacity=" + N(g_cfg.opacity) + " shown=" + N(shown) + " place=" + PlaceWords(g_cfg) + " last=" + N(g_lastSlot)
          + " in-dropped=" + N(g_dropBad + g_dropNotMate + g_dropNotMine + g_dropFast)
          + " options=" + N(g_optOpen ? 1 : 0) + " sounds " + SoundWords() + " sound-played=" + N(g_soundPlayed[0]) + "/" + N(g_soundPlayed[1])
-         + "/" + N(g_soundPlayed[2]) + " sound-quiet=" + N(g_soundQuiet) + " sound-refused=" + N(g_soundRefused);
+         + "/" + N(g_soundPlayed[2]) + " sound-quiet=" + N(g_soundQuiet) + " sound-refused=" + N(g_soundRefused)
+         + " over=" + N(g_over ? 1 : 0) + " chosen=" + N(g_cfg.chosen == 1 ? 1 : 0) + " kept=" + N((long long)g_recall.kept.size());
 }
 
 /* ---- CHATLINK: Shift + middle-click on an item puts a link to it in the typing line ----
@@ -1366,10 +1621,9 @@ int LinkPut(MyGUI::Gui* gui, MyGUI::EditBox* e, const coop::ItemLinkFacts& f)
         DebugLog("[CHAT] link click: the line has no room for it (" + N((long long)add) + " more characters)");
         return -2;
     }
-    const MyGUI::Colour tc = e->getTextColour();
-    const unsigned lineRgb = ((unsigned)(tc.red * 255.0f + 0.5f) << 16) | ((unsigned)(tc.green * 255.0f + 0.5f) << 8) | (unsigned)(tc.blue * 255.0f + 0.5f);
+    LineColourTick(gui);   /* the line's colour is the one the code after the link goes back to */
     const size_t at = e->getTextCursor();
-    e->insertText(MyGUI::UString(chatlink::Tagged(k, lineRgb)), at);
+    e->insertText(MyGUI::UString(chatlink::Tagged(k, g_shownRgb)), at);
     e->setTextCursor(at + add);
     g_links.push_back(k);
     FocusEdit(gui);
@@ -1412,22 +1666,36 @@ void TickBody()
     int vw = 0, vh = 0;
     ViewSize(&vw, &vh);
     CfgLoad(vw, vh);
-    if (vw != g_vw || vh != g_vh) { g_vw = vw; g_vh = vh; g_cfg = chatwire::FitRect(g_cfg, vw, vh); g_layoutDirty = true; g_linesDirty = true; }
+    const bool sized = vw != g_vw || vh != g_vh;
+    if (sized) { g_vw = vw; g_vh = vh; g_cfg = chatwire::FitRect(g_cfg, vw, vh); g_layoutDirty = true; g_linesDirty = true; }
+    PlaceTick(gui, now, sized);
     JoinTick(now);
     const LONG took = ::InterlockedCompareExchange(&g_escTook, 0, 0);
     if (took != g_escSeen) { g_escSeen = took; DebugLog("[CHAT] esc took the pause menu's show"); }
     const int act = (int)::InterlockedExchange(&g_act, kActNone);
     const int esc = (int)::InterlockedExchange(&g_esc, 0);
     const int tabs = (int)::InterlockedExchange(&g_tabN, 0);
+    const int recall = (int)::InterlockedExchange(&g_recallN, 0);
     const int pickHas = (int)::InterlockedExchange(&g_pickHas, 0);
     const int openReq = (int)::InterlockedExchange(&g_openReq, 0);
     const bool enter = EnterPressed();   /* every frame, so a held key is one press */
     const bool linkClick = LinkClickPressed();   /* CHATLINK: Shift + middle-click, every frame for the same reason */
+    const unsigned chatKey = g_chatKey.Pressed();   /* every frame too */
+    if (g_openPress.key != 0) g_openPress.Look(coop::ModKeyIsDown(g_openPress.key));
+    if (g_openPress.key == 0 && g_openLetters != 0)
+    {
+        DebugLog("[CHAT] the press that opened the box was kept out of the typing line (times " + N(g_openLetters) + ")");
+        g_openLetters = 0;
+    }
     if (enter && g_st == kStOpen) g_enterOpenHeld = false;   /* a new press while the box is open is the player's own Enter */
     if (g_st != kStOpen)
     {
         if (openReq) Open(gui, "players-tab", (int)g_openSlot, now);
-        else if (enter && EnterMayOpen()) { Open(gui, "enter", g_to, now); g_enterOpenHeld = (g_st == kStOpen); }
+        else if (chatKey != 0 && KeyMayOpen())
+        {
+            Open(gui, modkeys::IsEnter(chatKey) ? "enter" : ("the key " + coop::ModKeyShown(chatKey)).c_str(), g_to, now);
+            if (g_st == kStOpen) { g_enterOpenHeld = modkeys::IsEnter(chatKey); g_openPress.Begin(chatKey); }
+        }
     }
     else
     {
@@ -1435,6 +1703,7 @@ void TickBody()
         if (pickHas) Pick(gui, (int)g_pickTo, g_pickWhy == 2 ? "name" : "list");
         for (int i = 0; i < tabs && i < 8; ++i) g_to = chatwire::TabNext(g_to, g_lastSlot);
         if (tabs > 0) DebugLog("[CHAT] to=" + ToLog(g_to) + " (tab)");
+        RecallTick(gui, recall);
         if (act == kActToList) { if (g_pop) DropPop(gui); else OpenPop(gui, now); }
         else if (act == kActOptions)
         {
@@ -1445,7 +1714,6 @@ void TickBody()
         }
         else if (act == kActOptClose) { DropOpt(gui); FocusEdit(gui); DebugLog("[CHAT] options closed (close)"); }
         else if (act == kActSearchPick) PickFirst(gui, now);
-        else if (act == kActSend) SendFromBox(gui, now);
         else if (act == kActAccept)
         {
             MyGUI::EditBox* line = As<MyGUI::EditBox>(Find(gui, kEdit));
@@ -1474,11 +1742,12 @@ void TickBody()
     if (op >= 0 && op != g_cfg.opacity)
     {
         g_cfg.opacity = (int)op;
-        MyGUI::Widget* bg = Find(gui, kBg);
-        if (bg != 0) bg->setAlpha((float)op / 100.0f);
+        ShowOpacity(gui);
         g_cfgDirtyMs = now;
     }
     if (g_layoutDirty) Layout(gui);
+    OverTick(gui);
+    WheelTick(gui);
     if ((g_linesDirty || g_builtW != ViewW(gui)) && ::InterlockedCompareExchange(&g_drag, 0, 0) != 2) RebuildLines(gui, now);
     if (g_pop && (g_popDirty || ::InterlockedExchange(&g_searchDirty, 0) != 0)) FillPopRows(gui, now);
     FadeTick(gui, now, false);
@@ -1490,7 +1759,7 @@ __declspec(noinline) void TickInner()
 {
     EscHoldOn();                 /* an ESC hold that is over ends here, so a later ESC opens the pause menu again */
     TickBody();
-    g_busyPrev = OtherBusy();    /* read by the next tick's Enter */
+    g_busyPrev = OtherBusy();    /* read by the next tick's chat key */
 }
 
 /* ---- the lever (TEST-ONLY): only fixed words and numbers, never free text ---- */
@@ -1579,7 +1848,7 @@ void TestInner(MyGUI::Gui* gui, long long now)
 size_t MaxWords(const std::string& v)
 {
     if (v == "test") return 4;   /* chattest link <n> [uid] | chattest garbage */
-    if (v == "open" || v == "click" || v == "opacity" || v == "tick") return 2;
+    if (v == "open" || v == "click" || v == "opacity" || v == "tick" || v == "over" || v == "arrow") return 2;
     if (v == "send") return 4;
     if (v == "fill" || v == "tolist") return 3;
     if (v == "move") return 5;
@@ -1608,12 +1877,22 @@ __declspec(noinline) void CmdInner()
         const int k = atoi(Arg(3).c_str());
         if (!ParseTo(Arg(1), &to) || Arg(2) != "sample" || k < 1 || k > chatwire::kSampleCount) { g_cmdResult = "error chat usage: send everyone|faction|<slot> sample <1-4>"; return; }
         if (g_st != kStOpen) Open(gui, "lever", to, now); else g_to = to;
-        MyGUI::Widget* s = Find(gui, kSend);
-        if (g_st != kStOpen || s == 0 || !FillSample(gui, k)) { g_cmdResult = "error chat not-open"; return; }
-        s->eventMouseButtonClick(s);   /* SEND's own handler: the next tick sends, as a click would */
+        MyGUI::EditBox* line = As<MyGUI::EditBox>(Find(gui, kEdit));
+        if (g_st != kStOpen || line == 0 || !FillSample(gui, k)) { g_cmdResult = "error chat not-open"; return; }
+        line->eventEditSelectAccept(line);   /* the typing line's own Enter: the next tick sends */
         g_cmdResult = "ok chat send";
         return;
     }
+#ifdef SW_DEV_BUILD
+    if (verb == "over")
+    {
+        /* the bar and the ground as if the mouse were over the chat, until `off` or the world is left: for pictures */
+        if (Arg(1) != "on" && Arg(1) != "off") { g_cmdResult = "error chat usage: over on|off"; return; }
+        g_overLever = Arg(1) == "on";
+        g_cmdResult = "ok chat over " + Arg(1);
+        return;
+    }
+#endif
     if (g_st != kStOpen && verb != "move" && verb != "opacity") { g_cmdResult = "error chat not-open"; return; }
     if (verb == "fill")
     {
@@ -1639,6 +1918,15 @@ __declspec(noinline) void CmdInner()
         g_cmdResult = "ok chat tolist rows=" + N(rows != 0 ? (long long)rows->getChildCount() - 1 : -1);
         return;
     }
+#ifdef SW_DEV_BUILD
+    if (verb == "arrow")
+    {   /* one press of the up or down arrow in the typing line: OnLineKey's own count, taken at the next tick */
+        if (Arg(1) != "up" && Arg(1) != "down") { g_cmdResult = "error chat usage: arrow up|down"; return; }
+        if (Arg(1) == "up") ::InterlockedIncrement(&g_recallN); else ::InterlockedDecrement(&g_recallN);
+        g_cmdResult = "ok chat arrow " + Arg(1);
+        return;
+    }
+#endif
     if (verb == "tab") { ::InterlockedIncrement(&g_tabN); g_cmdResult = "ok chat tab"; return; }
     if (verb == "click")
     {
@@ -1670,7 +1958,7 @@ __declspec(noinline) void CmdInner()
     if (verb == "move")
     {
         chatwire::Cfg c;
-        c.x = atoi(Arg(1).c_str()); c.y = atoi(Arg(2).c_str()); c.w = atoi(Arg(3).c_str()); c.h = atoi(Arg(4).c_str()); c.opacity = g_cfg.opacity;
+        c.x = atoi(Arg(1).c_str()); c.y = atoi(Arg(2).c_str()); c.w = atoi(Arg(3).c_str()); c.h = atoi(Arg(4).c_str()); c.opacity = g_cfg.opacity; c.chosen = 1;
         if (Arg(4).empty()) { g_cmdResult = "error chat usage: move <x> <y> <w> <h>"; return; }
         g_cfg = chatwire::FitRect(c, g_vw > 0 ? g_vw : 1280, g_vh > 0 ? g_vh : 720);
         g_layoutDirty = true; g_linesDirty = true;
@@ -1707,7 +1995,7 @@ __declspec(noinline) void CmdInner()
         g_cmdResult = "ok chat tick " + N(k);
         return;
     }
-    g_cmdResult = "error chat usage: open|send|fill|tolist|tab|click|opacity|move|esc|close|options|tick|state";
+    g_cmdResult = "error chat usage: open|send|fill|tolist|tab|click|opacity|move|esc|close|options|tick|over|arrow|state";
 }
 __declspec(noinline) void CmdCatching() { try { CmdInner(); } catch (...) { g_cmdResult = "error chat threw"; } }
 /* a C++ throw out of the frame work: counted (ChatTick turns the chat off at the third), one log line at most every 5 s */

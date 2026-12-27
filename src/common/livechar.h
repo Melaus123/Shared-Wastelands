@@ -139,6 +139,38 @@ inline const char* FingerprintName(int f)
 {
     return f == kFpSame ? "same" : f == kFpDiffers ? "differs" : f == kFpUnknown ? "unknown" : "?";
 }
+// The mod's table holds a row of THIS game's own person (his uid, his handle, his fingerprint) at an address, and a body stands there
+// now. The engine hands the memory of a removed person to the next one it makes, so the address alone never says who the body is:
+//   rowAway         - the row is withdrawn (its handle stopped resolving) and the adoption sweep meets the body; otherwise the row still
+//                     stands and the liveness check read another handle on the body;
+//   own / player    - this game runs the row's uid / the uid or the body is a player's character: only an own person who is no player's
+//                     is ever judged. Another game's copy keeps its own road (NotStoredJudge, then a fresh copy asked of its owner);
+//   bodyRead        - the body's CHARACTER handle was read;
+//   stored          - the row stored a handle. None stored proves nothing;
+//   sameSerial      - the body's serial is the stored one;
+//   fingerprint     - FingerprintOf, the row's witnesses against the body's;
+//   newResolvesSelf - the engine's registry resolves the body's handle to this address.
+// kReusedKeep: the row is kept as it is (the person came back, has a new handle, or nothing says otherwise). kReusedNew: another person -
+// the row's uid is finished and the body gets an id of its own. kReusedAskLater: the body does not read yet - asked again at the next
+// sweep. A withdrawn row must be proven (the serial or the fingerprint); a standing one is kept unless it is disproven.
+enum ReusedRow { kReusedKeep = 0, kReusedNew = 1, kReusedAskLater = 2 };
+inline int ReusedRowJudge(bool rowAway, bool own, bool player, bool bodyRead, bool stored, bool sameSerial, int fingerprint, bool newResolvesSelf)
+{
+    if (!own || player) return kReusedKeep;
+    if (!bodyRead) return rowAway ? kReusedAskLater : kReusedKeep;
+    if ((stored && sameSerial) || fingerprint == kFpSame) return kReusedKeep;
+    if (rowAway) return kReusedNew;
+    return (stored && fingerprint == kFpDiffers && newResolvesSelf) ? kReusedNew : kReusedKeep;
+}
+// THE SQUAD'S RECORD WHEN THE NEW PERSON HAS AN ID OF ITS OWN (kReusedNew): a record written while the old row stood lists the old uid under
+// the new body's own handle, and its stored part is that body's. Left there beside the new uid it is one person under two uids, which no
+// game lays (personrec.h kAsmDoubled). listedForBody - the uid the record of the squad the body stands in lists for exactly the body's
+// handle (uidkeep::Find; 0 none); oldLives - oldUid has another body in this game. true = oldUid goes on that squad's gone list. An entry
+// under another handle, or in another squad's record, is a person who may only sleep: it stays.
+inline bool ReusedTellsGone(unsigned int listedForBody, unsigned int oldUid, unsigned int newUid, bool oldLives)
+{
+    return oldUid != 0 && newUid != 0 && newUid != oldUid && listedForBody == oldUid && !oldLives;
+}
 // The names the REPORT line prints, in Verdict order.
 inline const char* VerdictName(int v)
 {

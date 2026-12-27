@@ -50,12 +50,12 @@ typedef char M13EnetSizesAgree[(sizeof(ENetProtocolHeader) == coopbundle::kEnetP
    on the wire (unreliable) or acknowledged (reliable), so count/bytes are what ENet still holds for this link; freed counts
    every packet ENet let go (KeepServiced's ackedPackets is its rise during the helper's passes). */
 // PROBE-START: P199 - the link's live-wait stamps, closed or lost here when ENet frees a packet (p199 0 = none), and the link's peer (P199b: is it still up?); the original line, plus p199 / p199Peer
-struct SbNetQ { long long count, bytes, freed, freedBytes; p199::Link* p199; ENetPeer** p199Peer; SbNetQ() : count(0), bytes(0), freed(0), freedBytes(0), p199(0), p199Peer(0) {} };   /* T-1118 (b): freedBytes = every byte ENet let go - the drain rate (livefirst::Rate) */
+struct SbNetQ { long long count, bytes, freed, freedBytes, freedSure; p199::Link* p199; ENetPeer** p199Peer; SbNetQ() : count(0), bytes(0), freed(0), freedBytes(0), freedSure(0), p199(0), p199Peer(0) {} };   /* T-1118 (b): freedBytes = every byte ENet let go - the drain rate (livefirst::Rate); freedSure = the guaranteed ones of them (acknowledged) */
 // PROBE-END: P199
 void SbOnPacketFree(ENetPacket* p)
 {
     SbNetQ* q = (SbNetQ*)p->userData;
-    if (q != 0) { --q->count; q->bytes -= (long long)p->dataLength; ++q->freed; q->freedBytes += (long long)p->dataLength; }
+    if (q != 0) { --q->count; q->bytes -= (long long)p->dataLength; ++q->freed; q->freedBytes += (long long)p->dataLength; if ((p->flags & ENET_PACKET_FLAG_RELIABLE) != 0) q->freedSure += (long long)p->dataLength; }
     // PROBE-START: P199 - a stamped packet freed: on the wire or acknowledged (flag SENT) closes its stamps; one freed unsent
     // P199b: was dropped by ENet's throttle while the peer is up, or went with the link once ENet reset the peer (DISCONNECTED first)
     if (q != 0 && q->p199 != 0)
@@ -156,7 +156,7 @@ public:
           sbDirect_(0), sbWaited_(0), sbCoalesced_(0), sbEpisodes_(0), sbDropped_(0), sbSendFailed_(0), sbWaitMax_(0), liveDir_(coopsb::kDirNoLive), tallyLink_(nettally::kLinkSession),
           bundle_(false), bnSendFailed_(0), bnRecvBundles_(0), bnRecvBundled_(0), bnRecvBad_(0), bnLinksOn_(0), udpPackets_(0), udpBytes_(0), bytesOut_(0), bytesIn_(0),
           keepThread_(0), ks_(new KeepShared()), keepLeaked_(false),
-          lfChunksIn_(0), lfJoinedIn_(0), lfJoinFault_(0), lfJoinDup_(0), lfAheadMaxMs_(0), lfCutLines_(0), lfHandOn_(false)
+          lfChunksIn_(0), lfJoinedIn_(0), lfJoinFault_(0), lfJoinDup_(0), lfAheadMaxMs_(0), lfCutLines_(0), lfHandOn_(false), lookupError_(0)
     {
         ::InitializeCriticalSection(&ks_->cs);
         ks_->wake = 0; ks_->on = 0; ks_->quit = 0; ks_->owner = this;
@@ -211,9 +211,12 @@ public:
         return true;
     }
 
+    int LookupError() const { return lookupError_; }
+
     bool Join(const std::string& address, unsigned short port, std::string* errOut)
     {
         Guard g(this);   /* T-1118 (a): the link's lock */
+        lookupError_ = 0;
         if (!EnsureEnet(errOut)) return false;
         Disconnect();
 
@@ -227,10 +230,14 @@ public:
         host_->mtu = coopbundle::kLinkMtu;   /* T-1572 (F2427): 1200, not ENet's 1392 - a VPN path that drops larger datagrams stalled the link (sendbundle.h kLinkMtu) */
         BenchCap();
 
+        /* The look-up blocks this thread until Windows answers (gethostbyname: a name nobody knows can take seconds). */
         ENetAddress addr;
+        ::WSASetLastError(0);
         if (enet_address_set_host(&addr, address.c_str()) != 0)
         {
-            if (errOut) *errOut = "cannot resolve address '" + address + "'";
+            const int e = ::WSAGetLastError();
+            lookupError_ = (e != 0) ? e : -1;
+            if (errOut) *errOut = "cannot resolve address '" + address + "' (Windows error " + N(e) + ")";
             enet_host_destroy(host_); host_ = 0;
             state_ = LINK_FAILED;
             return false;
@@ -372,6 +379,7 @@ public:
                              + " ms, maximum " + N(tMaxMs_) + " ms (a world load stalls this socket; ENet's 5 s default dropped a test run's link)");
                 }
                 lfRate_.ForgetRoundTrip();   /* T-1168 (c): the lowest round trip is this connection's own */
+                lfRateSure_.ForgetRoundTrip(); lfPace_ = livefirst::Pace();   /* and whether its line is full */
                 if (::InterlockedCompareExchange(&s_ntOff, 0, 0) != 0)   /* T-1168 (c): the shipped terms, set now the connection is complete (never before: protocol.c 960-962) */
                 {
                     NtApplyPeer(ev.peer, netthrottle::kShippedMode);
@@ -433,7 +441,7 @@ public:
             it.kind = livefirst::KindOf((unsigned int)type, data, len, livefirst::kDirUp);   /* T-1118 (c): measured (the BULK line, sendbound.h) */
             it.listOnly = livefirst::ListOnly((unsigned int)type, data, len, livefirst::kDirUp);
             if (lfHandOn_ && (unsigned int)type == livefirst::kMsgChunk && ch == CH_RELIABLE)   /* stage 2: a joiner's piece the bridge hands on (never cut again) */
-                it.barrier = lfHandOnUp_.LastOfBarrier(data, len, livefirst::kDirUp);
+                coopsb::HandOnItem(&lfHandOnUp_, data, len, livefirst::kDirUp, &it);   /* its line, its barrier, and what a big live message's last piece holds back */
             it.len = buf.size();
             LfTick();
         }
@@ -457,7 +465,7 @@ public:
         }
         it.bytes.swap(buf);
         // PROBE-START: P199 - a live frame that waits carries its hand-over time
-        it.p199At = p199t0;
+        it.p199At = (ch == CH_RELIABLE || !box_.Paced()) ? p199t0 : 0.0;   /* not a position waiting for its turn on a full line */
         // PROBE-END: P199
         if (box_.Put(it)) ++sbCoalesced_;
         ++sbWaited_;
@@ -569,6 +577,14 @@ public:
         lfRate_.Note(now, netq_.freedBytes, box_.RestWaiting(), box_.Count() > 0);   /* T-1168: other frames waiting count, raise-only */
         if (peer_ != 0) lfRate_.NoteRoundTrip(now, (double)peer_->roundTripTime / 1000.0);   /* T-1168 (c): the lowest, not the current one (it grows with the queue) */
         box_.SetBudget(lfRate_.BudgetLowest());
+        if (peer_ == 0) return;
+        /* a full line (livefirst.h Pace): the budget from the guaranteed bytes alone, and positions take turns with them (sendbound.h SetPace) */
+        lfRateSure_.Note(now, netq_.freedSure, box_.RestWaiting(), box_.Count() > box_.LooseCount());
+        if (!lfPace_.Full()) lfRateSure_.NoteRoundTrip(now, (double)peer_->roundTripTime / 1000.0);   /* a full line's queue stands for minutes: its round trip is no line's, and would raise the budget that makes it */
+        livefirst::Pace::Counts pc; pc.answered = netq_.freedSure; pc.loose = netq_.freedBytes - netq_.freedSure; pc.replaced = box_.PositionsReplaced(); pc.sent = peer_->reliableSent; pc.unanswered = peer_->reliableLost; pc.late = peer_->reliableLate;
+        lfPace_.Note(now, pc, (long long)peer_->reliableDataInTransit, box_.Count() > box_.LooseCount(), box_.PositionWaitNow());
+        if (lfPace_.Full()) box_.SetBudget(lfRateSure_.BudgetLowest());
+        box_.SetPace(lfPace_.Full(), lfPace_.PositionsPerSec());
     }
     /* What a live message handed over now waits behind in ENet: the bytes ENet has not put on the wire for this link (both of its
        outgoing lists; each command's fragmentLength is its share of a packet, a resend waiting there included) and the open bundles it
@@ -658,7 +674,7 @@ public:
                 : N(netq_.count) + " packet(s) / " + N(netq_.bytes) + " bytes wait in ENet";
             DebugLog(std::string("[net] the ") + SbLinkName() + " is CONGESTED - " + held + " (full at "
                      + N(coopsb::kNetCountMax) + " / " + N(coopsb::kNetBytesMax) + "). Reliable messages WAIT in order; an unreliable MOVE or STATE passes them and waits only while ENet's"
-                     " queue is full, newest per character; nothing reliable is dropped (episode " + N(sbEpisodes_) + "; the first 5 and every 100th are logged)");
+                     " queue is full, or for its turn while the line itself is full, newest per character; nothing reliable is dropped (episode " + N(sbEpisodes_) + "; the first 5 and every 100th are logged)");
         }
         else if (e < 0 && coopsbLogThis(sbEpisodes_))
             DebugLog(std::string("[net] the ") + SbLinkName() + " is no longer congested - every waiting message has gone to ENet (episode " + N(sbEpisodes_) + ")");
@@ -748,7 +764,17 @@ public:
         const long long wm = sbWaitMax_; sbWaitMax_ = box_.Count();
         return " sendBound[waitNow,waitBytesNow,waitMax,netQueued,netBytes,direct,waited,coalesced,episodes,droppedAtClose,sendFailed]="
              + N(box_.Count()) + "," + N(box_.Bytes()) + "," + N(wm) + "," + N(netq_.count) + "," + N(netq_.bytes) + "," + N(sbDirect_)
-             + "," + N(sbWaited_) + "," + N(sbCoalesced_) + "," + N(sbEpisodes_) + "," + N(sbDropped_) + "," + N(sbSendFailed_) + LfToken();
+             + "," + N(sbWaited_) + "," + N(sbCoalesced_) + "," + N(sbEpisodes_) + "," + N(sbDropped_) + "," + N(sbSendFailed_) + LfToken() + UpLineToken();
+    }
+
+    /* upLine[full,fullTimes,lineKBs,posWaitMs,stateWaitMs] on the world-server link only: whether this game's line TO the world server is full now, how often it became
+       full since the connection began, what it delivers (livefirst.h Pace), and the longest a position and a health
+       state waited for its turn since the last REPORT. The other way is the world server's own lineState[...]. */
+    std::string UpLineToken()
+    {
+        if (!box_.LiveFirst()) return std::string();
+        return " upLine[full,fullTimes,lineKBs,posWaitMs,stateWaitMs]=" + N(lfPace_.Full() ? 1 : 0) + "," + N((long long)lfPace_.Times()) + "," + N((long long)(lfPace_.LinePerSec() / 1024.0))
+             + "," + N((long long)(box_.TakePositionWaitMax() * 1000.0)) + "," + N((long long)(box_.TakeStateWaitMax() * 1000.0));
     }
 
     /* T-1118 (b): liveFirst[piecesOut,cutOut,piecesIn,joinedIn,joinFault,joinDup,livePassed,liveWaited,barrierHeld,liveWaitMaxMs,aheadMaxMs,budget,rateKBs,announceQueued,announceSent,announceMaxWaitMs,gateHeld]
@@ -1167,11 +1193,14 @@ private:
     mutable linkkeep::Pass keepPass_;   /* what the helper did in the open window; lockWaitMaxUs is written by LockIn (main thread only) */
     /* T-1118 (b): the live-first mode (world-server link): the drain rate, the joiner of the world server's pieces, the counters */
     livefirst::Rate lfRate_;
+    livefirst::Rate lfRateSure_;   /* the guaranteed bytes alone - the budget's measure while the line is full */
+    livefirst::Pace lfPace_;       /* whether this link's line is full, and what positions may take of it then */
     livefirst::Joiner lfJoin_;
     livefirst::Stats lfStats_;
     long long lfChunksIn_, lfJoinedIn_, lfJoinFault_, lfJoinDup_, lfAheadMaxMs_, lfCutLines_;
     bool lfHandOn_;                 /* T-1118 (b) stage 2: the host's bridge's link - CHUNKs are handed up and sent on, never joined or cut here */
-    livefirst::HandOn lfHandOnUp_;  /* which joiner's piece handed on is the last of a barrier (JOIN_STAGE) */
+    int  lookupError_;              /* the last Join's failed address look-up (transport.h LookupError), 0 none */
+    livefirst::HandOn lfHandOnUp_;  /* the joiner's message whose pieces it is handing on */
     // PROBE-START: P199 - the stamps (under the link's lock), the stamp being handed over now, the packet ENet took last, the last round trip read
     p199::Link p199_;
     int p199Cur_;

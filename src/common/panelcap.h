@@ -69,6 +69,48 @@ inline std::string Status(const std::string& body, const std::string& why)
     return why.empty() ? "ok panelshow " + body : "error panelshow " + body + " (" + why + ")";
 }
 
+/* THE TEST-ONLY `panelshow goal` LEVER: the goal lines the panel of one watched character was given. how: goalshown::kShow*; word: 1 =
+   its runner's goal is known here, 0 = a copy with none yet, -1 = not a copy; type: the task type received; shown: the text the panel
+   got; own: the engine's own answer for the same character at the same moment. */
+struct GoalSeen
+{
+    long long lines;        /* goal lines given to the panel */
+    int changes;            /* times one of the five below changed after the first line */
+    int how, word, type;
+    std::string shown, own;
+    unsigned int saidAt;    /* the tick count of the last line logged */
+    GoalSeen() : lines(0), changes(0), how(0), word(-1), type(0), saidAt(0) {}
+};
+const unsigned int kGoalSayMs = 1000;
+
+/* one goal line given to the panel; 1 = log it (the first one, a changed one, or a second since the last logged) */
+inline int NoteGoal(GoalSeen* s, int how, int word, int type, const std::string& shown, const std::string& own, unsigned int now)
+{
+    const bool first = s->lines == 0;
+    const bool changed = !first && (s->how != how || s->word != word || s->type != type || s->shown != shown || s->own != own);
+    ++s->lines;
+    if (changed) ++s->changes;
+    s->how = how; s->word = word; s->type = type; s->shown = shown; s->own = own;
+    if (!first && !changed && now - s->saidAt < kGoalSayMs) return 0;
+    s->saidAt = now;
+    return 1;
+}
+inline std::string GoalBody(unsigned int uid, const GoalSeen& s)
+{
+    std::ostringstream o;
+    o << "uid=" << uid << " shown='" << s.shown << "' own='" << s.own << "' from=" << (s.how == 2 ? "runner" : s.how == 1 ? "runner-none" : "own")
+      << " copy=" << (s.word < 0 ? 0 : 1) << " received=" << (s.word == 1 ? 1 : 0) << " type=" << s.type << " lines=" << s.lines << " changes=" << s.changes;
+    return o.str();
+}
+/* why the watch proved nothing, "" = the panel showed a goal line. cut: the watch was cut short; clicked: 1 = the click was made */
+inline std::string GoalWhy(int clicked, long long lines, const std::string& cut)
+{
+    if (!cut.empty()) return cut;
+    if (clicked != 1) return "the click on the character was not made";
+    if (lines <= 0) return "the panel built no goal line for that character (the info panel is hidden, or shows another one)";
+    return std::string();
+}
+
 }   /* namespace panelcap */
 
 #endif

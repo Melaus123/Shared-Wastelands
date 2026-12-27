@@ -32,6 +32,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include "clockmath.h"   /* DateNotOfThisClock */
 
 namespace coopbar {
 
@@ -228,11 +229,14 @@ inline int BarParseLine(const std::string& line0, BarTable* t)
 
 // THE DUE DECISION (design s2 step 3; the nearby rule and the owed-list test are the caller's, they need the engine).
 // 1 = due, 0 = not yet, -1 = no world clock. `forced` is the TEST verb `refill now`: it skips the timer only.
-inline int RefillDue(double nowHours, double lastFilled, int forced)
+// A last fill is always stamped as now, so on the world's clock none lies ahead (bound 0, coopclock::DateNotOfThisClock): one that
+// does was stamped on a faster clock, and the bar is due - its next top-up stamps it right. clockIsWorlds 0 = that is not judged.
+inline int RefillDue(double nowHours, double lastFilled, int forced, int clockIsWorlds = 0)
 {
     if (nowHours < 0.0) return -1;
     if (forced != 0) return 1;
     if (lastFilled < 0.0) return 1;   /* recorded but never stamped: nothing to wait for */
+    if (coopclock::DateNotOfThisClock(clockIsWorlds, lastFilled, nowHours, 0.0) != 0) return 1;
     return (nowHours - lastFilled >= kRefillPeriodHours) ? 1 : 0;
 }
 // refill3 (T382): the rate limit of a forced town's "skipped at its check-up" line - the first is shown at once, then one per

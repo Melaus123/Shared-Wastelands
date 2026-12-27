@@ -210,8 +210,9 @@ enum MsgType
     // captor's slaver. The owner holds the taken objects until it (or a link loss) and then destroys those / puts the rest back.
     // RELIABLE. (src/common/capturewire.h)
     MSG_CAPTURE_PLACED = 62,
-    // P104 fix (session protocol 104): SHOT (the shooter's owner -> the victim's owner): a crossbow bolt our character fired
-    // struck the other game's character (a COPY here, whose engine damage C2-b skips). The owner plays the hit through
+    // P104 fix (session protocol 104): SHOT (the game that decides the shot -> the victim's owner; the shooter's owner, or of a shot at
+    // another game's player character that target's owner - shotgate.h): a bolt struck the other game's character (a COPY here, whose
+    // engine damage C2-b skips). The owner plays the hit through
     // MedicalSystem::addWound. RELIABLE. victim u32 | shooter u32 | the bolt's rec 4 x f32 | flags u8   (src/common/shotwire.h)
     MSG_SHOT          = 63,
     // M5b (session protocol 107): PEER_SLOT (each game -> its session peer): this game's permanent notebook slot, once the
@@ -290,7 +291,8 @@ enum MsgType
     // stream's road; taken only for a copy of the shooter, from the game that runs it): its engine fired one bolt at that target.
     // Each one makes that game fire its copy's real bolt at that target, the copy's own engine fires being held (combat.cpp
     // ShotFireDrain, detour_p104Shoot). RELIABLE.
-    //   shooter u32 | target u32 (0 = no replicated character) | aim xyz f32 | target's position xyz f32   (src/common/shotgate.h)
+    //   shooter u32 | target u32 (0 = no replicated character) | aim xyz f32 | target's position xyz f32 [| 2 u8: the target's game
+    //   decides the whole shot] [| the turret]   (src/common/shotgate.h)
     MSG_SHOT_FIRED = 82,
     // FIGHT_CHOICE (T-1101 design (c) build A, game-to-game protocol 187; the owner's game -> its character's area, on SWING's road
     // and lane, so it never overtakes a SWING / SWING_END sent before it): the fight decide step of one of this game's player
@@ -381,6 +383,9 @@ public:
     // Both are non-blocking; watch State() / poll for MSG_WELCOME.
     virtual bool Host(unsigned short port, std::string* errOut) = 0;
     virtual bool Join(const std::string& address, unsigned short port, std::string* errOut) = 0;
+    /* Why the last Join could not look its address up: Windows' error code (-1 = it gave none), 0 = the look-up was not what failed.
+       Defaulted: a backend that looks no name up (Steam) never says so. MAIN THREAD. */
+    virtual int LookupError() const { return 0; }
 
     virtual void Disconnect() = 0;
 

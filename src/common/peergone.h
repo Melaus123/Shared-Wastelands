@@ -281,7 +281,7 @@ const char* const kHowQuit = "left (quit)";
 inline int HowIsCleanQuit(const char* how) { return (how != 0 && std::strcmp(how, kHowQuit) == 0) ? 1 : 0; }
 /* the leave a --keep-running world server takes at a game's SESSION_CLOSING (store_main.cpp OnLive). T-1552 re-check of fold 3: IT
    KEEPS THE kGraceSec HOLD (main's behaviour). The game sends SESSION_CLOSING at the START of NoteQuitting (store.cpp), before its last
-   records are drained, on the LIVE line that may pass waiting records (livefirst.h), and at sites whose quit can still be withdrawn
+   records are drained - behind the records put before it only (livefirst.h: the REST line) -, and at sites whose quit can still be withdrawn
    (close, tick, sleep) - so no flush here can promise its last records went first, nor that the quit is real. A QUIT_BYE comes after
    the last records on the REST line, at a final site only; on a world kept running the link is already closed at SESSION_CLOSING, so
    that game's QUIT_BYE is never read and its news waits the hold. */

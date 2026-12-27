@@ -32,7 +32,7 @@ inline int LevelOf(float relation, bool allyFlag)
     return kNeutral;
 }
 
-/* The worse of the two directions. A direction that could not be read does not count; when neither could, neutral. */
+/* The worse of two levels (a PLAYERS tab row whose stance in effect is not known; the tag itself shows the stance in effect). A level that could not be read does not count; when neither could, neutral. */
 inline int WorseLevel(int a, int b)
 {
     const bool ha = a >= kFriendly && a <= kHostile, hb = b >= kFriendly && b <= kHostile;

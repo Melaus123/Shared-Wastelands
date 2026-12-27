@@ -266,7 +266,7 @@ inline int GidCarryOver(std::vector<std::string>* names, int sx, int sy, unsigne
    named item over), and its 4,096 rows are not to be filled with loose loot. The id is kept here by the item's address while it lies
    within kRecIdWindowTenths flat of where it was seen, same sid (an address reused by another object is another item), so every
    record write and the item's first publish (items.cpp GrNamePublish takes it from here) carry one id. */
-struct RecIdRow { coopground::GroundKeyParts cur; unsigned long long id; int area; };
+struct RecIdRow { coopground::GroundKeyParts cur; unsigned long long id; int area; coopground::ObjId obj; };
 typedef std::map<const void*, RecIdRow> RecIdMap;
 const long long kRecIdWindowTenths = 50;
 inline unsigned long long RecIdOf(const RecIdMap& m, const void* addr, const coopground::GroundKeyParts& cur)
@@ -281,6 +281,22 @@ inline void RecIdPut(RecIdMap* m, const void* addr, const coopground::GroundKeyP
     if (addr == 0 || id == 0) return;
     RecIdRow r; r.cur = cur; r.id = id; r.area = area;
     (*m)[addr] = r;
+}
+/* a walk of the ground saw the item at `addr` lying at `cur`, its own words `obj`: the id kept for it follows it, as a name does (groundname.h
+   NameFollowPlan) - within the window, or the very object however far it slid. Its area is where it lies now. 1 = followed past the window */
+inline int RecIdFollow(RecIdMap* m, const void* addr, const coopground::GroundKeyParts& cur, const coopground::ObjId& obj)
+{
+    const RecIdMap::iterator it = m->find(addr);
+    if (addr == 0 || it == m->end()) return 0;
+    RecIdRow& r = it->second;
+    const long long d2 = coopground::GroundKeyDist2XZ(r.cur, cur);
+    if (d2 < 0) return 0;   /* another sid */
+    if (coopground::ObjIdDiffer(r.obj, obj) != 0) { m->erase(it); return 0; }   /* the address holds another object now */
+    const int within = (d2 <= kRecIdWindowTenths * kRecIdWindowTenths) ? 1 : 0;
+    if (within == 0 && coopground::ObjIdSame(r.obj, obj) == 0) return 0;
+    r.cur = cur; r.area = cur.sx * 64 + cur.sy;
+    if (obj.ok != 0) r.obj = obj;
+    return within == 0 ? 1 : 0;
 }
 inline int RecIdForget(RecIdMap* m, const void* addr) { return m->erase(addr) != 0 ? 1 : 0; }
 /* an area's whole record write saw `seen`: that area's rows for any other address are dropped. Returns the rows dropped. */

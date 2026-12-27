@@ -17,10 +17,11 @@
 // dead character's (handSerial, in the snapshot) and the brought-back character's (newSerial, in the TAKE). After a world load,
 // with a TABLE from this link and the world running, every LIVING character of this player's faction is read (when a TABLE
 // arrives and once after each load): a listed row whose character is alive in the loaded world goes (ALIVE - the save predates
-// the death; never a named character's row, which follows the world server's unique state), and, once per world load, each of
-// this player's pending bring-backs is SAVED when its new character is in the loaded world (by serial, or by name + template +
-// race), UNDOne when it is not - a named character's only when the loaded world proves the save predates it (fallenwire.h
-// Reconcile). When this game's own save of its profile finishes, the bring-backs made in this world since its last save are SAVED.
+// the death; never a named character's row, which follows the world server's unique state). Each of this player's pending
+// bring-backs made in an earlier world is judged by facts (SettlePending; fallenwire.h PendJudge), whether or not anybody is alive:
+// SAVED when its new character is alive here, UNDOne when no record of this load and no squad of its save has him, else it waits
+// and is looked at again on an event. When this game's own save of its profile finishes, the bring-backs made in this world since
+// its last save are SAVED.
 // TEST-ONLY `resurrect killlast`: the character this lever last brought back dies (the kill lever's death steps).
 // TEST-ONLY `resurrect killother <uid>`: the first living character of this player's faction this game drives, other than <uid>
 // and other than a character this lever brought back in this world, dies (the same death steps).
@@ -71,9 +72,11 @@
 // the row named by its uid, the squadmate the player picked and the price the confirm box showed (a different price refuses).
 // ResurrectTabRead and ResurrectFreeMates are the tab's reads. A snapshot also keeps the in-game day (store.cpp StoreGameDay)
 // and how the death came (fallenwire.h DeathWhy, from the character's MedicalSystem blood and hunger).
-// THE CAMERA ROAD (fallentab.h CameraRoadOffered): while this player has no living character, ResurrectBringBackHere takes
-// BringBack's road at the ground point the camera is looking at: the same option / link / loading / waiting / price / money
-// checks; the camera is never moved. The spot is the first safe one of the camera's point and the rings round it (CameraSpot:
+// THE CAMERA ROAD (fallentab.h CameraRoadOffered): while none of this player's characters is alive, or none is free,
+// ResurrectBringBackHere takes BringBack's road at the ground point the camera is looking at: the same option / link / loading /
+// waiting / price / money checks, except that the price is not asked when every living character is captive and the money is short
+// of it (fallentab.h PriceWaived); the camera is never moved. /revive takes it too.
+// The spot is the first safe one of the camera's point and the rings round it (CameraSpot:
 // the camera's own area loaded here, the terrain's height, no building of its areas within 30 m; characters nearby, enemies
 // too, are not judged on this road); the game's character limit refuses on both roads (CharacterLimitPod); the character is made in a NEW squad
 // of the player's faction (Faction::spawnEmptySquad(no template, permanent, the spot) - the squad screen's "Add squad" road,
@@ -177,13 +180,21 @@ std::vector<AddWait> g_addWait;          // ADDs the world server has not listed
 std::map<unsigned int, unsigned int> g_old046;   // DEV lever `resurrect old046`: uid killed -> the uid its fallen row carries (its own, or `id <n>`); taken at its snapshot
 #endif
 std::vector<unsigned int> g_unsaved;     // rows brought back in this world since this game's last finished save
+std::map<unsigned int, unsigned int> g_backRowOf;   // a character brought back in this world -> the uid of the row it came from (ResurrectLeftForGood)
 std::vector<unsigned int> g_savedOwed;   // bring-backs a finished save holds, until a TABLE no longer shows them pending
 int g_savedOwedGen = -1;                 // the link the owed SAVED last went out on
 unsigned int g_savedOwedMs = 0;         // and when (sent again after swfallen::kRetryMs until a TABLE no longer shows them pending)
 std::vector<swfallen::Fallen> g_table;   // the last TABLE's listed rows as the world server sent them
 bool g_reconWanted = true;               // the list's checks are owed: a TABLE arrived, or a world was loaded
 unsigned int g_lastBackUid = 0;          // the character the lever last brought back (TEST: resurrect killlast)
-int g_worldEpoch = 0, g_reconEpoch = -1; // world loads seen / the one whose pending bring-backs were settled
+int g_worldEpoch = 0, g_reconEpoch = -1; // world loads seen / the one whose first look at the listed rows was logged
+bool g_pendWanted = true;                // the pending bring-backs are to be judged: a TABLE arrived, a world was loaded, or an event came
+int g_pendWaiting = 0;                   // the rows an event can still settle, at the last look ...
+long long g_pendSig = -1;                // ... and the events' state then (PendSig)
+std::map<unsigned int, std::pair<int, unsigned int> > g_pendSent;  // uids answered (SAVED or UNDO) in this world -> the link it went out on and when: not judged again until PendAskAgain
+std::map<unsigned int, unsigned int> g_pendClaims;   // a living character's hand serial -> the pending row he answers for, in this world (swfallen::PendJudge)
+std::set<std::pair<unsigned int, int> > g_pendSaid;   // (uid, reason) of the waits said in this world: each reason once per row
+long long g_pendLooks = 0, g_pendWaits = 0, g_pendClosed = 0, g_pendNotSent = 0;   // looks that judged a row / waits said / undone after a closed record / answers not sent
 long long g_aliveSent = 0, g_savedSent = 0, g_undoSent = 0, g_addsResent = 0, g_addsDropped = 0, g_reconRuns = 0;
 int g_tableGen = -1, g_askedGen = -1;    // StoreLinkGen() of the link the copy came from / an ASK went on since it was cleared (-1 none)
 std::string g_tableSaid;
@@ -718,6 +729,38 @@ void OwnFactionRows(std::vector<swfallen::SquadRow>* rows, std::vector< ::Charac
         chars->push_back(c);
     }
 }
+// The living ones of OwnFactionRows' rows by kind, each one's states read now (ReadMate, as the drop-down's): what the camera road's
+// rule judges (fallentab.h CameraRoadOffered, PriceWaived). A living character of this player's faction with no uid (just loaded, or the
+// uid table is full) is in no row: it counts as unread, as it may be free. So does a loaded-characters list that cannot be walked.
+swtab::OwnTally TallyRows(const std::vector<swfallen::SquadRow>& rows, const std::vector< ::Character*>& chars)
+{
+    swtab::OwnTally t;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        if (!rows[i].alive) continue;
+        swfallen::MateState m;
+        ReadMate(chars[i], FindSpawnedUid(chars[i]), &m);
+        swtab::TallyAdd(&t, swtab::OwnKindOf(m));
+    }
+    if (coop::GameWorldPtr() == 0) { swtab::TallyAdd(&t, swtab::kOwnUnread); return t; }
+    const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+    if (all.size() > 20000) { swtab::TallyAdd(&t, swtab::kOwnUnread); return t; }
+    for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        ::Character* const c = LiveCharacter(*it);
+        if (c == 0 || FindSpawnedUid(c) != 0 || !IsPlayerFaction(FactionPod(c))) continue;
+        swfallen::MateState m;
+        ReadMate(c, 0, &m);
+        if (m.dead != 1) swtab::TallyAdd(&t, swtab::OwnKindOf(m));   /* no uid: OwnKindOf answers unread */
+    }
+    return t;
+}
+// The one place the tab, the bring-back and `resurrect price` ask whether the price is dropped: money the load has not laid yet is
+// judged as not read (fallentab.h MoneyKnown).
+int WaivedNow(long long price, int road, const swtab::OwnTally& own, int purseRead, long long money)
+{
+    return swtab::PriceWaived(price, road, own, swtab::MoneyKnown(purseRead, StoreOwnMoneyHeld()), money);
+}
 
 std::string StatsWords(int have, const unsigned int* raw)
 {
@@ -776,6 +819,7 @@ __declspec(noinline) void TakeSnapshot(unsigned int uid, int cause, int unique)
     if (CaptureAppearanceRecord(c, &rec)) SerialiseRecord(rec, &s.look); else ++g_snapNoLook;
     Ogre::Vector3 pos(0.0f, 0.0f, 0.0f);
     SafeReadPosition(c, &pos);
+    FallenPlaceNow(c, &pos);   /* where the body lies, once it is in ragdoll */
     s.x = pos.x; s.y = pos.y; s.z = pos.z;
     s.diedUnix = (unsigned long long)std::time(0);
     s.cause = cause;
@@ -1326,8 +1370,9 @@ void KillDuePass()
     }
 }
 // The list follows the save (fallenwire.h Reconcile). Runs when a TABLE arrives and once after each world load (g_reconWanted),
-// with this link's TABLE and a running world that has at least one living character of this player's faction (an empty walk is
-// not yet a loaded world - looked at again next tick, the request kept).
+// with this link's TABLE and a running world that has at least one living character of this player's faction: only a living
+// character can take a listed row off (an empty walk is looked at again next tick, the request kept). The pending bring-backs do
+// not wait for that: SettlePending.
 void Reconcile(int gen)
 {
     if (!g_reconWanted || g_tableGen != gen || !GameplayRunning()) return;
@@ -1335,7 +1380,6 @@ void Reconcile(int gen)
     ReadLive(&live);
     if (live.empty()) return;
     g_reconWanted = false;
-    const bool checkPending = g_reconEpoch != g_worldEpoch;
     const unsigned int now = ::GetTickCount();
     // the TAKEs and ALIVEs an earlier world left unanswered, judged against this one (fallenwire.h TakenStillTrue); a REMOVE of
     // another world is dropped first (T-1492 fold 2)
@@ -1353,59 +1397,137 @@ void Reconcile(int gen)
         dropped = true;
     }
     if (dropped) ApplyTable(g_table);
-    std::vector<swfallen::PendWire> pend;   /* a bring-back made in this world is not the load's question */
-    for (size_t i = 0; i < g_pendWire.size(); ++i)
-        if (std::find(g_unsaved.begin(), g_unsaved.end(), g_pendWire[i].uid) == g_unsaved.end()) pend.push_back(g_pendWire[i]);
-    swfallen::Reconciled out;
-    swfallen::Reconcile(g_list, pend, live, checkPending, &out);
+    std::vector<unsigned int> alive;
+    swfallen::Reconcile(g_list, live, &alive);
     g_waitUids.clear();   /* T-1578 review fold 6: the rows that wait at this look */
-    for (size_t i = 0; i < out.alive.size(); ++i)
+    for (size_t i = 0; i < alive.size(); ++i)
     {
         bool held = false;
-        for (size_t t = 0; t < g_taken.size(); ++t) if (g_taken[t].uid == out.alive[i]) { held = true; break; }
+        for (size_t t = 0; t < g_taken.size(); ++t) if (g_taken[t].uid == alive[i]) { held = true; break; }
         if (held) continue;
         unsigned int rowSerial = 0; unsigned long long rowSeq = 0;
-        for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == out.alive[i]) { rowSerial = g_list[k].handSerial; rowSeq = g_list[k].recSeq; break; }
-        if (LoadDeathRoad(out.alive[i], rowSerial, rowSeq) != swfallen::kLoadToday) continue;   // T-1578 (owner 2078): a death numbered after the loaded copy kills (the left note's case too); unknown waits
-        if (OwnLeftNoteHoldsDeath(rowSerial, out.alive[i]) != 0)   // T-1062: the death came after the loaded save (coopown::LeftNoteHoldsDeath)
+        for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == alive[i]) { rowSerial = g_list[k].handSerial; rowSeq = g_list[k].recSeq; break; }
+        if (LoadDeathRoad(alive[i], rowSerial, rowSeq) != swfallen::kLoadToday) continue;   // T-1578 (owner 2078): a death numbered after the loaded copy kills (the left note's case too); unknown waits
+        if (OwnLeftNoteHoldsDeath(rowSerial, alive[i]) != 0)   // T-1062: the death came after the loaded save (coopown::LeftNoteHoldsDeath)
         {
             ++g_aliveHeldByNote;
-            DebugLog("[FALLEN] uid " + N(out.alive[i]) + " '" + RowName(out.alive[i]) + "' is alive in this game's loaded world, but this game's left note"
+            DebugLog("[FALLEN] uid " + N(alive[i]) + " '" + RowName(alive[i]) + "' is alive in this game's loaded world, but this game's left note"
                      " says he died AFTER the loaded save (his squad's newer record was not laid at this load - see the [OWNSAVE] MISMATCH line)"
                      " - no ALIVE sent, the row stays on the list aliveHeldByNote=" + N(g_aliveHeldByNote));
             continue;
         }
-        std::vector<char> b; swfallen::EncodeAlive(&b, out.alive[i]);
-        swfallen::Taken tk; tk.uid = out.alive[i]; tk.kind = swfallen::kUpAlive; tk.epoch = g_worldEpoch;
-        for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == out.alive[i]) { tk.rowSerial = g_list[k].handSerial; g_list.erase(g_list.begin() + (long)k); break; }
+        std::vector<char> b; swfallen::EncodeAlive(&b, alive[i]);
+        swfallen::Taken tk; tk.uid = alive[i]; tk.kind = swfallen::kUpAlive; tk.epoch = g_worldEpoch;
+        for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == alive[i]) { tk.rowSerial = g_list[k].handSerial; g_list.erase(g_list.begin() + (long)k); break; }
         if (StoreSendFallen(b)) { tk.gen = gen; tk.sentMs = now; ++g_aliveSent; }
         g_taken.push_back(tk);
-        DebugLog("[FALLEN] uid " + N(out.alive[i]) + " '" + RowName(out.alive[i]) + "' is ALIVE in this game's loaded world (its save predates the death) - ALIVE sent, the row leaves the list");
+        DebugLog("[FALLEN] uid " + N(alive[i]) + " '" + RowName(alive[i]) + "' is ALIVE in this game's loaded world (its save predates the death) - ALIVE sent, the row leaves the list");
     }
     g_waitSigLast = g_waitUids.empty() ? -1 : WaitSig();   /* T-1578 review fold 6: the events' state the waiting rows are looked at again against */
-    if (!checkPending) return;
-    if (!out.saved.empty())
-    {
-        std::vector<char> b; swfallen::EncodeSaved(&b, out.saved);
-        if (!StoreSendFallen(b)) { g_reconWanted = true; return; }
-        ++g_savedSent;
-        for (size_t i = 0; i < out.saved.size(); ++i)
-            DebugLog("[FALLEN] the bring-back of uid " + N(out.saved[i]) + " '" + RowName(out.saved[i]) + "' is in this game's loaded world - SAVED sent (final)");
-    }
-    for (size_t i = 0; i < out.undo.size(); ++i)
-    {
-        std::vector<char> b; swfallen::EncodeUndo(&b, out.undo[i]);
-        if (!StoreSendFallen(b)) { g_reconWanted = true; return; }
-        ++g_undoSent;
-        DebugLog("[FALLEN] the bring-back of uid " + N(out.undo[i]) + " '" + RowName(out.undo[i]) + "' is NOT in this game's loaded world (no save had it) - UNDO sent, the row goes back on the list");
-    }
-    for (size_t i = 0; i < out.held.size(); ++i)
-        DebugLog("[FALLEN] the bring-back of named uid " + N(out.held[i]) + " '" + RowName(out.held[i]) + "' is not found in this loaded world, and nothing shows the save predates it - kept pending (a save or a later load settles it)");
+    if (g_reconEpoch == g_worldEpoch) return;
     ++g_reconRuns;
     g_reconEpoch = g_worldEpoch;
     DebugLog("[FALLEN] after the world load: " + N((long long)live.size()) + " living character(s) of this player's faction read; "
-             + N((long long)out.alive.size()) + " listed row(s) alive in the save, " + N((long long)out.saved.size()) + " bring-back(s) saved, "
-             + N((long long)out.undo.size()) + " undone, " + N((long long)out.held.size()) + " named kept pending");
+             + N((long long)alive.size()) + " listed row(s) alive in the save");
+}
+// A row answered a while ago and still pending in the last TABLE (the world server refused, or could not tell) is judged and answered again.
+void PendAskAgain(int gen, unsigned int now)
+{
+    for (size_t i = 0; i < g_pendWire.size() && !g_pendSent.empty(); ++i)
+    {
+        const std::map<unsigned int, std::pair<int, unsigned int> >::iterator s = g_pendSent.find(g_pendWire[i].uid);
+        if (s == g_pendSent.end() || !swfallen::PendAskDue(s->second.first, s->second.second, gen, now)) continue;
+        g_pendSent.erase(s);
+        g_pendWanted = true;
+    }
+}
+// What can change a waiting bring-back's answer: this load's records (store.cpp OwnBackEvents) and a character of this player's appearing.
+long long PendSig() { return OwnBackEvents() * 4096 + OwnBodiesTaken() % 4096; }
+// The pending bring-backs of an earlier world, judged by this load's records, its save and who is alive (fallenwire.h PendRecJudge,
+// PendJudge). Runs when a TABLE arrives, after a world load, and when an event comes while a row waits (g_pendWanted), with this
+// link's TABLE and a running world - also with nobody of this player's alive. An undone row whose only record could be laid by a later
+// load is sent only after that record is closed on disk, so he can never be both alive and on the list.
+void SettlePending(int gen)
+{
+    if (!g_pendWanted || g_tableGen != gen || !GameplayRunning()) return;
+    g_pendWanted = false;
+    g_pendWaiting = 0;
+    if (g_pendWire.empty()) return;
+    g_pendSig = PendSig();   /* taken before the answers: an event after this looks again */
+    std::vector<swfallen::LiveChar> live;
+    ReadLive(&live);
+    for (size_t i = 0; i < live.size(); ++i) live[i].inSave = OwnBackSaveLists(live[i].serial);
+    std::vector<int> facts(g_pendWire.size(), (int)swfallen::kPendRecOther);
+    std::vector<std::string> keys(g_pendWire.size());
+    std::vector<std::vector<std::string> > close(g_pendWire.size());
+    swfallen::PendClaimsSeed(g_pendWire, g_back, &g_pendClaims);   /* kept after a row is final */
+    bool any = false;
+    for (size_t i = 0; i < g_pendWire.size(); ++i)
+    {
+        const unsigned int uid = g_pendWire[i].uid;
+        /* brought back in this world, or in a save already (its SAVED is owed): not this load's question; answered on this link: the server's turn */
+        if (std::find(g_unsaved.begin(), g_unsaved.end(), uid) != g_unsaved.end() || std::find(g_savedOwed.begin(), g_savedOwed.end(), uid) != g_savedOwed.end()) continue;
+        const std::map<unsigned int, std::pair<int, unsigned int> >::const_iterator s = g_pendSent.find(uid);
+        if (s != g_pendSent.end() && s->second.first == gen) continue;
+        facts[i] = OwnBackRecordOf(g_pendWire[i], swfallen::PendEarlierDead(g_pendWire[i], g_pendWire, g_back), live, &keys[i], &close[i]);
+        any = true;
+    }
+    if (!any) return;
+    ++g_pendLooks;
+    std::vector<swfallen::Fallen> deaths = g_table;   /* the listed deaths, and this game's own not listed yet */
+    for (size_t i = 0; i < g_addWait.size(); ++i) deaths.push_back(g_addWait[i].f);
+    std::vector<swfallen::PendVerdict> out;
+    std::map<unsigned int, unsigned int> claims;
+    for (bool again = true; again; )
+    {
+        again = false;
+        claims = g_pendClaims;
+        swfallen::PendJudge(g_pendWire, facts, deaths, live, &out, &claims);
+        for (size_t i = 0; i < out.size() && !again; ++i)
+        {
+            if (out[i].verdict != swfallen::kPendUndo || facts[out[i].at] != swfallen::kPendRecClose) continue;
+            for (size_t k = 0; k < close[out[i].at].size(); ++k)
+                if (OwnBackClose(close[out[i].at][k]) != 1) again = true;
+            if (again) facts[out[i].at] = swfallen::kPendRecClosing;   /* he and the older rows of his chain wait for the closed record */
+        }
+    }
+    g_pendClaims.swap(claims);
+    std::vector<unsigned int> saved;
+    for (size_t i = 0; i < out.size(); ++i) if (out[i].verdict == swfallen::kPendSaved) saved.push_back(g_pendWire[out[i].at].uid);
+    if (!saved.empty())
+    {
+        std::vector<char> b; swfallen::EncodeSaved(&b, saved);
+        if (!StoreSendFallen(b)) { ++g_pendNotSent; g_pendWanted = true; return; }
+        ++g_savedSent;
+        for (size_t i = 0; i < saved.size(); ++i)
+        {
+            g_pendSent[saved[i]] = std::make_pair(gen, (unsigned int)::GetTickCount());
+            DebugLog("[FALLEN] the bring-back of uid " + N(saved[i]) + " '" + RowName(saved[i]) + "' is in this game's loaded world - SAVED sent (final): " + swfallen::PendWhyWords(swfallen::kPendWhyAlive));
+        }
+    }
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        const swfallen::PendWire& p = g_pendWire[out[i].at];
+        const int why = out[i].why;
+        if (out[i].verdict == swfallen::kPendUndo)
+        {
+            std::vector<char> b; swfallen::EncodeUndo(&b, p.uid);
+            if (!StoreSendFallen(b)) { ++g_pendNotSent; g_pendWanted = true; return; }
+            ++g_undoSent;
+            if (why == swfallen::kPendRecClose) ++g_pendClosed;
+            g_pendSent[p.uid] = std::make_pair(gen, (unsigned int)::GetTickCount());
+            DebugLog("[FALLEN] the bring-back of uid " + N(p.uid) + " '" + RowName(p.uid) + "' is NOT in this game's loaded world - UNDO sent, the row goes back on the list: "
+                     + swfallen::PendWhyWords(why) + " (serial " + N(p.newSerial) + ", " + N((long long)live.size()) + " alive here)");
+        }
+        else if (out[i].verdict == swfallen::kPendWait && why != swfallen::kPendRecOther)
+        {
+            if (why != swfallen::kPendWhyDied && why != swfallen::kPendWhyLaterSaved) ++g_pendWaiting;
+            if (!g_pendSaid.insert(std::make_pair(p.uid, why)).second) continue;
+            ++g_pendWaits;
+            DebugLog("[FALLEN] the bring-back of uid " + N(p.uid) + " '" + RowName(p.uid) + "' stays pending: " + swfallen::PendWhyWords(why)
+                     + (keys[out[i].at].empty() ? std::string() : " (" + keys[out[i].at] + ")") + " (serial " + N(p.newSerial) + ", " + N((long long)live.size()) + " alive here)");
+        }
+    }
 }
 
 } // namespace
@@ -1421,6 +1543,23 @@ void ResurrectSaveFinished(const std::string& saveName)
     const bool linked = StoreWelcomedThisLink() != 0;
     if (linked) PumpWaiting(StoreLinkGen());
     DebugLog("[FALLEN] this game's save '" + saveName + "' finished with " + N((long long)n) + " bring-back(s) in it - SAVED "
+             + (linked && g_savedOwedGen >= 0 ? "sent" : "owed (sent when the link is up)"));
+}
+
+void ResurrectLeftForGood(unsigned int uid, const char* how)
+{
+    const std::map<unsigned int, unsigned int>::iterator it = g_backRowOf.find(uid);
+    if (it == g_backRowOf.end()) return;
+    const unsigned int row = it->second;
+    g_backRowOf.erase(it);
+    const std::vector<unsigned int>::iterator un = std::find(g_unsaved.begin(), g_unsaved.end(), row);
+    if (un == g_unsaved.end()) return;   /* a finished save has him already */
+    g_unsaved.erase(un);
+    if (std::find(g_savedOwed.begin(), g_savedOwed.end(), row) == g_savedOwed.end()) g_savedOwed.push_back(row);
+    g_savedOwedGen = -1;   /* owed again on this link: PumpWaiting sends it */
+    const bool linked = StoreWelcomedThisLink() != 0;
+    if (linked) PumpWaiting(StoreLinkGen());
+    DebugLog("[FALLEN] the bring-back of uid " + N(row) + " (now uid " + N(uid) + ") left this player (" + how + ") before a save had him - he lives on elsewhere, so it is final: SAVED "
              + (linked && g_savedOwedGen >= 0 ? "sent" : "owed (sent when the link is up)"));
 }
 
@@ -1473,12 +1612,16 @@ void ResurrectTick()
         const long long sig = WaitSig();
         if (sig != g_waitSigLast) { g_waitSigLast = sig; g_reconWanted = true; }
     }
+    if (g_pendWaiting != 0 && !blocked && PendSig() != g_pendSig) g_pendWanted = true;   /* a waiting bring-back's answer can have changed */
     // The list is asked for once per link and per clearing when no TABLE has come from this link (a world was torn down while
     // the link stayed); a new link's WELCOME brings it anyway.
     if (blocked || StoreWelcomedThisLink() == 0) return;
+    if (WentBackHeld()) return;   /* the world went back and its people are not checked: nothing about them is sent; the first tick after the check goes on here */
     const int gen = StoreLinkGen();
     PumpWaiting(gen);
     Reconcile(gen);
+    PendAskAgain(gen, ::GetTickCount());
+    SettlePending(gen);
     if (g_tableGen == gen || g_askedGen == gen) return;
     g_askedGen = gen;
     std::vector<char> b; swfallen::EncodeAsk(&b);
@@ -1503,6 +1646,7 @@ void ResurrectArrive(const std::vector<char>& payload)
     g_table = table;
     g_reconWanted = true;
     g_pendWire = pend;
+    g_pendWanted = true;
     g_back.swap(back);
     g_tableGen = gen;
     g_seqUids.clear(); g_seqSeqs.clear();   /* T-1578: the rows' write numbers for the next load's overlay (ResurrectFallenRecSeqs) */
@@ -1531,7 +1675,7 @@ void ResurrectArrive(const std::vector<char>& payload)
          + N(backDied) + " known dead); this game's copy " + N((long long)g_list.size()) + " row(s), "
          + N((long long)g_taken.size()) + " taken here and not yet dropped, " + N((long long)g_addWait.size()) + " ADD(s) not yet listed";
     if (t != g_tableSaid) { g_tableSaid = t; DebugLog("[FALLEN] list from the world server: " + t); }
-    if (!EngineWritesBlocked() && StoreWelcomedThisLink() != 0) Reconcile(gen);
+    if (!EngineWritesBlocked() && StoreWelcomedThisLink() != 0 && !WentBackHeld()) { Reconcile(gen); SettlePending(gen); }
 }
 
 void ResurrectLinkLost()
@@ -1620,13 +1764,17 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
     std::vector<swfallen::SquadRow> rows; std::vector< ::Character*> chars; int alive = 0, dead = 0, squads = 0;
     ::Character* anchor = 0;
     unsigned int anchorUid = besideUid;
-    const bool inCam = here != 0;   /* the camera road: no living character of this player to come back beside */
+    const bool inCam = here != 0;   /* the camera road: no free living character of this player to come back beside */
+    int camRoad = swtab::kCamNo;    /* why it is offered, read now */
+    swtab::OwnTally own;
     if (why == 0)
     {
         OwnFactionRows(&rows, &chars, &alive, &dead);
         if (inCam)
         {
-            if (!swtab::CameraRoadOffered(alive)) { why = "this player has a living character now - the camera road is only for a player with none"; ref = swtab::kRefFailed; ++g_camAlive; }
+            own = TallyRows(rows, chars);
+            camRoad = swtab::CameraRoadOffered(own);
+            if (camRoad == swtab::kCamNo) { why = "the camera road is not offered now: this player has a free living character, or one whose state does not read"; ref = swtab::kRefFailed; ++g_camAlive; }
         }
         else if (besideUid != 0) anchor = FindSpawned(besideUid);
         else
@@ -1686,7 +1834,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
     swfallen::BackCount cnt;
     swfee::Price fee;
     int moneyBefore = 0;
-    std::string feeDetail;
+    std::string feeDetail, waivedWords;
     void* purse = 0;
     int moneyRead = 0;
     // the game's character limit (swtab::AtCharacterLimit): the hire step would refuse, so nothing is made
@@ -1714,10 +1862,15 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
         cnt = AliveNow();
         fee = swfee::PriceFor(g_optAmount, g_optGrowth, cnt.alive);
         fee.price = swtab::PriceToPay(fee.price, adminJob);   /* an admin's /revive: nothing is taken */
-        g_feeLast = cnt; g_feeLastPrice = fee.price;
         purse = PursePod();
         moneyRead = PurseMoneyPod(purse, &moneyBefore);
-        feeDetail = " | fee " + FeeWords(fee, cnt) + " money=" + (moneyRead == 1 ? N(moneyBefore) : std::string("unread"));
+        if (WaivedNow(fee.price, camRoad, own, moneyRead, moneyBefore))
+        {
+            waivedWords = " (the price " + N(fee.price) + " NOT asked: every living character is captive and the money is short of it)";
+            fee.price = 0;
+        }
+        g_feeLast = cnt; g_feeLastPrice = fee.price;
+        feeDetail = " | fee " + FeeWords(fee, cnt) + waivedWords + " money=" + (moneyRead == 1 ? N(moneyBefore) : std::string("unread"));
         out->price = fee.price; out->money = moneyRead == 1 ? moneyBefore : 0;
         if (moneyRead != 1 && fee.price > 0) { why = "this player's money does not read"; ref = swtab::kRefFailed; ++g_feeMoneyUnread; }
         else if (expectPrice >= 0 && fee.price != expectPrice)
@@ -1741,7 +1894,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
                         + " (enemies near that cannot fight=" + N(enemies.unable) + (unableText.empty() ? std::string() : ":" + unableText) + ")";
         }
         if (inCam)
-            detail += " | where the camera is looking: " + (spotDetail.empty() ? std::string("-") : spotDetail);   /* no enemy count on this road */
+            detail += " | " + swtab::TallyWords(own) + " | where the camera is looking: " + (spotDetail.empty() ? std::string("-") : spotDetail);   /* no enemy count on this road */
         detail += limitDetail + feeDetail;
         out->refusal = ref != swtab::kRefNone ? ref : swtab::kRefFailed;
         DebugLog("[FALLEN] " + tag + args + " refused: " + why + detail + " | tab words: " + swtab::RefusalTag(out->refusal));
@@ -1845,7 +1998,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
     out->paid = (fee.price > 0 && paid == 1) ? fee.price : 0;
     DebugLog("[FALLEN] fee (" + std::string(src) + " bring-back) uid=" + N(uid) + " (was uid " + N(s.uid) + ") '" + s.name + "' " + FeeWords(fee, cnt)
              + " money before=" + (moneyRead == 1 ? N(moneyBefore) : std::string("unread")) + " after=" + (moneyRead == 1 ? N(moneyAfter) : std::string("unread"))
-             + (fee.price == 0 ? " - free" : paid == 1 ? " - taken" : " - NOT taken"));
+             + (fee.price == 0 ? " - free" + waivedWords : std::string(paid == 1 ? " - taken" : " - NOT taken")));
     // 2. no items
     ::Inventory* inv = InventoryPod(c);
     const long long itemsRolled = inv ? ItInvItemCount(inv) : -1;
@@ -1899,6 +2052,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
     if (takeSent) { ++g_takesSent; tk.gen = StoreLinkGen(); tk.sentMs = ::GetTickCount(); } else ++g_takesNotSent;
     g_lastBackUid = uid;
     g_backHere.insert(uid);
+    g_backRowOf[uid] = s.uid;
     g_taken.push_back(tk);
     g_unsaved.push_back(s.uid);
     std::string uniqueWords;
@@ -1940,7 +2094,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
         + " list=" + N((long long)g_list.size()) + uniqueWords
         + " | fee " + FeeWords(fee, cnt) + " money " + N(moneyBefore) + " -> " + N(moneyAfter)
         + (adminJob ? std::string(" | an admin's /revive: free, the host's resurrection option not applied") : std::string())
-        + (inCam ? " | CAMERA ROAD: at the spot " + F1(pos.x) + "," + F1(pos.y) + "," + F1(pos.z) + " (terrain height " + F1(pos.y)
+        + (inCam ? std::string(" | CAMERA ROAD (") + swtab::CameraRoadWhy(camRoad) + "; " + swtab::TallyWords(own) + "): at the spot " + F1(pos.x) + "," + F1(pos.y) + "," + F1(pos.z) + " (terrain height " + F1(pos.y)
                    + "; no water level is read) " + spotDetail + " in a new squad " + X(squad) + camDropped : std::string());
     if (inCam) ++g_camBack;
     DebugLog("[FALLEN] " + tag + line);
@@ -2010,9 +2164,15 @@ std::string ResurrectLever(const std::string& args)
         const swfee::Price p = swfee::PriceFor(g_optAmount, g_optGrowth, cnt.alive);
         int money = 0;
         const int mr = PurseMoneyPod(PursePod(), &money);
+        std::vector<swfallen::SquadRow> pr; std::vector< ::Character*> pc; int pa = 0, pd = 0;
+        OwnFactionRows(&pr, &pc, &pa, &pd);
+        const swtab::OwnTally own = TallyRows(pr, pc);
+        const int camRoad = swtab::CameraRoadOffered(own);
         g_feeLast = cnt; g_feeLastPrice = p.price;
         const std::string line = std::string("resurrection=") + (g_optOn ? "on" : "off") + " " + FeeWords(p, cnt) + " money=" + (mr == 1 ? N(money) : std::string("unread"))
-                               + " backRows=" + N((long long)g_back.size()) + " pending=" + N((long long)PendingNow());
+                               + " backRows=" + N((long long)g_back.size()) + " pending=" + N((long long)PendingNow())
+                               + " | " + swtab::TallyWords(own) + " camRoad=" + N(camRoad) + " waived=" + N(WaivedNow(p.price, camRoad, own, mr, money))
+                               + " moneyHeld=" + N(StoreOwnMoneyHeld());
         DebugLog("[FALLEN] price (TEST) " + line);
         return "ok resurrect price " + line;
     }
@@ -2150,6 +2310,12 @@ int ResurrectAdminRevive(const std::string& name, BringBackOut* out)
     }
     const unsigned int deadUid = g_list[(size_t)n].uid;
     out->name = names[(size_t)n];
+    const int camRoad = ResurrectCameraRoadOffered();
+    if (camRoad != swtab::kCamNo)
+    {   /* nobody to come back beside: where this player's camera is looking */
+        BringBack("admin", "/revive row uid=" + N(deadUid) + " where this player's camera is looking (" + swtab::CameraRoadWhy(camRoad) + ")", n, -1, 0, -1, out, 1, 1);
+        return 1;
+    }
     std::vector<FallenMate> mates;
     ResurrectFreeMates(&mates);
     std::vector<int> selected;
@@ -2158,7 +2324,7 @@ int ResurrectAdminRevive(const std::string& name, BringBackOut* out)
     if (order.empty())
     {
         out->refusal = swtab::kRefNoMate;
-        DebugLog("[FALLEN] bring-back (admin) /revive row uid=" + N(deadUid) + " refused: no free living character of this player to come back beside | tab words: noMate");
+        DebugLog("[FALLEN] bring-back (admin) /revive row uid=" + N(deadUid) + " refused: no living character of this player is known to be free, and the state of one does not read | tab words: noMate");
         return 1;
     }
     for (size_t k = 0; k < order.size(); ++k)
@@ -2178,7 +2344,7 @@ int ResurrectCameraRoadOffered()
 {
     std::vector<swfallen::SquadRow> rows; std::vector< ::Character*> chars; int alive = 0, dead = 0;
     OwnFactionRows(&rows, &chars, &alive, &dead);
-    return swtab::CameraRoadOffered(alive);
+    return swtab::CameraRoadOffered(TallyRows(rows, chars));
 }
 
 /* T-1135 review fold 1 (hire.cpp GiveTakeAll): this game's own living characters of its player faction (OwnFactionRows - the count
@@ -2196,13 +2362,17 @@ void ResurrectTabRead(FallenTabRead* out)
     *out = FallenTabRead();
     out->on = g_optOn; out->amount = g_optAmount; out->growth = g_optGrowth;
     const swfallen::BackCount cnt = AliveNow(&out->alive);
-    out->price = swfee::PriceFor(g_optAmount, g_optGrowth, cnt.alive).price;
+    const long long rulePrice = swfee::PriceFor(g_optAmount, g_optGrowth, cnt.alive).price;
     int money = 0;
     out->moneyRead = PurseMoneyPod(PursePod(), &money) == 1 ? 1 : 0;
     out->money = out->moneyRead ? money : 0;
     for (size_t i = 0; i < g_list.size(); ++i) out->rows.push_back(swtab::RowFor(g_list[i]));
     std::vector<swfallen::SquadRow> own; std::vector< ::Character*> chars; int alive = 0, dead = 0;
     OwnFactionRows(&own, &chars, &alive, &dead);
+    const swtab::OwnTally tally = TallyRows(own, chars);
+    out->camRoad = swtab::CameraRoadOffered(tally);
+    out->waived = WaivedNow(rulePrice, out->camRoad, tally, out->moneyRead, out->money);
+    out->price = out->waived ? 0 : rulePrice;   /* what BringBack would take now */
     int limit = 0;
     const int limitRead = LimitInForce(&limit);
     out->atLimit = swtab::AtCharacterLimit(limitRead, limit, alive);   /* the button greyed at the limit */
@@ -2302,9 +2472,10 @@ int ResurrectRemoveAnswer(unsigned int deadUid)
 void ResurrectWorldTeardown()
 {
     for (int i = 0; i < kRing; ++i) ::InterlockedExchange64(&g_ring[i], 0);
-    g_list.clear(); g_table.clear(); g_pendWire.clear(); g_back.clear(); g_backHere.clear();
+    g_list.clear(); g_table.clear(); g_pendWire.clear(); g_back.clear(); g_backHere.clear(); g_backRowOf.clear();
     g_reconWanted = true;
-    g_unsaved.clear();   /* this world's bring-backs no finished save holds: the next load settles them (UNDO or SAVED) */
+    g_unsaved.clear();   /* this world's bring-backs no finished save holds: the next load judges them (SettlePending) */
+    g_pendWanted = true; g_pendWaiting = 0; g_pendSent.clear(); g_pendSaid.clear(); g_pendClaims.clear();
     ++g_worldEpoch;      /* g_taken, g_addWait and g_savedOwed stay: the world server has not answered them yet */
     g_tableGen = -1; g_askedGen = -1; g_tableSaid.clear();
     g_seen.clear();
@@ -2358,6 +2529,7 @@ std::string ResurrectReportLine()
          + " addsWaiting=" + N((long long)g_addWait.size()) + " addsDropped=" + N(g_addsDropped) + " aliveSent=" + N(g_aliveSent) + " aliveHeldByNote=" + N(g_aliveHeldByNote) + " fallenKilled=" + N(g_fallenKilled) + " fallenWaitUnknown=" + N(g_fallenWaitUnknown) + " fallenWaitingNow=" + N((long long)g_waitUids.size()) + " fallenKillFault=" + N(g_fallenKillFault) + " backOriginalHere=" + N(g_backOriginalHere)
          + " savedSent=" + N(g_savedSent) + " undoSent=" + N(g_undoSent) + " unsaved=" + N((long long)g_unsaved.size())
          + " savedOwed=" + N((long long)g_savedOwed.size()) + " pending=" + N((long long)g_pendWire.size()) + " settledLoads=" + N(g_reconRuns)
+         + " pend[looks,waitingNow,waitsSaid,closedRecord,notSent]=" + N(g_pendLooks) + "," + N((long long)g_pendWaiting) + "," + N(g_pendWaits) + "," + N(g_pendClosed) + "," + N(g_pendNotSent)
          + " broughtBack=" + N(g_backs) + " refused=" + N(g_backRefused) + " recruitRoad=" + N(g_backRecruit)
          + " lookApplied=" + N(g_backLookApplied) + " lookFailed=" + N(g_backLookFailed) + " repeat=" + N(g_snapRepeat)
          + " blocked=" + N(g_snapBlocked) + " fault=" + N(g_snapFault)

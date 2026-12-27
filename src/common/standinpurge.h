@@ -207,6 +207,30 @@ inline int CarryIdAgain(int freed, int standing, int idRead, int sameId)
 {
     return (freed > 0 && standing != 0 && idRead != 0 && sameId == 0) ? 1 : 0;
 }
+/* A NAME STILL OWED: a context squad refused the other game's id at its making, looked at again because a squad holding the id was
+   removed, or because a save or a hand-over begins. listed: it stands in its faction's own lists now (1), it does not (0: freed, its
+   pointer is not read), a list did not read (-1); boundToId: the world still knows it by that id; idRead / sameId: its live id was
+   read / is that id; boundElsewhere: another squad here is bound to the id; held: a squad of any faction carries it as its live id
+   (1), none does (0), not walked (-1). Drop: the squad is gone or answers to another id. Has: nothing left to do. Wait: the id is held,
+   or something did not read - nothing changes. Take: the id is free. */
+const int kNameTake = 0, kNameHas = 1, kNameWait = 2, kNameDrop = 3;
+inline int NameOwedDecide(int listed, int boundToId, int idRead, int sameId, int boundElsewhere, int held)
+{
+    if (listed < 0) return kNameWait;
+    if (listed == 0 || boundToId == 0) return kNameDrop;
+    if (idRead == 0) return kNameWait;
+    if (sameId != 0) return kNameHas;
+    return (boundElsewhere != 0 || held != 0) ? kNameWait : kNameTake;
+}
+/* 1 = another game's announced person takes his seat in this game's own awake squad of that id, instead of a second squad holding him
+   alone. ownAwake: this game's own squad of the id stands awake and is the original; copyRow: a context squad already stands for the
+   id (he joins that one); playerSide: a player's or a player team's faction; goingAway: the own squad is being removed or is still held
+   undecided; listed: the squad's record lists his number and nobody in it answers to that entry (1), it does not list him or did not
+   read (0), somebody in it answers to it (-1). */
+inline int SeatReturning(int ownAwake, int copyRow, int playerSide, int goingAway, int listed)
+{
+    return (ownAwake != 0 && copyRow == 0 && playerSide == 0 && goingAway == 0 && listed == 1) ? 1 : 0;
+}
 
 /* inv7a3 (review-inv7a2 HIGH): may the same-id supersede retire / destroy this game's squad for another game's
    announcement?  Never when THIS game minted the id (decision 31(a): the number's block is my relay slot) - that squad

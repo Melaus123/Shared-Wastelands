@@ -194,6 +194,29 @@ inline const char* PressBoxTitle(int mode) { return mode == 0 ? "CAN'T HOST" : "
 const char* const kPressHostLateText     = "The world didn't start in time.";
 const char* const kPressJoinNoAnswerText = "The host isn't responding.";
 const char* const kPressJoinLateText     = "The host's world didn't respond in time.";
+/* What the player typed, as a box shows it: trimmed, control characters dropped, at most kPressTypedMax bytes (one unbroken word of
+   that length fits the narrowest box: a longer one is cut with "...", never inside a UTF-8 character), '#' doubled for MyGUI. */
+const size_t kPressTypedMax = 32;
+inline std::string PressTypedShown(const std::string& typed)
+{
+    std::string t;
+    for (size_t i = 0; i < typed.size(); ++i)
+        if ((unsigned char)typed[i] >= 0x20 && typed[i] != 0x7F) t += typed[i];
+    while (!t.empty() && t[0] == ' ') t.erase(0, 1);
+    while (!t.empty() && t[t.size() - 1] == ' ') t.erase(t.size() - 1);
+    if (t.size() > kPressTypedMax)
+    {
+        size_t cut = kPressTypedMax - 3;
+        while (cut > 0 && ((unsigned char)t[cut] & 0xC0) == 0x80) --cut;
+        t = t.substr(0, cut) + "...";
+    }
+    return PanelPwCaption(t);
+}
+/* CAN'T JOIN's words for a typed address that could not be looked up (owner 2252, word for word). */
+inline std::string PressCantFindText(const std::string& typed)
+{
+    return "Can't find " + PressQuoted(PressTypedShown(typed)) + ". Check the IP address.";
+}
 
 /* THE SENTENCE.  `addr`/`port` are what this game is set up to reach: the LISTEN port for a host, the
    host's address for a client.  `timeMode` is TimeModeName() and may be null. */
@@ -360,6 +383,8 @@ struct PressFacts
     int       worldLinked;      /* the world-server link is up right now, welcomed or not (StoreLinkIsUp()) */
     int       notebookUp;       /* the world has welcomed this game on a live link */
     long long dials, dialCap;   /* JOIN: re-dials made and the cap */
+    int       lookupFailed;     /* JOIN: the press's FIRST dial could not look up the typed address (ConfigJoinLookupError); a re-dial's never counts */
+    std::string typedAddr;      /* ... what the player typed; "" = a friend's game, nothing typed */
     int       refusal;          /* StoreRefusedReason(), -1 none */
     unsigned  elapsedMs;        /* since the press */
     unsigned  linkedMs;         /* JOIN: since the world-server link first came up after the press, 0 = not yet */
@@ -370,7 +395,7 @@ struct PressFacts
     long      lobbyGen;         /* T552: the store link generation the world's profile LOBBY list arrived on (StoreLobbyAnswerGen), -1 none */
     long      linkGen;          /* T552: the store link's current generation (StoreLinkGen) - a lobby list counts only when the two agree */
     PressFacts() : mode(0), armed(0), nbState(kNbNotOurs), nbExit(0), nbPort(27016), port(7777),
-                   worldLinked(0), notebookUp(0), dials(0), dialCap(60), refusal(-1), elapsedMs(0), linkedMs(0), stillMs(0), wrongWorld(0),
+                   worldLinked(0), notebookUp(0), dials(0), dialCap(60), lookupFailed(0), refusal(-1), elapsedMs(0), linkedMs(0), stillMs(0), wrongWorld(0),
                    lobbyGen(-1), linkGen(0) {}
 };
 /* T-201 N1 fold - config.cpp ConfigWorldSwitchRefused's sentence, word for word (already approved). */
@@ -418,11 +443,12 @@ inline int PressVerdictOf(const PressFacts& f, const std::string& modsText, std:
     }
     else
     {
-        /* JOIN goes through the world server alone: done at its WELCOME or its profile lobby on a live link (T552). CAN'T JOIN when
-           neither came and every allowed dial went unanswered (config.cpp's title re-dial counts them); the late box when its link
-           is up and neither came within kPressJoinWorldMs of the link first coming up. */
+        /* JOIN goes through the world server alone: done at its WELCOME or its profile lobby on a live link (T552). CAN'T JOIN at once
+           when the press's first dial could not look up the typed address, or when neither came and every allowed dial went
+           unanswered (config.cpp's title re-dial counts them); the late box when its link is up and neither came within kPressJoinWorldMs of the link first coming up. */
         if (f.armed != 0 && f.worldLinked != 0 && (f.notebookUp != 0 || lobbyAnswered != 0)) return kPressDone;
-        if (f.armed != 0 && f.notebookUp == 0 && lobbyAnswered == 0 && f.dialCap > 0 && f.dials >= f.dialCap) b = kPressJoinNoAnswerText;
+        if (f.armed != 0 && f.worldLinked == 0 && f.lookupFailed != 0 && !f.typedAddr.empty()) b = PressCantFindText(f.typedAddr);   /* at once: dialling again cannot find it */
+        else if (f.armed != 0 && f.notebookUp == 0 && lobbyAnswered == 0 && f.dialCap > 0 && f.dials >= f.dialCap) b = kPressJoinNoAnswerText;
         else if (f.worldLinked != 0 && f.notebookUp == 0 && lobbyAnswered == 0 && f.linkedMs >= kPressJoinWorldMs) b = kPressJoinLateText;
     }
     if (b.empty()) return kPressWait;
@@ -816,8 +842,15 @@ inline std::string PanelCopyNote(int netRow, int copied, const std::string& text
     return "Couldn't copy. Your address is " + text + ".";
 }
 
+/* a world's name in capitals for a title; a letter outside a-z stays as it is */
+inline std::string PanelCapitals(const std::string& s)
+{
+    std::string o(s);
+    for (size_t i = 0; i < o.size(); ++i) if (o[i] >= 'a' && o[i] <= 'z') o[i] = (char)(o[i] - 'a' + 'A');
+    return o;
+}
 /* ui5 (panel-mockups.md) - ONE TITLE: the window's caption names the screen (no repeated first row).  hostMode 1 = this
-   game hosts (the PROFILES title then names the world); hostWorld the hosted world, optWorld the one GAME OPTIONS edits. */
+   game hosts (the PROFILES title then names the world); hostWorld the hosted world, optWorld the one GAME OPTIONS edits or SAVES lists. */
 inline std::string PanelScreenTitle(int screen, int profDlg, int hostMode, const std::string& hostWorld, const std::string& optWorld)
 {
     if (screen == 7)
@@ -829,9 +862,11 @@ inline std::string PanelScreenTitle(int screen, int profDlg, int hostMode, const
     }
     if (screen == 8) return "PASSWORD REQUIRED";   /* T-290 */
     if (screen == 9) return "INVITE FRIENDS";
+    if (screen == kScreenSaves) return "SAVES OF " + PanelCapitals(optWorld);
     if (screen == 6) return "GAME OPTIONS: " + optWorld;
     if (screen == 5) return "HOSTING: " + hostWorld;
-    if (screen == 4) return profDlg == kWorldDlgReset ? "RESET WORLD?" : profDlg == kWorldDlgStop ? "STOP WORLD?" : "DELETE WORLD?";
+    if (screen == 4) return profDlg == kWorldDlgReset ? "RESET WORLD?" : profDlg == kWorldDlgStop ? "STOP WORLD?" : profDlg == kWorldDlgLoadSave ? "LOAD SAVE"
+                          : profDlg == kWorldDlgDeleteSave ? "DELETE SAVE" : "DELETE WORLD?";
     if (screen == 3) return profDlg == kWorldDlgRename ? "RENAME WORLD" : "NEW WORLD";   /* T-1505: one dialog, two titles */
     if (screen == 2) return "JOIN GAME";
     if (screen == 1) return "HOST GAME";
@@ -1524,8 +1559,8 @@ inline std::string OptHoverText(int i, const std::string* vals)
     {
         const char* const both = "\nChests only. Teammates always share your whole base.";
         if (v == "shared") return std::string("Any player can open your chests.") + both;
-        if (v == "owner") return std::string("Only you and your teammates can open your chests.") + both;
-        if (v == "locked") return std::string("Other players must pick your chests' locks.") + both;
+        if (v == "owner") return "Others can't open your chests, machines or locked doors,\nor damage your buildings. Teammates always share your base.";   /* owner 2259 */
+        if (v == "locked") return std::string("Other players must pick locked chests.") + both;   /* owner 2247 */
         return std::string();
     }
     if (k == "timemode")

@@ -202,6 +202,9 @@ inline bool RaceCopyParts(const std::string& s, std::string* base, std::string* 
     return true;
 }
 inline bool IsRaceCopySid(const std::string& s) { return RaceCopyParts(s, 0, 0, 0); }
+/* the template a character counts as: a race look-alike's own template, any other id as it is. An import copy keeps its '~i<slot>' - it is
+   another character than the original it was filled from */
+inline std::string TemplateOfRaceCopy(const std::string& s) { std::string b; return RaceCopyParts(s, &b, 0, 0) ? b : s; }
 /* an import copy id: '~i' then one or more digits at the very end, with a non-empty original id before it */
 inline bool IsImportCopySid(const std::string& s)
 {

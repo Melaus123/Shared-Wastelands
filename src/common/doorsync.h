@@ -495,7 +495,7 @@ const int kDoorLockStepClearWants = 1;   /* wantsToLock = 0 */
 const int kDoorLockStepLock       = 2;   /* lockDoor */
 const int kDoorLockStepUnlock     = 3;   /* unlockDoor */
 const int kDoorLockStepSetLocked  = 4;   /* DoorLock::locked = 1 */
-const int kDoorLockStepWait       = 5;   /* mid-swing: the lock is looked at again once the door settles */
+const int kDoorLockStepWait       = 5;   /* mid-swing: the lock is looked at again once the door settles (DoorLockMidSwing writes one that arrived) */
 inline int DoorLockStep(int liveState, int liveWord, int holderWord)
 {
     if (DoorLockWordValid(holderWord) == 0 || DoorLockWordValid(liveWord) == 0) return kDoorLockStepNone;
@@ -518,6 +518,30 @@ inline int DoorLockStepAfterRefusal(int step, int liveState, int lockRefused)
 {
     if (step == kDoorLockStepLock && lockRefused != 0 && liveState == kDoorClosed) return kDoorLockStepSetLocked;
     return step;
+}
+/* A LOCK WORD THAT ARRIVES WHILE THE DOOR SWINGS HERE is written at once, not at the landing: the landing reports the door's live word,
+   and an old one would take the arrived lock off again in every game. The engine's swing reads neither byte while it moves; a closing
+   door locks at its landing by its wish. Only a lock this game's own world changed inside the swing stands: it goes out at the landing.
+   DoorSwingLockOwn: that change's flag after a door change noted here. own: the flag so far; self: the change is this game's own applier's;
+   wasWord: the lock word last seen (-1 = none). A swing from rest starts without it, unless the lock moved with it (the panel's Open). */
+inline int DoorSwingLockOwn(int own, int wasState, int state, int self, int wasWord, int word)
+{
+    if (DoorStateIsTerminal(state) != 0) return own;
+    if (self == 0 && DoorLockUnseenWrite(word, wasWord) != 0) return 1;
+    return (wasState == kDoorOpening || wasState == kDoorClosing) ? own : 0;
+}
+/* the word a swinging door takes for the heard one: OPENING, a lock (3) is the wish alone, as the engine's own button leaves it on a door that
+   is not shut - its next shutting locks it, and the opener's order does not meet a lock. A lock byte already there is left. */
+inline int DoorSwingHeardWord(int liveState, int liveWord, int heardWord)
+{
+    return (liveState == kDoorOpening && heardWord == 3 && DoorLockWordValid(liveWord) != 0 && DoorLockWordLocked(liveWord) == 0) ? 2 : heardWord;
+}
+/* 1 = write the heard word now. heardSince: a holder's word (or a report adopted here) came since the two games last agreed; a live word
+   the row has not seen is this game's own world's (DoorLockUnseenWrite). The steps are those of a door that is not shut (kDoorOpen). */
+inline int DoorLockMidSwing(int liveState, int liveWord, int rowWord, int heardWord, int heardSince, int own)
+{
+    if (DoorStateIsTerminal(liveState) != 0 || heardSince == 0 || own != 0 || DoorLockUnseenWrite(liveWord, rowWord) != 0) return 0;
+    return (DoorLockDecide(liveWord, DoorSwingHeardWord(liveState, liveWord, heardWord), 0, 0) == kDoorActLock) ? 1 : 0;
 }
 /* The bound on one visit: the wish, then the lock - two writes reach any word from any other. */
 const int kDoorLockStepsPerVisit = 3;

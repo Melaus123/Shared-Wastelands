@@ -4,8 +4,11 @@
 
 #include "identity.h"
 
+class Character;
 namespace handwire { struct Hand; }   /* src/common/handwire.h - MSG_HAND's word */
 namespace hitwire { struct Blow; }   /* src/common/hitwire.h - the decided blow on HIT */
+namespace shotgate { struct Turret; }   /* src/common/shotgate.h - the turret a fire came from */
+namespace coopstate { struct RangedAim; }   /* src/common/statewire.h - whom a shooter aims at */
 
 namespace coop {
 
@@ -48,11 +51,19 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
                     const hitwire::Blow* blow = 0);   // blow: what the deciding game's engine chose - its result and stumble are played here; 0 = not carried
 
 // P104 fix (protocol 104) - A CROSSBOW BOLT THAT STRIKES THIS GAME'S CHARACTER ON THE OTHER GAME IS PLAYED HERE.
-// session.cpp OnShot hands every MSG_SHOT here (MAIN THREAD): refusal 0 = we drive the victim and the sender drives the shooter;
-// 1 = the victim is not ours, 2 = the sender does not drive the shooter, 3 = it did not decode (uids 0, rec4 0). A victim this game
-// classifies as a player character is refused here too (4): its bolt hits are decided on this game from the shooter's copy
-// (shotgate.h). Counted and logged here; accepted ones are queued for ShotSafePointDrain.
-void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec4, bool onPurpose, int refusal);
+// session.cpp OnShot hands every MSG_SHOT here (MAIN THREAD): refusal 0 = we drive the victim and the sender drives the shooter
+// or did at a fire of his (ShotFirerWas), or decided a shot of his (ShotWholeTake: whole); 1 = the victim is not ours, 2 = none of
+// them, 3 = it did not decode (uids 0, rec4 0). Not whole, a victim this game classifies as a player character is refused here too (4):
+// its bolt hits are decided on this game from the shooter's copy (shotgate.h). Counted and logged here; accepted ones are queued for ShotSafePointDrain.
+// ShotFirerNote: a MSG_SHOT_FIRED of that shooter came from the game that runs him. A bolt stays its shooter's game's while it flies,
+// also when he passes to another game: its hit is taken from that game (ShotFirerWas) for as long as a bolt can be under way.
+void ShotFirerNote(unsigned int shooterUid, unsigned int peer);
+bool ShotFirerWas(unsigned int shooterUid, unsigned int peer);
+// ShotWholeNote: a shot of that shooter at another game's player character, by the shooter's game's word (ours included): the game that
+// runs the target decides all of it, and its one MSG_SHOT for it is taken (ShotWholeTake, which uses that shot up). MAIN THREAD.
+void ShotWholeNote(unsigned int shooterUid, unsigned int targetUid);
+bool ShotWholeTake(unsigned int shooterUid, unsigned int peer);
+void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec4, bool onPurpose, int refusal, bool whole);
 // MSG_MELEE_DECIDED - another game's player character's melee blow on our NPC, decided on that game. session.cpp OnMeleeDecided hands
 // every one here (MAIN THREAD): refusal 0 = we run the victim and the sender runs the attacker; 1 = the victim is not ours, 2 = the
 // sender does not run the attacker, 3 = it did not decode (uids 0, damages6 0). Counted and logged here; accepted ones wait for the
@@ -60,13 +71,18 @@ void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec
 void MeleeOnNet(unsigned int victimUid, unsigned int attackerUid, int cutDir, int comboId, const float* damages6,
                 unsigned char techFlag, int refusal,
                 const hitwire::Blow* blow = 0);   // blow: the attacker's game's decided blow (landed + its stumble), carried on this game's HIT; 0 = not carried
-// M7a (T-197 piece 7a): the catch-up's combat mode - an owned character whose last sampled edge was ON against a replicated
-// target says so again (the caller has addressed the stream, net::CharStreamToSlot). false = not fighting / not sent. MAIN THREAD.
+// M7a (T-197 piece 7a): the catch-up's combat mode - an owned character's last fight word said again, with its number (the caller has
+// addressed the stream, net::CharStreamToSlot). false = never sampled, a target nobody else has, or not sent. MAIN THREAD.
 bool CombatModeResendOwned(unsigned int uid);
+// Does own character uid fight now: 1 = its combat mode is on, it swings, blocks, reacts to a blow or stumbles, or somebody known here
+// (own or copy) had it as the target within the last second; 0 no; -1 not readable. Reads only. MAIN THREAD.
+int FightHoldsNow(unsigned int uid, ::Character* c);
+// An owned character that fights is said again at once (its SPAWN has just gone out). MAIN THREAD.
+void FightSaySoon(unsigned int uid);
 // K2 safe point (combat.cpp detour_tsRagdollUpdates, MAIN THREAD, worker paused): each queued MSG_SHOT through the engine's
 // MedicalSystem::addWound on our own character - wounds, damage, blood, knock-out and death are the engine's.
 void ShotSafePointDrain();
-// T-546 (owner 512), MAIN THREAD, READ ONLY: `ffshow <uid1> <uid2>` - both directions' isAllyOf / isEnemyOf (through the hooked
+// T-546 (owner 512), MAIN THREAD, READ ONLY: `ffshow <who1> <who2>` - both directions' isAllyOf / isEnemyOf (through the hooked
 // entries), temporary-enemy / temporary-ally marks, attacker and threat lists, combat target and mode; one [FF] line at the next
 // K2 safe point. Returns the status.
 std::string FfShowLever(const std::string& args);
@@ -112,7 +128,10 @@ void PhysSelfQueueReport();
 //
 // MAIN THREAD ONLY - it calls into the engine's combat object.
 void CombatModeTick();
-void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid);
+// `number`: the word's change number; `from`: the player who said it (a player key). The word is kept as the copy's wish
+// (fightwish.h) and carried out as far as it can be now; CombatModeTick does the rest once a second.
+void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid, unsigned int number, unsigned int from);
+void NoteFightWordForeign();   // a COMBATMODE of a player who does not run the character was refused
 void ReportCombatMode();
 
 // F233 - let a suppressed puppet have one decision pass on a cadence WHILE IT IS IN COMBAT
@@ -157,7 +176,10 @@ void ApplyRemoteBlockPick(unsigned int defenderUid, unsigned int attackerUid, co
 // runs it - our copy of the shooter fires one real bolt at targetUid, aimed at aim3 moved with the target from targetAt3 (its
 // position on the owner's game), at the next K2 safe point (shotgate.h; combat.cpp ShotFireDrain); 1 = the shooter is ours,
 // 2 = the sender does not run it, 3 = it did not decode (uids 0, aim3 / targetAt3 0). Counted on the [SHOT] REPORT line.
-void ApplyRemoteShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, int refusal);
+// tail (shotgate::DecodeTurret): 1 the shooter mans the turret *turret names and this game's own turret of that name fires; 0 no
+// turret; -1 a cut or bad name: fired as with no turret, counted. whole 1: the target's game decides the whole shot (shotgate.h).
+void ApplyRemoteShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, int refusal,
+                          const shotgate::Turret* turret, int tail, int whole);
 
 // MSG_HAND: session.cpp OnHand hands every one here (MAIN THREAD): refusal 0 = the character is not ours and the sender runs it -
 // its word (an item by section, slot and base sid, or bare hands) is kept for our copy and applied at the K2 safe point through
@@ -180,6 +202,12 @@ unsigned int StanceStateBits(const void* c);
 // through the engine's own setter; a switch into block or passive drops the copy's unthrown swing credits. Also keeps the owner's
 // ranged mode (bits 15-16) for any copy; the K2 safe point writes it (combat.cpp RangedModeApplyDrain).
 void ApplyRemoteStance(unsigned int uid, void* c, unsigned int latchBits);
+// MAIN THREAD (session.cpp SendState): whom our character uid aims at and what it shows of the attack, as read at the last K2 safe
+// point. false = its ranged mode was off there, or it is not ours.
+bool RangedAimOfOwned(unsigned int uid, coopstate::RangedAim* out);
+// MAIN THREAD (session.cpp OnState, after ApplyState): the same word for copy uid from its owner's STATE, kept beside its ranged mode;
+// has 0 = nobody. The K2 safe point makes the copy show it (combat.cpp RangedTargetStep).
+void ApplyRemoteRangedAim(unsigned int uid, int has, const coopstate::RangedAim& aim);
 // MAIN THREAD (session.cpp OnPlayerGone, SessionForgetRows): copy uid's owner left, or its owner row ended with the session - at
 // the next K2 safe point the copy's ranged mode is written OFF if this game last wrote it ON, and its entry goes. The copy's
 // wanted hand item (MSG_HAND) is dropped at once: the copy's hands are left as its engine has them.

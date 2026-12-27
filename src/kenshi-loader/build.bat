@@ -10,7 +10,8 @@ setlocal
 call "%~dp0..\..\tools\vc2010-env.bat" || exit /b 1
 cd /d "%~dp0"
 
-cl /nologo /c /O1 /GS- /Zl /W4 /EHs-c- /DUNICODE /D_UNICODE ^
+rem SWDEV: set by src\coop-plugin\build.bat dev, which calls this file (the TEST form); empty for the players' build.
+cl /nologo /c /O1 /GS- /Zl /W4 /EHs-c- /DUNICODE /D_UNICODE %SWDEV% ^
    /I ..\common loader.cpp
 if errorlevel 1 (
     echo BUILD FAILED ^(loader: compile^)

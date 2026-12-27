@@ -364,10 +364,10 @@ inline void ArrowSpans(float tx, float ty, float dx, float dy, float len, float 
     RasterConvex(x, y, 3, rowH, out);
 }
 
-/* T-1437: the key words of every `sw_ping=<key>` line in controls.cfg's text, in file order, at most kMaxKeys. A line is split at
+/* the key words of every `<action>=<key>` line in controls.cfg's text, in file order, at most kMaxKeys. A line is split at
    its first '='; the name and the key word are trimmed of spaces, tabs and the CR of a Windows line end; a line with another name,
    no '=' or an empty key word gives nothing. The words go to the game's own key parser - nothing here decides what a key is. */
-inline void CfgPingKeys(const std::string& text, std::vector<std::string>* out)
+inline void CfgActionKeys(const std::string& text, const char* action, std::vector<std::string>* out)
 {
     out->clear();
     size_t at = 0;
@@ -388,9 +388,10 @@ inline void CfgPingKeys(const std::string& text, std::vector<std::string>* out)
             while (e > b && (w[e - 1] == ' ' || w[e - 1] == '\t' || w[e - 1] == '\r')) --e;
             w = w.substr(b, e - b);
         }
-        if (name == kActionName && !key.empty()) out->push_back(key);
+        if (name == action && !key.empty()) out->push_back(key);
     }
 }
+inline void CfgPingKeys(const std::string& text, std::vector<std::string>* out) { CfgActionKeys(text, kActionName, out); }
 
 }   /* namespace pingwire */
 

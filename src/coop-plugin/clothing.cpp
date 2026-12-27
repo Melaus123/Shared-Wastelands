@@ -273,8 +273,8 @@ static coopgarment::GarmentDetail CaptureDetail(Item* item, const std::string& c
 
 /* bag23 part 1 (inv3 phase 2, D3(b)): the contents of the kit item just pushed, when it is a pack - depth 1, read by items.cpp's own
    pack reader (ItBagRowsOf: the +0x290 back-pointer test, the ItReadFields fields, each row's stolen mark). MAIN THREAD (the
-   settle send). A pack holding nothing is not listed. A pack whose contents cannot travel WHOLE (unreadable, over the 256-row
-   cap, a pack inside it) is not listed either - counted and logged: that copy's pack is empty, never partly filled. */
+   settle send). A pack holding nothing is not listed. A pack whose contents cannot travel WHOLE (unreadable, too many levels
+   of packs) is not listed either - counted and logged: that copy's pack is empty, never partly filled. */
 static void CaptureBag(Item* item, GarmentSet* out)
 {
     if (out->Count() == 0) return;
@@ -1444,8 +1444,8 @@ const cooplimb::LimbsWire* LimbsOfOwned(unsigned int uid)
 }
 
 /* OWNER SIDE: a limb lost or a robotic limb fitted / taken off on one of this game's own characters sends its STATE at once
-   (as a change of prone, pose or stealth does), so a copy never waits for the round-robin refresh. Read every call for at most
-   kLimbOwnPerCall owned characters, round-robin; the first sight of a character only records it. MAIN THREAD. */
+   (as a change of prone, pose or stealth does), so a copy need not wait for the periodic refresh. One call a second (statepace.h kWatchMs) reads at most
+   kLimbOwnPerCall owned characters, round-robin, so 64 are seen every second and 400 within 7; the first sight of a character only records it. MAIN THREAD. */
 static std::map<unsigned int, unsigned long long> s_limbOwnSig;   /* owned uid -> its four limb states and items, as last seen */
 static size_t s_limbOwnCursor = 0;
 long long g_limbOwnPushed = 0, g_limbOwnLogged = 0;

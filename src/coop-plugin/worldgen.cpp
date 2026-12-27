@@ -488,6 +488,8 @@ bool detour_destroy(GameWorld* self, RootObject* obj, bool justUnloaded, const c
     // 3 are ours would make `destroyOurs - destroyUnloadedAll` read -397 for a quantity that is 0.
     coop::ItemsLootNoteDestroy(obj, justUnloaded ? 1 : 0);   /* loot2c fold (3c): the engine's just-unloaded flag rides along - an unload is never a touch; a registered research copy the engine destroys (the cursor item on closeInventory, a swap) is retired here - pointer compare only, any thread */
     if (justUnloaded) InterlockedIncrement64(&g_destroyUnloadedAll);
+    if (uid == 0) coop::DeadBodyEndedNoUid(obj, justUnloaded ? 1 : 0, debugInfo);   /* a corpse that ends before it got its uid: the reason is tested first */
+    if (uid == 0) coop::NoNumberPersonDeleted(obj, justUnloaded ? 1 : 0, debugInfo);   /* LOG ONLY: queued here, said by the main thread */
     /* T-1627 (second re-check): a held prisoner's body put away by an UNLOAD - asked here, before RetireOnDestroy retires his uid row and
        before NotifyDespawn's early return for a body with no uid; hasUid is the uid read above (0 = none). Asked only on the main thread with a
        hold open (one set test); the store reads the body's death state only after its save handle names a held person, then the unload test. */

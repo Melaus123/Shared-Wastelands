@@ -29,34 +29,58 @@ std::string U8FromW(const wchar_t* w)
     return u8path::Utf16ToUtf8(std::wstring(w));
 }
 
+static volatile DWORD g_u8TimedThread = 0;
+static long long g_u8Calls = 0, g_u8Ticks = 0;   /* the timed thread's alone */
+U8Timed::U8Timed() : on(g_u8TimedThread != 0 && g_u8TimedThread == ::GetCurrentThreadId() ? 1 : 0) { if (on != 0) ::QueryPerformanceCounter(&t0); }
+U8Timed::~U8Timed()
+{
+    if (on == 0) return;
+    const DWORD e = ::GetLastError();
+    LARGE_INTEGER t1; ::QueryPerformanceCounter(&t1);
+    ++g_u8Calls; g_u8Ticks += t1.QuadPart - t0.QuadPart;
+    ::SetLastError(e);
+}
+void U8TimeThread(DWORD thread) { g_u8TimedThread = thread; }
+void U8TimeRead(long long* calls, double* ms)
+{
+    LARGE_INTEGER f; ::QueryPerformanceFrequency(&f);
+    *calls = g_u8Calls; *ms = f.QuadPart != 0 ? (double)g_u8Ticks * 1000.0 / (double)f.QuadPart : 0.0;
+}
+
 DWORD U8GetFileAttributes(const char* path)
 {
+    U8Timed timed;
     return ::GetFileAttributesW(U8W(path).c_str());
 }
 
 BOOL U8GetFileAttributesEx(const char* path, GET_FILEEX_INFO_LEVELS level, LPVOID info)
 {
+    U8Timed timed;
     return ::GetFileAttributesExW(U8W(path).c_str(), level, info);
 }
 
 HANDLE U8CreateFile(const char* path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disposition, DWORD flags, HANDLE tmpl)
 {
+    U8Timed timed;
     return ::CreateFileW(U8W(path).c_str(), access, share, sa, disposition, flags, tmpl);
 }
 
 BOOL U8MoveFileEx(const char* from, const char* to, DWORD flags)
 {
+    U8Timed timed;
     const std::wstring f = U8W(from), t = U8W(to);
     return ::MoveFileExW(f.c_str(), to == 0 ? 0 : t.c_str(), flags);
 }
 
 BOOL U8DeleteFile(const char* path)
 {
+    U8Timed timed;
     return ::DeleteFileW(U8W(path).c_str());
 }
 
 BOOL U8CopyFile(const char* from, const char* to, BOOL failIfExists)
 {
+    U8Timed timed;
     const std::wstring f = U8W(from), t = U8W(to);
     return ::CopyFileW(f.c_str(), t.c_str(), failIfExists);
 }

@@ -15,6 +15,19 @@
    - The rows (RowStep): a row whose item kGoneMisses whole walks in a row missed leaves the list - a row the compare itself announced
      with its GONE; every other row (the base, a drop hook's ADD, an ADD taken here) without one: the area file, or the road that took
      the item, tells the other games. A walk that was not whole counts nothing.
+   - An item that moves by itself (a severed limb on a slope) is the same item: its row is matched by the object's own words too
+     (coopground::ObjId), however far it slid between two looks, so it never leaves the list as gone and comes back as new. MoveStep: its
+     new place is told once, when it has come to rest more than kMoveTellTenths from the place the other games were told last (MoveTold,
+     once the message went). A receiving game puts its own copy there (PlaceDecide), or waits while that copy is being handled.
+   - An item lying in another area than its name says went over the border (CrossDecide). It is the same item and keeps its id; only the
+     key part of its name changes (CrossName), because every message about it goes to the area its name says. The other games are told
+     the ADD under the new name first, then the GONE of the old one: a game that has the item renames its copy and puts it there, and
+     the GONE of a name its copy no longer carries removes nothing (GoneIsOld); a game with only the first area loaded removes it.
+   - One id, one item: a game about to put an item on its ground looks for its id among all the ground items it has first. Two stored
+     records can list one id after a crash between their writes; neither is judged by the other, as this game's copy of a record can
+     be old: the item lying here decides (IdPlace).
+   - A map item that comes back to an area whose gone row names it is written as one made in play from then on (BackNote, BackMade):
+     only such a row ends the gone row, a map row would be taken out by it.
    - The base (BaseStep / BaseDue): listed from a whole walk only; after a cut walk the area is tried again at the next pass.
      Items lying on the area at that first whole walk become base rows: taken as shared, they are never announced - except the loose
      items a camp step of this load made here (BaseLists): no area file, record or message has told another game of them, so they are
@@ -34,10 +47,12 @@
    Header-only and pure; no engine and no Windows types; C++03. */
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include "groundkey.h"
 #include "groundname.h"
+#include "groundid.h"
 
 namespace coopgdiff {
 
@@ -62,12 +77,19 @@ struct SharedRow
     int missed;                           /* whole walks in a row that did not find it */
     int qty;
     char name[coopground::kGroundKeyCap]; /* its shared name when it was listed ("" = none) */
+    coopground::ObjId obj;                /* the object itself, when read */
+    int made;                             /* 1 = seen here made during play: its GONE needs no gone row in the record */
+    coopground::GroundKeyParts told;      /* the place the other games were told last */
+    coopground::GroundKeyParts rest;      /* where the last looks found it, and how many in a row (MoveStep) */
+    int restLooks;
+    SharedRow() : addr(0), fromDiff(0), missed(0), qty(0), made(0), restLooks(0) { name[0] = 0; }
 };
 /* one live ground item of the walk: its address (compared only) and its current key */
 struct LiveRef
 {
     const void* addr;
     coopground::GroundKeyParts cur;
+    coopground::ObjId obj;
 };
 
 /* one live ground item of a held area: what the compare does with it */
@@ -93,12 +115,158 @@ inline const char* DiffWhy(int d)
 }
 
 /* the address-reuse guard: row `r` stands for the live item at `addr` lying at `cur` by address only while it is of the row's sid
-   within kAddrWindowTenths flat of the row's key */
-inline int SharedAddrFits(const SharedRow& r, const void* addr, const coopground::GroundKeyParts& cur)
+   within kAddrWindowTenths flat of the row's key - or, obj (0 = not read) being the row's own object, however far it slid */
+inline int SharedAddrFits(const SharedRow& r, const void* addr, const coopground::GroundKeyParts& cur, const coopground::ObjId* obj = 0)
 {
     if (addr == 0 || r.addr != addr) return 0;
     const long long d = coopground::GroundKeyDist2XZ(r.key, cur);
-    return (d >= 0 && d <= kAddrWindowTenths * kAddrWindowTenths) ? 1 : 0;
+    if (d < 0 || (obj != 0 && coopground::ObjIdDiffer(r.obj, *obj) != 0)) return 0;   /* another sid, or another object */
+    return (d <= kAddrWindowTenths * kAddrWindowTenths || (obj != 0 && coopground::ObjIdSame(r.obj, *obj) != 0)) ? 1 : 0;
+}
+const long long kMoveTellTenths = 50;   /* 5 units flat or in height from the place told last */
+const long long kMoveRestTenths = 5;    /* at rest: within 0.5 units of where the looks before found it */
+const int kMoveRestLooks = 3;           /* looks in a row, one a second */
+inline int PlaceWithin(const coopground::GroundKeyParts& a, const coopground::GroundKeyParts& b, long long tenths)
+{
+    const long long d = coopground::GroundKeyDist2XZ(a, b);
+    return (d >= 0 && d <= tenths * tenths && coopground::GroundKeyDy(a, b) <= tenths) ? 1 : 0;
+}
+/* one look at a shared item lying at `cur`: 1 = it rests at a new place the other games are to be told of. MoveTold: they were - until then
+   the same rest is answered again, kMoveRestLooks looks later */
+inline int MoveStep(SharedRow* r, const coopground::GroundKeyParts& cur)
+{
+    if (PlaceWithin(r->told, cur, kMoveTellTenths) != 0) { r->restLooks = 0; return 0; }
+    if (r->restLooks == 0 || PlaceWithin(r->rest, cur, kMoveRestTenths) == 0) { r->rest = cur; r->restLooks = 1; return 0; }
+    if (++r->restLooks < kMoveRestLooks) return 0;
+    r->restLooks = 0;
+    return 1;
+}
+inline void MoveTold(SharedRow* r, const coopground::GroundKeyParts& cur) { r->told = cur; r->restLooks = 0; }
+/* 1 = an item named at `name`'s place lies too far from it, in the same area, for its name to say where it is */
+inline int OffNamePlace(const coopground::GroundKeyParts& name, const coopground::GroundKeyParts& cur)
+{
+    return (name.sx == cur.sx && name.sy == cur.sy && coopground::GroundKeyDist2XZ(name, cur) >= 0 && PlaceWithin(name, cur, kMoveTellTenths) == 0) ? 1 : 0;
+}
+/* the area a key or a name lies in, -1 = not a key */
+inline int AreaOfName(const std::string& name)
+{
+    coopground::GroundKeyParts p;
+    return (coopground::GroundKeyParse(name.c_str(), &p) == 1 && p.sx >= 0 && p.sx < 64 && p.sy >= 0 && p.sy < 64) ? p.sx * 64 + p.sy : -1;
+}
+/* AN ITEM OVER AN AREA'S BORDER. nameArea: the area its name (the place the other games know, when it has none) lies in; liesArea: where it
+   lies; holdsName 1 = this game holds nameArea and its stored record is applied; busy 1 = this game still handles it (a drop not confirmed,
+   a TAKE, a removal, a spot); readable 1 = its fields read, so its new message can be made; there: who speaks for liesArea - another game,
+   this one, or this one once its ground is ready; travels 1 = what is inside it can be sent to another holder.
+   kCrossNone: nothing to do, or another game's word; kCrossWait: nothing is said, looked at again; kCrossAdd: a GROUND ADD
+   under the new name, then GONE under the old one; kCrossPut: the item is PUT to the holder of the area it lies in, as a drop there. */
+enum { kCrossNone = 0, kCrossWait = 1, kCrossAdd = 2, kCrossPut = 3 };
+enum { kThereOther = 0, kThereMine = 1, kThereLater = 2 };
+inline int CrossStep(int nameArea, int liesArea, int holdsName, int busy, int readable, int there, int travels)
+{
+    if (nameArea < 0 || liesArea < 0 || nameArea == liesArea || holdsName == 0) return kCrossNone;
+    if (busy != 0 || readable == 0 || there == kThereLater || (there == kThereOther && travels == 0)) return kCrossWait;
+    return there == kThereMine ? kCrossAdd : kCrossPut;
+}
+/* the item's name in the area it lies in: its key there with the id it has. back: a name it had in that area before ("" = none) - it is
+   taken again, so the area file's copy at that place is still known as this item. "" = `old` has no id */
+inline std::string CrossName(const std::string& old, const std::string& key, const std::string& back)
+{
+    const unsigned long long id = coopgid::NameId(old);
+    if (id != 0 && coopgid::NameId(back) == id && AreaOfName(back) == AreaOfName(key)) return back;
+    return coopgid::NameWithId(key, id);
+}
+struct CrossIn
+{
+    std::string old, key, back;  /* its name so far (with its id), its key where it lies, CrossName's back */
+    int holdsName, busy, readable, there, travels;
+    CrossIn() : holdsName(0), busy(0), readable(0), there(0), travels(0) {}
+};
+/* the crossing of one item: the step, and its name from now on ("" while it waits). No id yet: it waits */
+inline int CrossDecide(const CrossIn& c, std::string* now)
+{
+    const int step = CrossStep(AreaOfName(c.old), AreaOfName(c.key), c.holdsName, c.busy, c.readable, c.there, c.travels);
+    now->clear();
+    if (step == kCrossNone || step == kCrossWait) return step;
+    *now = CrossName(c.old, c.key, step == kCrossAdd ? c.back : std::string());   /* a holder builds a PUT at its name's place */
+    return now->empty() ? kCrossWait : step;
+}
+/* AN ITEM IS PUT ON AN AREA'S GROUND under `name`, goneNamed 1 = a gone row of that area names it. A map item that came back this way keeps
+   the engine's map mark, so its id is kept in `back`: its rows and messages say made in play until it leaves again */
+inline int BackNote(std::set<unsigned long long>* back, const std::string& name, int goneNamed)
+{
+    const unsigned long long id = coopgid::NameId(name);
+    if (id == 0 || goneNamed == 0) return 0;
+    back->insert(id);
+    return 1;
+}
+/* the made mark of the item `name`, whose own mark is `mark` */
+inline int BackMade(const std::set<unsigned long long>& back, const std::string& name, int mark)
+{
+    return (mark == 0 && !back.empty() && back.count(coopgid::NameId(name)) != 0) ? 1 : mark;
+}
+/* a GONE of `gone` reached the item that carries `carried`: 1 = one id, and the item goes by a name of another area now - nothing is removed */
+inline int GoneIsOld(const std::string& gone, const std::string& carried)
+{
+    const unsigned long long id = coopgid::NameId(gone);
+    return (id != 0 && id == coopgid::NameId(carried) && AreaOfName(gone) != AreaOfName(carried)) ? 1 : 0;
+}
+/* AN ADD OF AN ITEM THIS GAME IS PICKING UP: `asked` is the name its open TAKE says, took of qty units went into the inventory. The TAKE says
+   the ADD's name from now on, so a second ask goes to the holder there. 1 = nothing is built: the item is not on the ground here */
+inline int AddMeetsTake(const std::string& add, std::string* asked, int took, int qty)
+{
+    const unsigned long long id = coopgid::NameId(add);
+    if (id == 0 || coopgid::NameId(*asked) != id) return 0;
+    *asked = add;
+    return took >= qty ? 1 : 0;
+}
+/* THE ANSWER "NO" TO SUCH A PICK-UP. heldBack 1 = an ADD came while it was under way; noSuch 1 = "no such item here"; stays 1 = the pick-up
+   would end with the item in the inventory; asked: the name that was asked for, now: the name of the ADD. kHeldNot: as every other answer;
+   kHeldAsk: the old name was asked for, so the item is asked for again under the new one; kHeldBack: the holder keeps the item, so it goes
+   back on this ground at the place the ADD said. */
+enum { kHeldNot = 0, kHeldAsk = 1, kHeldBack = 2 };
+inline int HeldAnswer(int heldBack, int noSuch, int stays, const std::string& asked, const std::string& now)
+{
+    if (heldBack == 0) return kHeldNot;
+    if (noSuch != 0) return asked != now ? kHeldAsk : kHeldNot;
+    return stays != 0 ? kHeldBack : kHeldNot;
+}
+/* TWO HOLDERS EACH HAVE THE ITEM ON THEIR OWN GROUND: 1 = this game's, in area `mine`, stays. Both games ask with the same two areas. */
+inline int CopyStays(int mine, int theirs) { return mine < theirs ? 1 : 0; }
+/* THE RECORD OF `area` LISTS AN ID: found 1 = an item of that id lies on this game's ground outside `area`, foundArea = the area its name says
+   (-1 = it carries none), foundSure 1 = that ground is known now: this game holds it with its record applied, or another game holds it and
+   gave the item its name. kIdHere: as every row; kIdBring: that item is this row's - it is brought here, never a second one built;
+   kIdElsewhere: the item belongs to the other area - none is built, and this area's row ends. */
+enum { kIdHere = 0, kIdBring = 1, kIdElsewhere = 2 };
+inline int IdPlace(int area, int found, int foundArea, int foundSure)
+{
+    if (found == 0) return kIdHere;
+    return (foundArea < 0 || foundArea == area || foundSure == 0) ? kIdBring : kIdElsewhere;
+}
+/* 1 = a ground record leaves this item out: this game's copy of an item of ANOTHER held area rolled over the border by itself - that area's
+   record lists the item. One the area's own stored record lists already is written on. */
+inline int RowIsStray(int nameArea, int area, int otherHolds, int recordLists)
+{
+    return (nameArea >= 0 && nameArea != area && otherHolds != 0 && recordLists == 0) ? 1 : 0;
+}
+/* A RECEIVING GAME PUTS ITS COPY WHERE THE HOLDER SAYS THE ITEM LIES. loaded 1 = that place is loaded here; mine 1 = this game holds it (its
+   own ground is the word); have 0 = no copy here now, 1 = here, 2 = built, the engine does not list it yet; busy 1 = this game still
+   handles the copy; near 1 = it lies there. kPlaceWait is looked at again once a second (PlaceEnds) until what held it up is over;
+   the item leaving this ground ends it, a newer word replaces it, and an area loaded later is told by the answer to its listing. */
+enum { kPlaceDone = 0, kPlacePut = 1, kPlaceWait = 2, kPlaceDrop = 3 };
+const int kPlaceTries = 120;
+inline int PlaceDecide(int loaded, int mine, int have, int busy, int isNear)
+{
+    if (loaded == 0 || mine != 0) return kPlaceDrop;
+    if (have != 1 || busy != 0) return kPlaceWait;
+    return isNear != 0 ? kPlaceDone : kPlacePut;
+}
+/* 1 = the entry ends after this look */
+inline int PlaceEnds(int decided, int* tries) { return (decided != kPlaceWait || ++*tries >= kPlaceTries) ? 1 : 0; }
+/* 1 = a stored record's row sets the place of the item kept for it: the item lies elsewhere, nothing here guards it, and this ground is not
+   newer than the record (written by this game itself, with the area loaded here ever since) */
+inline int RecordPlaces(int within, int guarded, int writerMine, int keptLoaded)
+{
+    return (within == 0 && guarded == 0 && (writerMine == 0 || keptLoaded == 0)) ? 1 : 0;
 }
 /* the order of keys for the keyed lookup; two keys are equivalent exactly when coopground::GroundKeySame */
 struct KeyLess
@@ -134,7 +302,7 @@ inline int SharedMatchAll(std::vector<SharedRow>* v, const std::vector<LiveRef>&
     {
         std::map<const void*, int>::const_iterator f = byAddr.find(live[i].addr);
         if (f == byAddr.end() || taken[(size_t)f->second] != 0) continue;
-        if (SharedAddrFits((*v)[(size_t)f->second], live[i].addr, live[i].cur) == 0) continue;
+        if (SharedAddrFits((*v)[(size_t)f->second], live[i].addr, live[i].cur, &live[i].obj) == 0) continue;
         (*rowOfLive)[i] = f->second; taken[(size_t)f->second] = 1;
     }
     for (size_t i = 0; i < live.size(); ++i)
@@ -152,17 +320,21 @@ inline int SharedMatchAll(std::vector<SharedRow>* v, const std::vector<LiveRef>&
         std::map<const void*, int>::const_iterator f = byAddr.find(live[i].addr);
         if (f != byAddr.end() && f->second != j && taken[(size_t)f->second] == 0) (*v)[(size_t)f->second].addr = 0;
         (*v)[(size_t)j].addr = live[i].addr; (*v)[(size_t)j].key = live[i].cur;
+        if (live[i].obj.ok != 0 || f == byAddr.end() || f->second != j) (*v)[(size_t)j].obj = live[i].obj;
+        if (f == byAddr.end() || f->second != j) (*v)[(size_t)j].made = 0;   /* another object stands for the row now: how the last one was made says nothing of it */
         ++matched;
     }
     return matched;
 }
 /* a new row at the end; 1 = added, 2 = added after the oldest row was dropped (the cap) */
-inline int SharedAppend(std::vector<SharedRow>* v, const void* addr, const coopground::GroundKeyParts& key, const char* name, int qty, int fromDiff)
+inline int SharedAppend(std::vector<SharedRow>* v, const void* addr, const coopground::GroundKeyParts& key, const char* name, int qty, int fromDiff,
+                        const coopground::ObjId* obj = 0, int made = 0)
 {
     int dropped = 0;
     if ((int)v->size() >= kSharedCap) { v->erase(v->begin()); dropped = 1; }
     SharedRow r;
     r.addr = addr; r.key = key; r.fromDiff = fromDiff != 0 ? 1 : 0; r.missed = 0; r.qty = qty; r.name[0] = 0;
+    r.told = key; r.made = made != 0 ? 1 : 0; if (obj != 0) r.obj = *obj;
     if (name != 0 && name[0] != 0) coopgname::NameCopy(r.name, (int)sizeof r.name, name);
     v->push_back(r);
     return dropped != 0 ? 2 : 1;
@@ -178,21 +350,25 @@ inline int SharedClearAddr(std::vector<SharedRow>* v, const void* addr, int keep
 }
 /* the item at `addr` lying at `key` is shared: its row - by address (the reuse guard), else by the exact key when the row names no
    other address - is refreshed (fromDiff 1 marks it as the compare's; fromDiff 0 keeps a mark it has), else a row is added. Another
-   row naming `addr` named a freed object: its address is cleared. 0 = refreshed, 1 = added, 2 = added after the cap dropped the oldest */
-inline int SharedAdd(std::vector<SharedRow>* v, const void* addr, const coopground::GroundKeyParts& key, const char* name, int qty, int fromDiff)
+   row naming `addr` named a freed object: its address is cleared. 0 = refreshed, 1 = added, 2 = added after the cap dropped the oldest.
+   The other games know it at `key` from now on. obj: the object's own words (0 = not read); made 1: it is made during play. */
+inline int SharedAdd(std::vector<SharedRow>* v, const void* addr, const coopground::GroundKeyParts& key, const char* name, int qty, int fromDiff,
+                     const coopground::ObjId* obj = 0, int made = 0)
 {
     int at = -1;
-    for (size_t i = 0; i < v->size() && at < 0; ++i) if (SharedAddrFits((*v)[i], addr, key) != 0) at = (int)i;
+    for (size_t i = 0; i < v->size() && at < 0; ++i) if (SharedAddrFits((*v)[i], addr, key, obj) != 0) at = (int)i;
     for (size_t i = 0; i < v->size() && at < 0; ++i)
     {
         const SharedRow& r = (*v)[i];
         if (coopground::GroundKeySame(r.key, key) != 0 && (r.addr == 0 || addr == 0 || r.addr == addr)) at = (int)i;
     }
     SharedClearAddr(v, addr, at);
-    if (at < 0) return SharedAppend(v, addr, key, name, qty, fromDiff);
+    if (at < 0) return SharedAppend(v, addr, key, name, qty, fromDiff, obj, made);
     SharedRow& r = (*v)[(size_t)at];
     if (addr != 0) r.addr = addr;
-    r.key = key; r.qty = qty; r.missed = 0;
+    r.key = key; r.qty = qty; r.missed = 0; r.told = key; r.restLooks = 0;
+    if (obj != 0 && obj->ok != 0) r.obj = *obj;
+    if (made != 0) r.made = 1;
     if (fromDiff != 0) r.fromDiff = 1;
     if (name != 0 && name[0] != 0) coopgname::NameCopy(r.name, (int)sizeof r.name, name);
     return 0;
@@ -293,6 +469,19 @@ inline int IsDiffAdd(int op, int slotX)
 {
     return (op == 0 && slotX == kDiffAddMark) ? 1 : 0;
 }
+/* 1 = the holder tells where an item that moved by itself rests now: the compare's mark on a GROUND ADD that names an item by its shared name
+   and says a key beside it - the item's place. A catch-up answer's naming ADD has the same form without the mark (0 in that column). */
+inline int IsMoveTold(int op, int slotX, int idKind, int slotY = 0)
+{
+    return (op == 0 && slotX == kDiffAddMark && slotY == 0 && idKind == coopgname::kIdNameFor) ? 1 : 0;   /* a second mark: IsPlacedAdd - the compare's ADD of a new item may carry both */
+}
+/* 1 = a GROUND ADD that says beside the item's name the place it lies at now (OffNamePlace): the item is built, or this game's copy put, there.
+   Its mark is in the second slot column, 0 in every other ground ADD */
+const int kPlacedMark = 1;
+inline int IsPlacedAdd(int op, int slotY, int idKind)
+{
+    return (op == 0 && slotY == kPlacedMark && idKind == coopgname::kIdNameFor) ? 1 : 0;
+}
 /* the receiving game, after the name and exact-key matches found nothing: 1 = adopt the item coopgname::NameLookup (exactOnly 0)
    returned - only for a marked ADD, only its near answer (an exact-key answer was the exact road's, which passed it over), only an
    item carrying no name and not about to be removed, of the ADD's count and quality, within kGroundNearTenths flat (d2Flat, tenths
@@ -313,11 +502,13 @@ inline void NameAddrIndex(const coopgname::NameTable& t, std::map<const void*, i
         if (t.row[i].used != 0 && t.row[i].addr != 0) out->insert(std::make_pair(t.row[i].addr, i));
 }
 /* coopgname::NameAt through the index: the row naming the item at `addr` lying at `cur` (the reuse guard), -1 = it carries no name */
-inline int NameAtIndexed(const coopgname::NameTable& t, const std::map<const void*, int>& idx, const void* addr, const coopground::GroundKeyParts& cur)
+inline int NameAtIndexed(const coopgname::NameTable& t, const std::map<const void*, int>& idx, const void* addr, const coopground::GroundKeyParts& cur,
+                         const coopground::ObjId* obj = 0)
 {
     std::map<const void*, int>::const_iterator f = idx.find(addr);
     if (f == idx.end()) return -1;
-    return coopgname::NameRowFits(t.row[f->second], cur) != 0 ? f->second : -1;
+    const coopgname::NameRow& r = t.row[f->second];   /* a row changed since the index was made names nothing here */
+    return (r.used != 0 && r.addr == addr && coopgname::NameRowIs(r, cur, obj) != 0) ? f->second : -1;
 }
 /* the name row a GROUND GONE of `key` (the item's name, its key when it carries none) forgets by the address `addr`: the row at that
    address while it carries that name, or its last key is of the key's sid within the address window of it - the engine reuses a freed

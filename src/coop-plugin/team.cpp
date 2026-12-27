@@ -1046,6 +1046,7 @@ void TeamArrive(const std::vector<char>& payload)
     {
         g_table = d.table; g_tableGen = StoreLinkGen();
         ::InterlockedIncrement(&g_tableNo);   /* T-1047 step 5 fold 2: the own-piece check reads the change (TeamTableNo) */
+        RelationsPlayerPairsDirty();   /* no stance applies between two members; one who left has the choices again */
         {   /* teammates who left (left, removed, or the team ended): the founder's fill waits for the next record; the marks of this
                game's side towards them not gathered yet (the pin's own writes) are dropped, so no gather sends the pin's value as the
                team's stance; the own-change number now is kept (an own change after it wins over the departure's side). The last
@@ -1256,6 +1257,7 @@ void TeamForget(const char* why, bool linkLost)
     const bool hadTable = g_tableGen >= 0;
     g_table.clear(); g_tableGen = -1; g_askedGen = -1; g_tableSaid.clear();
     ::InterlockedIncrement(&g_tableNo);   /* T-1047 step 5 fold 2 */
+    RelationsPlayerPairsDirty();   /* no team is known now */
     g_pinned.clear(); g_pinLookOwed = false;
     g_pinFailSaid.clear();
     PolicyTeammateFactions(0, 0); g_cellsOwed = true;   /* the box stub's cells empty: the factions they named may be freed */
@@ -1290,6 +1292,18 @@ std::vector<int> TeamFanOutTargets(int slot)
     if (me < 0 || slot < 0 || g_tableGen < 0) return out;
     const std::vector<unsigned> v = swteam::FanOutTargets(g_table, (unsigned)me, (unsigned)slot);
     for (size_t i = 0; i < v.size(); ++i) out.push_back((int)v[i]);
+    return out;
+}
+std::map<int, int> TeamFounderBySlot()
+{
+    std::map<int, int> out;
+    if (g_tableGen < 0) return out;
+    for (size_t t = 0; t < g_table.size(); ++t)
+    {
+        const int f = (int)g_table[t].founderSlot;
+        out[f] = f;
+        for (size_t m = 0; m < g_table[t].memberSlots.size(); ++m) out[(int)g_table[t].memberSlots[m]] = f;
+    }
     return out;
 }
 std::vector<int> TeamMatesOfMine()

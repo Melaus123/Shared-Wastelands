@@ -76,6 +76,62 @@ inline int MergedGiveSplit(int merged, int lifted, int now, int* restore)
     return 1;
 }
 
+/* What a drop onto a square of theirs did to the stack that stood there (items.cpp HdMergedAt). gone: that stack's removal is in the
+   drop and nothing else claimed it; onCursor: that very object left the square for this game's cursor; rose: the dropped object's count
+   rose from that object. kMgWhole: the stack went into the dropped object whole. kMgRest: both did not fit one stack - the engine filled
+   the dropped object up from it, and it carries what is left on the cursor (decomp_714990 :578-603); either way MergedGiveSplit tells
+   whose units the object in the square holds. kMgNone: no units moved between the two (a swap, or a free square). */
+const int kMgNone = 0, kMgWhole = 1, kMgRest = 2;
+inline int MergeShape(int gone, int onCursor, int rose)
+{
+    if (gone != 0) return kMgWhole;
+    return (onCursor != 0 && rose != 0) ? kMgRest : kMgNone;
+}
+
+/* The moves of one drop as the game rang them (items.cpp HdMergedAt builds a row of each entry of the drain). op: 0 an item filed, 1 an
+   item taken out, 2 a count that rose; box: the drop's own container; square: and the drop's own square there; item, from: the object and
+   (op 2) the object its new units came from; before, now: its count (op 2); taken: another road claimed it; toCursor: it is the removal
+   of what the cursor holds now. DropMerge claims (claim 1) what belongs to the drop, the stack's removal and the dropped object's rise,
+   and answers MergeShape; *rest: the object on the cursor when it is kMgRest, else 0. */
+struct DropRow { int op, box, square, before, now, taken, toCursor, claim; unsigned long long item, from; };
+inline int DropMerge(DropRow* r, int n, int addK, unsigned long long* rest)
+{
+    *rest = 0ull;
+    unsigned long long lifted = 0ull;
+    int gone = 0, rose = 0;
+    for (int k = 0; k < n; ++k)
+        if (r[k].toCursor != 0 && r[k].op == 1 && r[k].box != 0 && r[k].square != 0 && r[k].item != r[addK].item) lifted = r[k].item;
+    for (int k = 0; k < n; ++k)
+    {
+        if (k == addK || r[k].taken != 0 || r[k].box == 0) continue;
+        if (r[k].op == 1 && r[k].square != 0 && r[k].item != r[addK].item) { r[k].claim = 1; gone = 1; }
+        else if (r[k].op == 2 && r[k].item == r[addK].item)
+        {
+            r[k].claim = 1;
+            if (lifted != 0ull && r[k].from == lifted && r[k].now > r[k].before) rose = 1;
+        }
+    }
+    const int shape = MergeShape(gone, (lifted != 0ull) ? 1 : 0, rose);
+    if (shape == kMgRest) *rest = lifted;
+    return shape;
+}
+
+/* After the put-back of such a give: the units of their own that stand in their square, 0 = nothing to show at the yes. rebuilt: the
+   put-back left their stack there without the units given (a whole item: MergedGiveSplit; units off a stack: only those were taken off). */
+inline int GiveRestUnits(int shape, int rebuilt, int inSquare) { return (shape == kMgRest && rebuilt != 0 && inSquare > 0) ? inSquare : 0; }
+/* THE YES to it: are the units given shown on that stack now? same: it still is that object with those units. mineNow: this game writes
+   the container now (its area moved here during the carry) - nobody else's record or answer brings the units here. kGsNoted: shown only
+   when they are noted beside the lone journal's base; kGsOurs: shown, and the container's record is owed by this game. */
+const int kGsNone = 0, kGsNoted = 1, kGsOurs = 2;
+inline int GiveShowStep(int same, int mineNow) { return (same == 0) ? kGsNone : ((mineNow != 0) ? kGsOurs : kGsNoted); }
+/* The held row of such a rest: 1 = units off the stack that stands in its square again (a held split's row), 0 = a whole item of its
+   own. mine: this game writes the container it left (its own item needs no road back there); onCursor: the cursor holds it now; stack:
+   the square holds another object of the same record; splitUsed: the held split's row is taken. */
+inline int RestIsSplit(int mine, int onCursor, int stack, int splitUsed)
+{
+    return (mine == 0 && onCursor != 0 && stack != 0 && splitUsed == 0) ? 1 : 0;
+}
+
 /* T-1184: this game's own lifted item, still in the air. heldUsed: the held row stands (items.cpp g_heldPend); mine: this game wrote
    the container it left; askedHold: a HOLD went to the game that writes it (that game's item - the hold roads put it back, HdEdge);
    cursorNamesIt: the cursor, read NOW, holds that same object - never the row alone, which outlives a destroyed item until the next

@@ -39,6 +39,7 @@
 #include "medical.h"   /* crash1b: CopyOwnerSaysKo */
 #include "addresses.h" /* crash2: AddrReg (the createBody guard's row) */
 #include "store.h"     /* crash2: StoreMainThreadId (the createBody guard skips on the main thread only) */
+#include "../common/blindlines.h"   /* which events get a line (log only) */
 #include "../common/copybody.h"   /* crash2: the pure skip rule */
 #include "../common/firsthold.h"  /* T-1449 attempt 2: the first-build hold's book */
 #include "../common/humantest.h"  /* T-293: the human class rule */
@@ -588,7 +589,7 @@ int CopyDownedPod(::Character* c)
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
     if (prone < 0 || prone > 4) return -1;
     if (prone >= 2) return 1;
-    if (ko != 0 || (koTimer > 0.0f && koTimer < 3600.0f)) return 1;   // about to go limp (review-crash1 HIGH-1)
+    if (ko != 0 || kohold::ClockRuns(koTimer)) return 1;   // about to go limp (review-crash1 HIGH-1)
     if (!Obj(anim)) return -1;
     __try { return c->inRagdoll() ? 1 : 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
@@ -695,14 +696,18 @@ static const DWORD kCopyBodyLongHoldMs = 30000;
 // inside it, just before the engine's createBody runs, so it sees only the calls the guard lets through (from crash2 on
 // createBodyCopyRagdoll should read 0). AppearanceBase +0xF0 is its Character (`me`). The note may
 // run on an engine thread: its counters are interlocked, the per-uid clock table is written on the main thread only (an
-// engine thread only reads it), and every P091 DebugLog is claimed by compare-exchange. All P091 lines share one cap of
-// 400 per process.
+// engine thread only reads it), and every P091 DebugLog is claimed by compare-exchange. All P091 lines share one cap per
+// process (kP091LineCap).
 static volatile LONG g_p091CreateBodyCopy = 0;          // createBody entered on one of our copies
 static volatile LONG g_p091CreateBodyCopyRagdoll = 0;   // ... with the copy in ragdoll at entry (the crash precondition)
 static volatile LONG g_p091KnockLimpRebuild = 0;        // KnockdownMustWait calls taking limpEarly with any of the 4 bytes set
 static volatile LONG g_p091Lines = 0;                   // P091 lines claimed (createBody + knock)
 static volatile LONG g_p091LogBusy = 0;
+#ifdef SW_DEV_BUILD
+static const LONG kP091LineCap = 4000;   // only the test build writes the lines: some fifty knocked-out copies write about 300 a minute
+#else
 static const LONG kP091LineCap = 400;
+#endif
 static const size_t kP091AppCharOff = 0x0F0;            // AppearanceBase::me
 static const DWORD kP091KnockGapMs = 3000;              // a knockdown STATE after 3 s without one = a new knockdown
 static const int kP091Rows = 128;
@@ -1189,6 +1194,12 @@ static void CopyBodyForgetUid(unsigned int uid)
     g_fhBuilt.erase(uid);   // T-1449 attempt 2 diagnostic: its first-build note too
 }
 
+/* LOG ONLY, MAIN THREAD: the copies whose body was rebuilt while they lay knocked out - uid -> when. AppearanceTick looks at each for
+   blindlines::kStandWatchMs and says it once when it stands while still knocked out. */
+static std::map<unsigned int, DWORD> g_koRebuilt;
+static const size_t kKoRebuiltCap = 64;
+static long long g_koRebuiltStood = 0;
+
 // MAIN THREAD. Every copy is gone (world teardown, a world load): every guard mark goes with them.
 static void CopyBodyForgetAll()
 {
@@ -1197,6 +1208,7 @@ static void CopyBodyForgetAll()
     g_copyBodyModQueued.clear();   // the mod's queued-rebuild marks describe the old world's bodies
     FirstHoldForgetAll();   // T-1449 attempt 2: the first-build marks describe the old world's copies
     g_fhBuilt.clear();      // T-1449 attempt 2 diagnostic: and its first-build notes
+    g_koRebuilt.clear();
     for (int i = 0; i < kCopyBodyHeldSlots; ++i) ::InterlockedExchange(&g_copyBodyHeldUid[i], 0);
 }
 
@@ -1479,6 +1491,56 @@ void RagdollPassLeave(long saved)
     if (saved == 0) BodyTestPassAfter();    // TEST-ONLY lever
 }
 
+/* LOG ONLY: the pose (PoseState), the ragdoll and the unconscious byte of a copy, as LimpPod and CopyDownedPod read them. 1 read. No C++
+   object with a destructor lives in this frame (C2712). */
+static int KoStandPod(::Character* c, int* pose, int* ragdoll, int* ko)
+{
+    *pose = -1; *ragdoll = -1; *ko = -1;
+    if (c == 0 || !Obj(c)) return 0;
+    void* anim = 0;
+    __try
+    {
+        *pose = *(int*)((char*)c + kCharProneStateOff);
+        *ko = (*((unsigned char*)c + kCharUnconciousOff) != 0) ? 1 : 0;
+        anim = *(void**)((char*)c + kCharAnimationOff);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *pose = -1; return 0; }
+    if (*pose < 0 || *pose > 4 || !Obj(anim)) { *pose = -1; return 0; }
+    __try { *ragdoll = c->inRagdoll() ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *pose = -1; return 0; }
+    return 1;
+}
+/* a copy's body rebuild is let through: noted when it lies knocked out */
+static void KoRebuildNote(const CopyBodyRead& r)
+{
+    if (r.uid == 0 || r.owned != 0 || r.entity == 0 || r.fault != 0) return;
+    ::Character* const c = FindSpawned(r.uid);
+    int pose = -1, ragdoll = -1, ko = -1;
+    if (KoStandPod(c, &pose, &ragdoll, &ko) == 0 || ko != 1 || LimpPod(c) == 0) return;
+    if (g_koRebuilt.size() < kKoRebuiltCap || g_koRebuilt.count(r.uid) != 0) g_koRebuilt[r.uid] = ::GetTickCount();
+}
+static void KoRebuildTick()
+{
+    const DWORD now = ::GetTickCount();
+    for (std::map<unsigned int, DWORD>::iterator it = g_koRebuilt.begin(); it != g_koRebuilt.end(); )
+    {
+        ::Character* const c = FindSpawned(it->first);
+        int pose = -1, ragdoll = -1, ko = -1;
+        KoStandPod(c, &pose, &ragdoll, &ko);
+        const DWORD age = now - it->second;
+        const int v = (c == 0) ? (int)blindlines::kStandDrop : blindlines::StandAfterRebuild(pose, ragdoll, ko, (unsigned int)age);
+        if (v == blindlines::kStandSay)
+        {
+            ++g_koRebuiltStood;
+            static swlogbudget::Gate s_qKoStood;
+            SW_RATELOG(s_qKoStood, "[COPY] knocked out, stands", (unsigned long long)it->first, SW_UIDKEY, "[COPY] uid=" + S((long long)it->first) + " lies knocked out but is seen STANDING "
+                       + S((long long)age) + " ms after its body was rebuilt: pose=" + S((long long)pose) + " ragdoll=" + S((long long)ragdoll) + " unconscious=" + S((long long)ko)
+                       + " (seenStanding=" + S(g_koRebuiltStood) + ")");
+        }
+        if (v == blindlines::kStandWait) ++it; else g_koRebuilt.erase(it++);
+    }
+}
+
 // MAIN THREAD. true = skip this createBody call (the engine calls again next update). One rule, told the class: a human is
 // held inside the ragdoll pass, and while it lies in ragdoll only when its animation's has-body byte (+0x88) reads 0; an
 // animal also whenever it lies in ragdoll. The counters are the class's own, the pass counters are shared.
@@ -1508,6 +1570,7 @@ static bool AnimalBodyMustWait(void* app, int human)
     BodyTestRagdollOutcome(r.uid, human, decided, r.ragdoll, r.ragdollOffReady, inPass, r.fault);   // TEST-ONLY lever: returns at once unless armed
     if (decided == coopbody::kCopyBodyRun)
     {
+        KoRebuildNote(r);   // LOG ONLY: a copy lying knocked out is watched for standing up after this rebuild
         // T-1449 attempt 2 diagnostic (F1851, log only): a createBody on a body destroys every attached item model
         // (decomp_539440.txt:233-261) - its young looks are noted before the engine's call
         if (r.entity != 0 && r.fault == 0 && r.uid != 0)
@@ -3313,6 +3376,7 @@ void AppearanceTick()
     }
     P10LeverTick();   // P10 TEST-ONLY lever: returns at once unless `bodydown` armed it
     CopyBodyWorldCheck();   // T-293 fold 2 (F3-b): a world load clears the createBody guard's maps
+    KoRebuildTick();   // LOG ONLY: returns at once unless a knocked-out copy's body was just rebuilt
     KoSelfTick();     // P11 fold 1 TEST-ONLY lever: returns at once unless a `koself` call is being checked
     LookTestTick();   // TEST-ONLY lever: returns at once unless a `looktest` own apply waits
     OwnLookTick();    // T-556: returns at once unless a brought-back character's record waits for its body

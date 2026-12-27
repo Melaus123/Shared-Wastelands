@@ -197,6 +197,17 @@ inline bool HasOrder(const int* t, int n, int task)
 }
 // The fill adds the number (through the engine's own list add) only when offered and the list does not hold it yet.
 inline bool InviteFillAdds(bool offered, const int* t, int n) { return offered && n >= 0 && !HasOrder(t, n, kInviteOrder); }
+// ---- T-1695 (owner 2256): Pick Up on a person in a TEAMMATE's cage ----
+// The menu builder offers carry 225 on a person in a cage of this player's own faction, locked or not, but compares the factions
+// exactly (decomp_7a6b76.txt:453-484): at another faction's LOCKED cage it offers none. A teammate's cage is offered what one's own is,
+// under the same three questions: the person's race can be carried, the person is not the selected character, and none of this
+// player's selected characters carries somebody already.
+inline bool CageLiftOffered(bool teammateCage, bool carriable, bool ownSelected, bool personIsSelected, bool selectedCarries)
+{
+    return teammateCage && carriable && ownSelected && !personIsSelected && !selectedCarries;
+}
+// The fill adds 225 only when offered and the list does not hold it yet (the engine adds it itself at an unlocked cage).
+inline bool CageLiftFillAdds(bool offered, const int* t, int n) { return offered && n >= 0 && !HasOrder(t, n, kCarry); }
 // The word (approved text, exactly) for the entry's number; every other number keeps the engine's word.
 inline bool InviteLabelled(int task) { return task == kInviteOrder; }
 inline const char* InviteWord() { return "Invite to faction"; }

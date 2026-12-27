@@ -84,6 +84,7 @@ static unsigned long long kMig3AiIsEnemy = 0; static coop::AddrReg kMig3AiIsEnem
 #include "../common/floorplace.h"   // T-424: a copy on another floor than its stopped owner is placed at the owner's height
 #include "../common/nudgefloor.h"   // T-1422 (owner 1868 a): the fight window's nudge keeps the copy on its own floor
 #include "../common/goalrefill.h"   // T-918: the take gives the character its default goal set back (Decide)
+#include "../common/goalshown.h"   // the task types the engine has a row for
 #include <set>                    // mirror1: the once-per-uid refusal log
 #include <sstream>
 #include <locale>
@@ -131,7 +132,8 @@ namespace {
 
 // Send cadence. The in-game pump is frame-locked at ~118/s (F071 - NOT the 900/s menu
 // figure), so every 12th tick is ~10 Hz: often enough that a walking character never drifts
-// far between updates, rare enough that the channel stays quiet.
+// far between updates, rare enough that the channel stays quiet. A game that draws fewer than 60 frames a second sends its
+// own player's moving characters by the clock as well (followplay::SendPassStep).
 const long long kSendEveryTicks = 12;
 
 // Within this distance the puppet is "there" and is explicitly stopped (F062).
@@ -229,7 +231,7 @@ const float kMaxPlausibleSpeed = 150.0f;   // units per second
 //
 // AND THE HORIZON IS ADAPTIVE, because a fixed 0.5 s was shorter than the send interval itself
 // below 24 fps. `ReplicateTick` sends every 12th frame, so the interval is `12 / authorityFPS` -
-// 0.6 s at the 20 fps this workstream's own load case names. A fixed horizon would then expire on
+// 0.6 s at 20 fps (about 0.2 s for a player's own character that moves). A fixed horizon would then expire on
 // EVERY cycle, letting the arrival stop fire 1.7 times a second and reinstating the exact jank
 // P-20 is about. The horizon is three observed intervals instead, floored and capped.
 const double kVelAgeFloorSeconds = 0.35;  // ~3 intervals at full rate; never tighter than this
@@ -641,7 +643,7 @@ float     g_rcReqMax = 0.0f, g_rcVisMaxStep = 0.0f, g_rcVisMaxRate = 0.0f, g_rcL
 long long g_visPeakLines = 0;   // PROBE P019: vis_peak lines emitted (peer side) p.rcLayerGapLast = 0.0f;
 double    g_rcSumStep = 0.0; float g_rcMaxStep = 0.0f;
 int       g_rcSlotVerified = -1;          // -1 unchecked, 1 the vtable is CharMovement's, 0 refused
-uintptr_t g_rcImageBase = 0;
+uintptr_t g_rcImageBase = (uintptr_t)::GetModuleHandleA(0);   // the running exe's base, there before the first placement
 static std::string RcHex(uintptr_t v) { std::stringstream ss; ss << "0x" << std::hex << v; return ss.str(); }
 // The address is our table row CharMovement_teleportTo. No C++
 // objects in this frame, so __try is legal under /EHsc.
@@ -656,7 +658,20 @@ Character*   g_ownedChar  = 0;
 long long    g_tick       = 0;
 long long    g_sent       = 0;
 int          g_streamedLastTick = 0;   // uids streamed on the last send tick
-long long    g_moveSentFast = 0;       // T-1494 attempt 2: MOVEs sent on a sped-up pass between the 12-frame ones (counted in moveSent too)
+long long    g_moveSentFast = 0;       // MOVEs sent on a moving pass between the 12-frame ones, sped up or by the clock (counted in moveSent too)
+// THE STANDING ONES (followplay::StandPassStep; owner 2253), by mirror slot as g_lastSent: g_standThin lists the slots reported once a
+// second now, looked at every frame (StandWatchFrame); g_standListed marks the slots in it.
+followplay::StandSend g_stand[kMaxSentSamples] = {0};
+bool             g_standListed[kMaxSentSamples] = {false};
+std::vector<int> g_standThin;
+const long long  kMoveWireBytes = 40;     // one MOVE's own bytes (net::SendMove), without the envelope
+long long g_reportMoving = 0;             // reports at the pass's rate with a velocity
+long long g_reportStanding = 0, g_reportSkipped = 0;   // once-a-second reports; reports the pass's rate would have sent
+long long g_reportOwnStill = 0;           // this game's own player characters reported while they stood (they keep the pass's rate)
+long long g_reportWhy[followplay::kStandReasons] = {0};   // reports at the pass's rate without a velocity, by reason
+long long g_standWake[followplay::kStandReasons] = {0};   // standing ones reported in the frame something changed, by what
+followplay::SendClock g_sendClock = {0.0, 0, false};   // when this player's own moving characters last went out
+long long    g_clockPasses  = 0;       // moving passes the clock brought: this game drew too few frames for the 12-frame cadence
 long long    g_moveRecv  = 0;          // inbound MOVEs applied (T057: streaming had NO counter)
 long long    g_proneSnaps = 0;         // corrections walking could not have made (F184)
 
@@ -1065,6 +1080,7 @@ int g_pathLogLines = 0;                  // the first 16 path events are logged
 // replay / skipped it as idle (followplay::ReplayIdle); the owner's stop watch now and at its largest; stops sent for this
 // game's characters outside its player faction; stops received for copies outside every player stand-in's faction.
 long long g_followInterp = 0, g_followExtrap = 0, g_followHeld = 0, g_followHeldAtNewest = 0, g_followHeldAtStop = 0;
+long long g_followPlayers[4] = {0, 0, 0, 0};   // the copies of other players' own characters alone (Puppet::followPlayer): interp, extrap, held, behind schedule
 long long g_followStopSent = 0, g_followStopRecv = 0, g_followStopOver = 0, g_followStopCleared = 0, g_followStaleMoveDropped = 0;
 long long g_followDRecalc = 0, g_followOutOfOrder = 0, g_followIssue[5] = { 0, 0, 0, 0, 0 }, g_followHiddenReplan = 0;
 long long g_followPaceFrames = 0, g_followStopSendFailed = 0, g_followStopUnknown = 0;
@@ -1083,6 +1099,8 @@ long long g_followStopWide = 0, g_followOwnerExpired = 0, g_followOwnSentEvicted
 // newest reported point.
 long long g_followBehindFrames = 0, g_followBehindEnters = 0, g_followSnapOwnerPt[2] = { 0, 0 }, g_followSnapBehind = 0;
 long long g_followUnrecorded = 0;
+std::map<int, double> g_ownerCadence;   // per owner game (its slot): the smoothed gap between two reports of one of its walking NPCs at normal speed; players' own characters have their own rate and are never thinned (followplay::OwnerCadenceStep)
+long long g_standGaps = 0;              // gaps between two standing reports kept out of a copy's report interval (followplay::StandingGap)
 std::map<int, followplay::ClockOff> g_followClk;   // the owner's clock per owner game (its slot)
 long long g_handoffSkippedOrderDrive = 0;
                                        // any more, so the write would land on another character
@@ -2662,6 +2680,7 @@ static void FollowFrame(Puppet& p, const Ogre::Vector3& cur, bool ownerMovingNow
             const float bd = sqrtf(bx * bx + bz * bz);
             if (Finite(bd)) { p.fE = bd; p.fEOk = true; }
             ++g_followBehindFrames;
+            if (p.followPlayer) ++g_followPlayers[3];
             if (!wasBehind) ++g_followBehindEnters;
             return;
         }
@@ -2676,6 +2695,7 @@ static void FollowFrame(Puppet& p, const Ogre::Vector3& cur, bool ownerMovingNow
         if (p.fMode == followplay::kModeInterp) ++g_followInterp;
         else if (p.fMode == followplay::kModeExtrap) ++g_followExtrap;
         else ++g_followHeld;
+        if (p.followPlayer) ++g_followPlayers[p.fMode == followplay::kModeInterp ? 0 : (p.fMode == followplay::kModeExtrap ? 1 : 2)];
     }
 }
 
@@ -4333,7 +4353,6 @@ void DrivePuppet(unsigned int uid, Puppet& p)
                 else if (err <= kReconcileDeadband) ++g_rcSkippedDeadband;
                 else
                 {
-                    if (g_rcImageBase == 0) g_rcImageBase = (uintptr_t)::GetModuleHandleA(0);
                     uintptr_t slotB8 = 0, slotC8 = 0;
                     if (!PlausibleObj(*(void***)mv) || !SafeReadVtSlots(mv, &slotB8, &slotC8)) ++g_rcSkippedVtImplausible;
                     else
@@ -5302,6 +5321,7 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
         }
     }
 
+    const bool stillNow = velX == 0.0f && velZ == 0.0f;
     net::LostCopyMoveSeen(uid);   /* a copy that came back is trusted again after enough of its owner's MOVEs (lostcopy.h) */
     std::map<unsigned int, Puppet>::iterator it = g_puppets.find(uid);
     if (it == g_puppets.end())
@@ -5377,6 +5397,7 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
     }
 
     Puppet& p = it->second;
+    const bool wasStill = p.velX == 0.0f && p.velZ == 0.0f;   // the report before this one (or the owner's stated stop)
     // THE FOLLOW DRIVE's recording, for the copy of any live character another game owns - a player's own character, its
     // squad and every NPC (re-read on every report). Owner time: the stamp, unwrapped on the owner game's clock, or the
     // arrival time for an unstamped report. A report stamped before the owner's stated stop arrived late and is dropped whole; a moving one
@@ -5435,6 +5456,11 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
             }
             else ++g_followUnrecorded;
             if (moving) p.fLastMovingAt = now;
+            if (moving && !p.followPlayer && p.fMovIvlAt > 0.0 && p.fOwnerSlot >= 0 && !(g_gameSpeedM > 1.0f))
+            {
+                double& cad = g_ownerCadence[p.fOwnerSlot];   // a new row starts at 0 = not known
+                cad = followplay::OwnerCadenceStep(cad, now - p.fMovIvlAt);
+            }
             p.fMovIvlSec = followplay::MovingIntervalStep(p.fMovIvlSec, &p.fMovIvlAt, now, moving);   // T-1494 attempt 2: the delay's interval, moving reports only
             followStill = !moving;
         }
@@ -5500,7 +5526,18 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
         // falls through to here, where `d` is a few microseconds - which passed the old guard and
         // seeded the EMA at ~1e-6, pinning the horizon at its floor for the first couple of
         // intervals. A real send interval is 12 frames: 50 ms even at 240 fps.
-        if (d > 0.005 && d < 5.0)
+        // Somebody who stands is reported once a second: that gap is not the cadence. The owner game's own cadence stands in for it, so
+        // the delay is right when he starts to walk.
+        const std::map<int, double>::const_iterator oc = (p.follow && !p.followPlayer) ? g_ownerCadence.find(p.fOwnerSlot) : g_ownerCadence.end();
+        const double slotCad = oc != g_ownerCadence.end() ? oc->second : 0.0;
+        const double cadence = slotCad > 0.0 ? slotCad : p.moveIntervalSec;
+        if (followplay::StandingGap(wasStill, stillNow, d, cadence))
+        {
+            ++g_standGaps;
+            if (slotCad > 0.0) p.moveIntervalSec = slotCad;
+            net::LostCopyMoveSeen(uid, followplay::ReportsLeftOut(d, cadence));
+        }
+        else if (d > 0.005 && d < 5.0)
             p.moveIntervalSec = (p.moveIntervalSec <= 0.0)
                                     ? d : (p.moveIntervalSec * 0.8 + d * 0.2);
         p.lastMoveAt = now;
@@ -7147,6 +7184,110 @@ static void FollowOwnerStopFrame()
     }
 }
 
+// What says whether own character c at p stands, read from the live game; own, order and look are the full pass's (StandDecide). MAIN THREAD.
+static int StandProneNow(::Character* c)
+{
+    __try { return *(const int*)((const char*)c + kProneStateOff) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static void StandFactsRead(unsigned int uid, ::Character* c, const Ogre::Vector3& p, followplay::StandFacts* f)
+{
+    followplay::StandFactsClear(f);
+    f->x = p.x; f->y = p.y; f->z = p.z;
+    CharDbg cd;
+    f->attached = (!ReadCharDbgFields(c, &cd) || cd.carried != 0 || cd.inSomething != 0 || CarriesAnyoneNow(c) != 0) ? 1 : 0;
+    MoveDbg md;
+    if (f->attached != 0) return;   // not standing already: the rest is not asked
+    f->body = (StandProneNow(c) != 0 || SafeIsRagdoll(c) || !ReadMoveDbg(c->movement, &md)) ? 1 : 0;
+    if (f->body != 0) return;
+    f->walk = md.moving != 0 ? 1 : 0;
+    f->halted = md.stopped != 0 ? 1 : 0;
+    float dy = 0.0f;
+    f->haveDest = ReadDestination(c->movement, &f->dx, &dy, &f->dz) ? 1 : 0;
+    f->fight = FightHoldsNow(uid, c) != 0 ? 1 : 0;   // not readable: not standing
+}
+// A send pass has measured own character uid (mirror slot i): is he reported now (followplay::kStandReport / kStandBeat) or left out
+// (kStandSkip)? Only a full pass leaves anybody out. MAIN THREAD.
+static int StandDecide(int i, unsigned int uid, ::Character* c, const Ogre::Vector3& p, int verdict, float fx, float fz, float des,
+                       bool fullPass, double now)
+{
+    followplay::StandSend& st = g_stand[i];
+    if (!fullPass)
+    {
+        if (st.uid == uid) followplay::StandReportSoon(&st, now);
+        if (verdict == followplay::kSampleMoving) ++g_reportMoving; else ++g_reportWhy[followplay::kStandWalk];   // a stop still owed
+        return followplay::kStandReport;
+    }
+    followplay::StandFacts f;
+    const int pod = FollowOwnPlayerPod(c);
+    if (pod == 0 && verdict == followplay::kSampleStill) StandFactsRead(uid, c, p, &f);
+    else { followplay::StandFactsClear(&f); f.x = p.x; f.y = p.y; f.z = p.z; f.own = pod != 0 ? 1 : 0; }
+    if (verdict == followplay::kSampleMoving || FollowOwnArmed(uid)) f.walk = 1;
+    else if (verdict != followplay::kSampleStill) f.body = 1;
+    if (followplay::StandBusyWhy(st, f) == followplay::kStandOk)
+    {
+        int it = 0, prio = 0; unsigned int subj = 0; float ix = 0.0f, iy = 0.0f, iz = 0.0f;
+        f.order = (!AuthorityIntent(c, &it, &subj, &ix, &iy, &iz, &prio) || it == kMoveOrderType) ? 1 : 0;
+    }
+    f.look = 1; f.fx = fx; f.fz = fz; f.des = des;
+    int why = followplay::kStandOk;
+    const int r = followplay::StandPassStep(&st, uid, f, now, &why);
+    if (st.thin && !g_standListed[i]) { g_standListed[i] = true; g_standThin.push_back(i); }
+    if (r == followplay::kStandSkip) ++g_reportSkipped;
+    else if (r == followplay::kStandBeat) ++g_reportStanding;
+    else if (verdict == followplay::kSampleMoving) ++g_reportMoving;
+    else { ++g_reportWhy[why]; if (pod == 1 && verdict == followplay::kSampleStill) ++g_reportOwnStill; }
+    return r;
+}
+// Every frame: the characters reported once a second. A change (followplay::StandBusyWhy) reports one in this frame; on a full pass's
+// frame the pass itself looks at them all, right after this. The report says where he is and that he has no velocity: the pass measures
+// that over its own 12 frames, as for everybody. MAIN THREAD.
+static void StandWatchFrame(bool fullPass)
+{
+    if (g_standThin.empty() || fullPass) return;
+    const double now = NowSeconds();
+    size_t keep = 0;
+    for (size_t k = 0; k < g_standThin.size(); ++k)
+    {
+        const int i = g_standThin[k];
+        followplay::StandSend& st = g_stand[i];
+        unsigned int uid = 0;
+        Character* c = 0;
+        Ogre::Vector3 p;
+        bool stays = st.thin && MirrorSlot(i, &uid, &c) && uid == st.uid && net::IsUidMine(uid)
+                     && SafeReadPosition(c, &p) && !MoveSpotAtOrigin(uid, p, 0);
+        if (stays)
+        {
+            followplay::StandFacts f;
+            StandFactsRead(uid, c, p, &f);
+            int why = followplay::kStandOk;
+            const int r = followplay::StandFrameStep(&st, f, now, &why);
+            if (r != followplay::kStandSkip && AnnouncedToPeer(uid))
+            {
+                float fx = 0.0f, fz = 0.0f; AuthorityFacing(c, &fx, &fz);
+                const float des = AuthorityDesiredSpeed(c);
+                if (net::SendMove(uid, p.x, p.y, p.z, 0.0f, 0.0f, des, fx, fz, FollowStampMs(now)))
+                {
+                    ++g_sent;
+                    if (r == followplay::kStandWake) ++g_standWake[why]; else ++g_reportStanding;
+                    followplay::StandSentNote(&st, now, p.x, p.y, p.z, fx, fz, des);
+                }
+                else followplay::StandReportSoon(&st, now);   // no road: the passes try again
+            }
+            else if (r != followplay::kStandSkip) followplay::StandReportSoon(&st, now);
+            stays = st.thin;
+        }
+        if (stays) g_standThin[keep++] = i;
+        else { st.thin = false; g_standListed[i] = false; }
+    }
+    g_standThin.resize(keep);
+}
+void ReplicateReportSoon(unsigned int uid)
+{
+    for (size_t k = 0; k < g_standThin.size(); ++k)
+        if (g_stand[g_standThin[k]].uid == uid) { followplay::StandReportSoon(&g_stand[g_standThin[k]], NowSeconds()); return; }
+}
+
 void ReplicateTick()
 {
     ++g_tick;
@@ -7206,14 +7347,24 @@ void ReplicateTick()
     ProcessPendingHandoffs();   // H019: score handoffs whose pass has had time to run
     FollowOwnerStopFrame();   // every frame: the stated stop of this game's armed (walking) characters
 
-    // T-1494 attempt 2 (owner decision 1950 a): while this game runs sped up (the live speed g_gcRate above 1), a MOVING
-    // character's report goes out every followplay::MovingSendEveryTicks frames (12 / speed, rounded, at least 1), so each one
-    // spans about a 1x report's ground and the other game's delay D can shrink with it; every character still goes out on
-    // the 12-frame (full) pass. At 1x (and while held) moveEvery is 12: one pass every 12 frames, as before (owner 1858).
-    // Only the MOVE and the stop watch's arm run on a sped-up pass; INTENT, the probes and the explicit target keep the full pass.
-    const int moveEvery = followplay::MovingSendEveryTicks(g_gcRate, (int)kSendEveryTicks);
-    const bool fullPass = (g_tick % kSendEveryTicks) == 0;
-    if (!fullPass && (g_tick % moveEvery) != 0) return;
+    // THE SEND PASS of this frame (followplay::SendPassStep). Every character goes out on the 12-frame (full) pass. Between two
+    // of them a MOVING character's report goes out every followplay::MovingSendEveryTicks frames while this game runs sped up
+    // (the live speed g_gcRate above 1), so each one spans about a 1x report's ground. A moving character of this game's OWN
+    // PLAYER FACTION (FollowOwnPlayerPod: the player's squads with their hired people and animals) also goes out by the clock -
+    // 0.2 s / speed after its last report - while this game draws too few frames for that, so its copies' replay does not run
+    // dry. Everybody else keeps the frames alone, and is neither read nor measured on a pass by the clock (SendPassTakes).
+    // A person who stands still is measured on every full pass but reported once a second (StandDecide; owner 2253), and looked at on
+    // every frame between the passes, so a change goes out at once (StandWatchFrame).
+    // Only the MOVE and the stop watch's arm run on a moving pass; INTENT, the probes and the explicit target keep the full pass.
+    // So a slow game's full pass still delays, by up to 12 of its frames: everybody who is not the player's own, and of the
+    // player's own one that just started to walk, a fighter that stands, and one whose body gives no trusted speed (fallen,
+    // carried, in a cage or bed).
+    const int pass = followplay::SendPassStep(&g_sendClock, g_tick, NowSeconds(), g_gcRate, (int)kSendEveryTicks);
+    StandWatchFrame((pass & followplay::kSendFullPass) != 0);
+    if (pass == followplay::kSendNothing) return;
+    const bool fullPass = (pass & followplay::kSendFullPass) != 0;
+    const bool askOwn = (pass & (followplay::kSendByClock | followplay::kSendOwnDone)) != 0;   // the passes that treat the player's own apart
+    if ((pass & followplay::kSendByClock) != 0) ++g_clockPasses;
 
     // F152: STREAM EVERY UID WE OWN, not one chosen by hand.
     //
@@ -7238,18 +7389,18 @@ void ReplicateTick()
         if (!net::IsUidMine(uid)) continue;      // commitment 3: never stream what we do not own
         if (fullPass) StuckWatch(uid, c);       // T-1633 (a): the [STUCK] line - this game's own player characters, announced or not
         if (!AnnouncedToPeer(uid)) continue;    // H030: never announced into the peer's world (M-A step 2) - nothing there to drive
-        if (!fullPass)   // T-1494 attempt 2: a sped-up pass carries only a character moving at its last report, or whose stop is still owed
-        {
-            const bool movingNow = i < kMaxSentSamples
-                && ((g_lastSent[i].uid == uid && g_lastSent[i].sampleVerdict == followplay::kSampleMoving) || FollowOwnArmed(uid));
-            if (!movingNow) continue;
-        }
+        const bool moving = i < kMaxSentSamples && g_lastSent[i].uid == uid && g_lastSent[i].sampleVerdict == followplay::kSampleMoving;
+        const bool stopOwed = !fullPass && !moving && i < kMaxSentSamples && FollowOwnArmed(uid);
+        const bool own = askOwn && (moving || stopOwed) && PlausibleObj(c) && !IsRetiredObject(c) && FollowOwnPlayerPod(c) == 1;
+        const int take = followplay::SendPassTakes(pass, moving, stopOwed, own);
+        if (take == followplay::kTakeNothing) continue;
 
         // F316. `MirrorSlot` already hides retired entries, which is why THIS loop survived 891
         // seconds at 98 uids in T086 while the report path died - but the animation-pointer guard
         // was missing here too, and this runs ~10 times a second for every owned character.
         Ogre::Vector3 p;
         if (!SafeReadPosition(c, &p)) continue;
+        FallenPlaceNow(c, &p);   /* a fallen character: where its body lies */
         if (MoveSpotAtOrigin(uid, p, 0)) continue;   /* T-1178 fold 1: never a MOVE at the origin (nor a velocity sample of it) */
 
         // F350 - MEASURE THE AUTHORITY'S OWN VELOCITY FROM TWO SAMPLES OF THE THING WE ALREADY
@@ -7270,12 +7421,23 @@ void ReplicateTick()
         float vx = 0.0f, vz = 0.0f;
         SentSample& s = g_lastSent[i];
         const double nowSec = NowSeconds();
-        MeasureVelocity(c, uid, p, s, nowSec, GameClockAt(nowSec), &vx, &vz);
-
-        if (net::SendMove(uid, p.x, p.y, p.z, vx, vz, AuthorityDesiredSpeed(c), fx0, fz0, FollowStampMs(nowSec))) { ++g_sent; ++streamed; }
+        const bool report = take == followplay::kTakeReport;   // else the player's own, sent just before by the clock: no second report
+        if (!report) ++streamed;
+        else
+        {
+            MeasureVelocity(c, uid, p, s, nowSec, GameClockAt(nowSec), &vx, &vz);
+            const float des = AuthorityDesiredSpeed(c);
+            if (StandDecide(i, uid, c, p, s.sampleVerdict, fx0, fz0, des, fullPass, nowSec) == followplay::kStandSkip) ++streamed;   // he stands: streamed, nothing new to say
+            else if (net::SendMove(uid, p.x, p.y, p.z, vx, vz, des, fx0, fz0, FollowStampMs(nowSec)))
+            {
+                ++g_sent; ++streamed;
+                followplay::StandSentNote(&g_stand[i], nowSec, p.x, p.y, p.z, fx0, fz0, des);
+            }
+            else followplay::StandReportSoon(&g_stand[i], nowSec);   // no road: the next pass tries again
+        }
         BdWallInsideNote(uid, c, p.x, p.y, p.z);   /* T-1623: the [WALL] inside line, tested only when this character entered a new cell */
         if (fullPass) P303OwnerWatch(uid, c, p);   // PROBE P303 (LOG ONLY): an owned carried body and its carrier, every 6 s
-        FollowOwnerNoteSample(uid, s.sampleVerdict, p.x, p.z, fullPass);   // a moving report arms this character's stated stop
+        if (report) FollowOwnerNoteSample(uid, s.sampleVerdict, p.x, p.z, fullPass);   // a moving report arms this character's stated stop
         if (!fullPass) continue;   // T-1494 attempt 2: INTENT and the building line keep the full pass
         // H019 - the authority's CURRENT GOAL: sent when it changes, refreshed every 5 s. A Move order's goal that moved more
         // than 2 u is sent too (cooppath::GoalResendDue): a second click under the same order is a new walk, and the other game
@@ -7783,6 +7945,18 @@ void DropPuppet(unsigned int uid, bool restoreSpeed)
 
 // mirror1 (crash T487) B - the puppet list asked directly, so a puppet can always be dropped.
 bool HasPuppet(unsigned int uid) { return g_puppets.find(uid) != g_puppets.end(); }
+int CopyGoalReceived(const void* character, int* type)
+{
+    *type = 0;
+    const unsigned int uid = FindSpawnedUid(character);
+    if (uid == 0 || net::IsUidMine(uid)) return -1;
+    const std::map<unsigned int, Puppet>::const_iterator it = g_puppets.find(uid);
+    if (it == g_puppets.end()) return -1;
+    if (it->second.intentAt <= 0.0) return 0;
+    *type = it->second.intentType;
+    return 1;
+}
+void* TaskDataOfType(int type) { return goalshown::TaskTypeHasRow(type) ? SafeTaskData(type) : 0; }
 /* M7a A1 build 1 [a1b1-rp0]: every uid this game holds a puppet (copy) for - the orphan-copy rule (net/session.cpp). MAIN THREAD. */
 void PuppetUidsSnapshot(std::vector<unsigned int>* out)
 {
@@ -8161,6 +8335,16 @@ std::string OwnInsideSaid(unsigned int uid)
     if (f->second.inside == 0) return "outside";
     return f->second.key[0] != 0 ? std::string(f->second.key) : std::string("inside, no key");
 }
+void* CopyInsideBuilding(unsigned int uid)
+{
+    const std::map<unsigned int, Puppet>::iterator f = g_puppets.find(uid);
+    if (f == g_puppets.end() || f->second.insideHint == 0) return 0;
+    const Puppet& p = f->second;
+    if (p25inside::InsideVerdict(p.insideSaid, std::strlen(p.insideKey), p.insideAt, NowSeconds()) != p25inside::kSaidIn) return 0;
+    const std::map<unsigned int, IkMiss>::const_iterator ms = g_ikMiss.find(uid);
+    if (ms != g_ikMiss.end() && std::strcmp(ms->second.key, p.insideKey) == 0) return 0;
+    return ObjectByPositionKeyHint(p.insideKey, p.insideHint);
+}
 void InteriorKeepTick()
 {
     if (g_ikOff || kIkKeepRva == 0 || !AddrOk()) return;
@@ -8322,6 +8506,7 @@ float PuppetWindowDriftNow(unsigned int uid)
 
 // The distance past which a copy counts as LOST from its owner's last streamed position (the drive's own far test).
 float PuppetLostDistance() { return kLostDist; }
+float PuppetLostDistanceNow() { return LostDistNow(); }
 
 // The distance past which the drive starts correcting a copy: the catch-up's entry (kCatchupEnter, far above the steady lag).
 float PuppetCorrectDistance() { return kCatchupEnter; }
@@ -8616,12 +8801,31 @@ void SetLead(bool on)
                      " exactly as the deployed build does)"));
 }
 
+// The position messages by kind: moving, standing (once a second), change (a standing one, at once), other (at the pass's rate without a
+// velocity, split by reason in moveOther), skipped (not sent because he stands). moveBytes: the MOVEs' own bytes.
+static std::string StandReportPart()
+{
+    long long wake = 0, other = 0;
+    std::string w, o;
+    for (int k = 1; k < followplay::kStandReasons; ++k)
+    {
+        wake += g_standWake[k]; other += g_reportWhy[k];
+        if (k > 1) { w += ","; o += ","; }
+        w += N2(g_standWake[k]); o += N2(g_reportWhy[k]);
+    }
+    const std::string names = "[new,ownPlayer,attached,body,fight,walk,order,turn,tail]=";
+    return " moveRate[moving,standing,change,other,skipped]=" + N2(g_reportMoving) + "," + N2(g_reportStanding) + "," + N2(wake) + "," + N2(other)
+           + "," + N2(g_reportSkipped) + " moveOther" + names + o + " standChange" + names + w + " moveOwnPlayerStill=" + N2(g_reportOwnStill)
+           + " standNow=" + N2((long long)g_standThin.size()) + " moveBytes=" + N2(g_sent * kMoveWireBytes) + " moveStandGaps=" + N2(g_standGaps);
+}
+
 void ReportReplication()
 {
     std::stringstream ss;
     ss << "[PUPPET] REPORT streamedLastTick=" << N2(g_streamedLastTick)
        << " explicitTarget=" << (g_ownedUid ? N2(g_ownedUid) : "none")
-       << " moveSent=" << N2(g_sent) << " moveSentFast=" << N2(g_moveSentFast)
+       << " moveSent=" << N2(g_sent) << " moveSentFast=" << N2(g_moveSentFast) << " moveClockPasses=" << N2(g_clockPasses)
+       << StandReportPart()
        << " moveRecv=" << N2(g_moveRecv)
        << " proneSnaps=" << N2(g_proneSnaps)
        // F305 - both printed so the arm of the run is never in doubt. driveSpeed=0.0 means the
@@ -8786,6 +8990,7 @@ void ReportReplication()
        << " followPath[issuedPlayer,issuedNpc,deferredPlayer,deferredNpc,stopWide,ownerExpired,ownSent,ownSentEvicted]=" << N2(g_followPathIssued[0]) << "," << N2(g_followPathIssued[1])
        << "," << N2(g_followPathDeferred[0]) << "," << N2(g_followPathDeferred[1]) << "," << N2(g_followStopWide) << "," << N2(g_followOwnerExpired)
        << "," << N2((long long)g_followOwnSent.size()) << "," << N2(g_followOwnSentEvicted)
+       << " followPlayers[interp,extrap,held,behindFrames]=" << N2(g_followPlayers[0]) << "," << N2(g_followPlayers[1]) << "," << N2(g_followPlayers[2]) << "," << N2(g_followPlayers[3])
        << " followSchedule[behindFrames,behindEnters,snapStuckOwnerPt,snapFarOwnerPt,snapBehind,unrecorded]=" << N2(g_followBehindFrames)
        << "," << N2(g_followBehindEnters) << "," << N2(g_followSnapOwnerPt[0]) << "," << N2(g_followSnapOwnerPt[1])
        << "," << N2(g_followSnapBehind) << "," << N2(g_followUnrecorded);
@@ -8922,6 +9127,8 @@ void ReplicateWorldTeardown()
     g_fpTests.clear();   // T-986 floorplace fold: open floorplace readings end with the table
     g_puppets.clear();
     g_goalRefillQ.clear();   // T-918: a queued refill names a uid of the world that is going (uids restart with each world)
+    g_ownerCadence.clear(); g_standThin.clear();
+    std::memset(g_stand, 0, sizeof(g_stand)); std::memset(g_standListed, 0, sizeof(g_standListed));
     g_followClk.clear(); g_followOwn.clear(); g_followOwnSent.clear();   // the owners' clocks and this game's stop watch belong to the world that is going
     g_adoptRefusedUids.clear();   // mirror1: the once-per-uid log belongs to the world that is going
     g_snapFarByUid.clear(); g_snapFarByUidOther = 0;   // runboost2 (T-195 R6): so is the far-snap list

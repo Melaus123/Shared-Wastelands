@@ -96,6 +96,7 @@
 #include "prisonwire.h"
 #include "treatwire.h"   /* heal1 */
 #include "cageask.h"     /* a guard's caging asked of the owner until it is answered */
+#include "cagemove.h"    /* a caged copy moved to the cage its own game names */
 #include "namewire.h"    /* names1 */
 #include "insidewire.h"  /* P25 fold 2: MSG_INSIDE */
 #include "profiles.h"    /* prof1 */
@@ -138,6 +139,7 @@
 #include "invnet.h"      /* inv2a: the inventory safety net's pure diff and baseline follow */
 #include "looptick.h"   /* M15 (T-197): the world server's once-a-second jobs on a fixed schedule, message handling budgeted per pass */
 #include "sendbound.h"    /* M16 (T-197): what waits to be sent - direct until full, latest-value keeps the newest, the rest never dropped */
+#include "enetresend.h"   /* the wait before a lost guaranteed packet is sent again (our copy of ENet) */
 #include "sendbundle.h"   /* M13: one packet per pass per destination - lanes, the size budget, the bundle wire */
 #include "writequeue.h"   /* M14 (T-197): the world server's write queue - order per file, one writer, failures lose nothing after them */
 #include "buildwire.h"   /* build1-b */
@@ -149,6 +151,7 @@
 #include "powerwire.h"   /* P47 */
 #include "bountywire.h"   /* crime5: a character's bounties between its owner and its copies */
 #include "garmentdetail.h" /* quality1: per-item details after the CLOTHING list */
+#include "bldqueue.h"   /* the building events waiting for the main thread */
 #include "bagwire.h" /* inv3a: a handed-over backpack's contents on ITEM_REQUEST / ITEM_CONFIRM */
 #include "kitcell.h" /* kit2 (owner 102): each kit item's cell on MSG_CLOTHING, and the copy's placement rule */
 #include "itemstatwire.h" /* items9: ITEM_MOVE op 4 CHARGES, op 0's [BAG1][OWN1] tail, snapshot detail stats, itemtest set */
@@ -339,6 +342,7 @@ owedpop::Row T581Row(unsigned kind, const char* key, const char* sid);
 coopprof::SaveDirSeen Pp5Dir(const char* name, const char* world, const std::string& prof, unsigned gen, unsigned long long t);
 void GearTabFields(const std::string& s, std::vector<std::string>* f);
 void Mmo2PutKeyI(coopown::PodBuf* b, const char* k, int v);
+std::vector<std::string> T802V(const char* a, const char* b = 0, const char* c = 0);
 void T802Rec(std::vector<char>* v, int type, const std::string& sid, int handS, int charCount, const std::vector<std::string>& refs,
              const std::vector<std::string>& targets, const std::vector<std::vector<std::string> >& states, const char* handPrefix = 0, int handTo = 0,
              const int* money = 0, const float* anchor = 0, const float* anchorSpot = 0, const coopown::RecSettings* set = 0);
@@ -351,7 +355,9 @@ struct T313Sink
     std::map<std::string, std::string>* dst;
     size_t operator()(const std::string& k, const std::string& v) { (*dst)[k] = v; return k.size() + v.size(); }
 };
+void t_t1643_pend_list();       /* suite_part8.cpp: the pieces waiting to be made, however many (pendlist.h) */
 std::string T313ReadFile(const char* path);
+void t_t1643_usable_dump();     /* suite_part8.cpp: the TEST-ONLY dump of every loaded usable building */
 /* ---- A RECORD A GAME ALREADY HOLDS CROSSES THE WIRE AS ITS HEADER ONLY (src/common/recordfeed.h HELD, FeedHeldCovers): the HELD
    wire, the rule against the game's own apply on every small combination of stamps, and a join whose world changed during the load ---- */
 struct T985Row
@@ -543,6 +549,7 @@ void t_addr_optional_row_miss();
 void t_t1453_review_folds();
 void t_t1429_s15_s16_lines();
 void t_camp_loose_items();
+void t_camp_held_named();
 void t_t1429_f1753_inside();   /* T-1429 F1753 design (a): a camp piece's inside byte */
 void t_t1457_report_road();
 void t_rk1_addr_hooked_call_only_verdict();
@@ -569,6 +576,8 @@ void t_door_a_lost_report_retries_and_is_abandoned_at_the_bound();
 void t_p113_reuse_decide();
 void t_t920_notstored_judge();
 void t_livechar_judge();
+void t_t1630_reused_row();   /* suite_part1.cpp: a body at the address of a removed person's row - himself or somebody new */
+void t_t1630_reused_record();   /* suite_part8.cpp: and his squad's record lets the removed one go */
 void t_door_an_abandoned_report_stays_abandoned_until_the_door_agrees();
 void t_door_a_holder_word_is_refused_only_for_a_settled_own_door();
 void t_door_a_key_with_no_row_resolves_through_the_parent_building();
@@ -589,6 +598,14 @@ void t_b12c_a_zero_sequence_carries_no_information();
 void t_b12c_an_entry_behind_this_games_own_replay_is_not_a_foreign_conflict();
 void t_b12c_the_own_ahead_mark_travels_in_the_journal_line();
 void t_b12c_only_state_families_supersede_and_the_cap_is_bounded();
+void t_t1671_owed_when_full();     /* a write the journal file has no room for is kept, in its turn */
+void t_t1671_owed_newest_wins();   /* the newest state in the owed one's place and file */
+void t_t1671_owed_drop_in_place();   /* entries leave, the others are neither copied nor reordered */
+void t_t1671_owed_frame_share();     /* the own files: a few per frame, all in the end */
+void t_t1671_owed_given_line();      /* the journal names the files that wait to be deleted */
+void t_t1671_resend_time();          /* the time line of a resend */
+void t_t1671_owed_read_back();     /* a quit or a crash with something owed: the same list again */
+void t_t1671_owed_wiring();        /* store.cpp keeps to the tested rules */
 void t_t962_store_sock_could_arm_only_while_a_welcome_can_come();
 void t_b12e_a_down_link_with_a_server_configured_is_re_dialled();
 void t_t592_frozen_area();
@@ -617,6 +634,8 @@ void t_par6b_medical_update_death_call_by_return_address();
 void t_bed1_pick_piece_key_exact_near_tiebreak_and_refusals();
 void t_bed1_pick_refuses_a_lone_piece_a_floor_away();
 void t_r3_rest_table_post_take_withdraw();
+void t_t1673_fallen_place_decisions();
+void t_t1673_fallen_place_wiring();
 void t_s1_stats_block_round_trips_and_refuses_truncated_and_nonfinite();
 void t_s1_send_rule_and_spawn_stats_tail();
 void t_quality1_garment_details_block();
@@ -714,6 +733,7 @@ void t_t1076_ring1_party();
 void t_t1261_holder_only();   /* T-1261 (owner decision 1531): only the named holder makes a town's people */
 void t_t1261_folds();   /* T-1261 review folds: the wake waits for the naming; set-aside work kept until another game's naming is confirmed */
 void t_t1285_area_charge();
+void t_t1665_new_game_screen();   /* T-1665: a town goes to a game that is playing, not to one at its new-game character screen */
 void t_t1268_holder_only();
 void t_t1077_player_sector_wire();
 void t_t1077_player_sector_list();
@@ -812,6 +832,7 @@ void t_t1145_bounty_cond();
 void t_t1145_bounty_wiring();
 void t_p25f2_click_event_and_not_started_why();
 void t_t719_copy_own_end_action_every_branch();
+void t_t1053_copy_line_refused_decision_and_order();
 void t_t726_talk_order_log_due_outcome_and_nth();
 void t_p25_talktest_nearcopy_parse();
 void t_t430_lever_shapes_parse();
@@ -893,6 +914,9 @@ void t_reset_world_panel();
 void t_t1592_reset_strip_standings();
 void t_t1592_reset_strip_files();
 void t_t1592_fold_record_world_and_stage();
+void t_t1701_reset_buildings_box_over_own_folder();
+void t_t1701_reset_buildings_player_away();
+void t_t1701_reset_two_players_and_outpost_ids();
 void t_t810_money_fold();
 void t_t810_money_fold2();
 void t_t810_money_fold3();
@@ -1026,6 +1050,8 @@ void t_b44i_fit();
 void t_t1549_land();
 void t_t1549_cover();
 void t_t1549_fit();
+void t_t861_arrive_units();   /* suite_part4.cpp: T-861 - no room on arrival: the money back and the undo */
+void t_t861_arrive_wiring();
 void t_b44i_late();
 void t_b44i_record();
 void t_b44i_settle();
@@ -1068,6 +1094,14 @@ void t_m16_direct_until_full();
 void t_m16_latest_keeps_newest_per_subject();
 void t_m16_latest_keeps_reliability();
 void t_m16_unreliable_passes_the_line();
+void t_t1226_resend_wait();   /* suite_part4.cpp: ENet's wait before a resend ends at 2 s; a dead line still closes */
+void t_t1226_line_full();   /* suite_part4.cpp: when a line is full, and what positions may take of it */
+void t_t1226_positions_take_turns();   /* suite_part4.cpp: positions on a full line, newest per person, in turn */
+void t_t1226_slow_line();   /* suite_part4.cpp: the line model, four lines, the old rule beside the new */
+void t_t1226_far_end_stands_still();   /* suite_part4.cpp: a game with long frames never makes its line full */
+void t_t1226_full_line_let_go();   /* suite_part4.cpp: a full line that becomes good is let go, and does not go on and off */
+void t_t1226_busy_town();   /* suite_part4.cpp: a busy town on 1 Mbit/s - positions first, health states in their own turn */
+void t_t1226_line_wiring();   /* suite_part4.cpp: both ends feed it */
 void t_m16_must_deliver_never_dropped();
 void t_m16_classify();
 void t_m16_link_gone_and_edges();
@@ -1098,6 +1132,8 @@ void t_t164_show_road_decisions();
 void t_t338_ai_take_one_shows();
 void t_t969_take_access_gate();
 void t_t969_gate_decide();
+void t_t1370_owner_only_gaps();   /* T-1370: a stranger's pick-lock order on a chest or a door, and a take with no owner known / a stale area map */
+void t_t1704_owner_only_blows();   /* T-1704: who may damage a player's wall, door or gate, the smash orders, the menu filter, both hit hooks and the bash step ask first */
 void t_t1199_owner_away();   /* T-1199: Owner only with the owner away - the gate table, the window move, the door, the call sites */
 void t_t338_f2_holder_split_absorbed();
 void t_t338_f3_absorb_moves_to_its_take();
@@ -1165,6 +1201,16 @@ void t_p105b3_split_count_publish();
 void t_p105b3_scenario_carries();
 void t_p105b3_split_drop_road();
 void t_p105b3_merged_give_split();
+void t_t1614_give_fills_stack();
+void t_t1614_give_fills_stack_refused();
+void t_t1614_give_swap();
+void t_t1614_give_full_merge();
+void t_t1614_rest_is_split();
+void t_t1614_given_units_in_base();
+void t_t1614_wiring();
+void t_t1614_every_end_sums();
+void t_t1614_drop_rows();
+void t_t1614_yes_step();
 void t_t1184_own_lift_in_air();
 void t_t1184_lift_holds_record();
 void t_t1184_edge_place_road();
@@ -1314,6 +1360,7 @@ void t_ctx_key_faction();
 void t_ctx_split_follow_row();
 void t_player_gone_takes_row();
 void t_hire_done_to_every_game();
+void t_t1600_recruit_squad_faction();
 void t_stale_drop_and_sweep();
 void t_reach_any_and_one();
 void t_round_target_for_arrival();
@@ -1498,7 +1545,9 @@ void t_nametag_outline();
 void t_playerstab_tab_place();
 void t_playerstab_rows();
 void t_playerstab_bottom_and_press();
+void t_playerstab_first_row();
 void t_playerstab_words();
+void t_give_last_character();
 void t_playerstab_their_notices();
 void t_playerstab_notice_book();
 void t_playerstab_notice_putback();
@@ -1538,6 +1587,11 @@ void t_pausemenu_put_back_leaves_moved_rows();
 void t_pausemenu_single_player_wiring();
 void t_pausemenu_hosting_row();
 void t_pausemenu_multiplayer_row();
+void t_pausemenu_save_game_row();
+void t_worldsaveui_words();
+void t_worldsaveui_outcomes();
+void t_worldsaveui_presses();
+void t_worldsaveui_fits();
 void t_tagcfg_read_write();
 void t_addrlookup_sites_and_answers();
 void t_netaddr_presses_and_answers();
@@ -1733,6 +1787,12 @@ void t_t625_chat_ring();
 void t_t625_chat_fade();
 void t_t625_chat_cfg();
 void t_t625_chat_layout();
+void t_t1723_first_place();   /* the chat's first place, above Kenshi's character panel */
+void t_t1723_bar_shows();
+void t_t1723_colours();
+void t_t1723_opacity();
+void t_t1723_recall();        /* the arrows' own last sent lines; never one that may hold a password */
+void t_t1723_wiring();
 void t_t815_chat_sounds();
 void t_rk1_hook_guard_pins();
 void t_t815_chat_sound_pins();
@@ -1747,6 +1807,14 @@ void t_t668_unload_route();
 void t_t607_cage_ask_step();
 void t_t607_prison_in_keeps_first_at();
 void t_t2051_cage_own_word_on_hand_over();
+void t_t1613_cage_move_decide();
+void t_t1613_cage_move_plan();
+void t_t1613_cage_hands_off();
+void t_t1613_cage_step_settled();
+void t_t1613_cage_return_plan();
+void t_t1613_cage_move_wiring();
+void t_t1613_bed_move_rule();
+void t_t1613_bed_move_wiring();
 void t_t724_bed_own_step();
 void t_t607_treat_ask_step();
 void t_t607_treat_confirmed_by();
@@ -1944,9 +2012,16 @@ void t_t772_shop_record();
 void t_t772_shop_gate();
 void t_t1098_shop_park();
 void t_t772_shop_after_run();
+void t_t1662_shop_far_date();
+void t_t1662_other_far_dates();
 void t_t772_shop_money();
 void t_t1475_held_money();
 void t_t1475_home_money();
+void t_t1283_made_here_money();
+void t_t1283_made_here_wiring();
+void t_t1283_no_figure();
+void t_t1283_home_figure();
+void t_t1283_no_figure_wiring();
 void t_t772c_holder_cancel();
 void t_t772c_goods_undo();
 void t_t772c_durable_undo();
@@ -1986,6 +2061,8 @@ void t_t926f2_camera_road_words();
 void t_t926f2_spot_order();
 void t_t926f2_spot_refusals();
 void t_t926f2_view_and_limit();
+void t_t1667_camera_road_rule();
+void t_t1667_camera_road_wiring();
 void t_t922_spawn_sid_roundtrip();
 void t_t924f_town_move_decide();
 void t_t1551_town_move_identity();
@@ -1996,6 +2073,9 @@ void t_t752_squad_held_by_member();
 void t_t752_member_rows();
 void t_t948b_squad_split_decide();
 void t_t1552_copy_prisoner_package();   /* suite_part7.cpp: T-1552 the copy's split gives a caged or carried man the engine's prisoner package */
+void t_t1304_own_pick();          /* suite_part7.cpp: T-1304 this player's own building and the engine's town pick */
+void t_t1304_picked_step();       /* suite_part7.cpp */
+void t_t1304_own_pick_wiring();   /* suite_part7.cpp */
 void t_t1552_copy_package_joined();   /* suite_part7.cpp: T-1552 a caged or carried man joining a squad with others gets no prisoner package (the engine sets it only on a squad of his alone) */
 void t_t1552_copy_addfail_unmake();   /* suite_part7.cpp: T-1552 a squad made for the split whose add failed is removed */
 void t_t1552_copy_settings_made();   /* suite_part7.cpp: T-1552 the settings fills accept a squad made for the split */
@@ -2131,6 +2211,12 @@ void t_t1250_team_left_wiring();   /* T-1250: the detour hands non-node building
 void t_t1222_steal_take();   /* T-1222: a rock's window against this player's own is no theft; every other pair keeps its answer */
 void t_t1222_claimskip_lever();   /* T-1222 TEST-ONLY claimskip: the claim skip is bypassed only while the DEV switch is off */
 void t_t1222_steal_wiring();   /* T-1222: the stealing decision's world-node rule before the kit table's early return, its counter */
+void t_t1571_money_pair();   /* T-1571: this player's own window with a teammate's building or a rock is no trade; every other pair keeps the engine's answer */
+void t_t1571_money_wiring();   /* T-1571: the two hooks, their install, the shop looked for again, the rows, the report, the caravan gate */
+void t_t1571_box_sale();   /* T-1571: a sale straight out of a teammate's box or a rock pays this player's purse, its price the player's */
+void t_t1672_bought_onto_stack();   /* test_main.cpp: units bought or put onto a stack already in a box another game writes keep their item and their buyer */
+void t_t1672_put_give_done();   /* suite_part7.cpp: an accepted unpaired put tells the box's writer 'give done'; no other answer does */
+void t_t1672_box_trade();   /* suite_part7.cpp: a player's box as one side of a shop trade: who pays, who is paid, what is refused first */
 void t_t1191_beside_spot();
 void t_t1191_bfac_text();
 void t_t1077_copy_may_ask();   /* T-1077: the hover's filter on another game's NPC - the copy's greeting list is not a refusal */
@@ -2174,6 +2260,10 @@ void t_t1494_floor();        /* T-1494 attempt 2: the route-ask hold on the copy
 void t_t1494_pathgap();      /* T-1494 measure (owner 1958 b): the drift bar = the distance from the owner's recent path (PathStretchDist)
                                  - 0 on the stretch and ahead on it, behind = to the replay point, off = to the path, a held stop's leg */
 void t_t1494_reach();        /* T-1494 attempt 3: the goal's reach in game time (GoalReachDist), the keep-walking point unchanged, the 5x pick */
+void t_t1534_send_rule();    /* the send pass by frames or by the clock: 60 frames and above as by frames alone, slower ones 0.2 s / speed, a hitch, a pause, a load, the traffic */
+void t_t1534_send_who();     /* who goes with which pass; a townsperson's reports and its speed memory are frame for frame those of the frame count alone */
+void t_t1534_send_replay();  /* a copy's replay fed by a slow owner's reports never runs dry; by frames alone it does */
+void t_t1534_send_wiring();  /* replicate.cpp's pass, the second report left out, the counter; the TEST-ONLY slowframes lever */
 void t_t1462_editor_tool();   /* T-1462: the Level Editor window and the rebuild_navmesh block in a multiplayer world */
 void t_t1505_rename_world();   /* T-1505: RENAME WORLD - its name check, world.txt line 1, the joined folder by id, its dialog and words */
 void t_t1547_loading_holder_kept();   /* T-1547: a connected loading holder keeps its areas up to the limit; the waiting reports before the area check after a stall */
@@ -2194,6 +2284,7 @@ void t_t1552_set_refused();         /* suite_part8.cpp: what the store refuses; 
 void t_t1552_set_index();           /* suite_part8.cpp: the person index, rebuilt from the stored shells */
 void t_t1552n_dumpdie_dev_only();   /* suite_part8.cpp: the TEST-ONLY dumpdie lever is DEV-build only, dump then end */
 void t_ownsave_damage_lever();   /* suite_part8.cpp: the `ownsave damage` lever's key and byte flip */
+void t_t1595_newer_squad_laid();   /* suite_part8.cpp: a squad record is laid whatever person stands twice; the one refusal */
 void t_claim_wait_held_moves();   /* suite_part8.cpp: the load's claim wait (release event, bound, final) and a held squad's haul / medic take and drop */
 void t_t1580t_older_save_server_wins();   /* suite_part8.cpp: T-1580 owner 2107 - the host's older save loads with the server's records winning; F2578 - a refused squad / unreadable money record is never written over */
 void t_t1578z_old046_forms();       /* suite_part8.cpp: the DEV lever resurrect old046 - its form-4 row and died note equal 0.4.6's */
@@ -2226,6 +2317,19 @@ void t_t1669_watchpick_decide();   /* suite_part8.cpp: T-1669 - the watched char
 void t_t1669_watchpick_wiring();   /* suite_part8.cpp: T-1669 - its wiring in the destroy hook, the pick and the zone tick */
 void t_t1669_dead_squad_ends();   /* suite_part8.cpp: T-1669 - the emptied dead-body squad's destroy ends its record: the mark reaches the decision */
 void t_t1660_id_taken_again();   /* suite_part8.cpp: T-1660 - a copy squad refused its id takes it once the holder is removed */
+void t_t1660_name_retry();   /* suite_part8.cpp: T-1660 - and when the holder goes after the last announcement */
+void t_t1660_person_seated();   /* suite_part8.cpp: T-1660 - a returning person takes his seat in this game's own squad */
+void t_t1660_load_real_person();   /* suite_part8.cpp: T-1660 - a handle alone is no person: the template, a lone person's name, and where the people really are */
+void t_t1660_load_takes_id();   /* suite_part8.cpp: T-1660 - a saved squad whose people are all on the record of a squad that stands nowhere takes its id */
+void t_t1660_load_file_found();   /* suite_part8.cpp: T-1660 - a saved squad's file is found in the save folder; a failed read names its step and decides nothing */
+void t_t1660_first_record_waits();   /* suite_part8.cpp: T-1660 - no first record of a squad while somebody living in it has no number */
+void t_t1661_first_record_template();   /* suite_part8.cpp: T-1661 - a caged prisoner in a new squad: a stored template that did not read keeps his first record waiting, another one ends it */
+void t_t1661_take_for_ask();   /* suite_part8.cpp: T-1661 - the squad its writer let go is taken, not asked for; a refusal of that take ends */
+void t_t1661_known_template();   /* suite_part8.cpp: T-1661 - a listed person whom the file stores no character of is known by the template noted before; never known, he gets no new number */
+void t_t1660_load_same_people();   /* suite_part8.cpp: T-1660 - a saved copy is known by its people's handles before it is released */
+void t_t1660_two_games();   /* suite_part8.cpp: T-1660 - two games loading one place: one squad gives way, the copy ends with the right id */
+void t_titleleave_rules();    /* suite_part8.cpp: going back to the title - which reset is one, what is refused after it, the world server's fate */
+void t_titleleave_wiring();   /* suite_part8.cpp: every writer, sender and press named there asks before it acts */
 void t_t1429_restock_keeps_fresh();   /* suite_part8.cpp: T-1429 (owner decision 2128) a squad the game restocks keeps its fresh men: no record swap inside its own fill, the saved men on its gone list (squadrestock.h) */
 void t_t1552_f2451_build_decide();   /* suite_part8.cpp: a build from a squad's record and its people living here (recordbuild.h) */
 void t_t1552_f2452_delete_line();   /* suite_part8.cpp: the squad-delete caller / state line (F2452) */
@@ -2258,6 +2362,8 @@ void t_t1587i_spot_record();   /* suite_part8.cpp: the item spot record spots.<s
 void t_t1587i_spot_judge();   /* suite_part8.cpp: the world server's holder / generation + 1 rule and the writer's keep */
 void t_t1587i_bench_folds();   /* suite_part7.cpp: the town bench review folds - one craft lay, the note's mark or gap, the retry a player's change drops, a finished order before its box */
 void t_t1587i_spot_folds();
+void t_t1671i_shelf_restored();   /* suite_part8.cpp: an item the area's file put back into a spot */
+void t_t1671i_shelf_order();   /* suite_part8.cpp: the emptied row waits for its taker's record */
 void t_t1587i_craft_road();   /* suite_part8.cpp: the craft road's review folds - a sent worker's step, the free / reuse boundary, the head product, a missing list record, the compare's pending count, live display */
 void t_t1587i_craft_step_fault();   /* suite_part8.cpp: the craft step's own list read faulting waits as on a bench not cleared */
 void t_t1587i_craft_lay_absent();   /* suite_part8.cpp: the craft work lay on a building with no craft work clears; a true fault stays and is said once a minute per bench */
@@ -2401,6 +2507,9 @@ void t_t1632_way_out_spot();   /* suite_part8.cpp: the spot on made maps: a ledg
 void t_t1632_way_out_search();   /* suite_part8.cpp: the search over many frames on a made map: from start to end, dropped in each phase for each reason with nothing left, a held map, no map */
 void t_t1632_way_out_again();   /* suite_part8.cpp: a map that changes starts the search again; the second reading; the character moved; the 800 cut-off; the shelf and open land; no spot */
 void t_t1632_way_out_changes();   /* suite_part8.cpp: a map that becomes another at each question in turn, one that never rests, the three reads of a map at rest in order */
+void t_t1704_locked_in();   /* suite_part8.cpp: a visitor behind a stranger's locked doors: a house, a yard, both, the upper floor, the doorway, a gate that stands open, a hole, unlocked in the pause, outside */
+void t_t1704_locked_in_wiring();   /* suite_part8.cpp: the doors judged by the open's own question, asked again at the safe point, the state before the search */
+void t_t1704_ringgeom();   /* suite_part8.cpp: the TEST-ONLY ring levers: the pieces close, the centres asked, the pulled preview, none of it in a players' build */
 void t_t1632_unstuck_lines();   /* suite_part8.cpp: /unstuck: the approved lines word for word, which wins when two fit, what a finished search says, the last look before the move */
 void t_t1632_waytest_wiring();   /* suite_part8.cpp: TEST-ONLY waytest: dispatched in the test build only; the search stepped every frame; go moves after the block, only when ready; the four map calls' rows in both tables and bound */
 void t_t1628_owed_ends_by_the_owners_answer();   /* suite_part8.cpp: hits owed to an absent wall owner: summed from the writer's own copy, never from the owner's reported health; ended by its answer; a carried or repaired part not taken again */
@@ -2420,6 +2529,13 @@ void t_t1628_kept_hit_placed_anew();   /* suite_part8.cpp: a kept hit ends when 
 void t_t1495_house_rules();   /* suite_part8.cpp: T-1495 - the engine's answer about a piece's house, the row's rule, the heal, the choice before a copy is made */
 void t_t1495_house_loose_body();   /* suite_part8.cpp: T-1495 - a loose body never takes a house out of a record: the rule and the whole sequence */
 void t_t1495_house_place();   /* suite_part8.cpp: T-1495 - world place -> place in a turned house -> world place */
+void t_t1643_grow_list();       /* suite_part8.cpp: T-1643 - a list as long as what it holds (growlist.h) */
+void t_t1643_area_look();       /* T-1643 - which loaded areas can hold a key's piece, an area's rows, the list's sum (arealook.h) */
+void t_t1643_power_round();     /* T-1643 - 5,000 and 10,000 power pieces looked at in time at 60 and 10 frames a second */
+void t_t1643_hitch();           /* T-1643 - a frame of 5 s has its looks spread over the frames after it */
+void t_t1643_key_books();       /* T-1643 - 10,000 pieces, boxes among them: no owner forgotten, an area's rows are its own */
+void t_t1643_power_rules();     /* T-1643 - the piece that needs no row, how long an answer stands, a player's fresh switch */
+void t_t1643_wiring();          /* T-1643 - the plugin uses them: no fixed limits, the skipped walk, the rows' life */
 void t_t1495_house_wiring();   /* suite_part8.cpp: T-1495 - the wiring in build.cpp and items.cpp */
 void t_joinedclean_mark();   /* suite_part8.cpp: the play mark's file, what is on its way, what the next session carries on */
 void t_joinedclean_names();   /* suite_part8.cpp: the copies' folder names, the file kinds, the files beside a copy */
@@ -2428,6 +2544,320 @@ void t_joinedclean_half_states();   /* suite_part8.cpp: the empty table, what a 
 void t_joinedclean_seen();   /* suite_part8.cpp: the first-seen mark, and that it never stands in for a play mark */
 void t_joinedclean_disk();   /* suite_part8.cpp: the file steps on a real folder of its own: rename, empty table, stop halfway, the rest */
 void t_joinedclean_call();   /* suite_part8.cpp: the title screen's pump calls the clean-up */
+void t_t1471_record_judge();   /* suite_part5.cpp */
+void t_t1471_pending_judge();   /* suite_part5.cpp */
+void t_t1471_lookalike();   /* suite_part5.cpp */
+void t_t1471_namesakes();   /* suite_part5.cpp */
+void t_t1471_named_undo();   /* suite_part5.cpp */
+void t_t1471_refused_rebuild();   /* suite_part5.cpp */
+void t_t1471_wiring();   /* suite_part5.cpp */
+void t_t1526_fight_word_order();   /* suite_part8.cpp: the change number, the owner and a hand-over */
+void t_t1526_fight_decide();   /* suite_part8.cpp: what a copy does about its owner's word, every combination */
+void t_t1526_fight_wiring();   /* suite_part8.cpp: its wiring */
+void t_t1664_house_search();   /* suite_part8.cpp: a house's inside list with entries that point to nothing */
+void t_t1664_kept_holds();     /* suite_part8.cpp: what still holds a piece after such a search */
+void t_t1664_house_wiring();   /* suite_part8.cpp: its wiring */
+void t_t1691_made_outside();   /* suite_part8.cpp: furniture made by the mod in a ruin is made as the player's own placing makes it */
+void t_t1664_near_piece();     /* suite_part8.cpp: a row's piece under a drifted key */
+void t_t1640_turret_names();   /* suite_part8.cpp: a turret a load set lower keeps one name */
+void t_t1640_turret_wiring();  /* suite_part8.cpp: its wiring */
+void t_t1588_ranged_aim_wire();   /* suite_part8.cpp: whom a shooter aims at, at the end of STATE */
+void t_t1588_ranged_show();       /* suite_part8.cpp: when it is said, stored on the copy and taken away */
+void t_t1588_ranged_wiring();     /* suite_part8.cpp: the roads it takes */
+void t_t1588_ranged_mark();       /* suite_part8.cpp: when the copy marks whom it aims at as its enemy */
+void t_t1670_holder_records();   /* suite_part8.cpp: the person holder table - his copy in a squad record, and the save's copy at a load */
+void t_t1670_holder_dismissed();   /* suite_part8.cpp: the person holder table - every point a program can end at while a person is dismissed */
+void t_t1670_holder_given();   /* suite_part8.cpp: the person holder table - the same while he is given to another player */
+void t_t1670_holder_rehired();   /* suite_part8.cpp: the person holder table - hired again, by the same player or another; people with no row */
+void t_t1670_holder_table_and_wire();   /* suite_part8.cpp: the person holder table - the table's file and cap, the record field, the messages */
+void t_t1670_holder_late();   /* suite_part8.cpp: the person holder table - late records, a second load on one link, a receiver who left, deaths, a claiming squad that does not load */
+void t_t1670_holder_run();   /* suite_part8.cpp: the person holder table - the decisions of a written record, a hire, a set record's list and a delete that waits, run */
+void t_t1670_holder_again();   /* suite_part8.cpp: the person holder table - a hire nobody heard of, a person back with his holder, a waiting delete, a refused squad's people */
+void t_t1670_holder_wiring();   /* suite_part8.cpp: the person holder table - the roads it takes */
+void t_t1464_step_clock();        /* suite_part8.cpp: a step on a fixed grid of the clock */
+void t_t1464_round_steady();      /* suite_part8.cpp: every character once in 5 s at every frame rate */
+void t_t1464_round_stall();       /* suite_part8.cpp: after a stall, no burst and the longest overdue first */
+void t_t1464_round_set_changes(); /* suite_part8.cpp: characters coming and going in mid-round */
+void t_t1464_round_measure();     /* suite_part8.cpp: the measured time between two updates */
+void t_t1464_round_wiring();      /* suite_part8.cpp: its wiring */
+void t_t1464_wake_clock_bound();  /* suite_part8.cpp: a knock-out longer than an hour reaches the copy */
+void t_t1663_owed_home_area();      /* suite_part8.cpp: an owed home building at its area's load */
+void t_t1663_taken_over();          /* suite_part8.cpp: a copy owed its home when this game takes it over */
+void t_t1663_owed_home_wiring();    /* suite_part8.cpp: its wiring */
+void t_t1679b_set_one_pass();   /* suite_part8.cpp: a squad's stored set put together in one pass, byte for byte as person by person */
+void t_t1679b_adder_as_one_by_one();   /* suite_part8.cpp: people added one after another: the same answers and files */
+void t_t1679b_set_reads_once();   /* suite_part8.cpp: how often the squad's file is read at 100 people */
+void t_t1679b_dead_body_by_handle();   /* suite_part8.cpp: which line of the list a corpse with no uid is */
+void t_t1679b_dead_body_gone();   /* suite_part8.cpp: which removal of a character takes him off his squad's list */
+void t_t1679b_wiring();   /* suite_part8.cpp: the roads it takes */
+void t_t1679b_lay_in_steps();   /* suite_part8.cpp: a set laid a step at a time gives the bytes of the lay at once */
+void t_t1679b_waiting_sets();   /* suite_part8.cpp: the sets that wait to be laid: the newest bytes, a dropped set, the stamps */
+void t_t1679b_kept_in_memory();   /* suite_part8.cpp: the kept persons in memory: a read after a write */
+void t_t1679b_shell_reads();   /* suite_part8.cpp: what is read of a waiting set without laying it */
+void t_t1679b_arrival_reads_no_file();   /* suite_part8.cpp: a set arriving for a squad built here from its record lays nothing in that frame */
+void t_t1679b_refusal_puts_back();   /* suite_part8.cpp: a set that cannot be laid: the record before it comes back whole */
+void t_t1679b_failed_write_again();   /* suite_part8.cpp: a file the writer could not write is kept, counted and tried again */
+void t_t1679b_files_behind();
+void t_t1679b_files_ahead();
+void t_t1679b_kept_read_ahead();
+void t_t1679b_slow_tick_line();
+void t_t1679b_no_file_in_a_frame();
+void t_t1679b_people_first();
+void t_t1679b_unread_person_holds();
+void t_t1679b_woke_behind();   /* suite_part8.cpp: a squad that woke with older people never takes its newest set's place */
+void t_t1679b_waiting_squad_holds_home();   /* suite_part8.cpp: a camp is not filled again while its squad waits to be built */
+void t_t1679b_owner_in_waiting_set();   /* suite_part8.cpp: a slave's owner looked for in a squad whose set waits */
+void t_t1679b_later_wiring();   /* suite_part8.cpp: who has a waiting set laid and who drops it */
+void t_t1679b_people_index();   /* suite_part8.cpp: who lists a person, asked through the index, equals asking every list */
+void t_t1679b_take_over_calls();   /* suite_part8.cpp: how many files 100 squads that change hands ask about in a folder of 1000 */
+void t_t1679b_people_index_wiring();   /* suite_part8.cpp: every question about people goes through the index, built at the load */
+void t_t1679b_slow_tick_costs();   /* suite_part8.cpp: the file calls and waits of a slow store tick */
+void t_t1679b_copy_settings_spread();   /* suite_part8.cpp: the owed settings of a take-over, a few at each look */
+void t_t1679b_loaded_wait();   /* suite_part8.cpp: a squad refused in a loaded area is built once this game holds it */
+void t_t1674_bag_first();           /* suite_part8.cpp: a pickup's mark waits for the bag */
+void t_t1674_units_off_holders();   /* suite_part8.cpp: units taken off a pile, whoever holds the area next */
+void t_t1674_full_gone_list();      /* suite_part8.cpp: a write of a long list with pickups that wait compares a few names only */
+void t_t1674_near_player();        /* suite_part8.cpp: a pickup whose game dies while another player stands there */
+void t_t1674_bag_first_wiring();    /* suite_part8.cpp: its wiring */
+void t_t1679_gone_lists_same();   /* suite_part8.cpp: the gone lists looked up: the rows, order and counts of the row-by-row forms */
+void t_t1679_apply_plan_same();   /* suite_part8.cpp: the plan of an apply, the same */
+void t_t1679_gone_lists_limit();   /* suite_part8.cpp: a full list costs a few comparisons a name */
+void t_t1679_sliding_item();   /* suite_part8.cpp: an item that slides keeps its name */
+void t_t1679_reused_address();   /* suite_part8.cpp: an address given to another item */
+void t_t1679_border();   /* suite_part8.cpp: an item over an area's border, on both games */
+void t_t1679_one_id();   /* suite_part8.cpp: a take-over with a copy that rolled away, one id in two records */
+void t_t1679_old_record();   /* suite_part8.cpp: another area's old record lists the item */
+void t_t1679_map_item_back();   /* suite_part8.cpp: a map item comes back over a border under another holder */
+void t_t1679_add_in_pick();   /* suite_part8.cpp: an ADD during this game's own pick-up */
+void t_t1679_bouncing();   /* suite_part8.cpp: back and forth over a border */
+void t_t1679_late_arrival();   /* suite_part8.cpp: an ADD says where a moved item lies now */
+void t_t1679_refused_move();   /* suite_part8.cpp: a told place that could not be taken at once */
+void t_t1679_wiring();   /* suite_part8.cpp: their wiring */
+void t_t1642_one_found();   /* suite_part8.cpp: eight towns of one record, one found: written, laid back, joined again */
+void t_t1642_old_record();   /* suite_part8.cpp: a record without places */
+void t_t1642_version();   /* suite_part8.cpp: a town that changed to another version */
+void t_t1642_one_place();   /* suite_part8.cpp: a mod's two towns of one record on one spot; a town with no place; player towns */
+void t_t1642_moved();   /* suite_part8.cpp: a place that did not read, or a town a metre away */
+void t_t1642_far();   /* suite_part8.cpp: a town removed and another of its name added far away; the 500-unit edge */
+void t_t1642_kept();   /* suite_part8.cpp: a town that is not in this game keeps its row */
+void t_t1642_other_save();   /* suite_part8.cpp: a save that is not of the record */
+void t_t1560_two_towns();   /* suite_part8.cpp: one town wiped out, one of the same name emptied by a fault */
+void t_t1560_old_table();   /* suite_part8.cpp: an older version's rows by name alone */
+void t_t1560_messages();   /* suite_part8.cpp: the placed town in each message, both ways */
+void t_t1560_server_restart();   /* suite_part8.cpp: the world server restarts in the middle of a refill */
+void t_t1560_group_town();   /* suite_part8.cpp: which town of its name a group's home is */
+void t_t1560_take_over();   /* suite_part8.cpp: a town wiped out after its squads were taken over */
+void t_t1560_moved_town();   /* suite_part8.cpp: a loss at a place no town has any more */
+void t_t1560_owed_rows();   /* suite_part8.cpp: another town's owed rows */
+void t_t1560_version_name();   /* suite_part8.cpp: an unsure loss outlives the version the town showed */
+void t_t1560_copy_town();   /* suite_part8.cpp: which town of its name a copy is given */
+void t_t1560_wiring();   /* suite_part8.cpp: where the place is read and used */
+void t_t1597_launch_spot();         /* suite_part8.cpp: where a copy's bolt may leave from */
+void t_t1597_bolt_names();          /* suite_part8.cpp: a copy's bolt hurts only the player's character that bolt was fired at */
+void t_t1597_one_game_decides();    /* suite_part8.cpp: every pair of shooter and victim, one wound at most */
+void t_t1597_shooter_gone();        /* suite_part8.cpp: a bolt whose shooter is gone stays that copy's; a used handle or object is nobody's */
+void t_t1597_passed_on();           /* suite_part8.cpp: shooter and victim change games while the bolt flies: one wound */
+void t_t1597_hit_message();         /* suite_part8.cpp: the hit of a shooter who passed on since his fire is taken from his old game */
+void t_t1597_wiring();              /* suite_part8.cpp: its wiring */
+void t_t1683_shot_wire();   /* suite_part8.cpp: a turret's fire on the wire, and the older form */
+void t_t1683_ready();   /* suite_part8.cpp: what a turret's fire waits for, and what it never waits for */
+void t_t1683_launch();   /* suite_part8.cpp: the launch spot is checked against the turret */
+void t_t1683_turn();   /* suite_part8.cpp: the barrel's turn, worked out by hand */
+void t_t1683_look();   /* suite_part8.cpp: how often a missing turret is looked for */
+void t_t1683_wiring();   /* suite_part8.cpp: its wiring */
+void t_t1687_one_wound();   /* suite_part8.cpp: a shot at another game's player character wounds the one its game says, once */
+void t_t1687_which();   /* suite_part8.cpp: which shots are decided so, and every other as it was */
+void t_t1687_known_shots();   /* suite_part8.cpp: a decided hit is taken once for each shot known here */
+void t_t1687_wire();   /* suite_part8.cpp: the shooter's game's word on MSG_SHOT_FIRED */
+void t_t1687_wiring();   /* suite_part8.cpp: its wiring */
+void t_t1326_owner_name();          /* suite_part8.cpp: a slave's owner named - a squad by its leader */
+void t_t1326_caged_two_games();     /* suite_part8.cpp: a caging, the message, a rejoin and a take-over on two model games */
+void t_t1326_wiring();              /* suite_part8.cpp: every reader uses the one name */
+void t_t1326_cage_keeps();          /* suite_part8.cpp: a caged slave is not moved, stays a slave, and goes free when his owner is gone */
+void t_t1675_unread_retry();        /* suite_part8.cpp: when a box that could not be read is read again */
+void t_t1675_unread_turn();         /* suite_part8.cpp: the turns of the boxes that wait after their quick tries */
+void t_t1675_unread_look();         /* suite_part8.cpp: the writer's look at a box that cannot be read */
+void t_t1675_stale_again();         /* suite_part8.cpp: a record held out of date is written again */
+void t_t1675_unread_leave();        /* suite_part8.cpp: an unread chest as its area leaves or the game quits */
+void t_t1675_player_chest();        /* suite_part8.cpp: a player's chest under a notice is left alone */
+void t_t1675_unread_asker();        /* suite_part8.cpp: the asking game's owed box, the line's cap, the names */
+void t_t1675_unread_wiring();       /* suite_part8.cpp: its wiring */
+void t_t1657_lair_ask_due();        /* suite_part8.cpp: probe P385 - when a camp's request for a squad is written */
+void t_t1657_lair_ask_text();       /* suite_part8.cpp: probe P385 - the target in whole people and the lines */
+void t_t1657_squad_hold_rule();     /* suite_part8.cpp: which squads this game answers "intact" for */
+void t_t1657_squad_hold_table();    /* suite_part8.cpp: a row never answers for another squad */
+void t_t1657_squad_hold_wiring();   /* suite_part8.cpp: where a squad goes in and out, and what the off-thread hook may do */
+void t_t1319_leader_of_squad();     /* suite_part2.cpp: a hand-over names only a leader of the world squad handed over */
+void t_t1657_copy_home_lay();       /* suite_part8.cpp: a copy with no home town is laid its record's, once, by the create road's rules */
+void t_t1657_copy_home_wiring();    /* suite_part8.cpp: where the copy's home town is laid, and after what */
+void t_t1681_words();               /* suite_part8.cpp: an admin's 'Delete building' - the words */
+void t_t1681_record_flag();         /* suite_part8.cpp: the town building record's 'removed' flag */
+void t_t1681_messages();            /* suite_part8.cpp: the request, the order, the admin check, the replies */
+void t_t1681_target();              /* suite_part8.cpp: the game that does it, the deletable rule, the judgement, the ray */
+void t_t1681_wiring();              /* suite_part8.cpp: where each step is taken */
+void t_t1681_flag_rule();           /* suite_part8.cpp: the world server's rule for the 'removed' flag */
+void t_t1681_people();              /* suite_part8.cpp: people inside, an order too old, the open job of a building */
+void t_t1658_door_outage();        /* suite_part8.cpp: a door changed with no link to the world server keeps its change on every game */
+void t_t1658_delete_final();        /* suite_part8.cpp: a deleted town building is gone on every game or on none */
+void t_t1681_click_part();          /* suite_part8.cpp: a click on a building's door means the building */
+void t_t1681_told_when_stored();    /* suite_part8.cpp: the admin is told 'deleted' when the write that ends the deletion has landed */
+void t_t1681_open_purchase();       /* suite_part8.cpp: an open buy window does not sell a building that waits for its removal */
+void t_t1681_lost_link();           /* suite_part8.cpp: a deletion pending, a write lost, or both, when the link goes */
+void t_t1511_two_towns_one_id();   /* suite_part8.cpp: two towns of one id told apart by place; the town of an old record without it */
+void t_t1511_changed_and_missing();   /* suite_part8.cpp: a changed version keeps its name; a missing town is never another one */
+void t_t1511_both_forms_read();   /* suite_part8.cpp: a record with and without the place reads back; a broken name is refused */
+void t_t1511_no_rewrite_loop();   /* suite_part8.cpp: the place is put on an old record once; 'Nowhere' never goes over a known town */
+void t_t1511_own_piece_moves();   /* suite_part8.cpp: whose step moves a piece into its world town, and where a copy is made without it */
+void t_t1511_save_nowhere();   /* suite_part8.cpp: a save's 'Nowhere' against a record's village is no lost work */
+void t_t1511_wiring();   /* suite_part8.cpp: where build.cpp asks those rules */
+void t_t1677_bench_unread();        /* suite_part8.cpp: a crafting bench whose work cannot be read: its items are saved at once */
+void t_t1677_next_writer();         /* suite_part8.cpp: a player's box held out of date is not written over by the older contents it holds */
+void t_t1677_bench_step();          /* suite_part8.cpp: a craft step that begins across the read sends no notice */
+void t_t1677_bench_old_copy();      /* suite_part8.cpp: a copy older than the record is never written when the world ends */
+void t_t1677_bench_wiring();        /* suite_part8.cpp: its wiring */
+void t_t1678_from_save_person();    /* suite_part8.cpp: a person put back from the save goes by the save's mark, known by his full id */
+void t_t1302_name_rule();           /* suite_part3.cpp: which words of an admin's line are the name (admintool.h ParseName) */
+void t_t1302_name_commands();       /* suite_part3.cpp: a name with spaces on each command */
+void t_t1302_name_refusals();       /* suite_part3.cpp: the lines that are still refused */
+void t_t1658_lost_building();   /* suite_part8.cpp: a town building's write unanswered when its link went: sent again by the holder, given up to another game's record, kept while no holder is known */
+void t_t1658_lost_cage();   /* suite_part8.cpp: the same for a cage's lock - this game's change and a teammate's request */
+void t_t1658_lost_camp();   /* suite_part8.cpp: the same for an area's camp pieces record */
+void t_t1658_lost_shop();   /* suite_part8.cpp: the same for a shop: a purchase, a sale and a refill, never counted twice */
+void t_t1658_onstop_kinds();   /* suite_part8.cpp: TEST-ONLY dooronstop: a wall, a cage, camp pieces and a shop beside the doors */
+void t_t1658_relink_squad();   /* suite_part8.cpp: a squad's write unanswered when its link went: sent again on the listed version, found stored, or given up */
+void t_t1658_relink_gone();   /* suite_part8.cpp: the people such a write named as gone: kept till its answer, put back when it was not stored */
+void t_t1658_relink_delete();   /* suite_part8.cpp: a squad's delete its link lost: sent again on the listed version, given up when another game has the squad */
+void t_t1658_relink_wiring();   /* suite_part8.cpp: store.cpp asks both at the link-up */
+void t_t1658_relink_kinds();   /* suite_part8.cpp: the removal of a box, door or town building record its link lost: owed again, never against a later record */
+void t_t1658_piece_took();   /* suite_part8.cpp: a piece this player took down in a failing link is not made again from its record */
+void t_t1658_relink_compare();   /* suite_part8.cpp: on a new link an area is compared with its holder once a fresh area map is here; the holder's pickup in a failing link is noted */
+void t_t1594_part_order();   /* suite_part8.cpp: a body's parts in one order on every game */
+void t_t1594_state_road();   /* suite_part8.cpp: wounds over STATE and HIT between two lists, a goat, a lost arm, another count */
+void t_t1594_treat_road();   /* suite_part8.cpp: a bandage between two lists, and its confirmation */
+void t_t1594_wiring();   /* suite_part8.cpp: every road that carries a part's number uses the order */
+void t_t1282_next_turn();   /* suite_part8.cpp: a copy made knocked out takes the engine's next turn once, and leaves one turn a frame to others */
+void t_t1282_wiring();   /* suite_part8.cpp: where the copy is noted, the one engine call at the safe point, its rows */
+void t_t1223_dump_cage_list();   /* suite_part8.cpp: a cage's own list on the state dump's cage line */
+void t_t1223_seat_keep();   /* suite_part8.cpp: a living person off the list of the cage or bed he is in */
+void t_t1223_seat_keep_wiring();
+void t_t1223_slave_stays_in_cage();   /* suite_part8.cpp */
+void t_t1692_peeler_seat();   /* suite_part8.cpp */
+void t_t1284_starve_roll();   /* suite_part8.cpp: a copy never collapses from hunger by its own game's roll */
+void t_t1284_wiring();   /* suite_part8.cpp: the roll's hook, its rows, the word that ends with the owner's game */
+void t_t1656_zero_serial();   /* suite_part8.cpp: a new handle's serial is never 0 */
+void t_t1656_zero_serial_words();   /* suite_part8.cpp: TEST-ONLY sbstage zeroserial's words */
+void t_t1656_zero_serial_wiring();   /* suite_part8.cpp: the four calls, the install, the count line */
+void t_t1113_goal_rule();   /* suite_part8.cpp: whose words the panel's goal line shows */
+void t_t1113_goal_lever();   /* suite_part8.cpp: TEST-ONLY panelshow goal's lines */
+void t_t1113_goal_wiring();   /* suite_part8.cpp: the hook, its scope, the received goal, the lever */
+void t_t1689_mount_record();   /* suite_part8.cpp: a record with and without a wall, there and back */
+void t_t1689_mount_height();   /* suite_part8.cpp: the heights of three reports */
+void t_t1689_wall_wait();   /* suite_part8.cpp: the wait for the wall ends once its area is laid */
+void t_t1689_removed_reason();   /* suite_part8.cpp: an upgraded wall is never said to be dismantled */
+void t_t1689_one_piece();   /* suite_part8.cpp: no re-key and no double */
+void t_t1689_mount_wiring();   /* suite_part8.cpp: only turrets and lights, every road through the wall */
+void t_t1689_mount_floor();   /* suite_part8.cpp: a turret on a mount whose wall the engine names as its house too */
+void t_t1689_upgrade_undone();   /* suite_part8.cpp: an old wall a load brings back goes without its turrets */
+void t_t1689_old_copy();   /* suite_part8.cpp: a copy an older version made too low, and a real second turret */
+void t_t1689_old_spot();   /* suite_part8.cpp: what the search found there, low, right, several or none */
+void t_t1689_wall_goes_on();   /* suite_part8.cpp: an upgrade an older version called a dismantle */
+void t_t1689_remove_fields();   /* suite_part8.cpp: a waiting removal starts with every field at 0 */
+void t_t1689_tie_state();   /* suite_part8.cpp: which wall a turret may stand on and when it is owed its tie */
+void t_t1689_made_address();   /* suite_part8.cpp: a new building at a freed building's address is listed */
+void t_t1689_moved_mark();   /* suite_part8.cpp: an older save's turret goes for the one its wall's upgrade moved */
+void t_t1689_mount_pick();   /* suite_part8.cpp: which turret is whose after the engine moved them */
+void t_t1224_handclick();   /* suite_part8.cpp: TEST-ONLY handclick - its words, frames, road, where the item is */
+void t_t1224_handclick_wiring();   /* suite_part8.cpp: the lever in the test build only, its rows; the looting release line */
+void t_t1224_bodydrop();   /* suite_part8.cpp: an item of a body another game runs, dropped - one pile, made by that game */
+void t_t1684_town_pick();   /* suite_part8.cpp: which town of a name a squad's home town is */
+void t_t1684_context();   /* suite_part8.cpp: the home town's placed key at the end of an announcement */
+void t_t1684_record();   /* suite_part8.cpp: the home town's placed key in a squad's record */
+void t_t1684_wiring();   /* suite_part8.cpp: the roads that give a home town ask one rule */
+void t_t1684_who_set_it();   /* suite_part8.cpp: a home the engine gave is never overruled by the home building */
+void t_t1246_path_scrub();   /* suite_part5.cpp: the Windows user name and the named folders leave every log; what stays; long odd texts */
+void t_t1246_thread_wire();   /* suite_part5.cpp: REPORT_THREAD there and back; every bad form refused */
+void t_t1246_limits();   /* suite_part5.cpp: one upload at a time, one a player in 10 minutes, six an hour, a thread once; the refusal lines */
+void t_t1246_waiting();   /* suite_part5.cpp: a thread waits 30 minutes for its own world only; a report that holds the log already */
+void t_t1246_newest_part();   /* suite_part5.cpp: the newest 20 MB, the zip under its limit, whole lines, scrubbed; a stop makes none */
+void t_t1246_relay_choice();   /* suite_part5.cpp: a test game and a normal world server never meet; a test world server never reaches the real service */
+void t_t1246_wiring();   /* suite_part5.cpp: the dispatch, the order of the checks, the stop, the one sender, the test mode handed over */
+void t_t1686_hands();   /* suite_part8.cpp: a sleeping squad's records against the hands read off its bodies */
+void t_t1686_wiring();   /* suite_part8.cpp */
+void t_t1688_first_report();   /* suite_part8.cpp: the first outpost report after a load is whole and returns the outpost the save lacks */
+void t_t1688_same_outpost();   /* suite_part8.cpp: an outpost founded again after a crash is the same one by its building's key */
+int T1342ReadGoesOn(const std::string& store, unsigned type);   /* suite_part8.cpp: 1 = store.cpp ends its opening read by OpeningReadEnds alone, and a message of this type does not end it */
+void t_t1342_opening_read();   /* suite_part8.cpp */
+void t_t1342_map_first();   /* suite_part8.cpp */
+void t_t1342_tables_first();   /* suite_part8.cpp */
+void t_t1342_wiring();   /* suite_part8.cpp */
+void t_t1688_key_looks();   /* suite_part8.cpp: a returned outpost's key given up only once its building could have been made */
+void t_t1373_own_row_yields();   /* suite_part8.cpp: another player's live piece record over this game's own row */
+void t_t1373_wiring();   /* suite_part8.cpp */
+void t_t1373_saved_row();   /* suite_part8.cpp: the saved buildings list against the piece records, a change undone while a write is under way */
+void t_t1373_saved_wiring();   /* suite_part8.cpp */
+void t_t1648_hold();   /* suite_part8.cpp: god mode - blood and body parts never get worse, healing goes on */
+void t_t1648_wounds();   /* suite_part8.cpp: which open wounds stop bleeding */
+void t_t1648_wiring();   /* suite_part8.cpp: around the engine's medical step, own and copy; one wound code */
+void t_t1638_lines();   /* suite_part8.cpp: which events get a log line, and which are summed up */
+void t_t1014_serve_waits();   /* suite_part8.cpp: a box row asked of a game that cannot tell the box's writer yet waits for its area map */
+void t_t1458_levers_dev_only();   /* suite_part8.cpp: the test switches are read in the TEST build only */
+void t_t1700_pend_counts();   /* suite_part6.cpp: what counts as a change of the pending towns' inputs */
+void t_t1700_pend_model();   /* suite_part6.cpp: listed again after a change = listed again on every frame; each omission is seen */
+void t_t1700_pend_wiring();   /* suite_part6.cpp */
+void t_t1722_reset_names(); void t_t1722_reset_bans_and_admins(); void t_t1722_reset_source_names();   /* suite_part6.cpp: what a reset does with every file of a world folder; the names read from the sources */
+void t_t1226_stand_rate();   /* suite_part8.cpp: a person who stands is reported once a second at 15, 60 and 144 frames; the start in its own frame; the tail */
+void t_t1226_stand_changes();   /* suite_part8.cpp: a fight, a fall, a push, an order, a turn: which change is reported when */
+void t_t1226_delay_after_gap();   /* suite_part8.cpp: the replay delay and the replay of a start after standing reports */
+void t_t1226_wiring();   /* suite_part8.cpp: replicate.cpp, combat.cpp, worldsync.cpp */
+void t_t1703_sleeper_yields();   /* suite_part8.cpp: a squad asleep here goes for the game that runs it, and what keeps it */
+void t_t1703_gone_stays();   /* suite_part8.cpp: a person another game runs is neither dropped nor told gone; a dead one still is */
+void t_t1703_wiring();   /* suite_part8.cpp */
+void t_t1693_yes_binds();   /* suite_part8.cpp: a yes to a game about to run a squad's people refuses every other game */
+void t_t1693_yes_ends();   /* suite_part8.cpp: a yes that runs nobody binds nothing; release, delete, link close, restart */
+void t_t1693_wiring();   /* suite_part8.cpp */
+void t_t1301_copy_town();   /* suite_part6.cpp: which town a copy of another player's character stands in */
+void t_t1301_copy_town_wiring();   /* suite_part6.cpp */
+void t_t1301_carried_off();   /* suite_part6.cpp: which body gets the engine's 'kidnapped' mark, and where it is set */
+void t_t1647_lookup();   /* suite_part3.cpp: a typed address that cannot be looked up ends the JOIN press at once, a re-dial's never does */
+void t_t1695_cage_lift_rule();   /* test_main.cpp: whom a player's character takes out of a cage on the prisoner's own game */
+void t_t1695_cage_lift_wiring();   /* test_main.cpp */
+void t_t1695_cage_lift_menu();   /* test_main.cpp: Pick Up is offered on a person in a teammate's cage as in one's own */
+void t_t1706_town_owner();   /* suite_part8.cpp: whose an outpost in a save is when it is loaded; its record read; a moved copy known again */
+void t_t1706_wiring();   /* suite_part8.cpp */
+void t_t1706_own_towns();   /* suite_part8.cpp: this player's towns put on the list the engine's clean-up passes over */
+void t_t1706_kept_moved();   /* suite_part8.cpp: a kept outpost whose centre moved is not founded beside its kept town */
+void t_t1706_loaded_copy();   /* suite_part8.cpp: a teammate's outpost from a save taken up without its label and matched by its reach */
+void t_t1707_pack_click();   /* suite_part4.cpp: a right-click out of or into a worn backpack is paired as one off the own grid is */
+void t_t1707_pack_wiring();   /* suite_part4.cpp */
+void t_t1696_wiring();   /* suite_part8.cpp: an outpost founded again keeps its size */
+void t_t1698_part_lines();   /* suite_part8.cpp: which part of a talk's line goes to the listener's game */
+void t_t1698_part_wire();   /* suite_part8.cpp */
+void t_t1698_part_once();   /* suite_part8.cpp: once and in order, through resends, a road that closes, a listener gone or handed over */
+void t_t1698_part_wiring();   /* suite_part8.cpp */
+void t_t1707_click_ends();   /* suite_part4.cpp: a stack split over two containers, a pack with no name, a count owed, a dropped click's origin */
+void t_t1702_late_pieces();   /* test_main.cpp: a house bought and pieces built after their area was last saved are kept */
+void t_t1702_sunk_and_replaced();   /* test_main.cpp: a turret that sank, a wall upgraded in place */
+void t_t1702_changed_pieces();   /* test_main.cpp: a new owner, a removal, an earlier reset's list */
+void t_t1702_real_records();   /* test_main.cpp: bytes a world server stored */
+void t_t1702_quarter_turn();   /* test_main.cpp: furniture in a turned building */
+void t_t1702_wiring();   /* test_main.cpp */
+void t_t1699_load_decide();   /* suite_part8.cpp: a squad read from its record - the record's home town or the save's */
+void t_t1699_first_of_name(); void t_t1699_owed_at_bind();   /* suite_part8.cpp: which town of a name is the first of the list */
+void t_t1699_wiring();   /* suite_part8.cpp */
+void t_t1705_meter(); void t_t1705_wire(); void t_t1705_verdict(); void t_t1705_line(); void t_t1705_book();   /* suite_part8.cpp: why the host's side was silent, in the log after a reconnect */
+void t_t1705_wiring();   /* suite_part8.cpp */
+void t_t1697_mount_owner(); void t_t1697_mount_stub();   /* test_main.cpp: a turret on a teammate's wall */
+void t_t1697_wiring();   /* suite_part8.cpp */
+void t_tips_words(); void t_tips_file(); void t_tips_order(); void t_tips_wiring();   /* suite_part8.cpp: the mod's tips in Kenshi's tutorial list */
+void t_t1712_texts_fit(); void t_t1719_title_note();   /* suite_part5.cpp: three texts and their room; the title screen's note under the mod's windows */
+void t_t1715_title_decide(); void t_t1715_title_answer(); void t_t1715_wiring();   /* suite_part5.cpp: the mods question on HOST GAME */
+void t_t1709_slowest_says_who(); void t_t1709_no_press_no_name(); void t_t1709_vote_bytes(); void t_t1709_press_orders(); void t_t1709_still_holds(); void t_t1709_wiring();   /* suite_part8.cpp: who changed the world's speed under Slowest wins */
+/* suite_part6.cpp: a world's saves */
+void t_worldsave_names_notes(); void t_worldsave_list_prune(); void t_worldsave_file_rules(); void t_worldsave_while_running(); void t_worldsave_killed(); void t_worldsave_faults(); void t_worldsave_load(); void t_worldsave_load_killed(); void t_worldsave_load_halfway(); void t_worldsave_stage_mark(); void t_worldsave_prev_pair(); void t_worldsave_load_flushed(); void t_worldsave_repair_unread(); void t_worldsave_no_links_room(); void t_worldsave_money_hold(); void t_worldsave_rename(); void t_worldsave_merges(); void t_worldsave_wentback(); void t_worldsave_wiring(); void t_worldsave_sliced(); void t_worldsave_one_road();
+void t_t1718_rows(); void t_t1718_press(); void t_t1718_open_letter(); void t_t1718_wiring();   /* suite_part8.cpp: Chat and Name tags on Kenshi's Controls page */
+void t_t1724_marks(); void t_t1724_server_order(); void t_t1724_files_wire_reset(); void t_t1724_stays(); void t_t1724_list_ids(); void t_t1724_gun_parts(); void t_t1724_old_save(); void t_t1724_leaver(); void t_t1724_walk(); void t_t1724_game();   /* suite_part8.cpp: one base, one outpost for a faction */
+void t_t1714_kick_ban_rules(); void t_t1714_kick_ban_wiring();   /* suite_part8.cpp: an admin's KICK and BAN in the PLAYERS tab */
+void t_wentback_decide(); void t_wentback_holds(); void t_wentback_save_squads(); void t_wentback_paths(); void t_wentback_gate(); void t_wentback_crew(); void t_wentback_box(); void t_wentback_wiring();   /* suite_part8.cpp: the join into a world that went back to an earlier save */
 }   /* namespace suite */
 
 #endif

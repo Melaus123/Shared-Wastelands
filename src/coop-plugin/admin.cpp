@@ -45,11 +45,16 @@
 // pushed at once); a dead character is never made a god. The god mode ends when this game leaves the world. The player is told
 // "An admin turned god mode on for Ruk." (owner 1396) unless the admin plays on this same game.
 // /REVIVE (kOpRevive): this player's fallen character of that name comes back on the FALLEN tab's own road (resurrect.cpp
-// ResurrectAdminRevive), on the main tick as the tab runs it, beside a free living character of this player - free and whatever the
-// world's resurrection option, as only the world server sends this op and only for a logged-in admin's command (owner 1394, 1398).
+// ResurrectAdminRevive), on the main tick as the tab runs it, beside a free living character of this player, or where this player's
+// camera is looking when none is alive or none is free (the answer then names no character beside) - free and whatever the world's
+// resurrection option, as only the world server sends this op and only for a logged-in admin's command (owner 1394, 1398).
 // The player is told "An admin brought Ruk back, free." (owner 1396) unless the admin plays on this same game.
 // LEAD CHARACTER - the one the player is controlling: the first character of the player's selection when it is this game's own
 // player character, else the character this game watches as its player (GetTarget) when it is.
+//
+// A SAVE OF THE RUNNING WORLD (worldsave.h). The owner's game asks (AdminWorldSaveAsk) and keeps the world server's answer
+// (AdminWorldSaveState). Every game in the world is handed kOpWriteHeld: what it holds back is written at once (store.cpp
+// StoreWriteHeldNow) and the job is answered when all of it is with the world server (HeldWaitTick).
 //
 // The world server alone decides who may do what; nothing here gates a command on this game's standing. MAIN THREAD throughout
 // (the chat, the store drain and the in-world / title pumps).
@@ -68,6 +73,7 @@
 #include "soak.h"           // GameplayRunning
 #include "medical.h"        // AdminHealOwned
 #include "items.h"          // ItemsNamed, ItemsAdminMake
+#include "build.h"          // BdAdminDelete
 #include "handoff.h"        // AdminMoveCharacter, ReadSquadOf
 #include "wayout.h"         // WayOutUnstuck, WayOutSafePointDrain - /unstuck
 #include "replicate.h"      // IsDownedCharacter: the knocked-out test the moves use (LeadCharacter puts a knocked-out one last)
@@ -79,6 +85,7 @@
 #include "../common/admincmd.h"
 #include "../common/admintool.h"
 #include "../common/adminwords.h"
+#include "../common/worldsave.h"    // WORLD_SAVE: a save of the running world, asked and answered
 #include "../common/fallenwire.h"   // NearestTown: the town a place is near (kPlaceMaxUnits)
 #include "../common/townnear.h"     // Nearest: the nearest town, however far
 
@@ -122,6 +129,15 @@ struct PendingDo { admintool::Do d; int gen; unsigned at; };   /* at: GetTickCou
 std::vector<PendingDo> g_dos;                  /* the toolbox jobs this game was handed and has not done yet */
 struct StandWait { PendingDo pd; unsigned since; };   /* a healed-first move (kDoHealFirst) and when its character was healed (GetTickCount) */
 std::vector<StandWait> g_standWait;            /* the healed-first moves waiting for their character to stand (AdminSafePointDrain) */
+std::vector<PendingDo> g_delWait;              /* the 'Delete building' jobs handed to build.cpp and not answered yet (AdminDeleteAnswer) */
+struct DelAsk { unsigned req; int gen; unsigned at; DelAsk() : req(0), gen(-1), at(0) {} };
+DelAsk g_delAsk;                               /* the 'Delete building' this game's admin asked and has no answer to yet (req 0 = none) */
+const unsigned kDelAskMs = 40000;              /* the world server answers within its job limit; past this the link lost the answer */
+struct HeldWait { PendingDo pd; unsigned since; unsigned idleSince; bool idle; };   /* since: when this game wrote what it held back; idleSince: since when all of it is up */
+std::vector<HeldWait> g_heldWait;              /* the kOpWriteHeld jobs whose writes are on their way to the world server (HeldWaitTick) */
+const unsigned kHeldIdleMs = 250, kHeldMostMs = 4000;   /* all up for this long: answered; the most a job waits (the world server waits 5 s) */
+struct SaveAsk { unsigned no; int gen; int state; std::string folder; SaveAsk() : no(0), gen(-1), state(-1) {} };
+SaveAsk g_saveAsk;                             /* the save of the world this game asked for last (AdminWorldSaveState) */
 admintool::Memo g_memo;                        /* the ADMIN_DONE of each job finished on this link */
 const size_t kDosMax = 16;                     /* jobs queued at once; one past it is answered kDoneFailed at once */
 long long g_dosDone = 0, g_dosRepeat = 0, g_dosFull = 0, g_hereNoLead = 0, g_dosStale = 0;
@@ -375,7 +391,7 @@ void SendDone(const admintool::Done& d, int gen)
 /* a job that changes a character: done at the K2 safe point */
 bool SafePointOp(unsigned op)
 {
-    return admintool::HealOp(op) || op == (unsigned)admintool::kOpAddItem || admintool::MoveOp(op);
+    return admintool::HealOp(op) || op == (unsigned)admintool::kOpAddItem || op == (unsigned)admintool::kOpDeleteBuilding || admintool::MoveOp(op);
 }
 /* the job's character: target "" = the lead character, else the one own player character of that name. 1 found (*c, *name), 0 none
    (no lead character), -1 not exactly one of that name, 2 dead: no living one of that name but a row of this game's fallen list
@@ -481,7 +497,7 @@ admintool::Done DoJob(const admintool::Do& d)
         r.name = admincmd::CleanText(out.name, admintool::kNameBytes);
         if (out.ok)
         {
-            r.names.push_back(admincmd::CleanText(out.mate, admintool::kNameBytes));
+            if (!out.mate.empty()) r.names.push_back(admincmd::CleanText(out.mate, admintool::kNameBytes));   /* none on the camera road */
             if ((d.flags & admintool::kDoAskerHere) == 0) Say(adminwords::RevivedByAdminLine(out.name));   /* the target player is told (owner 1396) */
         }
         return r;
@@ -511,6 +527,8 @@ void OnDo(const char* p, size_t n)
         if (g_dos[i].gen == gen && g_dos[i].d.job == d.job) { ++g_dosRepeat; DebugLog("[ADMIN] job " + N((long long)d.job) + " came again while queued - kept once"); return; }
     for (size_t i = 0; i < g_standWait.size(); ++i)
         if (g_standWait[i].pd.gen == gen && g_standWait[i].pd.d.job == d.job) { ++g_dosRepeat; DebugLog("[ADMIN] job " + N((long long)d.job) + " came again while its character is healed first - kept once"); return; }
+    for (size_t i = 0; i < g_delWait.size(); ++i)
+        if (g_delWait[i].gen == gen && g_delWait[i].d.job == d.job) { ++g_dosRepeat; DebugLog("[ADMIN] job " + N((long long)d.job) + " came again while its building is taken down - kept once"); return; }
     if (g_dos.size() >= kDosMax)
     {
         ++g_dosFull;
@@ -555,12 +573,51 @@ void DosTick()
     g_dos.swap(safe);   /* those wait for the K2 safe point */
     for (size_t i = 0; i < todo.size(); ++i)
     {
+        if (todo[i].d.op == (unsigned)admintool::kOpWriteHeld)
+        {   /* a save of the world is being made: written now, answered once it is all with the world server */
+            const std::string said = coop::StoreWriteHeldNow();
+            DebugLog("[ADMIN] job " + N((long long)todo[i].d.job) + ": a save of the world is being made - written now: " + said + " (" + N((long long)(unsigned)(::GetTickCount() - now)) + " ms)");
+            HeldWait w; w.pd = todo[i]; w.since = ::GetTickCount(); w.idleSince = 0; w.idle = false;
+            g_heldWait.push_back(w);
+            continue;
+        }
         const admintool::Done r = DoJob(todo[i].d);
         ++g_dosDone;
         DebugLog("[ADMIN] job " + N((long long)r.job) + " done: code " + N((long long)r.code)
                  + (r.code == (unsigned)admintool::kDoneOk ? " at " + adminwords::Coord(r.x) + ", " + adminwords::Coord(r.z) + (r.place.empty() ? std::string(" (no town near)") : " near '" + r.place + "'") : std::string()));
         SendDone(r, todo[i].gen);
     }
+}
+/* the kOpWriteHeld jobs: answered once nothing this game wrote waits any more (kHeldIdleMs in a row - a record stored this frame is seen by
+   the upload in the next one), or after kHeldMostMs with kDoneFailed; the save is made either way */
+void HeldWaitTick()
+{
+    if (g_heldWait.empty()) return;
+    const int gen = coop::StoreLinkGen();
+    const unsigned now = ::GetTickCount();
+    const bool up = coop::StoreHeldAllUp();
+    for (size_t i = g_heldWait.size(); i-- > 0;)
+    {
+        HeldWait& w = g_heldWait[i];
+        const bool gone = w.pd.gen != gen || !Linked();
+        if (!up) w.idle = false; else if (!w.idle) { w.idle = true; w.idleSince = now; }
+        const bool done = w.idle && (unsigned)(now - w.idleSince) >= kHeldIdleMs, late = (unsigned)(now - w.since) >= kHeldMostMs;
+        if (!gone && !done && !late) continue;
+        admintool::Done r; r.job = w.pd.d.job; r.code = done ? admintool::kDoneOk : admintool::kDoneFailed;
+        DebugLog("[ADMIN] job " + N((long long)r.job) + ": " + (gone ? "the link it came on ended - not answered" : done ? "all of it is with the world server" : "some of it is still on its way")
+                 + " after " + N((long long)(unsigned)(now - w.since)) + " ms");
+        if (!gone) SendDone(r, w.pd.gen);
+        g_heldWait.erase(g_heldWait.begin() + (long)i);
+    }
+}
+void OnWorldSaveAnswer(const char* p, size_t n)
+{
+    worldsave::Answer a;
+    if (!worldsave::DecodeAnswer(p, n, &a)) { ++g_malformed; ErrorLog("[ADMIN] a WORLD_SAVE answer of " + N((long long)n) + " bytes did not decode"); if (g_saveAsk.state == -2) g_saveAsk.state = (int)worldsave::kSaveFailed; return; }   /* the press is answered: not known to be saved */
+    if (g_saveAsk.state != -2 || a.ask != g_saveAsk.no || g_saveAsk.gen != coop::StoreLinkGen())
+    { DebugLog("[ADMIN] a WORLD_SAVE answer to request " + N((long long)a.ask) + " which is not waited for - ignored"); return; }
+    g_saveAsk.state = (int)a.code; g_saveAsk.folder = a.folder;
+    DebugLog("[ADMIN] the save of the world (request " + N((long long)a.ask) + ") " + worldsave::SaveCodeName((int)a.code) + (a.folder.empty() ? std::string() : ": " + a.folder));
 }
 /* /medic, /heal or /restore on one of this game's characters: *r's code (and for /restore its num = the lost limbs grown back, num2 =
    the robotic limbs left on), the healed count (*healed) or the dead one (*dead) */
@@ -861,6 +918,13 @@ void WhereTyped(const std::string& typed)
     else if (sent < 0) Say(adminwords::WhereUsageLine());
 }
 
+/* a 'Delete building' ended for this game's admin: one line on the screen */
+void DeleteSay(const std::string& line)
+{
+    g_delAsk = DelAsk();
+    DebugLog("[ADMIN] on screen: " + line);
+    coop::StoreShowMessageLine(line.c_str());
+}
 void OnReply(const char* p, size_t n)
 {
     admincmd::Reply r;
@@ -868,6 +932,7 @@ void OnReply(const char* p, size_t n)
     DebugLog("[ADMIN] answer to " + std::string(admincmd::VerbName((int)r.verb)) + " (request " + N((long long)r.req) + "): code " + N((long long)r.code));
     if (r.verb == (unsigned)admincmd::kVerbUseMyMods && r.code == (unsigned)admincmd::kRepModsUnreadable)
         DebugLog(coopmods::ModsUseRefusedLine(coop::SettingsModsReadFacts()));   /* T-247 (owner 1699): which part of this game's own list could not be read */
+    if (r.verb == (unsigned)admincmd::kVerbDeleteBuilding) { DeleteSay(adminwords::ReplyLine(r)); return; }
     if (adminwords::AddItemEnds(g_addWait, coop::StoreLinkGen(), r))
     {
         const adminwords::AddItemWait w = g_addWait;
@@ -952,6 +1017,23 @@ int AdminRequestAt(unsigned verb, const std::string& target, unsigned flags, std
     return 1;
 }
 
+int AdminWorldSaveAsk()
+{
+    if (!Linked()) return 0;
+    if (!AdminOwnerNow()) return -1;
+    if (g_saveAsk.state == -2) return -2;
+    SaveAsk a; a.no = g_saveAsk.no + 1; a.gen = StoreLinkGen(); a.state = -2;
+    if (!StoreSendAdmin((unsigned)worldsave::kMsgWorldSave, worldsave::EncodeAsk(a.no))) return 0;
+    g_saveAsk = a;
+    DebugLog("[ADMIN] a save of the world asked of the world server (request " + N((long long)a.no) + ")");
+    return 1;
+}
+int AdminWorldSaveState(std::string* folder)
+{
+    if (folder != 0) *folder = g_saveAsk.folder;
+    return g_saveAsk.state;
+}
+
 void AdminArrive(unsigned type, const std::vector<char>& payload)
 {
     const char* p = payload.empty() ? 0 : &payload[0];
@@ -959,6 +1041,7 @@ void AdminArrive(unsigned type, const std::vector<char>& payload)
     if (type == admincmd::kMsgAdminReply) { OnReply(p, n); return; }
     if (type == adminauth::kMsgAdminStanding) { OnStanding(p, n); return; }
     if (type == admintool::kMsgAdminDo) { OnDo(p, n); return; }
+    if (type == (unsigned)worldsave::kMsgWorldSave) { OnWorldSaveAnswer(p, n); return; }
     if (type != adminauth::kMsgAdminLogin) return;
     const int kind = adminauth::KindOf(p, n);
     if (kind == adminauth::kKindChallenge) OnChallenge(p, n);
@@ -977,7 +1060,14 @@ void AdminTick()
     }
     if (g_typedLoginGen != gen && !g_typedLogin.empty()) Wipe(&g_typedLogin);
     if (g_addWait.req != 0 && !adminwords::AddItemBusy(g_addWait, gen)) g_addWait = adminwords::AddItemWait();   /* its link ended */
+    if (g_delAsk.req != 0 && (g_delAsk.gen != gen || !Linked() || (unsigned)(now - g_delAsk.at) > kDelAskMs)) DeleteSay(adminwords::DeleteBuildingLine((unsigned)admincmd::kRepBuildingNotDeleted));   /* no answer comes any more */
     DosTick();
+    HeldWaitTick();
+    if (g_saveAsk.state == -2 && (g_saveAsk.gen != gen || !Linked()))
+    {
+        g_saveAsk.state = -3;
+        DebugLog("[ADMIN] the link ended before the save of the world (request " + N((long long)g_saveAsk.no) + ") was answered");
+    }
     /* THIS GAME'S REMEMBERED LOGIN BY ITSELF: at once after each WELCOME when the door carried no login proof, else kAutoRetryMs after
        it (the door's own login comes with the WELCOME); once more kAutoRetryMs later if it was not taken. Not while this game is an
        admin or the owner already. Not after this player's own /logout until this game leaves the world (owner 1412 b). */
@@ -1052,12 +1142,48 @@ void AdminSafePointDrain()
             SendDone(r, todo[i].gen);
             continue;
         }
+        if (todo[i].d.op == (unsigned)admintool::kOpDeleteBuilding)
+        {
+            std::vector<PendingDo> live;   /* the jobs of another link or past the limit ended on the world server */
+            for (size_t k = 0; k < g_delWait.size(); ++k) if (g_delWait[k].gen == gen && !admintool::DoStale(g_delWait[k].at, now)) live.push_back(g_delWait[k]);
+            g_delWait.swap(live);
+            g_delWait.push_back(todo[i]);
+            DebugLog("[ADMIN] job " + N((long long)todo[i].d.job) + ": delete building key='" + todo[i].d.target + "' (" + ((todo[i].d.flags & admintool::kDoTown) != 0 ? "a town's" : "a player's") + ") asked of this game");
+            const int code = BdAdminDelete(todo[i].d.job, todo[i].d.target, (todo[i].d.flags & admintool::kDoTown) != 0 ? 1 : 0, todo[i].d.num, todo[i].at);
+            if (code >= 0) AdminDeleteAnswer(todo[i].d.job, code);
+            continue;
+        }
         const admintool::Done r = DoSafeJob(todo[i].d);
         ++g_dosDone;
         DebugLog("[ADMIN] job " + N((long long)r.job) + " (op " + N((long long)todo[i].d.op) + ") done at the safe point: code " + N((long long)r.code)
                  + " num " + N((long long)r.num) + "/" + N((long long)r.num2));
         SendDone(r, todo[i].gen);
     }
+}
+
+void AdminDeleteAnswer(unsigned job, int code)
+{
+    for (size_t i = 0; i < g_delWait.size(); ++i)
+    {
+        if (g_delWait[i].d.job != job) continue;
+        const PendingDo pd = g_delWait[i];
+        g_delWait.erase(g_delWait.begin() + i);
+        if (pd.gen != StoreLinkGen() || !Linked()) { DebugLog("[ADMIN] job " + N((long long)job) + " (delete building) ended with code " + N((long long)code) + " - not answered, the link it came on ended"); return; }
+        ++g_dosDone;
+        DebugLog("[ADMIN] job " + N((long long)job) + " (delete building key='" + pd.d.target + "') answered: code " + N((long long)code));
+        admintool::Done r; r.job = job; r.code = (unsigned)code;
+        SendDone(r, pd.gen);
+        return;
+    }
+}
+
+int AdminDeleteAsk(const std::string& key, int town, const char* from)
+{
+    const int sent = AdminRequest((unsigned)admincmd::kVerbDeleteBuilding, key, town != 0 ? admincmd::kFlagTownBuilding : 0u, 0);
+    DebugLog(std::string("[ADMIN] 'Delete building' from ") + from + " key='" + key + "' (" + (town != 0 ? "a town's" : "a player's") + ")" + (sent == 1 ? " - asked" : " - not sent"));
+    if (sent != 1) { DeleteSay(adminwords::DeleteBuildingLine((unsigned)admincmd::kRepBuildingNotDeleted)); return sent; }
+    g_delAsk.req = g_nextReq; g_delAsk.gen = StoreLinkGen(); g_delAsk.at = ::GetTickCount();
+    return sent;
 }
 
 bool AdminLinked() { return Linked(); }
@@ -1108,11 +1234,19 @@ int AdminListChange(int slot, bool make, const char* from)
     return sent;
 }
 
-int AdminUseMyMods(const char* from)
+int AdminKickBan(int verb, int slot)
 {
-    const int sent = AdminRequest((unsigned)admincmd::kVerbUseMyMods, std::string(), 0u, 0);
+    const int sent = AdminRequest((unsigned)verb, N((long long)slot), admincmd::kFlagSlot, 0);
     if (sent == 0) Say(adminwords::NotLinkedLine());
-    DebugLog(std::string("[MODS] USE MY MODS FOR THIS WORLD ") + (sent == 1 ? "sent" : sent == 0 ? "not sent (not linked)" : "not sent (it would not encode)") + " from " + from);
+    return sent;
+}
+
+int AdminUseMyMods(const char* from, const std::string& shown)
+{
+    std::string extra(shown);
+    const int sent = AdminRequest((unsigned)admincmd::kVerbUseMyMods, std::string(), 0u, &extra);
+    if (sent == 0) Say(adminwords::NotLinkedLine());
+    DebugLog(std::string("[MODS] USE MY MODS FOR THIS WORLD ") + (sent == 1 ? "sent" : sent == 0 ? "not sent (not linked)" : "not sent (it would not encode)") + " from " + from + " (shown: " + shown + ")");
     return sent;
 }
 
@@ -1120,6 +1254,10 @@ std::string AdminTestCommand(const std::string& args)
 {
     admincmd::TestAsk a;
     const std::string shown = admincmd::Trim(args);   /* fixed words only: the password is never among them */
+#ifdef SW_DEV_BUILD
+    if (shown.compare(0, 9, "selected ") == 0) return BdAdminSelectedIs(admincmd::Trim(shown.substr(9)));   /* the Level Editor window's building */
+    if (shown.compare(0, 5, "spot ") == 0) return BdAdminSpot(admincmd::Trim(shown.substr(5)));             /* does that building stand here */
+#endif
     if (!admincmd::TestParse(args, &a))
     {
         DebugLog("[ADMIN] TEST-ONLY admintest REFUSED - not a form it knows (" + N((long long)shown.size()) + " characters, not logged: they may hold a password)");
@@ -1135,7 +1273,7 @@ std::string AdminTestCommand(const std::string& args)
     if (a.kind == admincmd::kTestUseMyMods)
     {
         DebugLog("[ADMIN] TEST-ONLY admintest usemymods - GAME OPTIONS' MODS tab's USE MY MODS FOR THIS WORLD YES road");
-        return AdminUseMyMods("the TEST-ONLY admintest lever") == 1 ? "ok admintest usemymods" : "error admintest usemymods not-sent";
+        return AdminUseMyMods("the TEST-ONLY admintest lever", StoreModsShown()) == 1 ? "ok admintest usemymods" : "error admintest usemymods not-sent";
     }
     if (a.kind == admincmd::kTestMakeAdmin || a.kind == admincmd::kTestRemoveAdmin)
     {

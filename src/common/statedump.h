@@ -46,6 +46,17 @@ inline std::string DumpEsc(const std::string& s)
 /* " name=value" (the value escaped) */
 inline std::string DumpField(const char* name, const std::string& value) { return std::string(" ") + name + "=" + DumpEsc(value); }
 inline std::string DumpInt(long long v) { char b[32]; std::sprintf(b, "%lld", v); return b; }
+/* a cage's own list, after its occupants= and who= (those are the people who SAY they sit in it): its size, the most it takes, and the
+   uids on it, lowest first; read 0 = the list was unreadable */
+inline std::string DumpCageList(int read, long long size, int limit, std::vector<std::string> who)
+{
+    if (read == 0) return DumpField("list", "?") + DumpField("listMax", "?") + DumpField("listUids", "?");
+    struct Less { static bool Of(const std::string& a, const std::string& b) { return a.size() != b.size() ? a.size() < b.size() : a < b; } };
+    std::sort(who.begin(), who.end(), &Less::Of);
+    std::string t;
+    for (size_t i = 0; i < who.size(); ++i) t += (i == 0 ? "" : ";") + who[i];
+    return DumpField("list", DumpInt(size)) + DumpField("listMax", DumpInt(limit)) + DumpField("listUids", who.empty() ? std::string("none") : t);
+}
 /* a float to two decimals; NaN / huge = '?' */
 inline std::string DumpF2(double v)
 {
@@ -130,6 +141,67 @@ inline std::string DumpLine(const std::string& tag, const std::string& kind, con
 inline std::string DumpTotalLine(const std::string& tag, const std::string& kind, long long n, long long printed, const std::string& extra)
 {
     return "[DUMP] " + tag + " total " + kind + " n=" + DumpInt(n) + " printed=" + DumpInt(printed) + " cap=" + DumpInt(kDumpCapPerKind) + extra;
+}
+
+/* THE USABLE BUILDINGS' DUMP (`powerdump <tag>`, build.cpp PowerDumpCommand): one line for every loaded usable building, however many,
+   written over many frames, for tools that compare two games by key:
+
+       [DUMP] <tag> usable-begin areas=<n>
+       [DUMP] <tag> usable <key> class= switch= powered= net= battery= useBattery= stock= row= writer= received=
+       [DUMP] <tag> usable-end ended=<whole | world> printed=<lines> ...
+
+   No end line, ended=world, or a printed= that is not the number of lines = the dump was cut. switch: what the player set; powered: the
+   piece receives power from its grid; net: it is on a power network; useBattery: the piece's own setting; stock: each input's amount
+   joined by ';' ('none' = no inputs, '-' = not a producing building); row: this game holds a row for the piece; writer: which game writes
+   its values, as this game sees it (here / other / none). A value that could not be read prints '?'. */
+const int kPowerDumpStocks = 64;
+struct PowerDumpVals
+{
+    int on, gets, net;          /* -1 = not read */
+    int gridOk;                 /* `received` was read */
+    float battery, received;
+    int nStock;                 /* -2 = not a producing building, -1 = not read, else the count */
+    float stock[kPowerDumpStocks];
+    int row, writer;            /* writer: 0 none, 1 this game, 2 another one */
+};
+struct PowerDumpSum
+{
+    long long printed, looked, gone, unkeyed, unread, noHand, cut, torn, frames, rows, rowsUnseen;
+    double worstMs;
+};
+inline std::string PowerDumpFlag(int v) { return v < 0 ? std::string("?") : DumpInt(v != 0 ? 1 : 0); }
+inline std::string PowerDumpFields(const std::string& cls, const PowerDumpVals& v)
+{
+    std::string st;
+    if (v.nStock == -2) st = "-";
+    else if (v.nStock < 0 || v.nStock > kPowerDumpStocks) st = "?";
+    else if (v.nStock == 0) st = "none";
+    else for (int i = 0; i < v.nStock; ++i) st += (i == 0 ? "" : ";") + DumpF2(v.stock[i]);
+    std::string f = DumpField("class", cls);
+    f += DumpField("switch", PowerDumpFlag(v.on));
+    f += DumpField("powered", v.gridOk == 0 ? std::string("?") : DumpInt(v.received > 0.0f ? 1 : 0));
+    f += DumpField("net", PowerDumpFlag(v.net));
+    f += DumpField("battery", v.on < 0 ? std::string("?") : DumpF2(v.battery));
+    f += DumpField("useBattery", PowerDumpFlag(v.gets));
+    f += DumpField("stock", st);
+    f += DumpField("row", DumpInt(v.row != 0 ? 1 : 0));
+    f += DumpField("writer", v.writer == 1 ? "here" : (v.writer == 2 ? "other" : "none"));
+    f += DumpField("received", v.gridOk == 0 ? std::string("?") : DumpF2(v.received));
+    return f;
+}
+inline std::string PowerDumpHead(const std::string& tag, int areas)
+{
+    return "[DUMP] " + tag + " usable-begin areas=" + DumpInt(areas);
+}
+inline std::string PowerDumpTail(const std::string& tag, const std::string& ended, const PowerDumpSum& s)
+{
+    std::string o = "[DUMP] " + tag + " usable-end";
+    o += DumpField("ended", ended) + DumpField("printed", DumpInt(s.printed)) + DumpField("looked", DumpInt(s.looked));
+    o += DumpField("gone", DumpInt(s.gone)) + DumpField("unkeyed", DumpInt(s.unkeyed)) + DumpField("unread", DumpInt(s.unread));
+    o += DumpField("noHand", DumpInt(s.noHand)) + DumpField("cut", DumpInt(s.cut)) + DumpField("torn", DumpInt(s.torn));
+    o += DumpField("rows", DumpInt(s.rows)) + DumpField("rowsUnseen", DumpInt(s.rowsUnseen));
+    o += DumpField("frames", DumpInt(s.frames)) + DumpField("worstMs", DumpF2(s.worstMs));
+    return o;
 }
 
 }   /* namespace coopdump */

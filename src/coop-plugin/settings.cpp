@@ -40,12 +40,17 @@
 #include "net/session.h"
 #include "soak.h"    /* GameplayRunning */
 #include "store.h"   /* EngineWritesBlocked */
+#ifdef SW_DEV_BUILD
+#include <psapi.h>   /* the [MEM] line: PROCESS_MEMORY_COUNTERS_EX (the call itself comes from kernel32) */
+#include "zones.h"   /* ZonesLoadField, ZonesLoadedCount */
+#endif
 #include "config.h"  /* settings5 S5: ConfigModFingerprintSalt */
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls */
 #include "../common/modsenabled.h"   /* T-1375: kModsCfgMaxBytes, the mods.cfg read cap */
 #include "../common/modorder.h"   /* T-1375: PUT MY MODS IN THE WORLD'S ORDER - the reorder rule and its words */
 #include "admin.h"   /* AdminNow: the rule-setter is an admin now */
 #include "ui.h"      /* T-1055: UiNewGameStartNote - the start name BEGIN committed, for the [WORLD] started line */
+#include "../common/hopchoice.h"   /* T-1522: Kenshi's 'Fast zone hopping' in multiplayer worlds - the hold and the player's choice */
 #include "../common/stewardrules.h"   /* KeepsWorldRules: a game made the steward mid-world keeps the world's rules */
 
 namespace coop {
@@ -449,6 +454,7 @@ std::string ModsLine()
 
 std::string RecordLine();   /* defined below, same (anonymous) namespace */
 std::string GtLine();       /* settings4 S4: defined below, same (anonymous) namespace */
+std::string HopLine();      /* T-1522: defined below, same (anonymous) namespace */
 int HostChoicesToLive(const char* at);   /* mp5: defined below, same (anonymous) namespace */
 int HostChoicesSnapshot(std::vector<std::pair<std::string, std::string> >* out);   /* mp5b: defined below, same (anonymous) namespace */
 volatile LONG g_hcNotAuth = 0;           /* mp5: MAIN THREAD writes (SettingsTick), the load hook reads - 1 = a notebook link is up and calls another game the authority */
@@ -509,6 +515,7 @@ void LogAll(const char* at)
     DebugLog(ModsLine() + tail);
     DebugLog(RecordLine() + tail);   /* settings2 S2 */
     DebugLog(GtLine() + tail);       /* settings4 S4 */
+    DebugLog(HopLine() + tail);      /* T-1522 */
 }
 
 /* ============ settings2 S2 - the world record of the advanced options ============ */
@@ -894,7 +901,7 @@ void GtAuthoritySync(const char* at, int ownChange)
 /* design 3.5: THE settings.cfg WRITE WRAPPER. While following: a held field that differs from the world's value is a
    change the player just made in the window, so it becomes the player's own; then the own values go in for the engine's
    write and the world's come back after it. On the authority (never following), its own change goes up after the write. */
-void detour_optSave(void* self)
+void OptSaveGameplay(void* self)
 {
     ++g_gtSaves;
     /* A rule-setter that keeps the world's record holds its own values like a follower; a held field the player changed in the
@@ -947,6 +954,71 @@ void detour_optSave(void* self)
                        : " - the player's own change(s) kept for when they leave:" + moved + " (the world's value stays in force while connected)"));
     if (ownFail || backFail) ErrorLog("[SETTINGS] settings.cfg wrapper: " + I(ownFail) + " own-value write fault(s) before the save, " + I(backFail) + " world-value write fault(s) after it");
     if (keep) GtAuthoritySync("Options window closed", 1);
+}
+
+/* ============ T-1522 (owner 1947 a, 2238) - Kenshi's own 'Fast zone hopping' in multiplayer worlds (common/hopchoice.h) ============
+   On while this game's role is HOST or JOIN, unless this player unticked it in a multiplayer world before. The area loader reads the
+   byte itself every time it decides which areas to load, so a write counts from its next look. The player's own value is put aside in
+   memory and goes back when the role is single player again. Of all that writes settings.cfg only OptionsWindow::saveOptions takes
+   the byte from memory; it writes the player's own value here (detour_optSave), so the file is right after a crash too. Without
+   that wrapper nothing is held. MAIN THREAD. */
+const size_t kOptFastHop = 0x88;   /* GameOptions: 'Fast zone hopping', one byte, the same offset in 1.0.65 and 1.0.68 */
+hopchoice::Hold g_hop = { 0, 0, 0 };
+int FastHopByte()   /* -1 = not readable */
+{
+    unsigned char b = 0;
+    unsigned char* g = GtHolder();
+    return (g != 0 && SafeCopy(&b, g + kOptFastHop, 1)) ? (b != 0 ? 1 : 0) : -1;
+}
+int FastHopWrite(int v)
+{
+    const unsigned char b = (unsigned char)(v != 0 ? 1 : 0);
+    unsigned char* g = GtHolder();
+    if (g != 0 && SafeCopy(g + kOptFastHop, &b, 1)) return 1;
+    ErrorLog("[SETTINGS] Fast zone hopping: the value " + I(v) + " could not be written");
+    return 0;
+}
+std::string HopLine()
+{
+    return "[SETTINGS] Fast zone hopping: now=" + I(FastHopByte()) + " held=" + I(g_hop.held)
+           + (g_hop.held != 0 ? " own=" + I(g_hop.own) + " inForce=" + I(g_hop.inForce) : std::string());
+}
+void HopTick()
+{
+    const int mp = RoleIsSingle() ? 0 : 1;
+    if (mp == g_hop.held || g_optHook != 1) return;
+    if (mp == 0)
+    {
+        if (FastHopByte() < 0) return;   /* no way to put the own value back now: the hold stays, so the file still gets it */
+        const int own = hopchoice::Leave(&g_hop);
+        if (FastHopWrite(own)) DebugLog("[SETTINGS] Fast zone hopping: single player again - this player's own value " + I(own) + " is back");
+        return;
+    }
+    const int now = FastHopByte();
+    if (now < 0) return;
+    const int off = hopchoice::OffIn(ConfigDataFileRead(hopchoice::kFileName));
+    if (!FastHopWrite(hopchoice::Enter(&g_hop, now, off))) { g_hop.held = 0; return; }
+    DebugLog("[SETTINGS] Fast zone hopping: " + std::string(off ? "off in multiplayer worlds (this player unticked it in one)" : "on in multiplayer worlds")
+             + " - this player's own value " + I(now) + " is kept for single player and settings.cfg");
+}
+/* The Options window is closing: a box the player changed in it is the choice for multiplayer worlds; then the player's own value goes
+   in for the file, and the value in force comes back after the write, also when the write throws. */
+void detour_optSave(void* self)
+{
+    const int now = g_hop.held != 0 ? FastHopByte() : -1;
+    if (now < 0) { OptSaveGameplay(self); return; }
+    if (hopchoice::Chosen(&g_hop, now))
+    {
+        std::string err;
+        const bool kept = ConfigDataFileWrite(hopchoice::kFileName, hopchoice::Format(now == 0 ? 1 : 0), &err);
+        const std::string s = "[SETTINGS] Fast zone hopping: the player turned it " + std::string(now ? "on" : "off") + " for multiplayer worlds";
+        if (kept) DebugLog(s + " - kept in " + hopchoice::kFileName);
+        else ErrorLog(s + " - NOT kept for the next start: " + err);
+    }
+    FastHopWrite(g_hop.own);
+    try { OptSaveGameplay(self); }
+    catch (...) { FastHopWrite(g_hop.inForce); throw; }
+    FastHopWrite(g_hop.inForce);
 }
 
 std::string GtLine()
@@ -1389,6 +1461,60 @@ void SettingsStewardEdge(int nowSteward)
                                                   : "it is an admin now: its own values are the world's rules"));
 }
 
+#ifdef SW_DEV_BUILD
+/* T-1522 (DEV build, reads only): THE [MEM] LINE - this game's memory beside the game's own 'Fast zone hopping' value, at the
+   world-live edge and then every 10 s while the world is live:
+   [MEM] private= workingSet= peak= fastHop= loadField= areasLoaded= loads= pausedLoads= pausedMs= worst=
+   private = memory this process asked for, workingSet = what of it is in RAM, peak = the highest private since the game started (MB;
+   -1 = not readable); fastHop = the option's byte (-1 unreadable); loadField = the area loader's step now; areasLoaded = areas loaded;
+   loads = area loads seen to end, pausedLoads / pausedMs = loads in which the loader paused the game and the time from the first press
+   to the load's end, all three since the game started; worst = the longest time between two frames since the last [MEM] line (ms).
+   A change of the option's byte gets its own line. MAIN THREAD. */
+static std::string MemWords()
+{
+    typedef BOOL (WINAPI *MemInfoFn)(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD);
+    static const MemInfoFn s_fn = (MemInfoFn)::GetProcAddress(::GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo");
+    PROCESS_MEMORY_COUNTERS_EX m;
+    std::memset(&m, 0, sizeof m);
+    m.cb = sizeof m;
+    if (s_fn == 0 || !s_fn(::GetCurrentProcess(), (PPROCESS_MEMORY_COUNTERS)&m, sizeof m)) return "private=-1 workingSet=-1 peak=-1";
+    const long long mb = 1024 * 1024;
+    return "private=" + I((long long)m.PrivateUsage / mb) + " workingSet=" + I((long long)m.WorkingSetSize / mb) + " peak=" + I((long long)m.PeakPagefileUsage / mb);
+}
+static void MemTick(int live)
+{
+    static long long s_freq = 0, s_prev = 0, s_line = 0, s_worst = 0, s_paused = 0, s_loads = 0;
+    static int s_hop = -2, s_field = 0;   /* -2 = the byte not read yet */
+    if (!live) { s_prev = 0; return; }
+    LARGE_INTEGER t;
+    if (s_freq == 0) { if (!::QueryPerformanceFrequency(&t) || t.QuadPart <= 0) return; s_freq = t.QuadPart; }
+    ::QueryPerformanceCounter(&t);
+    const long long now = t.QuadPart;
+    long long pausedLoads = 0;
+    const int pausedNow = StoreLoadPauses(&pausedLoads);
+    if (s_prev != 0)
+    {
+        if (now - s_prev > s_worst) s_worst = now - s_prev;
+        if (pausedNow != 0) s_paused += now - s_prev;
+    }
+    s_prev = now;
+    const int field = ZonesLoadField();
+    if (field == 0 && s_field > 0) ++s_loads;
+    if (field >= 0) s_field = field;
+    const int hop = FastHopByte();
+    if (hop != s_hop)
+    {
+        DebugLog("[MEM] the game's own 'Fast zone hopping' " + (s_hop == -2 ? std::string("reads") : "changed from " + I(s_hop) + " to") + " " + I(hop));
+        s_hop = hop;
+    }
+    if (s_line != 0 && now - s_line < 10 * s_freq) return;
+    s_line = now;
+    DebugLog("[MEM] " + MemWords() + " fastHop=" + I(hop) + " loadField=" + I(field) + " areasLoaded=" + I(ZonesLoadedCount())
+             + " loads=" + I(s_loads) + " pausedLoads=" + I(pausedLoads) + " pausedMs=" + I(s_paused * 1000 / s_freq) + " worst=" + I(s_worst * 1000 / s_freq));
+    s_worst = 0;
+}
+#endif
+
 void SettingsTick()
 {
     static int s_link = 0, s_live = 0;
@@ -1398,6 +1524,10 @@ void SettingsTick()
     const int linkEdge = StoreArrivalsSince(kArrServeSettings, &s_arrCursor, 0) > 0 ? 1 : 0;
     const int liveEdge = (live && !s_live) ? 1 : 0;
     s_link = link; s_live = live;
+    HopTick();   /* T-1522: from the HOST / JOIN press at the title, before the world's first areas load */
+#ifdef SW_DEV_BUILD
+    MemTick(live);   /* T-1522: the [MEM] line */
+#endif
     if (linkEdge && liveEdge) LogAll("link+worldlive");
     else if (linkEdge) LogAll("link");
     else if (liveEdge) LogAll("worldlive");
@@ -1741,7 +1871,7 @@ std::string SettingsDumpCommand()
    exactly what S1 hashed. MAIN THREAD (store.cpp PumpLink, at the link-up edge, i.e. at the title screen). */
 /* T-247 (owner 1699): the facts behind the list SettingsModList hands out (computed once, as the list is) */
 coopmods::ModsReadFacts SettingsModsReadFacts() { return g_fp.facts; }
-int SettingsModList(coopmods::ModList* out)
+int SettingsModListRead(coopmods::ModList* out)
 {
     if (!g_fp.done)
     {
@@ -1750,6 +1880,11 @@ int SettingsModList(coopmods::ModList* out)
     }
     *out = coopmods::ModList();
     out->known = g_fp.known; out->hash = g_fp.hash; out->active = g_fp.activeRows; out->plugins = g_fp.pluginRows;
+    return g_fp.known;
+}
+int SettingsModList(coopmods::ModList* out)
+{
+    SettingsModListRead(out);
     DebugLog("[MODS] sent to the notebook: fingerprint=" + g_fp.hash + " mods=" + I((long long)g_fp.activeRows.size())
              + " plugins=" + I((long long)g_fp.pluginRows.size()) + " known=" + I(g_fp.known)
              + (ConfigModFingerprintSalt() != 0 ? std::string(" (TEST salt row included)") : std::string()));

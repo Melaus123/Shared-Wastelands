@@ -419,11 +419,37 @@ const int kAreaFrozen = -2;
 /* AREAS (34): {u32 n, n x (i32 x, i32 y), u16 m, m x (i32 x, i32 y), u8 flags} - the reporter's loaded areas, then the areas its player
    characters stand in, the followed character's first, then (world-server protocol 148, decision 1556) one flags byte, always present:
    kAreasFlagLoading = the engine's zone manager is loading - the pairs are every area it has loaded, and the world server changes no
-   listing and no holder on this report (areaclaim.h AreasReportListing); without it the pairs are the areas the engine KEEPS. m = 0 means "this game does not know where its players are" (the world
+   listing and no holder on this report (areaclaim.h AreasReportListing); without it the pairs are the areas the engine KEEPS.
+   kAreasFlagNewGameScreen (T-1665, protocol 228) = the new-game character screen is open on this game, its world paused behind it: the
+   pairs are listed as ever, but the world server gives this game no area (areaclaim.h AreaDropScreenListers).
+   kAreasFlagWorldLeft (T-1724, protocol 231) = the world this game's reports were of is gone (its teardown ran: another load, the
+   title). Set on the empty report of that teardown alone: a regular report can be empty while the player stands in the world (the 10-12
+   s after a teleport), and so can the one sent when no zone manager or no player is found. m = 0 means "this game does not know where its players are" (the world
    server drops that slot's rows at once), never "no players". m is at most kAreasPlayerSectorsMax at both ends: the writer cuts the
    list there, the reader refuses more. Little-endian, as the rest of the message. */
 const int kAreasPlayerSectorsMax = 64;
 const unsigned kAreasFlagLoading = 1u;
+const unsigned kAreasFlagNewGameScreen = 2u;
+const unsigned kAreasFlagWorldLeft = 4u;
+/* the flags byte of one report */
+inline unsigned AreasFlagsOf(int loading, int newGameScreen, int worldLeft = 0)
+{
+    return (loading != 0 ? kAreasFlagLoading : 0u) | (newGameScreen != 0 ? kAreasFlagNewGameScreen : 0u) | (worldLeft != 0 ? kAreasFlagWorldLeft : 0u);
+}
+/* 1 = the reporter's game left its world with this report; the number of areas it lists says nothing about that */
+inline int AreasWorldLeft(unsigned flags) { return (flags & kAreasFlagWorldLeft) != 0 ? 1 : 0; }
+/* the empty report of a game that lists no area any more (zones.cpp ZonesAreasLeave) is due: its last report listed areas, or its world
+   was torn down (tornDown) and the world server has heard of that world (worldReported) and not yet of its end */
+inline int AreasLeaveDue(int lastListed, int tornDown, int worldReported) { return (lastListed != 0 || (tornDown != 0 && worldReported != 0)) ? 1 : 0; }
+/* the new-game character screen is open: the editor window is there (win) and its mode byte is 0. Mode 1 is an in-game editor (a hire) and
+   does not count. read 0 = the state could not be read: not open. */
+inline int NewGameScreenOpen(int read, unsigned long long win, int mode) { return (read != 0 && win != 0ULL && mode == 0) ? 1 : 0; }
+/* the report owed at once when that screen closes: the last report on the wire said open, it is not open now, and there is a report of
+   this world to say again (regularThisWorld) with no empty one owed (leaveOwed) */
+inline int NewGameScreenClosedDue(int lastSentOpen, int openNow, int regularThisWorld, int leaveOwed)
+{
+    return (lastSentOpen != 0 && openNow == 0 && regularThisWorld != 0 && leaveOwed == 0) ? 1 : 0;
+}
 inline void AreasPutFlags(std::vector<char>* b, unsigned flags) { b->push_back((char)(unsigned char)(flags & 0xFFu)); }
 inline void AreasPutPlayerSectors(std::vector<char>* b, const int* xy, int m)
 {

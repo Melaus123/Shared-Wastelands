@@ -665,4 +665,41 @@ inline int CopyOwnBubbleKeep(unsigned int queuedMs, unsigned int nowMs)
     return (nowMs - queuedMs) < kCopyOwnBubbleWaitMs ? 1 : 0;
 }
 
+/* A COPY'S OWN LINE CHANGES NOTHING ABOUT THE COPY HERE (speech.cpp TalkCopyLineRefused, asked by hire.cpp detour_doActions on either
+   thread). Each character is run by one game; that game's engine raises the same event on the character itself and runs the line
+   there, so what a line its copy starts here does on the speaker's side - an attack, an arrest, an alarm, an order, a lock, the
+   'change AI' at the end of the same engine call - is not run, and what it does to a character THIS game runs comes as a message from the
+   speaker's own game for every line that game runs (talkpart.h); only two slave actions of it are run here (cooptalk::TalkCopyLineKeeps,
+   talkwire.h). Refused only when every fact is certain:
+   the speaker's uid is known, this game does not run it, the owned mirror is exact (while it may miss a uid, "not ours" is no proof)
+   and the conversation's event was read. The whole line runs for:
+     - event 1, the player's own talk to the copy: hires, surrender, buying and the forwarded talks have their own roads;
+     - a speaker whose runner cannot be reached from here (net::UidRunnerReachable: no road, no other game on record as its owner, or
+       that game said it runs it nowhere): nobody else would run the line;
+     - an event this game raised on the copy on purpose because its runner could not be told (CopyEventLocalLive);
+     - a line whose actions do not read. */
+const int kCopyLineRefuse = 0, kCopyLineOwn = 1, kCopyLineNoUid = 2, kCopyLineUnsure = 3, kCopyLineNoEvent = 4, kCopyLinePlayerTalk = 5,
+          kCopyLineUnread = 6, kCopyLineNoRunner = 7, kCopyLineLocal = 8;
+const int kCopyLineAnswers = 9;
+inline int CopyLineDecide(unsigned int uid, int mine, int mirrorExact, int eventRead, int ev, int actsRead, int noRunner, int localEvent)
+{
+    if (uid == 0) return kCopyLineNoUid;
+    if (mine) return kCopyLineOwn;
+    if (!mirrorExact) return kCopyLineUnsure;
+    if (!eventRead) return kCopyLineNoEvent;
+    if (ev == kEvPlayerTalkToMe) return kCopyLinePlayerTalk;
+    if (noRunner) return kCopyLineNoRunner;
+    if (localEvent) return kCopyLineLocal;
+    if (!actsRead) return kCopyLineUnread;
+    return kCopyLineRefuse;
+}
+/* An event raised on a copy here on purpose (crime.cpp: a caught thief's watcher whose own game could not be told) marks its
+   conversation; its lines run whole while the conversation still has that event and the mark is younger than kCopyEventLocalMs. The
+   age is wrap-safe (GetTickCount). */
+const unsigned int kCopyEventLocalMs = 30000;
+inline int CopyEventLocalLive(int markEv, int evNow, unsigned int markMs, unsigned int nowMs)
+{
+    return (markEv == evNow && (unsigned int)(nowMs - markMs) < kCopyEventLocalMs) ? 1 : 0;
+}
+
 }   /* namespace coopsay */

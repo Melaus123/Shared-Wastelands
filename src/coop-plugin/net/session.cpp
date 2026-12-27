@@ -85,6 +85,7 @@
 #include "../relations.h"   // P3 piece 2: ApplyRemoteRelation
 #include "../playerfaction.h"   /* stand1 fold (1d): NoteHeldForSlot */
 #include "../../common/slotwire.h"   /* stand1 fold (1d): WireLacksSlot */
+#include "../../common/hometownrec.h"   /* the home town's placed key at the end of a CONTEXT */
 #include "../replicate.h"
 #include "../combat.h"
 #include "../appearance.h"
@@ -127,6 +128,7 @@ namespace coop { bool UidKeepNoBodyHere(unsigned int uid); bool UidKeepLoadReReg
 namespace coop { int YieldedBodyTwinBooks(unsigned int uid); }   /* T-1586 re-check F2: spawn.cpp - a body given up at a two-body yield, from this game's own world, keeps the twin mark */
 namespace coop { void DlgLockOwnerTaken(unsigned int uid); }   /* T-1429 s14: dlglock.cpp - an NPC this game takes gets the world's lock rows again */
 namespace coop { void CapGapForget(unsigned int uid); }   /* T-1565 review fold 3: items.cpp - a handed-over character's capture gap note goes */
+namespace coop { void SlaveTaken(unsigned int uid); }   /* spawn.cpp: a slave copy this game takes, before it is marked ours */
 namespace coop { void DlgLockNoteContextKey(unsigned int uid, unsigned int serial, unsigned int type, unsigned int index); }   /* T-1429 s14 (F1907 SHOULD-FIX 2): dlglock.cpp - the lasting key a CONTEXT carried */
 namespace coop { void OnPlayerGone(unsigned int slot, const char* how, int standIn); }   /* below, in coop: the return check handles a leave it missed as PLAYER_GONE's (standIn 1: no take here) */
 namespace coop { bool GoneTakeOverDeciding(unsigned int uid); }   /* below, in coop: T-1350 - a leaver's copy the take-over road still decides (g_goneWait) */
@@ -222,7 +224,7 @@ void SessionRefuseAndLeaveLater(const char* why, long long* counter)
              " blocked, which is by construction outside every gate. The gate's own !SessionLinked() break"
              " still ends its wait: the refusal never reached SetStoreServer, so the notebook link stays 0.");
 }
-const unsigned int kProtocolVersion = 265;   /* 265: the runner's announcement (MSG_SQUAD_LEAD) and a refill's message (MSG_KEEPER_RESTOCK) set the money of a squad with a shop record that is no trader (shoprec.h HomeMoneyStep); a game of 264 takes the same messages and leaves that squad's money alone, so the pair SHIPS TOGETHER. 264 (unreleased): F2629 - a LAND's how 6 (holdwire.h kHowGround): the writer drops a held item on its ground for the asker, which a game of 263 refuses as out of range, so the pair SHIPS TOGETHER. 263 (unreleased): T-1579 - an item's game-data id (and its maker's, material's and colour's ids) is carried up to gameid.h kGameIdMax (255) characters in HAND (was 47), the capture block (was 48), the limb block (was 63), a pack path (was 95) and a shop request's strings (shopwire.h kMaxStr, was 96) and a worn kit's colour ids (garmentdetail.h kGarmentMaxColor, was 96; a longer one goes empty, never cut) - a game of 262 refuses such a message as malformed, so the pair SHIPS TOGETHER. 262 (unreleased): TAKEN_REFUSED (message 90) answers a refused TAKEN with the refuser's gen and whether a body of the person is live there or is its player character, so the taker takes it above that gen, yields a player character, or the two-body check settles it; a game of 261 would never send it, so the pair SHIPS TOGETHER. 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER. 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come. 259 (T-1575 F2495): CONTEXT carries the dialogue lock key's index after the key (u32; 0xFFFFFFFF = an old key 'S=;T=', dlglockwire.h ContextLockKey) - twins of one serial and type get their own lock rows; a game of 258 or older is refused at the handshake (258 on its branch until main's T-1557 took it). 258 (T-1557, F2472 design C): MSG_PRISON kind 13 OWNER ASK (src/common/prisonwire.h kPrisonOwnerAsk) - a slave-owner change a game's engine made on its copy of another game's captive outside a slaver's processing (a hand-over by the area's people), refused on the copy and asked of the captive's own game with the old owner's uid and squad world id and the new owner's uid; that game applies it through changeSlaveOwner while its own owner is still of the old owner's squad, and MSG_SLAVE carries it to every copy; an older game drops kind 13 as an unknown prison kind. 257 (T-1533 D1, owner 2005 / 2006): every ground item's name carries its own 64-bit id as a tail ('<key>^<16 hex>', src/common/groundkey.h / groundid.h) - the id the dropping game minted from its granted block - in every ITEM_MOVE ADD / GONE, ITEM_REQUEST TAKE / PUT, PRQG listing row and hand-over 'g:' line, and every match is by the id; an older game would read such a name as malformed and match by key and quantity. 256 (T-1533 F2434): a take commit's 'HLD1' how 5 (holdwire.h kHowRestKeep) follows an 'RST1' block - the units of the hold the writer does not take stay held for the asker under its new hold, with no put-back and no publication; an older game refuses how 5 as out of range. 255 (T-1533 design B step 1, owner 2026-12-01): an ITEM_REQUEST take / give whose dir byte carries coophold::kDirCommitFlag (0x10) names a hold - its 'HLD1' trailer sits where a HOLD / LAND's does (src/common/holdwire.h) and the writer serves it from the hold's escrow; LAND how 4 kHowKeep (the asker keeps the item - the old writer ends the hold); an older game refuses the flagged byte as an unknown direction and the asker lands the item back. A refused commit's 'GND1' reason says where the item is (re-check fold, still 255 - unreleased): 3 busy (still held), 6 returned, 7 grounded - never 2 gone (holdwire.h CommitServeReason / CommitAnswerKind); an older game refuses reasons 6 / 7 as unknown. 254 (T-1533, owner 1986): MSG_ITEM_HANDOVER kinds 5 RETURN / 6 RETURN ANSWER (src/common/itemreturn.h) - an escrowed take's unit sent back to the game that writes its box now, which places it and answers; an older game refuses the kinds as a malformed hand-over message. 253 (T-578, owner 1966 b; above main's 252 - another branch may also take 253, whichever merges second re-checks the number): MSG_INTENT may carry a walk-end block after its plan block (src/common/aiplan.h) - the owner's landed route end, which the copy aims at instead of the ordered point; an older game reads the longer INTENT's plan block as malformed and drops it, and aims its copy at the ordered point. 252 (T-1429 s14): the s17 member list in a squad's world record (src/common/ownrec.h kRecUidKeepKey, src/common/uidkeep.h) may carry each member's dialogue lock key as an optional '@serial.type' part - an older game refuses such a list whole, mints every member anew and its next sleep write of the squad erases the list, so a game of this build and an older one are refused at HELLO / WELCOME (no world-server protocol change: the world server never reads the field). 251 (T-578 seats; above main's 250 T-1481): STATE's ACTPOSE block may carry kind 4 USING (src/common/statewire.h kPoseUsing) - the owner's character held on a seat (chair / throne) by its operate-machine job, the seat named by bedKey / outerKey as a bed is; the copy's game registers its copy on that seat with the engine's own tryOperate and holds it there - an older game reads kind 4 as no pose block and leaves its copy standing. 250 (T-1481, owner 1921 b; effort/t1494a and effort/t578c also take 250 - the merge order sorts the final numbers): the new inner type 210 CAM_VIEW (src/common/camview.h) - each game's camera eye, screen corners and NPC View Range, route WORLD, so the game deciding a fight keeps a character any player's camera sees fully updated; an older game drops it as a malformed notebook-road message. 249 (T-1482, owner 1896; above main's 248 - whichever branch merges second re-checks the number): MSG_INTENT carries a plan block after its 28 bytes, and the XFER and the RELEASE one plan block per member after their fixed part (src/common/aiplan.h: the order list, the held jobs and the current goal with its source) - the taker puts them back at the take's safe point; an older game refuses the longer XFER / RELEASE as malformed. 248 (T-1467, owner 1863 a / 1864 a / 1865 a; 246 is held by effort/t1422e; 247 is main's T-1463): an XFER may carry reason 3 CARRY (src/common/squadwriter.h kXferReasonCarry) - one carried body offered alone to its carrier's game when the body's own spot leaves the areas its game has loaded (src/common/carryhand.h); the receiver takes it by its own carry test (a character it runs carries it, its engine keeps the body's spot) - an older game would judge it by its squad's spot as an ordinary per-member XFER. 247 (T-1463, owner 1856; 246 is held by effort/t1422e): MSG_PARITY_REQ's PRQK kind 3 - a CHARACTER check (src/common/charparity.h: the asker's kit digest of its copy; the game that runs the character answers EQUAL or re-sends its full kit by MSG_CLOTHING) - an older game refuses kind 3 as a bad kind. 245 (T-1449 attempt 2; 243 / 244 are held by other branches, effort/t1422e 244): an APPEARANCE may carry the 'NOLK' flag instead of a record (uid | 'NOLK' | what; src/common/copybody.h NoLookWrite) - the owner's "no look / no kit will come for this uid", which ends a joining game's held first body build of a fresh copy; an older game refuses it as a malformed record. 242 (T-1451 design 3, owner design read 2026-11-20; main is 240, effort/t1422e 241): every box ITEM_MOVE carries its writer's save number for the box (a 'BSQ1' trailer, op byte bit 6) and a shop answer names each counter's number after the sale's moves ('SHC2') - an older game refuses the op byte. 240 (merge of effort/t1416b with main, 2026-11-19: no wire change of its own - set above main's 239 so a T-1416 test build and a main build are refused at HELLO / WELCOME; the branch's earlier 239 of the same kind is gone). 239 (T-1429 s3, owner 1777 / 1788, renumbered at its 2026-11-19 merge with main, whose 238 is T-1401 step 2c): a building's construction pause is its piece record's fact (piecerec.h LIVE flag bits 9 / 10, world-server protocol 171) - written by the piece's record writer at the engine's toggle 0x5464B0 and the construction finish 0x5618B0, laid by every game where it lays the record's other LIVE fields; a game that is not the piece's record writer asks the writer on POWER_ASK (powerwire.h what 2 kAskPause) and the writer answers every such ask (what 3 done / 4 refused, the pause it holds), which the asker lays - an older game refuses what 2-4 as a bad value; an older game refuses such a record as unreadable (an unknown LIVE bit) and keeps none of the piece's record, so a game of this build and an older one are refused at HELLO / WELCOME. 238 (T-1401 step 2c, owner 1784, renumbered again at its 2026-11-19 merge with main, whose 236 and 237 are T-1429 s10 / s4): the new inner type 209 LOG_THREAD. 237 (T-1429 s4, owner 1788): a door record's open / shut state is the world's fact for EVERY door (src/common/doorrec.h DoorRecChangeMask / DoorRecLayState) - an ordinary door's settled change is written to its record by the holder of its area and laid on the door at the area's lay; an older game writes such a record with its ordinary doors' state as a stale 0 (its own save's swing), and would close a door this game left open - so a game of this build and an older one are refused at HELLO / WELCOME (no world-server protocol change: the record's bytes are the same). 236 (merge of effort/t1429d with main, 2026-11-19): both sides took 235 - main's 235 is T-1408's (below), effort/t1429d's 235 was T-1429 s10's: a world squad's record carries its squad settings in its squad record under the engine's own keys ('sqt', 'basetown', 'is resident', 'imprisoned', 'squad index', 'inventory refresh time' - src/common/ownrec.h kRecSet*Key), and a squad built from such a record takes them through the engine's own squad load - an older game's strip / add layout check (GdcStripChar / GdcSquadLayout) refuses such a record, as 230's did the anchor. 235 (merge of effort/t1408a and main, 2026-11-19, T-1408 fold 13 inside it; main's 234 is T-1021's, so T-1408's wire changes - numbered 234 / 235 on this branch - are all in 235 above it; other open branches may also take 235 - whichever merges second re-checks): T-1408 fold 13 - a wall's STATE may carry its group fact after the stamp (buildwire.h kBuildStateGroupBit, complete-byte bit 4): the owner's group lead key and the wall's join index in the lead's member order - every game joins its copies into the owner's grouping and holds back the engine's own load-time join for such walls (an older game refuses the bit as malformed). 235 (T-1408 group step stamp, this branch): a wall's STATE may carry a u32 group step stamp after its materials (buildwire.h kBuildStateStampBit, complete-byte bit 3) and a grouped wall's progress is applied by that stamp, the newest wins - an older game refuses the stamped STATE as malformed. 234 (T-1408, F1216 design read; above main's 233 = T-1393's SPOT_PING, merged into this branch 2026-11-18 - both sides' wire changes; fold 2 stays inside 234 - unmerged: MSG_BUILD kind 21 HELP_HELD, kind | key | u8 why - the game holding a helper's grouped-wall work tells that helper 'held' (the owner's group not wholly loaded there, or that game writes the copy) and later 'released', and the helper's builders stop that job meanwhile; an older game refuses kind 21 as a bad kind): HELP_WORK under a grouped wall's lead key from a helper's copy of a group the owner's alone is applied by the owner's game to its own group (its lead's record and the engine's wall step) - an older owner keeps only the materials of such work and drops its build progress while confirming it, so the helper would lose that work (no message layout changes). 233 (T-1393, owner 1725 / 1726 a / 1728; merge with main's 230 (T-1385) and 232 (T-1401), which reserved 207 for SPOT_PING and set 233 for whichever merged second): the new inner type 207 SPOT_PING (src/common/pingwire.h) - a player's ping of a spot in the world or on the map, one route-SLOT copy to each online teammate (an older game would drop it as a malformed notebook-road message). 232 (T-1401 step 2b, owner 1741 b): the bug report's nearby ask - LOG_ASK grows to 32 bytes (the asker's sector and a 16-byte report label) and every asked game answers it at once with the new inner type 208 LOG_REPLY (sending / busy, queued / answered you N s ago / log unreadable / not loaded here; src/common/bugreport.h) - an older game drops the longer ask as malformed and never replies (effort/t1393a's SPOT_PING also moves off 230: whichever of the two merges second takes a number above both, 233). 230 (T-1385 fold 3): a sleeping squad's record (the world record a LEND / RETURN names, every sleep write) carries its people anchor and the spot read with it as two vector fields in its squad record ('people anchor', 'people anchor spot'), and every wake of such a record sets its anchor from them - an older game's strip / add layout check refuses such a record, and an older game would wake it without the anchor (effort/t1393a also takes 230 - whichever merges second moves to 231). 229 (T-1372 decision 1691): a PLACE may end in one ground-mark byte (buildwire.h kBuildGroundTag) - its placement input was measured from the engine's ground; a PLACE without it is an older record, converted where it is used (an older game refuses the longer PLACE as malformed). 228 (T-1296 review M1): MSG_PRISON kind 10 FREED carries one more byte after its lock byte, freedLeft - 1 when the freer's copy left its cage after the unlock event (a release; a cage pick raises the same event and leaves it in), and only then does the prisoner's owner take its own character out of the cage; a FREED without it (12 bytes, an older game) reads as 0 - no take-out, the behaviour before. 227 (T-1318 attempt 2, design D3; on top of main's 226, T-1122 attempt 3): a world squad is handed to another game whole or not at all - the XFER's reason word bit 0x200 and the RELEASE's flags bit 8 say "world squad - whole or none"; every forced XFER and every RELEASE offer carries it and the receiver takes all of the squad's people or none (an older game reads the XFER's word as an unknown bit and refuses the RELEASE's flags as malformed). 226 (T-1122 attempt 3): RAID_END carries a u8 endedBy after its phase - the engine's ending handler that really ran on the borrower's copy (0 none, 1 'has ended', 2 'defeated'), which the lender then runs on its own campaign so the raid's follow-up queues there, and (fold 1) an i32 defeatByte - the copy's campaign +0x3C byte when its 'defeated' ran, which picks that handler's follow-up (an older game refuses the longer RAID_END as malformed, and this game refuses the shorter one). 225 (T-1333): a HIT ask may name a TOWN wall by its position key (or a town building's door by index), asked of the holder of its area, and a HIT repair ask may name a wall (door -1) - an older game answers such an ask 'gone' or refuses it as malformed. 224 (T-1122 lent flag): the XFER's reason word bit 0x100 and the RELEASE's flags bit 4 say "lent squad - whole or none" on the hand-over message itself - the receiver judges the squad whole from the message, not only from its raid block (AWAKE), which may be dropped (an older game reads the XFER's word as an unknown reason and refuses the RELEASE's flags as malformed). 223 (T-1131): MSG_CRIME kind 3 CAUGHT - a lost caught roll whose watcher is a copy is sent to the watcher's owner, which raises the watcher's event there; the thief's game no longer runs the copy's own reaction (an older game would refuse kind 3 as a bad kind and the reaction would be lost). 222 (T-860): BOX_LOCK kinds 3 CAGE / 4 CAGE_QUERY - a cage's lock change, or a question for its first record, asked of the holder of the cage's area (src/common/cagerec.h, boxrec.h kBlmCage); an older game refuses the kinds as malformed, and the prisoner road no longer sends a cage's lock word (an older game would wait for it). 221 (T-1122's lend / return by reference, 218 / 219) after main's 220 (T-1262's burn) and 217 (T-1260): both sides' wire changes. 219 (T-1122 lend by reference; 216 / 217 are taken on other branches, 218 is this branch's RETURN by reference): RAID_LEND's sleeping LEND names the world record its lender wrote at the lend (world id, writtenAt, writer slot) instead of the squad's bytes (96-98 KB in run T2116, over the 60000 cap - no sleeping lend ever went), every RETURN is form 1 (form 0, the bytes, is refused), a new kind 8 KEEPOWN (the borrower's put-away could not write the copy's world record: the lender resumes its own squad - it said DIED before, which removed a living squad) and REFUSED why 8 (the named record did not come), and (T-1122 review folds, still 219 - unmerged) kind 9 WITHDRAWN (the lender's answer to a TAKEN / RETURN naming a serial it has not open: the borrower removes its copy) and KEEPOWN after a RETURN whose write the world server refused: an older game reads the new LEND as malformed. 218 (T-1122 RETURN by reference; 216 / 217 are taken on other branches): RAID_LEND RETURN carries a form byte - the awake lend's RETURN names the world record its holder's sleep save wrote at the put-away (world id, writtenAt, writer slot, spot) instead of the squad's bytes (106 KB in run T2103, over the 64 KB road); the sleeping lend's RETURN keeps its bytes as form 0 (an older game refuses the new layout as malformed). 215 (T-1122 awake hand, owner 1524): RAID_LEND kind 7 AWAKE - an awake raid squad's raid block, sent before its ordinary hand-over (an older game refuses the kind as malformed). The game-to-game protocol: raise it when any message's meaning changes (an older game is then refused at HELLO / WELCOME); the reason goes in the commit message (owner 355 / 356, 2026-10-02). 195 (T-1205): STATE's latch bits 21-22 (god mode) and a "whole" limb now grows a copy's lost limb back (194 is taken by unmerged effort/t858a). 197 (T-858, main): END's unrun list and reason TALKER_CLOSED. 199 (T-478 step 3; 198 is taken by unmerged effort/t1214a, t930a, t947a): END carries the line id after endsType (before T-858's optional unrun list), and endsType 43 BAIL makes the talker's game open its own bail window. 201 (merge of T-930 / T-947 with main's 199; 200 is held by unmerged effort/t1122a): T-930: the new MAP_DOTS inner type 206 - teammates' characters on the world map, src/common/mapdots.h (196 and 197 are held by unmerged effort/t478b and effort/t858a). 203 (T-1214 design D1; 200-202 are taken by unmerged effort/t1122a, t947a, t478c; 201 then by main's T-930 / T-947): ITEM_MOVE op 0 carries the SPT1 building item spot block, and a game that is not the area's ground holder withholds its spot roll and gives the holder's item to the spot. 204 (T-23; 202 / 203 held by other efforts): a piece placed in a teammate's outpost or house travels in its piece record (a hand-over seed naming the owner) - the hand-over PLACE and HAND_ACK are gone - and help work goes to the piece's writer (the owner while its game has the area loaded, else the area's holder). 207 (T-1061; 205 is retired, 206 is held by another effort): BOX_LOCK (85) - a chest's pick asked of the box's writer, or its NO; a box record may carry its lock block (world-server protocol 145). 208 (T-478 step 5): END endsType 41 SELL SLAVES carries its line id and makes the talker's game open its own selling window (an older talker's game would read 41 as no window and close the talk silently). 211 (T-1242; 209 / 210 are held by effort/t478e / effort/t1122a): RESEARCH_BOOK (88) - a research's Books in a teammate's bench asked of that teammate's game, its answer, give back and done (src/common/bookshare.h). 209 (T-478 step 6): END endsType 42 BUY SLAVES / 48 BUY ANIMALS carries its line id and makes the buyer's game open its own buying window, and MSG_HIRE carries join types 42 / 48 (the buying confirm asks each row's owner game; an older game refuses those join types as a bad field). 213 (merge of T-478 step 6 (209) with main's T-1242 (211); 212 is held by effort/t1122a): both sides' wire changes. 216 (T-1262; 215 is held by unmerged effort/t1122a - whichever of the two merges second re-checks the number): MSG_EFFECT kind 7 BURN - a body burned in a corpse furnace on a game that does not run it is asked of its owner (an older game would refuse kind 7 as a bad kind), and 'incinerated or cooked' is a final end on every game (DESPAWN, never UNLOAD). 217 (T-1260; 215 / 216 are held by unmerged effort/t1122a / effort/t1262a - whichever merges later re-checks this number): every ITEM_REQUEST carries the 'STK1' block just before its ASK1 trailer - a player's screen take (right-click or mouse pickup) of an item another game writes, which that game checks with Inventory::deathCheck on its own item before it takes it out (src/common/screentake.h); an older game would refuse the request as cut. 220 (merge of T-1262 (216) with main's T-1260 (217); 218 / 219 are held by effort/t1122a): both sides' wire changes 234 (T-1021, owner 2026-11-18): a SPAWN's template id may name a RACE LOOK-ALIKE ('<template id>~r<f|m><race id>', src/common/spimport.h RaceCopySid) - the template a brought-back character is created on with its real race and sex - which the receiver makes from the template it names (store.cpp LaEnsure); an older game would look it up by shown name and make the copy on the human-race template. */
+const unsigned int kProtocolVersion = 267;   /* 267 = 266 with a new number (0.5.2; 266 = a copy of 0.5.2 taken back before its release, refused). 266: a TALK of kind 9 PART (talkwire.h) carries what a line does to a listener another game runs, which a game of 265 refuses as malformed; a CONTEXT ends with the home town's placed key (hometownrec.h HtCtxPlacePut), so a copy gets that very town and not the first of its name; STATE, HIT and TREAT carry a body's parts in one order every game works out alike (partorder.h) - a game of 265 sends them in its own list's order, so its chest and stomach wounds would change places; the pack contents (BAG1, bagwire.h) on ITEM_REQUEST, ITEM_CONFIRM, ITEM_MOVE, CLOTHING and PARITY_BOX may hold more than 256 rows - a game of 265 refuses such a block; COMBATMODE carries a change number and is said again while the fight lasts (fightwish.h), and a STATE whose ranged mode is on ends with whom the character aims at and what it shows of the attack (statewire.h RangedAim); a game of 265 sends it without the number, which this one refuses, so the pair SHIPS TOGETHER. 265 (unreleased): the runner's announcement (MSG_SQUAD_LEAD) and a refill's message (MSG_KEEPER_RESTOCK) set the money of a squad with a shop record that is no trader (shoprec.h HomeMoneyStep); a game of 264 takes the same messages and leaves that squad's money alone, so the pair SHIPS TOGETHER. 264 (unreleased): F2629 - a LAND's how 6 (holdwire.h kHowGround): the writer drops a held item on its ground for the asker, which a game of 263 refuses as out of range, so the pair SHIPS TOGETHER. 263 (unreleased): T-1579 - an item's game-data id (and its maker's, material's and colour's ids) is carried up to gameid.h kGameIdMax (255) characters in HAND (was 47), the capture block (was 48), the limb block (was 63), a pack path (was 95) and a shop request's strings (shopwire.h kMaxStr, was 96) and a worn kit's colour ids (garmentdetail.h kGarmentMaxColor, was 96; a longer one goes empty, never cut) - a game of 262 refuses such a message as malformed, so the pair SHIPS TOGETHER. 262 (unreleased): TAKEN_REFUSED (message 90) answers a refused TAKEN with the refuser's gen and whether a body of the person is live there or is its player character, so the taker takes it above that gen, yields a player character, or the two-body check settles it; a game of 261 would never send it, so the pair SHIPS TOGETHER. 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER. 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come. 259 (T-1575 F2495): CONTEXT carries the dialogue lock key's index after the key (u32; 0xFFFFFFFF = an old key 'S=;T=', dlglockwire.h ContextLockKey) - twins of one serial and type get their own lock rows; a game of 258 or older is refused at the handshake (258 on its branch until main's T-1557 took it). 258 (T-1557, F2472 design C): MSG_PRISON kind 13 OWNER ASK (src/common/prisonwire.h kPrisonOwnerAsk) - a slave-owner change a game's engine made on its copy of another game's captive outside a slaver's processing (a hand-over by the area's people), refused on the copy and asked of the captive's own game with the old owner's uid and squad world id and the new owner's uid; that game applies it through changeSlaveOwner while its own owner is still of the old owner's squad, and MSG_SLAVE carries it to every copy; an older game drops kind 13 as an unknown prison kind. 257 (T-1533 D1, owner 2005 / 2006): every ground item's name carries its own 64-bit id as a tail ('<key>^<16 hex>', src/common/groundkey.h / groundid.h) - the id the dropping game minted from its granted block - in every ITEM_MOVE ADD / GONE, ITEM_REQUEST TAKE / PUT, PRQG listing row and hand-over 'g:' line, and every match is by the id; an older game would read such a name as malformed and match by key and quantity. 256 (T-1533 F2434): a take commit's 'HLD1' how 5 (holdwire.h kHowRestKeep) follows an 'RST1' block - the units of the hold the writer does not take stay held for the asker under its new hold, with no put-back and no publication; an older game refuses how 5 as out of range. 255 (T-1533 design B step 1, owner 2026-12-01): an ITEM_REQUEST take / give whose dir byte carries coophold::kDirCommitFlag (0x10) names a hold - its 'HLD1' trailer sits where a HOLD / LAND's does (src/common/holdwire.h) and the writer serves it from the hold's escrow; LAND how 4 kHowKeep (the asker keeps the item - the old writer ends the hold); an older game refuses the flagged byte as an unknown direction and the asker lands the item back. A refused commit's 'GND1' reason says where the item is (re-check fold, still 255 - unreleased): 3 busy (still held), 6 returned, 7 grounded - never 2 gone (holdwire.h CommitServeReason / CommitAnswerKind); an older game refuses reasons 6 / 7 as unknown. 254 (T-1533, owner 1986): MSG_ITEM_HANDOVER kinds 5 RETURN / 6 RETURN ANSWER (src/common/itemreturn.h) - an escrowed take's unit sent back to the game that writes its box now, which places it and answers; an older game refuses the kinds as a malformed hand-over message. 253 (T-578, owner 1966 b; above main's 252 - another branch may also take 253, whichever merges second re-checks the number): MSG_INTENT may carry a walk-end block after its plan block (src/common/aiplan.h) - the owner's landed route end, which the copy aims at instead of the ordered point; an older game reads the longer INTENT's plan block as malformed and drops it, and aims its copy at the ordered point. 252 (T-1429 s14): the s17 member list in a squad's world record (src/common/ownrec.h kRecUidKeepKey, src/common/uidkeep.h) may carry each member's dialogue lock key as an optional '@serial.type' part - an older game refuses such a list whole, mints every member anew and its next sleep write of the squad erases the list, so a game of this build and an older one are refused at HELLO / WELCOME (no world-server protocol change: the world server never reads the field). 251 (T-578 seats; above main's 250 T-1481): STATE's ACTPOSE block may carry kind 4 USING (src/common/statewire.h kPoseUsing) - the owner's character held on a seat (chair / throne) by its operate-machine job, the seat named by bedKey / outerKey as a bed is; the copy's game registers its copy on that seat with the engine's own tryOperate and holds it there - an older game reads kind 4 as no pose block and leaves its copy standing. 250 (T-1481, owner 1921 b; effort/t1494a and effort/t578c also take 250 - the merge order sorts the final numbers): the new inner type 210 CAM_VIEW (src/common/camview.h) - each game's camera eye, screen corners and NPC View Range, route WORLD, so the game deciding a fight keeps a character any player's camera sees fully updated; an older game drops it as a malformed notebook-road message. 249 (T-1482, owner 1896; above main's 248 - whichever branch merges second re-checks the number): MSG_INTENT carries a plan block after its 28 bytes, and the XFER and the RELEASE one plan block per member after their fixed part (src/common/aiplan.h: the order list, the held jobs and the current goal with its source) - the taker puts them back at the take's safe point; an older game refuses the longer XFER / RELEASE as malformed. 248 (T-1467, owner 1863 a / 1864 a / 1865 a; 246 is held by effort/t1422e; 247 is main's T-1463): an XFER may carry reason 3 CARRY (src/common/squadwriter.h kXferReasonCarry) - one carried body offered alone to its carrier's game when the body's own spot leaves the areas its game has loaded (src/common/carryhand.h); the receiver takes it by its own carry test (a character it runs carries it, its engine keeps the body's spot) - an older game would judge it by its squad's spot as an ordinary per-member XFER. 247 (T-1463, owner 1856; 246 is held by effort/t1422e): MSG_PARITY_REQ's PRQK kind 3 - a CHARACTER check (src/common/charparity.h: the asker's kit digest of its copy; the game that runs the character answers EQUAL or re-sends its full kit by MSG_CLOTHING) - an older game refuses kind 3 as a bad kind. 245 (T-1449 attempt 2; 243 / 244 are held by other branches, effort/t1422e 244): an APPEARANCE may carry the 'NOLK' flag instead of a record (uid | 'NOLK' | what; src/common/copybody.h NoLookWrite) - the owner's "no look / no kit will come for this uid", which ends a joining game's held first body build of a fresh copy; an older game refuses it as a malformed record. 242 (T-1451 design 3, owner design read 2026-11-20; main is 240, effort/t1422e 241): every box ITEM_MOVE carries its writer's save number for the box (a 'BSQ1' trailer, op byte bit 6) and a shop answer names each counter's number after the sale's moves ('SHC2') - an older game refuses the op byte. 240 (merge of effort/t1416b with main, 2026-11-19: no wire change of its own - set above main's 239 so a T-1416 test build and a main build are refused at HELLO / WELCOME; the branch's earlier 239 of the same kind is gone). 239 (T-1429 s3, owner 1777 / 1788, renumbered at its 2026-11-19 merge with main, whose 238 is T-1401 step 2c): a building's construction pause is its piece record's fact (piecerec.h LIVE flag bits 9 / 10, world-server protocol 171) - written by the piece's record writer at the engine's toggle 0x5464B0 and the construction finish 0x5618B0, laid by every game where it lays the record's other LIVE fields; a game that is not the piece's record writer asks the writer on POWER_ASK (powerwire.h what 2 kAskPause) and the writer answers every such ask (what 3 done / 4 refused, the pause it holds), which the asker lays - an older game refuses what 2-4 as a bad value; an older game refuses such a record as unreadable (an unknown LIVE bit) and keeps none of the piece's record, so a game of this build and an older one are refused at HELLO / WELCOME. 238 (T-1401 step 2c, owner 1784, renumbered again at its 2026-11-19 merge with main, whose 236 and 237 are T-1429 s10 / s4): the new inner type 209 LOG_THREAD. 237 (T-1429 s4, owner 1788): a door record's open / shut state is the world's fact for EVERY door (src/common/doorrec.h DoorRecChangeMask / DoorRecLayState) - an ordinary door's settled change is written to its record by the holder of its area and laid on the door at the area's lay; an older game writes such a record with its ordinary doors' state as a stale 0 (its own save's swing), and would close a door this game left open - so a game of this build and an older one are refused at HELLO / WELCOME (no world-server protocol change: the record's bytes are the same). 236 (merge of effort/t1429d with main, 2026-11-19): both sides took 235 - main's 235 is T-1408's (below), effort/t1429d's 235 was T-1429 s10's: a world squad's record carries its squad settings in its squad record under the engine's own keys ('sqt', 'basetown', 'is resident', 'imprisoned', 'squad index', 'inventory refresh time' - src/common/ownrec.h kRecSet*Key), and a squad built from such a record takes them through the engine's own squad load - an older game's strip / add layout check (GdcStripChar / GdcSquadLayout) refuses such a record, as 230's did the anchor. 235 (merge of effort/t1408a and main, 2026-11-19, T-1408 fold 13 inside it; main's 234 is T-1021's, so T-1408's wire changes - numbered 234 / 235 on this branch - are all in 235 above it; other open branches may also take 235 - whichever merges second re-checks): T-1408 fold 13 - a wall's STATE may carry its group fact after the stamp (buildwire.h kBuildStateGroupBit, complete-byte bit 4): the owner's group lead key and the wall's join index in the lead's member order - every game joins its copies into the owner's grouping and holds back the engine's own load-time join for such walls (an older game refuses the bit as malformed). 235 (T-1408 group step stamp, this branch): a wall's STATE may carry a u32 group step stamp after its materials (buildwire.h kBuildStateStampBit, complete-byte bit 3) and a grouped wall's progress is applied by that stamp, the newest wins - an older game refuses the stamped STATE as malformed. 234 (T-1408, F1216 design read; above main's 233 = T-1393's SPOT_PING, merged into this branch 2026-11-18 - both sides' wire changes; fold 2 stays inside 234 - unmerged: MSG_BUILD kind 21 HELP_HELD, kind | key | u8 why - the game holding a helper's grouped-wall work tells that helper 'held' (the owner's group not wholly loaded there, or that game writes the copy) and later 'released', and the helper's builders stop that job meanwhile; an older game refuses kind 21 as a bad kind): HELP_WORK under a grouped wall's lead key from a helper's copy of a group the owner's alone is applied by the owner's game to its own group (its lead's record and the engine's wall step) - an older owner keeps only the materials of such work and drops its build progress while confirming it, so the helper would lose that work (no message layout changes). 233 (T-1393, owner 1725 / 1726 a / 1728; merge with main's 230 (T-1385) and 232 (T-1401), which reserved 207 for SPOT_PING and set 233 for whichever merged second): the new inner type 207 SPOT_PING (src/common/pingwire.h) - a player's ping of a spot in the world or on the map, one route-SLOT copy to each online teammate (an older game would drop it as a malformed notebook-road message). 232 (T-1401 step 2b, owner 1741 b): the bug report's nearby ask - LOG_ASK grows to 32 bytes (the asker's sector and a 16-byte report label) and every asked game answers it at once with the new inner type 208 LOG_REPLY (sending / busy, queued / answered you N s ago / log unreadable / not loaded here; src/common/bugreport.h) - an older game drops the longer ask as malformed and never replies (effort/t1393a's SPOT_PING also moves off 230: whichever of the two merges second takes a number above both, 233). 230 (T-1385 fold 3): a sleeping squad's record (the world record a LEND / RETURN names, every sleep write) carries its people anchor and the spot read with it as two vector fields in its squad record ('people anchor', 'people anchor spot'), and every wake of such a record sets its anchor from them - an older game's strip / add layout check refuses such a record, and an older game would wake it without the anchor (effort/t1393a also takes 230 - whichever merges second moves to 231). 229 (T-1372 decision 1691): a PLACE may end in one ground-mark byte (buildwire.h kBuildGroundTag) - its placement input was measured from the engine's ground; a PLACE without it is an older record, converted where it is used (an older game refuses the longer PLACE as malformed). 228 (T-1296 review M1): MSG_PRISON kind 10 FREED carries one more byte after its lock byte, freedLeft - 1 when the freer's copy left its cage after the unlock event (a release; a cage pick raises the same event and leaves it in), and only then does the prisoner's owner take its own character out of the cage; a FREED without it (12 bytes, an older game) reads as 0 - no take-out, the behaviour before. 227 (T-1318 attempt 2, design D3; on top of main's 226, T-1122 attempt 3): a world squad is handed to another game whole or not at all - the XFER's reason word bit 0x200 and the RELEASE's flags bit 8 say "world squad - whole or none"; every forced XFER and every RELEASE offer carries it and the receiver takes all of the squad's people or none (an older game reads the XFER's word as an unknown bit and refuses the RELEASE's flags as malformed). 226 (T-1122 attempt 3): RAID_END carries a u8 endedBy after its phase - the engine's ending handler that really ran on the borrower's copy (0 none, 1 'has ended', 2 'defeated'), which the lender then runs on its own campaign so the raid's follow-up queues there, and (fold 1) an i32 defeatByte - the copy's campaign +0x3C byte when its 'defeated' ran, which picks that handler's follow-up (an older game refuses the longer RAID_END as malformed, and this game refuses the shorter one). 225 (T-1333): a HIT ask may name a TOWN wall by its position key (or a town building's door by index), asked of the holder of its area, and a HIT repair ask may name a wall (door -1) - an older game answers such an ask 'gone' or refuses it as malformed. 224 (T-1122 lent flag): the XFER's reason word bit 0x100 and the RELEASE's flags bit 4 say "lent squad - whole or none" on the hand-over message itself - the receiver judges the squad whole from the message, not only from its raid block (AWAKE), which may be dropped (an older game reads the XFER's word as an unknown reason and refuses the RELEASE's flags as malformed). 223 (T-1131): MSG_CRIME kind 3 CAUGHT - a lost caught roll whose watcher is a copy is sent to the watcher's owner, which raises the watcher's event there; the thief's game no longer runs the copy's own reaction (an older game would refuse kind 3 as a bad kind and the reaction would be lost). 222 (T-860): BOX_LOCK kinds 3 CAGE / 4 CAGE_QUERY - a cage's lock change, or a question for its first record, asked of the holder of the cage's area (src/common/cagerec.h, boxrec.h kBlmCage); an older game refuses the kinds as malformed, and the prisoner road no longer sends a cage's lock word (an older game would wait for it). 221 (T-1122's lend / return by reference, 218 / 219) after main's 220 (T-1262's burn) and 217 (T-1260): both sides' wire changes. 219 (T-1122 lend by reference; 216 / 217 are taken on other branches, 218 is this branch's RETURN by reference): RAID_LEND's sleeping LEND names the world record its lender wrote at the lend (world id, writtenAt, writer slot) instead of the squad's bytes (96-98 KB in run T2116, over the 60000 cap - no sleeping lend ever went), every RETURN is form 1 (form 0, the bytes, is refused), a new kind 8 KEEPOWN (the borrower's put-away could not write the copy's world record: the lender resumes its own squad - it said DIED before, which removed a living squad) and REFUSED why 8 (the named record did not come), and (T-1122 review folds, still 219 - unmerged) kind 9 WITHDRAWN (the lender's answer to a TAKEN / RETURN naming a serial it has not open: the borrower removes its copy) and KEEPOWN after a RETURN whose write the world server refused: an older game reads the new LEND as malformed. 218 (T-1122 RETURN by reference; 216 / 217 are taken on other branches): RAID_LEND RETURN carries a form byte - the awake lend's RETURN names the world record its holder's sleep save wrote at the put-away (world id, writtenAt, writer slot, spot) instead of the squad's bytes (106 KB in run T2103, over the 64 KB road); the sleeping lend's RETURN keeps its bytes as form 0 (an older game refuses the new layout as malformed). 215 (T-1122 awake hand, owner 1524): RAID_LEND kind 7 AWAKE - an awake raid squad's raid block, sent before its ordinary hand-over (an older game refuses the kind as malformed). The game-to-game protocol: raise it when any message's meaning changes (an older game is then refused at HELLO / WELCOME); the reason goes in the commit message (owner 355 / 356, 2026-10-02). 195 (T-1205): STATE's latch bits 21-22 (god mode) and a "whole" limb now grows a copy's lost limb back (194 is taken by unmerged effort/t858a). 197 (T-858, main): END's unrun list and reason TALKER_CLOSED. 199 (T-478 step 3; 198 is taken by unmerged effort/t1214a, t930a, t947a): END carries the line id after endsType (before T-858's optional unrun list), and endsType 43 BAIL makes the talker's game open its own bail window. 201 (merge of T-930 / T-947 with main's 199; 200 is held by unmerged effort/t1122a): T-930: the new MAP_DOTS inner type 206 - teammates' characters on the world map, src/common/mapdots.h (196 and 197 are held by unmerged effort/t478b and effort/t858a). 203 (T-1214 design D1; 200-202 are taken by unmerged effort/t1122a, t947a, t478c; 201 then by main's T-930 / T-947): ITEM_MOVE op 0 carries the SPT1 building item spot block, and a game that is not the area's ground holder withholds its spot roll and gives the holder's item to the spot. 204 (T-23; 202 / 203 held by other efforts): a piece placed in a teammate's outpost or house travels in its piece record (a hand-over seed naming the owner) - the hand-over PLACE and HAND_ACK are gone - and help work goes to the piece's writer (the owner while its game has the area loaded, else the area's holder). 207 (T-1061; 205 is retired, 206 is held by another effort): BOX_LOCK (85) - a chest's pick asked of the box's writer, or its NO; a box record may carry its lock block (world-server protocol 145). 208 (T-478 step 5): END endsType 41 SELL SLAVES carries its line id and makes the talker's game open its own selling window (an older talker's game would read 41 as no window and close the talk silently). 211 (T-1242; 209 / 210 are held by effort/t478e / effort/t1122a): RESEARCH_BOOK (88) - a research's Books in a teammate's bench asked of that teammate's game, its answer, give back and done (src/common/bookshare.h). 209 (T-478 step 6): END endsType 42 BUY SLAVES / 48 BUY ANIMALS carries its line id and makes the buyer's game open its own buying window, and MSG_HIRE carries join types 42 / 48 (the buying confirm asks each row's owner game; an older game refuses those join types as a bad field). 213 (merge of T-478 step 6 (209) with main's T-1242 (211); 212 is held by effort/t1122a): both sides' wire changes. 216 (T-1262; 215 is held by unmerged effort/t1122a - whichever of the two merges second re-checks the number): MSG_EFFECT kind 7 BURN - a body burned in a corpse furnace on a game that does not run it is asked of its owner (an older game would refuse kind 7 as a bad kind), and 'incinerated or cooked' is a final end on every game (DESPAWN, never UNLOAD). 217 (T-1260; 215 / 216 are held by unmerged effort/t1122a / effort/t1262a - whichever merges later re-checks this number): every ITEM_REQUEST carries the 'STK1' block just before its ASK1 trailer - a player's screen take (right-click or mouse pickup) of an item another game writes, which that game checks with Inventory::deathCheck on its own item before it takes it out (src/common/screentake.h); an older game would refuse the request as cut. 220 (merge of T-1262 (216) with main's T-1260 (217); 218 / 219 are held by effort/t1122a): both sides' wire changes 234 (T-1021, owner 2026-11-18): a SPAWN's template id may name a RACE LOOK-ALIKE ('<template id>~r<f|m><race id>', src/common/spimport.h RaceCopySid) - the template a brought-back character is created on with its real race and sex - which the receiver makes from the template it names (store.cpp LaEnsure); an older game would look it up by shown name and make the copy on the human-race template. */
 typedef char ScreenTakeProtocolAgrees[(kProtocolVersion >= coopstake::kGameProtocolScreenTake) ? 1 : -1];   /* T-1260: the STK1 block */
 typedef char CommitProtocolAgrees[(kProtocolVersion >= coophold::kGameProtocolCommit) ? 1 : -1];   /* T-1533 design B step 1: the commit's dir flag */
 typedef char GroundLandProtocolAgrees[(kProtocolVersion >= coophold::kGameProtocolGroundLand && kProtocolVersion == hovrec::kGameProtocol) ? 1 : -1];   /* F2629: the ground LAND */
@@ -732,16 +734,20 @@ void OnClothing(const Message& m)
 // That is the H010b shape again: send the CAUSE, let each machine derive the appearance.
 void OnCombatMode(const Message& m)
 {
-    unsigned int uid = 0, on = 0, targetUid = 0;
-    if (m.payload.size() < 12 || !GetU32(m.payload, 0, &uid)
-        || !GetU32(m.payload, 4, &on) || !GetU32(m.payload, 8, &targetUid))
+    unsigned int uid = 0, on = 0, targetUid = 0, number = 0;
+    if (m.payload.size() < 16 || !GetU32(m.payload, 0, &uid)
+        || !GetU32(m.payload, 4, &on) || !GetU32(m.payload, 8, &targetUid) || !GetU32(m.payload, 12, &number))
     {
         ErrorLog("[net] malformed COMBATMODE (too short) - ignored");
         return;
     }
     SW_QUIETLOG(g_qNetCombatMode, "[net] <- COMBATMODE", 0, 0, "[net] <- COMBATMODE uid=" + N(uid) + " on=" + N(on)
-             + " targetUid=" + N(targetUid));
-    coop::ApplyRemoteCombatMode(uid, on != 0, targetUid);
+             + " targetUid=" + N(targetUid) + " number=" + N(number));
+    /* A late word of the game that ran the character before is not the owner's. With no owner known yet the word is kept: it can come
+       before the character's SPAWN. */
+    std::map<unsigned int, unsigned int>::const_iterator own = g_owner.find(uid);
+    if (own != g_owner.end() && !OwnerMatch(own->second, m.peer)) { coop::NoteFightWordForeign(); return; }
+    coop::ApplyRemoteCombatMode(uid, on != 0, targetUid, number, OwnerKeyOf(m.peer));
 }
 
 // F348 - THE SWING. Combat mode (17) is a LEVEL: it says a fight is on, and T067 verified the peer
@@ -841,13 +847,20 @@ void OnShotFired(const Message& m)
     {
         ErrorLog("[net] malformed SHOT_FIRED (decode " + N((long long)dc) + ", " + N((long long)m.payload.size()) + " bytes) from peer "
                  + N((long long)m.peer) + " - ignored");
-        coop::ApplyRemoteShotFired(0u, 0u, 0, 0, 3);
+        coop::ApplyRemoteShotFired(0u, 0u, 0, 0, 3, 0, 0, 0);
         return;
     }
     int refusal = 0;
     if (IsUidMine(f.shooterUid)) refusal = 1;
     else if (!RemoteMayWrite(f.shooterUid, m.peer)) refusal = 2;
-    coop::ApplyRemoteShotFired(f.shooterUid, f.targetUid, f.aim, f.targetAt, refusal);
+    const int whole = shotgate::DecodeWhole(&m.payload[0], m.payload.size());   /* the target's game decides the whole shot */
+    if (refusal == 0) coop::ShotFirerNote(f.shooterUid, m.peer);
+    unsigned int decider = 0;
+    if (refusal == 0 && whole != 0 && !IsUidMine(f.targetUid) && UidOwnerPeer(f.targetUid, &decider) && !OwnerMatch(decider, m.peer))
+        coop::ShotWholeNote(f.shooterUid, f.targetUid);   /* its hit may be on ours; never said by the target's own game: it would decide its own shots */
+    shotgate::Turret t;
+    const int tail = shotgate::DecodeTurret(&m.payload[0], m.payload.size(), &t);
+    coop::ApplyRemoteShotFired(f.shooterUid, f.targetUid, f.aim, f.targetAt, refusal, &t, tail, whole);
 }
 
 // HAND (handwire.h): the game that runs a character says what its hands hold now - an item named by section, slot and base sid,
@@ -884,7 +897,7 @@ void OnContext(const Message& m)
     std::string squadSid(&m.payload[off + 4], sl); off += 4 + sl;
     if (!GetU32(m.payload, off, &tl) || m.payload.size() < off + 4 + tl) { ErrorLog("[net] malformed CONTEXT (town sid) - ignored"); return; }
     std::string townSid(&m.payload[off + 4], tl); off += 4 + tl;
-    std::string platoonId, campKey; unsigned int pl = 0; unsigned int peerLoadAgeMs = 0xFFFFFFFFu; unsigned int birthWire = sqbirth::kWireBirthUnknown; unsigned int originWire = 0xFFFFFFFFu;
+    std::string platoonId, campKey, townKey; unsigned int pl = 0; unsigned int peerLoadAgeMs = 0xFFFFFFFFu; unsigned int birthWire = sqbirth::kWireBirthUnknown; unsigned int originWire = 0xFFFFFFFFu;
     if (GetU32(m.payload, off, &pl) && m.payload.size() >= off + 4 + pl)
     {
         platoonId.assign(&m.payload[off + 4], pl); off += 4 + pl;   // P1 (older senders: empty)
@@ -899,10 +912,11 @@ void OnContext(const Message& m)
             unsigned int keySerial = 0, keyType = 0, keyIndex = dlglk::kNoKeyIndex;
             (void)dlglk::ContextLockKey(m.payload.empty() ? 0 : &m.payload[0], m.payload.size(), off, &keySerial, &keyType, &keyIndex);   /* absent: 0 / 0, none; T-1575 F2495: the key's index */
             coop::DlgLockNoteContextKey(uid, keySerial, keyType, keyIndex);
+            (void)hometown::HtCtxPlaceOf(m.payload.empty() ? 0 : &m.payload[0], m.payload.size(), off, &townKey);   /* the home town's placed key ends the message; absent or no placed key: not known, the name decides */
         }
     }
     const int senderSlot = PeerSlotOfKey(m.peer);   /* the seat of the game this CONTEXT came from (the link it arrived on), -1 unknown */
-    coop::ApplyRemoteContext(uid, squadSid, (int)st, townSid, hraw, craw, bp[0], bp[1], bp[2], (int)mt, platoonId, peerLoadAgeMs, senderSlot, sqbirth::BirthOfWire(birthWire), originWire, campKey);
+    coop::ApplyRemoteContext(uid, squadSid, (int)st, townSid, hraw, craw, bp[0], bp[1], bp[2], (int)mt, platoonId, peerLoadAgeMs, senderSlot, sqbirth::BirthOfWire(birthWire), originWire, campKey, townKey);
 }
 
 void OnIntent(const Message& m)
@@ -1080,10 +1094,10 @@ void OnState(const Message& m)
     // T040/T041, flagged by two different executors: there was NO receive line for STATE,
     // so "the peer got it" rested entirely on counter reconciliation. A counter can only say
     // that some number of packets arrived; it cannot say that THIS uid's state did. Bounded
-    // in full, then thinned - an hour-long soak at ~1 Hz per character would otherwise be
-    // mostly this line.
+    // in full, then thinned - a town's few hundred characters, each every 5 s, would otherwise fill
+    // the log with this line.
     ++g_stateRecv;
-    if (g_stateRecv <= 10 || g_stateRecv % 100 == 0)
+    if (g_stateRecv <= 10 || g_stateRecv % 1000 == 0)
         DebugLog("[net] <- STATE #" + N(g_stateRecv) + " uid=" + N(uid)
                  + " parts=" + N(partCount) + " prone=" + N(prone) + " dead=" + N(dead));
 
@@ -1091,6 +1105,7 @@ void OnState(const Message& m)
     bool changed = coop::ApplyState(uid, parts, (int)partCount, blood, prone, &wasProne,
                                    latchBits, nextKnockoutAt, koTimer, m.peer, carryingUid,
                                    sm.restHas ? sm.rest : 0);   /* R3: where the owner's ragdoll settled */
+    coop::ApplyRemoteRangedAim(uid, sm.aimHas, sm.aim);   /* whom the owner's character aims at; after its ranged mode (ApplyState) */
     coop::ApplyOwnerHunger(uid, sm.hungerHas, sm.hunger, sm.fed);   /* par5 (parity P5): the copy's hunger is the owner's */
     coop::ApplyOwnerLimbs(uid, sm.limbsHas, sm.limbs, m.peer);   /* LIMBS (P38 / P39): the copy's lost and robotic limbs are the owner's */
     coop::ApplyOwnerDeath(uid, dead);   /* par6 (parity P6): the owner's death kills the copy through the engine's path; a copy's own is refused */
@@ -1329,6 +1344,7 @@ void OnDespawn(const Message& m)
 // parked prone write). A separate name, not a declaration of RemoteMayWrite, so the calls inside
 // the anonymous namespace above stay unambiguous (C2668).
 bool RemoteMayWriteStill(unsigned int uid, unsigned int fromPeer) { return RemoteMayWrite(uid, fromPeer); }
+bool OwnerKeyMatches(unsigned int recorded, unsigned int sender) { return OwnerMatch(recorded, sender); }
 
 bool SessionIsHost() { return g_isHost; }
 bool SessionLinked() { return g_transport != 0 && g_transport->State() == LINK_UP; }
@@ -1616,7 +1632,8 @@ static void TakenRefusedSend(unsigned int uid, unsigned int peer, unsigned int t
     const bool ok = slot >= 0 && SendToSlot(slot, MSG_TAKEN_REFUSED, b);
     if (ok) ++g_takenRefusalSent; else ++g_takenRefusalSendFailed;
     static swlogbudget::Gate s_qRefusalOut;
-    SW_RATELOG(s_qRefusalOut, "[UIDKEEP] taken refusal sent", uid, SW_UIDKEY, std::string("[UIDKEEP] TAKEN-REFUSED uid=") + N(uid) + " gen=" + N((long long)MineGenOf(uid)) + " takenGen=" + N((long long)takenGen)
+    SW_RATELOG(s_qRefusalOut, "[UIDKEEP] taken refusal sent", ok ? (1ull << 40) : (unsigned long long)uid, ok ? "sent" : SW_UIDKEY,   /* the sent ones are summed up as one kind; a failed one names its person */
+                std::string("[UIDKEEP] TAKEN-REFUSED uid=") + N(uid) + " gen=" + N((long long)MineGenOf(uid)) + " takenGen=" + N((long long)takenGen)
                + " liveBodyHere=" + N((long long)liveHere) + " to slot " + N((long long)slot)
                + (ok ? std::string(" - sent") : std::string(" - NOT sent, no slot or no road now (the taker's SPAWN still decides)"))
                + " (takenRefusalSent=" + N(g_takenRefusalSent) + " takenRefusalSendFailed=" + N(g_takenRefusalSendFailed) + ")");
@@ -1646,7 +1663,8 @@ static void OnTaken(const Message& m)
         ++g_takenStale;
         if (takenCase == cooplo::kTakenLower) ++g_takenStaleLower; else ++g_takenStaleEqualLive;
         static swlogbudget::Gate s_qTakenStale;
-        SW_RATELOG(s_qTakenStale, "[UIDKEEP] taken stale", uid, SW_UIDKEY, std::string("[UIDKEEP] TAKEN of uid=") + N(uid) + " gen=" + N((long long)gen) + " from peer " + N(OwnerKeyOf(m.peer))
+        SW_RATELOG(s_qTakenStale, "[UIDKEEP] taken stale", (1ull << 40) + (unsigned long long)takenCase, cooplo::TakenCaseName(takenCase),   /* summed up per case */
+                   std::string("[UIDKEEP] TAKEN of uid=") + N(uid) + " gen=" + N((long long)gen) + " from peer " + N(OwnerKeyOf(m.peer))
                    + " STALE (" + cooplo::TakenCaseName(takenCase) + ") - this game runs it at gen " + N((long long)MineGenOf(uid)) + "; nothing released, the taker's SPAWN decides (takenStale="
                    + N(g_takenStale) + " staleLower=" + N(g_takenStaleLower) + " staleEqualLive=" + N(g_takenStaleEqualLive) + ")");
         if (playerHere != 0) { PlayerKeepGenRaise(uid, gen); ++g_playerKeptTaken; }   /* fold 1: kept, its gen above the taker's */
@@ -1667,7 +1685,8 @@ static void OnTaken(const Message& m)
         TakenRefusedSend(uid, m.peer, gen, cooplo::kRefusedLivePlayer);
     }
     static swlogbudget::Gate s_qTaken;
-    SW_RATELOG(s_qTaken, "[UIDKEEP] taken", uid, SW_UIDKEY, std::string("[UIDKEEP] TAKEN of uid=") + N(uid) + " gen=" + N((long long)gen) + " from peer " + N(OwnerKeyOf(m.peer))
+    SW_RATELOG(s_qTaken, "[UIDKEEP] taken", word == uidkeep::kWordRelease ? (1ull << 40) + (unsigned long long)takenCase : (unsigned long long)uid, word == uidkeep::kWordRelease ? cooplo::TakenCaseName(takenCase) : SW_UIDKEY,   /* the applied ones are summed up per case; a kept person is named */
+               std::string("[UIDKEEP] TAKEN of uid=") + N(uid) + " gen=" + N((long long)gen) + " from peer " + N(OwnerKeyOf(m.peer))
                + " case=" + cooplo::TakenCaseName(takenCase) + " putAway=" + N((long long)putAwayHere) + " otherRow=" + N((long long)otherRowHere)
                + (word == uidkeep::kWordRelease ? std::string(cooplo::TakenIgnoresPutAway(takenCase) != 0 && putAwayHere != 0 && otherRowHere == 0
                                                               ? " APPLIED - this game ran it and holds only a put-away row of it, which stays, marked released here; the taker is recorded as its owner"
@@ -1725,7 +1744,8 @@ static void OnTakenRefused(const Message& m)
         tail = " - taken at gen " + N((long long)newGen) + ", TAKEN sent again";
     }
     static swlogbudget::Gate s_qRefusalIn;
-    SW_RATELOG(s_qRefusalIn, "[UIDKEEP] taken refusal", uid, SW_UIDKEY, std::string("[UIDKEEP] TAKEN-REFUSED of uid=") + N(uid) + " from peer " + N(OwnerKeyOf(m.peer)) + " (slot " + N((long long)refSlot)
+    SW_RATELOG(s_qRefusalIn, "[UIDKEEP] taken refusal", (1ull << 40) + (unsigned long long)act, cooplo::TakenRefusedActName(act),   /* summed up per answer */
+               std::string("[UIDKEEP] TAKEN-REFUSED of uid=") + N(uid) + " from peer " + N(OwnerKeyOf(m.peer)) + " (slot " + N((long long)refSlot)
                + "): its gen=" + N((long long)refGen) + " liveMark=" + N((long long)refLive) + " takenGen=" + N((long long)takenGen) + "; this game runs=" + N((long long)runsHere) + " at gen " + N((long long)myGen)
                + " - " + cooplo::TakenRefusedActName(act) + tail
                + " (takenRefusalIgnored=" + N(g_takenRefusalIgnored) + " retaken=" + N(g_takenRefusalRetaken) + " dualRun=" + N(g_takenRefusalDualRun) + " capped=" + N(g_takenRefusalCapped)
@@ -1938,6 +1958,7 @@ void TakeLocalOwner(unsigned int uid, unsigned int gen, const char* why)
     std::map<unsigned int, unsigned int>::const_iterator prevOwn = g_owner.find(uid);   /* fold 1 item 2 [m7a2f-sp2]: the owner it is taken from */
     const bool prevKnown = prevOwn != g_owner.end();
     const unsigned int prevKey = prevKnown ? prevOwn->second : 0u;
+    coop::SlaveTaken(uid);
     g_mineGen[uid] = gen != 0 ? gen : cooplo::GenReadoptSeen(MineGenOf(uid), CopyGenOf(uid), GenSeenOf(uid));   /* M7a A1 build 1 [a1b1-sp5]: the gen the XFER / hire named + 1; 0 = out-rank every record here */
     g_copyGen.erase(uid); g_genSeen.erase(uid);   /* T-1586 variant 2: a gen kept at a withdrawal is spent - this game's own is above it now */
     g_localOwned.insert(uid); g_releasedHere.erase(uid); g_restoreRefusals.erase(uid);
@@ -1963,6 +1984,7 @@ void SetLocalOwner(unsigned int uid, const char* why)
     // M7a A1 build 1 [a1b1-sp6] [review F6]: a new person starts at gen 1; a person this game ran or held before (the sweep re-adopting
     // its own) takes the highest gen known here + 1, so a re-adoption always out-ranks any copy record elsewhere. T-1586 variant 2 (F2558): a
     // gen kept at a roster withdrawal (g_genSeen) is known here too.
+    coop::SlaveTaken(uid);
     g_mineGen[uid] = cooplo::GenReadoptSeen(MineGenOf(uid), CopyGenOf(uid), GenSeenOf(uid));
     g_copyGen.erase(uid); g_genSeen.erase(uid);   /* T-1586 variant 2: a gen kept at a withdrawal is spent - this game's own is above it now */
     g_localOwned.insert(uid); g_releasedHere.erase(uid); g_restoreRefusals.erase(uid);
@@ -2010,19 +2032,6 @@ int TakenPrevRunnerSlot(unsigned int uid)
 }
 
 static bool CharRoadOpen();   /* the character stream's road is open: the session link or the world road (defined with the stream) */
-bool NextOwnedUid(unsigned int* out)
-{
-    if (!CharRoadOpen()) return false;   /* the periodic STATE refresh runs on whichever road carries the characters */
-    static unsigned int s_cursor = 0;
-
-    std::vector<unsigned int> mine(g_localOwned.begin(), g_localOwned.end());
-    if (mine.empty()) return false;
-
-    *out = mine[s_cursor % mine.size()];
-    ++s_cursor;
-    return true;
-}
-
 void OwnedUidsSnapshot(std::vector<unsigned int>* out)   /* S1 */
 {
     out->clear();
@@ -2631,8 +2640,10 @@ bool SendState(unsigned int uid, const float* parts, int partCount,
     // K1 (read-carry): built in src/common/statewire.h so the offline suite hits the same bytes.
     // uid | partCount | parts | blood | prone | dead | latchBits | nextKnockoutAt | koTimer (H029) | carryingUid (47)
     std::vector<char> b;
+    coopstate::RangedAim aimed;   /* whom it aims at and what it shows of the attack, while its ranged mode is on */
+    const bool aims = coopstate::RangedModeCarried(latchBits) == 1 && coop::RangedAimOfOwned(uid, &aimed);
     coopstate::EncodeState(&b, uid, parts, (unsigned int)partCount, (unsigned int)kPartFloats, blood, prone, dead,
-                           latchBits, nextKnockoutAt, koTimer, carryingUid, rest, pose, hunger, limbs);   /* R3: rest block (48); POSE: ACTPOSE (50); par5: hunger (79) */
+                           latchBits, nextKnockoutAt, koTimer, carryingUid, rest, pose, hunger, limbs, aims ? &aimed : 0);   /* R3: rest block (48); POSE: ACTPOSE (50); par5: hunger (79) */
 
     /* T-540 fold 1 R1 / fold 3: a prone / dead change goes reliable; the periodic refresh stays unreliable, latest wins.
        - the world server's road (live-first): reliable always - STATE rides the LIVE line, ahead of records (livefirst.h LineOfInner);
@@ -2655,16 +2666,19 @@ bool SendState(unsigned int uid, const float* parts, int partCount,
 // P-15 / F220. RELIABLE on purpose: entering combat is an EDGE, not a level. A dropped
 // unreliable packet would leave one screen fighting and the other standing still until the next
 // edge, which is the exact defect this is meant to close.
-bool SendCombatMode(unsigned int uid, bool on, unsigned int targetUid)
+// uid | on | target | the change number (fightwish.h) = 16 bytes. A word said again is not reliable: a lost one is
+// replaced by the next, and nothing waits for it.
+bool SendCombatMode(unsigned int uid, bool on, unsigned int targetUid, unsigned int number, bool reliable)
 {
     if (!CharRoadOpen()) return false;   /* M7a: the notebook road, or the session link while it is down */
 
-    char b[12];
+    char b[16];
     unsigned int onU = on ? 1u : 0u;
-    std::memcpy(b,     &uid,       4);
-    std::memcpy(b + 4, &onU,       4);
-    std::memcpy(b + 8, &targetUid, 4);
-    return CharSend(MSG_COMBATMODE, uid, b, sizeof(b), CH_RELIABLE, -1);   /* M7a */
+    std::memcpy(b,      &uid,       4);
+    std::memcpy(b + 4,  &onU,       4);
+    std::memcpy(b + 8,  &targetUid, 4);
+    std::memcpy(b + 12, &number,    4);
+    return CharSend(MSG_COMBATMODE, uid, b, sizeof(b), reliable ? CH_RELIABLE : CH_UNRELIABLE, -1);   /* M7a */
 }
 
 // F348. RELIABLE for the same reason COMBATMODE is: a swing is an edge and there is no later
@@ -2698,7 +2712,8 @@ void SessionTakenAtAdopt(unsigned int uid, int prevSlot, int listed)
                                                  : coop::StoreSendLive(cooplive::kRouteWorld, 0, (unsigned int)MSG_TAKEN, b, true);
     if (ok) ++g_takenSent; else ++g_takenSendFailed;
     static swlogbudget::Gate s_qTakenOut;
-    SW_RATELOG(s_qTakenOut, "[UIDKEEP] taken sent", uid, SW_UIDKEY, std::string("[UIDKEEP] TAKEN uid=") + N(uid) + " gen=" + N((long long)MineGenOf(uid))
+    SW_RATELOG(s_qTakenOut, "[UIDKEEP] taken sent", ok ? (1ull << 40) + (to == cooplo::kTakenToRunner ? 1ull : 2ull) : (unsigned long long)uid, ok ? (to == cooplo::kTakenToRunner ? "sent to the runner" : "sent to every game") : SW_UIDKEY,   /* summed up per road; a failed one names its person */
+               std::string("[UIDKEEP] TAKEN uid=") + N(uid) + " gen=" + N((long long)MineGenOf(uid))
                + (to == cooplo::kTakenToRunner ? " to slot " + N((long long)prevSlot) + " (its recorded runner)" : std::string(" to every game (no runner recorded here; a listed uid)"))
                + (ok ? std::string(" - sent") : std::string(" - NOT sent, no road now (its SPAWN still releases it there)"))
                + " (takenSent=" + N(g_takenSent) + " takenSendFailed=" + N(g_takenSendFailed) + ")");
@@ -3714,7 +3729,7 @@ bool SendBlockPick(unsigned int defenderUid, unsigned int attackerUid, const cha
     return CharSend(MSG_BLOCK_PICK, defenderUid, &b[0], b.size(), CH_RELIABLE, -1);   /* the character stream's road: our defender's area */
 }
 
-bool SendShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3)
+bool SendShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, const char* turretKey, const char* turretOuter, int ahead, int whole)
 {
     if (!CharRoadOpen() || aim3 == 0 || targetAt3 == 0) return false;
     shotgate::Fired f;
@@ -3723,6 +3738,21 @@ bool SendShotFired(unsigned int shooterUid, unsigned int targetUid, const float*
     for (int i = 0; i < 3; ++i) { f.aim[i] = aim3[i]; f.targetAt[i] = targetAt3[i]; }
     std::vector<char> b;
     if (!shotgate::Encode(&b, f)) return false;
+    if (whole != 0) shotgate::EncodeWhole(&b);
+    if (turretKey != 0 && turretKey[0] != 0)
+    {
+        const char* const outer = (turretOuter != 0) ? turretOuter : "";
+        const size_t n = std::strlen(turretKey), m = std::strlen(outer);
+        shotgate::Turret t;
+        shotgate::TurretClear(&t);
+        if (n <= (size_t)shotgate::kTurretKeyMax && m <= (size_t)shotgate::kTurretKeyMax)
+        {
+            std::memcpy(t.key, turretKey, n);
+            std::memcpy(t.outer, outer, m);
+            t.ahead = ahead;
+            shotgate::EncodeTurret(&b, t);   /* a key that can not travel: the fire goes without its turret */
+        }
+    }
     return CharSend(MSG_SHOT_FIRED, shooterUid, &b[0], b.size(), CH_RELIABLE, -1);   /* the character stream's road: our shooter's area */
 }
 
@@ -3753,10 +3783,12 @@ bool SendHand(unsigned int uid, int has, const char* section, int x, int y, cons
 //   | birth(u32: the squad's birth flag, squadbirth.h WireOfBirth - 1 kept, 0 not kept, 0xFFFFFFFF unknown)
 //   | origin(u32: where the sender's copy of the squad came from, sameidpair.h WireOfOrigin - 0 running, 1 from the record, 2 from the save, 0xFFFFFFFF unknown)
 //   | campKeyLen(u32) campKey (the home camp's world camp list key, <= 512 bytes, empty when the home is not a camp of the list, "?" when it is a camp the sender names no key for - campgame.h CampHomeWay)
+//   | keySerial(u32) keyType(u32) keyIndex(u32) (the character's lasting dialogue lock key, dlglockwire.h ContextLockKey)
+//   | townKeyLen(u32) townKey (the home town's placed key, <= 160 bytes, empty when it is not known or the home is no town of the engine's list - hometownrec.h HtCtxPlaceOf)
 bool SendContext(unsigned int uid, const std::string& squadSid, int squadType, const std::string& townSid,
                  const unsigned char* handRaw32, const unsigned char* charRaw32, float bx, float by, float bz, int memberType,
                  const std::string& platoonId, unsigned int loadAgeMs, unsigned int birthWire, unsigned int originWire, const std::string& campKey,
-                 unsigned int keySerial, unsigned int keyType, unsigned int keyIndex)
+                 unsigned int keySerial, unsigned int keyType, unsigned int keyIndex, const std::string& townKey)
 {
     if (!CharRoadOpen()) return false;   /* M7a: the notebook road, or the session link while it is down */
     std::vector<char> b;
@@ -3775,6 +3807,7 @@ bool SendContext(unsigned int uid, const std::string& squadSid, int squadType, c
     PutU32(&b, (unsigned int)key.size()); b.insert(b.end(), key.begin(), key.end());   /* the home camp's list key: the receiver finds its own camp of it */
     PutU32(&b, keySerial); PutU32(&b, keyType);   /* T-1429 s14 (F1907 SHOULD-FIX 2): the character's lasting dialogue lock key (0 / 0 = none held here) */
     PutU32(&b, keyIndex);   /* T-1575 F2495 (game-to-game protocol 259): the key's index (dlglk::kNoKeyIndex = an old key "S=;T=") */
+    hometown::HtCtxPlacePut(&b, townKey);   /* the home town's placed key: the receiver finds that very town, not the first of its name */
     return CharSend(MSG_CONTEXT, uid, &b[0], b.size(), CH_RELIABLE, -1);   /* M7a */
 }
 
@@ -4132,11 +4165,17 @@ static bool ItemMoveBytes(const coop::ItemMoveMsg& m, std::vector<char>& b, bool
     if (m.boxSeq != 0u) shopwin::PutSeqTag(&b, m.boxLaunch, m.boxSeq);
     return true;
 }
+/* LOG ONLY: why the last SendItemMove answered false, and the area it was for (-1 = not known, so every game). MAIN THREAD. */
+static const char* g_itemMoveFailWhy = "not tried";
+static int g_itemMoveFailArea = -1;
+int ItemMoveFail(const char** why, int* areaKey) { *why = g_itemMoveFailWhy; *areaKey = g_itemMoveFailArea; return CharRoadNow() == cooplive::kCharRoadNone ? 1 : 0; }
 bool SendItemMove(const coop::ItemMoveMsg& m)
 {
+    g_itemMoveFailWhy = "no road to another game"; g_itemMoveFailArea = -1;
     if (CharRoadNow() == cooplive::kCharRoadNone) return false;   /* M7b slice 2: the item road, not the session link alone */
     std::vector<char> b;
     bool ownSent = false, bagSent = false;
+    g_itemMoveFailWhy = "the message could not be written";
     if (!ItemMoveBytes(m, b, ownSent, bagSent)) return false;
     /* M7b slice 2: to every game covering the area - a character's sector read now (or the one its stream was last sent in), a
        box's, a shop piece's or a ground key's own (coop::ItemKeySector) */
@@ -4153,6 +4192,7 @@ bool SendItemMove(const coop::ItemMoveMsg& m)
         int sx = -1, sy = -1;
         if (coop::ItemKeySector(m.boxKey, &sx, &sy) != 0) areaKey = cooplive::AreaKey(sx, sy);
     }
+    g_itemMoveFailWhy = "the area's road did not take it"; g_itemMoveFailArea = areaKey;
     const bool sent = ItemSendArea(MSG_ITEM_MOVE, areaKey, prevKey, &b[0], b.size());
     if (sent && ownSent) coop::ItemOwnerNoteCarried("ITEM_MOVE", m.owner);
     if (sent && bagSent) coop::ItemOwnerNoteRowsCarried(coopbag::BagRowsMarked(m.bag), coopbag::BagRowsUnknown(m.bag));   /* items9 */
@@ -4854,6 +4894,7 @@ bool CaughtRouteOpen(unsigned int uid)
     std::map<unsigned int, unsigned int>::const_iterator own = g_owner.find(uid);
     return own != g_owner.end() && g_localOwned.find(uid) == g_localOwned.end();
 }
+bool UidRunnerReachable(unsigned int uid) { return CaughtRouteOpen(uid) && UidRunsElsewhereAnyLink(uid); }
 /* kind 2: by slot to the player whose stand-in the event named */
 int SendCrimeRelEvent(const coopcrime::CrimeRelEvent& e, int toSlot)
 {
@@ -4978,10 +5019,10 @@ bool SendName(unsigned int uid, const std::string& name, bool afterSpawn)
 }
 /* slave1.  Reliable: the owner's SlaveStateEnum - after every SPAWN (SendSpawn below -> coop::SlaveSendWithSpawn) and on a
    change the owner's engine made (spawn.cpp SlaveTick, from the setSlaveState / periodicUpdate hooks). */
-bool SendSlave(unsigned int uid, int state, unsigned int ownerUid, bool afterSpawn)
+bool SendSlave(unsigned int uid, int state, unsigned int ownerUid, bool afterSpawn, bool ownerSquad)
 {
     std::vector<char> b;
-    if (!coopslave::EncodeSlave(&b, uid, state, ownerUid)) return true;   /* not encodable: dropped, never retried forever */
+    if (!coopslave::EncodeSlave(&b, uid, state, ownerUid, ownerSquad)) return true;   /* not encodable: dropped, never retried forever */
     if (afterSpawn) return SendAfterSpawn(MSG_SLAVE, uid, b);   /* behind its SPAWN, to exactly the games that SPAWN reached */
     if (CharRoadNow() == cooplive::kCharRoadNone) return false;   /* the character stream's road */
     return SideSendWorld(MSG_SLAVE, &b[0], b.size());   /* a change: WORLD (ownerroute.h SideRouteOf) */
@@ -5051,6 +5092,23 @@ bool SendTalk(const cooptalk::TalkMsg& m)
     const int to = cooplive::TalkToSlot(npcMine, haveNpc, haveNpc ? npc->second : 0u, tgtMine, haveTgt, haveTgt ? tgt->second : 0u, coop::LinkPeerSlot());
     return ItemSendTo(MSG_TALK, to, &b[0], b.size(), 0u, 0);
 }
+/* A line's listener part (talkpart.h) goes to the game that runs the listener, whoever runs the speaker by now; its answer goes back to the
+   game it came from. */
+bool SendTalkPart(const cooptalk::TalkMsg& m)
+{
+    if (CharRoadNow() == cooplive::kCharRoadNone) return false;
+    std::vector<char> b;
+    if (!cooptalk::EncodeTalk(&b, m)) return false;
+    return SendToOwner(MSG_TALK, m.targetUid, &b[0], b.size());
+}
+bool SendTalkPartAnswer(const cooptalk::TalkMsg& m, unsigned int toPeer)
+{
+    if (CharRoadNow() == cooplive::kCharRoadNone) return false;
+    std::vector<char> b;
+    if (!cooptalk::EncodeTalk(&b, m)) return false;
+    return ReplyTo(toPeer, MSG_TALK, &b[0], b.size());
+}
+bool TalkRoadOpen() { return CharRoadOpen(); }
 /* heal1.  Reliable: sent when a medic here raised a copy's treatment (rate-limited per copy in spawn.cpp TreatTick). */
 bool SendTreat(const cooptreat::TreatMsg& m)
 {
@@ -5197,14 +5255,15 @@ void OnSlave(const Message& m)
     unsigned int uid = 0;
     int state = -1;
     unsigned int ownerUid = coopslave::kSlaveOwnerUnknown;   /* P11 */
-    const int r = m.payload.empty() ? coopslave::kSlaveDecodeTooShort : coopslave::DecodeSlave(&m.payload[0], m.payload.size(), &uid, &state, &ownerUid);
+    bool ownerSquad = false;
+    const int r = m.payload.empty() ? coopslave::kSlaveDecodeTooShort : coopslave::DecodeSlave(&m.payload[0], m.payload.size(), &uid, &state, &ownerUid, &ownerSquad);
     if (r != coopslave::kSlaveDecodeOk)
     {
         coop::SlaveNoteBad();
         DebugLog("[net] <- SLAVE malformed (reason " + N((long long)r) + ") - ignored");
         return;
     }
-    coop::SlaveNoteRecv(uid, state, ownerUid, m.peer);
+    coop::SlaveNoteRecv(uid, state, ownerUid, m.peer, ownerSquad);
 }
 /* P11 - MSG_CAPTURE / MSG_CAPTURE_DONE: decoded and queued in items.cpp (CaptureOnRequest / CaptureOnDone), applied at the K2
    safe point. Not dropped during a load: the queue waits for the safe point. */
@@ -5220,8 +5279,10 @@ void OnCapturePlaced(const Message& m)   /* P11 f3: queued in items.cpp, applied
 {
     coop::CaptureOnPlaced(m.payload.empty() ? 0 : &m.payload[0], m.payload.size(), m.peer);
 }
-/* P104 fix - MSG_SHOT: our character was struck by a bolt the other game's character fired (the bolt exists only there). Refused
-   whole when it does not decode; we must drive the victim and the sender must drive the shooter (RemoteMayWrite). Counted, logged
+/* P104 fix - MSG_SHOT: our character was struck by a bolt whose hit the sending game decides (shotgate.h). Refused whole when it does not
+   decode; we must drive the victim, and the sender must have decided a shot of the shooter's at its own player character that is known
+   here (ShotWholeTake, once for each shot; the shooter may be ours), or drive the shooter (RemoteMayWrite), or have driven him at a fire
+   whose bolt can still have been under way (ShotFirerWas: he passed to another game since). Counted, logged
    and queued in combat.cpp; played at the K2 safe point through the engine's own MedicalSystem::addWound. */
 void OnShot(const Message& m)
 {
@@ -5231,13 +5292,15 @@ void OnShot(const Message& m)
     {
         ErrorLog("[net] malformed SHOT (decode " + N((long long)dc) + ", " + N((long long)m.payload.size()) + " bytes) from peer "
                  + N((long long)m.peer) + " - ignored");
-        coop::ShotOnNet(0u, 0u, 0, false, 3);
+        coop::ShotOnNet(0u, 0u, 0, false, 3, false);
         return;
     }
     int refusal = 0;
+    bool whole = false;
     if (!IsUidMine(s.victimUid)) refusal = 1;
-    else if (!RemoteMayWrite(s.shooterUid, m.peer)) refusal = 2;
-    coop::ShotOnNet(s.victimUid, s.shooterUid, s.rec, s.onPurpose, refusal);
+    else if (coop::ShotWholeTake(s.shooterUid, m.peer)) whole = true;
+    else if (!coop::ShotFirerWas(s.shooterUid, m.peer) && !RemoteMayWrite(s.shooterUid, m.peer)) refusal = 2;
+    coop::ShotOnNet(s.victimUid, s.shooterUid, s.rec, s.onPurpose, refusal, whole);
 }
 /* MSG_MELEE_DECIDED: the other game's player character's melee blow on our NPC, decided on the attacker's game. Refused whole when
    it does not decode; we must run the victim and the sender must run the attacker (RemoteMayWrite) - OnShot's two tests. Counted,
@@ -5653,11 +5716,11 @@ void LostCopyArrived(unsigned int uid)
         DebugLog("[net] lost copy uid=" + N(uid) + " is BACK after " + N((long long)r.asksTotal) + " RESEND ask(s) ("
                  + N((long long)r.asksThisVisit) + " of this visit; lostCopy back " + N(g_lcBack) + ")");
 }
-void LostCopyMoveSeen(unsigned int uid)
+void LostCopyMoveSeen(unsigned int uid, int n)
 {
     if (g_lost.rows.empty()) return;
     const int i = lostcopy::LostFind(g_lost, uid);
-    if (i >= 0 && lostcopy::LostHereMoveSeen(&g_lost.rows[(size_t)i]) && LostLineDue(uid))
+    if (i >= 0 && lostcopy::LostHereMoveSeen(&g_lost.rows[(size_t)i], n) && LostLineDue(uid))
         DebugLog("[net] lost copy uid=" + N(uid) + " has stayed back for " + N((long long)lostcopy::kLostHereMovesReset)
                  + " of its owner's MOVEs - this visit's ask count starts again");
 }

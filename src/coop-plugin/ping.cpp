@@ -2,7 +2,7 @@
 //
 // WHAT THE PLAYER SEES. The Ping key (G until the player rebinds it: T-1437, the 'Ping' row at the end of Settings > Controls)
 // pings the spot under the mouse: on the world map when the map is open, otherwise the ground in the
-// world; ignored while typing in chat or any text box (the guard the name tags' Insert key obeys). The player's teammates
+// world; ignored while typing in chat or any text box (the guard the Name tags key obeys). The player's teammates
 // (owner 1726 a) - never a hostile player (owner 1725) - and the player who pinged see a yellow diamond on a short stem with the
 // pinging player's name above it, standing on the spot as the camera moves; off screen a yellow arrow at the screen edge points
 // towards it, with the name. On the world map the same marker, slightly smaller, sits on the spot as the map pans and zooms; a
@@ -55,6 +55,7 @@
 #include "soak.h"                          /* GameplayRunning */
 #include "ui.h"                            /* UiPlayerTyping - the typing guard */
 #include "../common/pingwire.h"
+#include "../common/modkeys.h"              /* the mod's rows on the Controls page: Ping, Chat, Name tags */
 #include "../common/mapdots.h"             /* CanvasPixel - the map's own sum */
 #include "../common/playerstab.h"          /* EscapeHash - a name made caption-safe */
 #include "../common/liverelay.h"           /* kInnerSpotPing */
@@ -138,6 +139,8 @@ unsigned g_count = 0;                 /* this player's pings so far (the message
 long long g_seq = 0;                  /* widget names */
 volatile unsigned char g_pingDown = 0;  /* T-1437: the Ping action's down byte - the game's key-down dispatch (0x360AD0) sets it at each press of the bound key, its release 0x360D40 clears it */
 volatile unsigned char g_pingPressed = 0;  /* T-1437 fold 1: a press seen by our key-down hook (survives a release in the same frame); the tick consumes it */
+volatile unsigned char g_otherDown[modkeys::kActions] = { 0, 0, 0 };   /* the down bytes of the mod's other actions (Chat, Name tags): the game writes them, nothing reads them */
+bool g_keyListOff = false;            /* reading the game's key list faulted: Chat and Name tags are on their default keys */
 bool g_keySaid = false;               /* the per-load [PING] line naming the bound key */
 MapNow g_mapNow;
 long long g_mapSeq = 0, g_mapSeqSeen = 0;
@@ -349,6 +352,20 @@ bool PointOf(bool given, float fx, float fy, Point* p)
     p->x = m.left; p->y = m.top;
     return true;
 }
+/* the mouse's ray in world space (o + t * d): 1 read, 0 not now */
+int MouseWorldRay(float* o, float* d)
+{
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    if (im == 0 || rm == 0) return 0;
+    const MyGUI::IntSize& vs = rm->getViewSize();
+    if (vs.width <= 0 || vs.height <= 0) return 0;
+    const MyGUI::IntPoint m = im->getMousePosition();
+    float sx = 0, sy = 0, sz = 0;
+    if (RayPod(CamRay(), (float)m.left / (float)vs.width, (float)m.top / (float)vs.height, o, d) != 1 || !TagsSceneOrigin(&sx, &sy, &sz)) return 0;
+    o[0] += sx; o[1] += sy; o[2] += sz;
+    return 1;
+}
 /* the ground under the point in the world. false + *why when there is none */
 bool PickWorld(const Point& pt, pingwire::Msg* m, std::string* why)
 {
@@ -472,7 +489,7 @@ int Fire(pingwire::Msg m, bool gate, const char* src)
     return 1;
 }
 /* G's road after the key is read (G, or the `press` lever at a given place): not while typing in chat or any text box (the guard
-   the name tags' Insert key obeys: UiPlayerTyping - a writable text box holds the key focus, not merely any widget such as the map);
+   the Name tags key obeys: UiPlayerTyping - a writable text box holds the key focus, not merely any widget such as the map);
    the map's spot when the map is open this frame; else - unless a game window (inventory, trade, any interface window) is under the point, where G does nothing (review fold 3) - the ground in the world */
 void Press(const char* src, bool given, float fx, float fy)
 {
@@ -593,7 +610,7 @@ DpSpacerFn orig_dpSpacer = 0;
 IhKeyDownFn orig_ihKeyDown = 0;
 int g_keyHooks = 0;                   /* 1 all three hooks in (initialise, spacer, key-down), -1 not */
 bool g_actionSetUp = false;           /* the title tick's one set-up */
-long long g_rowsAdded = 0, g_rowFail = 0, g_actionFail = 0;
+long long g_rowsAdded[modkeys::kActions] = { 0, 0, 0 }, g_rowFail = 0, g_actionFail = 0;
 long long g_lateAdds = 0;             /* T-1437 fold 3: the title tick had to add the action (the early add did not take) - a run asserts 0 */
 
 bool KeyRowsOk()
@@ -611,16 +628,16 @@ int FindPod(void* ih, const std::string* name, void** entry)
     __except (EXCEPTION_EXECUTE_HANDLER) { *entry = 0; return -1; }
 }
 /* the action made as the game makes its held camera keys, its down byte ours: 1 made, 0 not found after, -1 faulted */
-int AddPod(void* ih, const std::string* name, void** entry)
+int AddPod(void* ih, const std::string* name, volatile unsigned char* down, void** entry)
 {
     __try
     {
         ((IhAddCmdFn)AddrAbs(kIhAddCmdRva))(ih, name, 0, 0, 0, 0, 0);
         void* e = ((IhFindFn)AddrAbs(kIhFindRva))(ih, name);
         if (e == 0) return 0;
-        *(volatile unsigned char**)((char*)e + kEntDownPtr) = &g_pingDown;
+        *(volatile unsigned char**)((char*)e + kEntDownPtr) = down;
         *((unsigned char*)e + kEntHeld) = 1;
-        g_pingDown = 0;
+        *down = 0;
         *entry = e;
         return 1;
     }
@@ -666,10 +683,11 @@ int KeysPod(void* ih, const void* entry, unsigned* keys, int* n)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
-/* the game's word for a key into `raw` (uninitialised std::string storage the function constructs): 1 made, -1 faulted */
-int KeyNamePod(void* ih, void* raw, unsigned key)
+/* the game's word for a key into `raw` (uninitialised std::string storage the function constructs): 1 made, -1 faulted.
+   flag 0 = the word of controls.cfg, 1 = the name the Controls page shows (the player's keyboard's own, 0x3EFEC0) */
+int KeyNamePod(void* ih, void* raw, unsigned key, int flag = 0)
 {
-    __try { ((IhKeyNameFn)AddrAbs(kIhKeyNameRva))(ih, raw, key, 0); return 1; }
+    __try { ((IhKeyNameFn)AddrAbs(kIhKeyNameRva))(ih, raw, key, flag); return 1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 /* review F1323 NIT / F1355 SHOULD: the game-built std::string's buffer is freed the way the game frees one - a call to the game's
@@ -713,10 +731,10 @@ unsigned GameKeyForWord(const std::string& word)
     }
     return 0;
 }
-std::string KeyWord(unsigned key)
+std::string KeyWord(unsigned key, int flag = 0)
 {
     union { void* align; char raw[sizeof(std::string)]; } u;
-    if (KeyNamePod(Ih(), u.raw, key) != 1) return "key " + N((long long)key);
+    if (KeyNamePod(Ih(), u.raw, key, flag) != 1) return flag != 0 ? std::string() : "key " + N((long long)key);
     const std::string w = *(const std::string*)u.raw;
     GameStringFree(u.raw);
     return w;
@@ -736,23 +754,35 @@ std::string KeyWords()
     for (int i = 1; i < n; ++i) s += " and " + KeyWord(keys[i]);
     return s;
 }
-/* the action added and its keys bound: from controls.cfg's sw_ping lines when `fromCfg` (none -> G), else G (the game's defaults).
-   A key another action holds is left to it. MAIN THREAD: the title tick, or the game's own initialise (Controls > Defaults). */
+/* the three actions of modkeys::RowOf share the set-up below. Their lines: Ping's as "[PING] ...", the others' as "[KEYS] ..." */
+void ActionSay(int a, const std::string& s) { if (a == modkeys::kPing) Log("[PING] " + s); else DebugLog("[KEYS] " + s); }
+void ActionErr(int a, const std::string& s) { ErrorLog((a == modkeys::kPing ? "[PING] " : "[KEYS] ") + s); }
+std::string ActionLost(int a) { return a == modkeys::kPing ? std::string("the Ping key does nothing") : std::string(modkeys::RowOf(a).label) + " stays on its default key"; }
+bool ActionWanted(int a) { return a != modkeys::kPing || g_off == 0; }   /* the pings off after a fault: only their own action stays out */
+volatile unsigned char* ActionDownByte(int a) { return a == modkeys::kPing ? &g_pingDown : &g_otherDown[a]; }
+/* the actions added and their keys bound: from controls.cfg's lines for each when `fromCfg` (none -> its default), else the default
+   (the game's defaults). A key another action holds is left to it. MAIN THREAD: the title tick, or the game's own initialise
+   (Controls > Defaults). */
 void ActionSetUp(bool fromCfg, const char* why)
 {
+  for (int a = 0; a < modkeys::kActions; ++a)
+  {
+    if (!ActionWanted(a)) continue;
+    const modkeys::Row& row = modkeys::RowOf(a);
+    const std::string label(row.label);
     void* ih = Ih();
-    const std::string name(pingwire::kActionName);
+    const std::string name(row.action);
     void* e = 0;
-    if (FindPod(ih, &name, &e) != 1) { ++g_actionFail; ErrorLog(std::string("[PING] the game's key list could not be read (") + why + ") - the Ping key is not set up"); return; }
-    if (e != 0 && fromCfg) { Log(std::string("[PING] the Ping action is already in the game's key list (") + why + ") - left as it is"); return; }
+    if (FindPod(ih, &name, &e) != 1) { ++g_actionFail; ActionErr(a, std::string("the game's key list could not be read (") + why + ") - " + ActionLost(a)); continue; }
+    if (e != 0 && fromCfg) { ActionSay(a, "the " + label + " action is already in the game's key list (" + why + ") - left as it is"); continue; }
     if (fromCfg)
-    {   /* fold 3: the LATE road - the early add at the mod's start did not take, so the game's key load skipped a saved sw_ping line */
+    {   /* fold 3: the LATE road - the early add at the mod's start did not take, so the game's key load skipped a saved line of it */
         ++g_lateAdds;
-        ErrorLog(std::string("[PING] LATE ROAD: the Ping action was not in the game's key list at the title tick (") + why
+        ActionErr(a, "LATE ROAD: the " + label + " action was not in the game's key list at the title tick (" + why
             + ") - the early add at the mod's start did not take; it is added now, AFTER the game's key load, and a saved key another action holds is lost (late adds "
             + N(g_lateAdds) + ")");
     }
-    if (AddPod(ih, &name, &e) != 1) { ++g_actionFail; ErrorLog(std::string("[PING] adding the Ping action faulted or did not take (") + why + ") - the Ping key does nothing"); return; }
+    if (AddPod(ih, &name, ActionDownByte(a), &e) != 1) { ++g_actionFail; ActionErr(a, "adding the " + label + " action faulted or did not take (" + why + ") - " + ActionLost(a)); continue; }
     std::vector<std::string> words;
     std::string from = "the default";
     if (fromCfg)
@@ -766,10 +796,10 @@ void ActionSetUp(bool fromCfg, const char* why)
             while ((got = ::fread(buf, 1, sizeof(buf), f)) > 0 && text.size() < 1000000) text.append(buf, got);
             ::fclose(f);
         }
-        pingwire::CfgPingKeys(text, &words);
+        pingwire::CfgActionKeys(text, row.action, &words);
         if (!words.empty()) from = "controls.cfg";
     }
-    if (words.empty()) words.push_back(pingwire::kDefaultKey);
+    if (words.empty()) words.push_back(row.word);
     std::string said;
     for (size_t i = 0; i < words.size(); ++i)
     {
@@ -779,31 +809,37 @@ void ActionSetUp(bool fromCfg, const char* why)
         const int br = BindPod(ih, &name, key);
         said += words[i] + (br == 1 ? " bound" : br == 0 ? " left to the action that holds it" : " faulted");
     }
-    Log(std::string("[PING] the Ping action is in the game's key list (") + why + "); its key from " + from + ": " + said);
+    ActionSay(a, "the " + label + " action is in the game's key list (" + why + "); its key from " + from + ": " + said);
+  }
 }
-/* T-1437 fold 3 (F1396 / F1397): the action and its default key G made at the mod's start (InstallPing, inside Root::initialise).
+/* T-1437 fold 3 (F1396 / F1397): the actions and their default keys (Ping: G) made at the mod's start (InstallPing, inside Root::initialise).
    The game's static initialiser has already built the handler's defaults (initialise 0x363660; no 'key defaults were set' line in
    any evidence/hand-1806 log, yet focus_char held F at the title tick), and its own controls.cfg load (loadConfig 0x3623D0 /
-   1.0.68 0x362430, called from 0x8198AB) runs after this - so that load binds a saved sw_ping line by the game's own rules, as for
-   a built-in action. G is bound with the plain bind, as the game binds its defaults. MAIN THREAD (the game's start). */
+   1.0.68 0x362430, called from 0x8198AB) runs after this - so that load binds a saved line of theirs by the game's own rules, as for
+   a built-in action. Each default is bound with the plain bind, as the game binds its defaults. MAIN THREAD (the game's start). */
 void ActionEarlyAdd()
 {
+  for (int a = 0; a < modkeys::kActions; ++a)
+  {
+    const modkeys::Row& row = modkeys::RowOf(a);
+    const std::string label(row.label);
     void* ih = Ih();
-    const std::string name(pingwire::kActionName);
+    const std::string name(row.action);
     void* e = 0;
-    if (FindPod(ih, &name, &e) != 1) { ++g_actionFail; ErrorLog("[PING] the game's key list could not be read at the mod's start - the Ping action is not added early"); return; }
-    if (e != 0) { Log("[PING] the Ping action is already in the game's key list at the mod's start, before the game's key load - left as it is"); return; }
-    if (AddPod(ih, &name, &e) != 1) { ++g_actionFail; ErrorLog("[PING] adding the Ping action at the mod's start faulted or did not take"); return; }
-    const unsigned key = GameKeyForWord(pingwire::kDefaultKey);
+    if (FindPod(ih, &name, &e) != 1) { ++g_actionFail; ActionErr(a, "the game's key list could not be read at the mod's start - the " + label + " action is not added early"); continue; }
+    if (e != 0) { ActionSay(a, "the " + label + " action is already in the game's key list at the mod's start, before the game's key load - left as it is"); continue; }
+    if (AddPod(ih, &name, ActionDownByte(a), &e) != 1) { ++g_actionFail; ActionErr(a, "adding the " + label + " action at the mod's start faulted or did not take"); continue; }
+    const unsigned key = GameKeyForWord(row.word);
     const int br = key == 0 ? 0 : PlainBindPod(ih, &name, key);
-    Log(std::string("[PING] the Ping action was added to the game's key list at the mod's start, BEFORE the game's key load (controls.cfg); its default key ")
-        + pingwire::kDefaultKey + (br == 1 ? " bound" : br == 0 ? " is not a key the game knows - not bound" : " faulted - not bound")
-        + " - a saved sw_ping line is read by the game's own load");
+    ActionSay(a, "the " + label + " action was added to the game's key list at the mod's start, BEFORE the game's key load (controls.cfg); its default key "
+        + row.word + (br == 1 ? " bound" : br == 0 ? " is not a key the game knows - not bound" : " faulted - not bound")
+        + " - a saved " + row.action + " line is read by the game's own load");
+  }
 }
 void detour_ihInit(void* ih)
 {
     orig_ihInit(ih);
-    if (g_off != 0 || g_keyHooks != 1 || ih != Ih()) return;   /* review F1355 NIT: not unless all three hooks went in */
+    if (g_keyHooks != 1 || ih != Ih()) return;   /* review F1355 NIT: not unless all three hooks went in */
     try { ActionSetUp(false, "the game's key defaults were set"); }
     catch (...) { ++g_throws; }
 }
@@ -829,12 +865,16 @@ int RowPod(void* panel, const std::string* action, const std::string* label)
 }
 void AddRow(void* panel)
 {
-    const std::string action(pingwire::kActionName), label(pingwire::kRowLabel);
+  for (int a = 0; a < modkeys::kActions; ++a)
+  {
+    if (!ActionWanted(a)) continue;
+    const std::string action(modkeys::RowOf(a).action), label(modkeys::RowOf(a).label);
     void* e = 0;
-    if (FindPod(Ih(), &action, &e) != 1 || e == 0) { ++g_rowFail; Log("[PING] the Controls list has no Ping row: the Ping action is not in the game's key list"); return; }
+    if (FindPod(Ih(), &action, &e) != 1 || e == 0) { ++g_rowFail; ActionSay(a, "the Controls list has no " + label + " row: the " + label + " action is not in the game's key list"); continue; }
     const int r = RowPod(panel, &action, &label);
-    if (r == 1) { ++g_rowsAdded; Log("[PING] the Ping row was added at the end of the Controls list's key rows (rows added " + N(g_rowsAdded) + ")"); }
-    else { ++g_rowFail; ErrorLog(std::string("[PING] the Controls list's Ping row was not added (") + (r == 0 ? "Ogre's allocator did not resolve" : "it faulted") + ")"); }
+    if (r == 1) { ++g_rowsAdded[a]; ActionSay(a, "the " + label + " row was added at the end of the Controls list's key rows (rows added " + N(g_rowsAdded[a]) + ")"); }
+    else { ++g_rowFail; ActionErr(a, "the Controls list's " + label + " row was not added (" + (r == 0 ? "Ogre's allocator did not resolve" : "it faulted") + ")"); }
+  }
 }
 /* the game's key-down dispatch (this, key): a rise of our down byte inside it is a press of the Ping key, kept until the tick
    reads it. The byte is zeroed first so a release the game never delivered (focus lost while held) cannot hide the next press. */
@@ -844,10 +884,10 @@ void detour_ihKeyDown(void* ih, unsigned key)
     orig_ihKeyDown(ih, key);
     if (g_pingDown != 0) g_pingPressed = 1;
 }
-/* DatapanelGUI's spacer: when the call is OptionsWindow::create's own after its last key row, the Ping row goes in first */
+/* DatapanelGUI's spacer: when the call is OptionsWindow::create's own after its last key row, the mod's rows go in first */
 void* detour_dpSpacer(void* panel, int section, float height)
 {
-    if (g_off == 0 && g_keyHooks == 1 && section == kControlsSection && _ReturnAddress() == (void*)AddrAbs(kOptCtlEndRet))
+    if (g_keyHooks == 1 && section == kControlsSection && _ReturnAddress() == (void*)AddrAbs(kOptCtlEndRet))
     {
         try { AddRow(panel); }
         catch (...) { ++g_throws; }
@@ -1108,17 +1148,34 @@ void PingTitleTick()
     g_pingPressed = 0;   /* fold 1: a press on the title screen (no world tick runs there) is not kept for the first frame of play */
     if (g_actionSetUp) return;
     g_actionSetUp = true;
-    if (g_keyHooks != 1 || g_off != 0) return;
+    if (g_keyHooks != 1) return;
     try { ActionSetUp(true, "the game's start"); }
     catch (...) { ++g_throws; }
 }
 
+#ifdef SW_DEV_BUILD
+unsigned g_testKey = 0;      /* `pingtest key`: the key that counts as held, until g_testKeyUntil */
+DWORD g_testKeyUntil = 0;
+bool ModKeyTestDown(unsigned key) { return g_testKey != 0 && (key == 0 || key == g_testKey) && (long)(::GetTickCount() - g_testKeyUntil) < 0; }
+#endif
 std::string PingTestCommand(const std::string& args)
 {
 #ifdef SW_DEV_BUILD
     std::istringstream is(args);
     std::string verb;
     is >> verb;
+    if (verb == "key")
+    {   /* the first key bound to Chat or Name tags counts as held for <ms>: the road of a press from ModKeyIsDown on, for a game without the keyboard */
+        std::string who; int ms = 0;
+        is >> who >> ms;
+        const int a = who == "chat" ? (int)modkeys::kChat : who == "tags" ? (int)modkeys::kTags : -1;
+        if (a < 0 || ms < 50 || ms > 5000) return "error pingtest: usage key chat|tags <50-5000 ms>";
+        unsigned keys[pingwire::kMaxKeys] = { 0, 0 };
+        if (ModActionKeys(a, keys) < 1) return "error pingtest key: " + who + " has no key";
+        g_testKey = keys[0]; g_testKeyUntil = ::GetTickCount() + (DWORD)ms;
+        DebugLog("[KEYS] TEST-ONLY pingtest key: " + ModKeyShown(keys[0]) + " counts as held for " + N((long long)ms) + " ms");
+        return "ok pingtest key " + who;
+    }
     if (g_off != 0) return "error pingtest: the pings are off after a fault";
     if (verb == "show") { const std::string s = ShowLine(); Log("[PING] pingtest show: " + s); return "ok pingtest show " + s; }
     if (verb == "press")
@@ -1197,4 +1254,45 @@ int PingCameraCorners(float* eye, float* dir12)
     return 1;
 }
 
+int PingMouseRay(float* o, float* d) { return MouseWorldRay(o, d); }
+
+/* ================= the mod's keys, as the player has bound them (ping.h) ================= */
+int ModActionKeys(int action, unsigned* keys)
+{
+    const modkeys::Row& row = modkeys::RowOf(action);
+    if (g_keyHooks == 1 && !g_keyListOff)
+    {
+        const std::string name(row.action);
+        void* e = 0;
+        int n = 0;
+        const int f = FindPod(Ih(), &name, &e);
+        if (f == 1 && e != 0 && KeysPod(Ih(), e, keys, &n) == 1) return n;
+        if (f != 1 || e != 0)
+        {
+            g_keyListOff = true;
+            ErrorLog("[KEYS] reading the game's key list faulted - Chat and Name tags are on their default keys for the rest of this run");
+        }
+    }
+    keys[0] = row.key;
+    return 1;
+}
+std::string ModKeyShown(unsigned key)
+{
+    if (modkeys::IsEnter(key)) return modkeys::ShownKey(key, std::string(), std::string());
+    const std::string word = kIhKeyNameRva == 0 ? (key == modkeys::kKeyInsert ? std::string("Insert") : "key " + N((long long)key)) : KeyWord(key);
+    return modkeys::ShownKey(key, kIhKeyNameRva == 0 ? std::string() : KeyWord(key, 1), word);
+}
+std::string ModActionKeyNames(int action)
+{
+    unsigned keys[pingwire::kMaxKeys] = { 0, 0 };
+    const int n = ModActionKeys(action, keys);
+    std::string s;
+    for (int i = 0; i < n; ++i) s += (i == 0 ? "" : " and ") + ModKeyShown(keys[i]);
+    return n == 0 ? std::string("none") : s;
+}
+std::string ChatKeyName()
+{
+    unsigned keys[pingwire::kMaxKeys] = { 0, 0 };
+    return ModActionKeys(modkeys::kChat, keys) > 0 ? ModKeyShown(keys[0]) : std::string();
+}
 }   /* namespace coop */

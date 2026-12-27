@@ -236,10 +236,58 @@ inline int GroundSidEqual(const char* a, const char* b)
     for (; a[i] != 0 && b[i] != 0; ++i) if (a[i] != b[i]) return 0;
     return a[i] == b[i] ? 1 : 0;
 }
+/* the key text of `p` (GroundKeyCompose's form); 1 = it fits */
+inline int GroundKeyText(const GroundKeyParts& p, char* out, int cap)
+{
+    if (out == 0 || cap <= 0) return 0;
+    out[0] = 0;
+    if (cap > kGroundKeyBodyCap) cap = kGroundKeyBodyCap;
+    int at = GroundAppendStr(out, cap, 0, "G|");
+    at = GroundAppendStr(out, cap, at, p.sid);
+    at = GroundAppendStr(out, cap, at, "@");
+    at = GroundAppendLong(out, cap, at, (long)p.sx);
+    at = GroundAppendStr(out, cap, at, ",");
+    at = GroundAppendLong(out, cap, at, (long)p.sy);
+    at = GroundAppendStr(out, cap, at, "@");
+    at = GroundAppendLong(out, cap, at, p.x10);
+    at = GroundAppendStr(out, cap, at, ",");
+    at = GroundAppendLong(out, cap, at, p.z10);
+    at = GroundAppendStr(out, cap, at, ",");
+    at = GroundAppendLong(out, cap, at, p.y10);
+    if (at >= 0 && p.sid[0] != 0) return 1;
+    out[0] = 0;
+    return 0;
+}
 /* 1 = the same key (every component equal). */
 inline int GroundKeySame(const GroundKeyParts& a, const GroundKeyParts& b)
 {
     return (GroundSidEqual(a.sid, b.sid) && a.sx == b.sx && a.sy == b.sy && a.x10 == b.x10 && a.z10 == b.z10 && a.y10 == b.y10) ? 1 : 0;
+}
+/* WHICH OBJECT: the five words of an object's own hand (type, container, stamp, index, serial - the engine gives a new object new ones).
+   An item that slides stays the same object at the same address however far it goes; an address given to another object carries other
+   words. ok 0 = not read, or the object has no hand of its own: then only the address and the place can tell. */
+struct ObjId { unsigned int w[5]; int ok; ObjId() : ok(0) { for (int i = 0; i < 5; ++i) w[i] = 0; } };
+inline ObjId ObjIdOf(int readOk, const unsigned int* w5)
+{
+    ObjId o;
+    if (readOk == 0 || w5[0] == 0xBu || (w5[1] | w5[2] | w5[3] | w5[4]) == 0) return o;   /* 0xB: the hand type of an empty hand */
+    for (int i = 0; i < 5; ++i) o.w[i] = w5[i];
+    o.ok = 1;
+    return o;
+}
+/* 1 = both known and not the same: two objects, whatever address and place say */
+inline int ObjIdDiffer(const ObjId& a, const ObjId& b)
+{
+    if (a.ok == 0 || b.ok == 0) return 0;
+    for (int i = 0; i < 5; ++i) if (a.w[i] != b.w[i]) return 1;
+    return 0;
+}
+/* 1 = both known and the same */
+inline int ObjIdSame(const ObjId& a, const ObjId& b)
+{
+    if (a.ok == 0 || b.ok == 0) return 0;
+    for (int i = 0; i < 5; ++i) if (a.w[i] != b.w[i]) return 0;
+    return 1;
 }
 /* The squared distance in tenths when the sid is the same, else -1. The sector is NOT compared: two items either
    side of a sector line 0.1 units apart are near. */
@@ -351,7 +399,8 @@ inline void GroundKeyPos(const GroundKeyParts& p, float* xyz)
 const unsigned int kGroundReasonTag = 0x31444E47u;
 const int kGroundReasonNotHolder = 1, kGroundReasonNotFound = 2;
 /* inv5p1 fold (review-inv5p1 6/7): 3 = the holder is handing that item over (or picking it up) right now - ask again later;
-   4 = the holder has the item but cannot read its fields or pack. Neither ever removes the requester's copy. */
+   4 = the holder has the item but cannot read its fields or pack. Neither ever destroys the requester's copy: asked again, and at the
+   bound the item goes back on the requester's ground where it lay (groundshow.h). */
 const int kGroundReasonBusy = 3, kGroundReasonUnreadable = 4;
 /* 5 = no item on the holder's ground carries the TAKE's name and the holder does not know that name left (a game started
    again keeps no names) - the requester asks again and then keeps its copy; it never removes it (coopgshow::SettleAction). */

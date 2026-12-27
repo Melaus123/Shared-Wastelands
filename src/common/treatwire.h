@@ -4,7 +4,7 @@
  * treatment is erased and the medic starts again. The medic's game sends what the copy now holds, and the owner raises
  * its own character's values to it (never lowers them); its next STATE then carries the treatment to every copy.
  *
- *   uid u32 | n u8 (1..kTreatMaxParts) | n x (f32 bandageLevel, f32 splintLevel)
+ *   uid u32 | n u8 (1..kTreatMaxParts) | n x (f32 bandageLevel, f32 splintLevel), the parts in wire order (partorder.h)
  *
  * Pure: no engine memory, no Windows; the offline suite hits the same bytes. C++03 (VS2010 v100).
  */

@@ -65,6 +65,36 @@ inline int RemovalIsUnload(int justUnloaded, int reasonClass, int deadState)
 /* T-1262: 1 = the engine burned the body in a corpse furnace ('incinerated or cooked'), 0 = any other reason or none. */
 inline int RemovalIsBurn(const char* r) { return EngineRemovalReasonClass(r) == kReasonFinal ? 1 : 0; }
 
+/* 1 = the removal ends the BODY itself for good: it rotted away ('corpse decayed'), was eaten up ('eaten') or was burned ('incinerated or
+   cooked'). 0 = every other removal: the body, or the person, is only put away or removed for a reason of its own. */
+inline int RemovalEndsBody(const char* r)
+{
+    return (ReasonIs(r, "corpse decayed") || ReasonIs(r, "eaten") || ReasonIs(r, kIncineratedOrCooked)) ? 1 : 0;
+}
+
+/* 1 = A DEAD PERSON'S BODY IS OVER, SO HIS SQUAD'S LIST MAY LET HIM GO (store.cpp StoreDeadBodyEnded: his uid goes on the squad's gone list, as
+   a death seen live puts it there). Without it a person whose death this game did not see - he was dead already when his squad was loaded or
+   taken over - stays listed with no body for good, and the world server sends the whole squad back after each of its writes.
+   Only when all of these hold: the removal ends the body (RemovalEndsBody; the engine's unload flag only with the burn, which always sets
+   it), Character::hasDied reads dead at that moment (deadState 1; a person eaten alive, 0, and an unread one, -1, stay listed), this game
+   runs the person (a copy's end is its runner's to report), he is no player's character, and no other game runs the squad
+   (asked for a body named by his handle; a person whose uid this game owns is its own to report, whoever writes the squad).
+   The engine's removals of a character, one by one:
+     'corpse decayed', 'eaten', 'incinerated or cooked'         the body ends: yes, when dead;
+     'corpse unloaded'                                          a corpse in an area put to sleep: its squad's record keeps the body: no;
+     'ZoneMapContent::deactivate', 'delayedSpawningChecks'      an area put to sleep, a spawn put off: the person stays: no;
+     'wandered out of zone', 'leader wandered out of zone'      the squad walk; its deleted people have their own road (RemovalIsWanderGone): no;
+     'platoon destructor'                                       a whole squad put away, its corpses with it: no;
+     'createRandomSquad', '_putTheSpecialCharactersInNewSquads' never stood in the world: no;
+     'duplicate named character removed'                        a second body; the person lives on: no;
+     any other reason, or none                                  not known to end the body: no. */
+inline int DeadBodyGone(const char* reason, int justUnloaded, int deadState, int runsPerson, int playersPerson, int otherRunsSquad)
+{
+    if (RemovalEndsBody(reason) == 0 || deadState != 1) return 0;
+    if (justUnloaded != 0 && RemovalIsBurn(reason) == 0) return 0;
+    return (runsPerson != 0 && playersPerson == 0 && otherRunsSquad == 0) ? 1 : 0;
+}
+
 /* The squad walk 0x79BA60's two reasons for a member it DELETES (decomp_79ba60.txt:146,157): the walk skips the removal for a squad the
    game keeps (:120-121), and for one it does not keep it ends the body for good - GameWorld::destroy 0x798F50 erases the handle from its
    per-type list (0x2ACC00) and puts the body on the free list; no world data keeps the person. While people of his squad stay awake here,

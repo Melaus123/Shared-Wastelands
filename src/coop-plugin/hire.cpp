@@ -16,12 +16,17 @@
 // No timers and no resends: every message is reliable; a player leaving is the one loss, handled as an event for that player's rows
 // (HireForgetPeer: the requests this game made of it, the promises this game made to it, its messages not yet drained).
 #include "hire.h"
+#include "freshserial.h"    // FreshSerialStage - sbstage zeroserial
 #include "dlglock.h"        // T-1429 s14: the dialogue lock rows a line changes
 #include "dlgsaid.h"        // T-1516 design B: a limited line said is recorded in the world's said table
 #include "addresses.h"
 #include "spawn.h"          // FindSpawned, FindSpawnedUid, MirrorSlot, SafeReadPosition, ForgetContextPlatoon, CopySquadIdCheckHired
 #include "tags.h"           // TagsNoteCopy - a recruit of another player gets that player's name tag
 #include "store.h"          // EngineWritesBlocked, StoreMainThreadId, StoreUnbindPlatoon
+#ifdef SW_DEV_BUILD
+namespace coop { int PlatoonHomeHandPod(const void* platoon, unsigned char* out32); int PlatoonHomeTownPod(const void* platoon, void** town); int PlatoonSetHomeTownPod(void* platoon, void* town); }   /* spawn.cpp: `sbstage move worker` */
+#endif
+namespace coop { void HolderGiftTaken(unsigned int uid, int giverSlot); }   /* store.cpp: the person holder table (src/common/personholder.h). MAIN THREAD */
 #include "net/session.h"    // IsUidMine, TakeLocalOwner, ReleaseLocalOwner, SendHire
 #include "playerfaction.h"  // IsPlayerFaction, IsPeerFaction, LocalPlayerFaction, StandInForSlot
 #include "replicate.h"      // UnpuppetForOwnership, AdoptRemotePuppet, IsDownedCharacter
@@ -1141,7 +1146,7 @@ void Finish(const coophire::HireMsg& m, unsigned int peer)
         ::Faction* hirerFac = Plaus(hirerCopy) ? FactionOfPod(hirerCopy) : 0;
         const int senderSlot = net::PlayerSlotOfKey(peer);
         ::Faction* peerFac = (Plaus(hirerFac) && IsPeerFaction(hirerFac)) ? hirerFac : (senderSlot >= 0 ? StandInForSlot(senderSlot) : 0);
-        void* platoon = Plaus(hirerCopy) ? PlatoonOfPod(hirerCopy) : 0;
+        void* platoon = coophire::HireJoinsHirerSquad(Plaus(hirerCopy) ? 1 : 0, (Plaus(peerFac) && hirerFac == peerFac) ? 1 : 0) != 0 ? PlatoonOfPod(hirerCopy) : 0;
         if (!Plaus(peerFac)) ++g_noPeerFaction;
         /* T-1135: a given character's copy on a third game is in the GIVER's stand-in - it moves to the receiver's stand-in too */
         else if (Plaus(c) && (!IsPeerFaction(FactionOfPod(c)) || (m.giveId != 0 && FactionOfPod(c) != peerFac)))
@@ -1167,6 +1172,7 @@ void Finish(const coophire::HireMsg& m, unsigned int peer)
         net::ReleaseLocalOwner(m.uid, peer, m.gen, "hire");   /* M7a A1 build 1 [a1b1-hi4]: the gen the hirer holds (0 = this game's + 1) */
         WorldStateOnOwnershipReleased(m.uid, c);
         AdoptRemotePuppet(m.uid);
+        ResurrectLeftForGood(m.uid, m.giveId != 0 ? "given to another player" : "hired by another player");   /* before this game's save: a crash in between must not undo him */
         released = 1; ++g_released;
     }
     if (released == 1 && m.giveId != 0) GiveDoneSeen(m.uid, m.giveId);   /* T-1135: the giver's game saves too */
@@ -1495,6 +1501,16 @@ void DlgSaidAtMarkRead(void* dlg, void* line)
     coop::DlgSaidAtMark(line, read != 0 ? (void*)person : 0, read != 0 ? (void*)target : 0, read);
 }
 
+/* A line another game's character starts here by itself: nothing of it runs, or only its slave actions - then
+   the original runs once, on the thread the engine chose, on the private copy of the line TalkCopyLineRefused filled. true = handled.
+   ANY THREAD. */
+bool CopyLineHandled(void* dlg, void* line, void* a3, void* a4)
+{
+    TalkCopyPart part;
+    if (!TalkCopyLineRefused(dlg, line, &part)) return false;
+    if (part.run != 0) DoActionsWithLocks(dlg, (void*)part.line, a3, a4, 0);   /* its lock lists are empty; the rank note (action 35) is kept */
+    return true;
+}
 void detour_doActions(void* dlg, void* line, void* a3, void* a4)
 {
     if (coop::DlgSaidMarked(line)) DlgSaidAtMarkRead(dlg, line);   /* T-1516 review 2: a limited line the engine just marked - recorded with this conversation's hearer */
@@ -1514,8 +1530,14 @@ void detour_doActions(void* dlg, void* line, void* a3, void* a4)
         if (PeaceTalkAttackLine(dlg, line, 1)) return;   /* T-1194 (T2029): peace - the same drop off the main thread */
         if (JoinHandOffLine(dlg, line)) return;   /* T-980: the same hand-off when the join line runs off the main thread */
     }
+    /* both threads, after every road above: a line another game's character starts here by itself runs on its own game, which also sends
+       what it does to a character this game runs. Its said mark was recorded at the entry like any line's. */
+    if (CopyLineHandled(dlg, line, a3, a4)) return;
+    TalkCopyPart own;
+    const bool part = TalkListenerPartTaken(dlg, line, &own);   /* both threads: what this game's speaker does to another game's listener goes to that game */
     void* const s6Target = TalkS6LeaderTarget(dlg, line);   /* P26s6 S6-3: resolved before the line runs (it may end the conversation) */
-    DoActionsWithLocks(dlg, line, a3, a4, 0);   /* T-1429 s14: the original, with the NPC's dialogue lock rows it changes sent */
+    if (part) DoActionsWithLocks(dlg, (void*)own.line, a3, a4, 0);   /* the line without that part */
+    else DoActionsWithLocks(dlg, line, a3, a4, 0);   /* T-1429 s14: the original, with the NPC's dialogue lock rows it changes sent */
     if (s6Target != 0) TalkS6LeaderOrder(dlg, s6Target);   /* P26s6 S6-3: the walk-over the engine gives a player target */
 }
 
@@ -1905,12 +1927,13 @@ void GiveSendOffer(const GiveArmed& a)
     GiveReadUids(a.uids, &reasons, &names);
     const bool inWorld = GiveReceiverInWorld(a.slot);
     const bool busy = g_giveOut.offerId != 0;
-    const swgive::ButtonView v = swgive::ButtonFor(reasons, names, GiveOwnCount(), inWorld, busy);
+    const int own = GiveOwnCount();
+    const swgive::ButtonView v = swgive::ButtonFor(reasons, names, own, inWorld, busy);
     const std::string who = "slot " + N(a.slot) + " uids=[" + GiveUids(a.uids) + "] (" + a.from + ")";
     if (v.state != swgive::kButtonLit)
     {
         ++g_giveNotSent;
-        const std::string why = !v.line.empty() ? v.line : busy ? std::string("an offer of this player's still waits") : !inWorld ? std::string("that player is not in the world")
+        const std::string why = !v.line.empty() ? v.line : !names.empty() && (int)names.size() >= own ? std::string("it would leave this player with no character") : busy ? std::string("an offer of this player's still waits") : !inWorld ? std::string("that player is not in the world")
                               : std::string("nothing to give, or over ") + N(swgive::kGiveMax) + " characters";
         DebugLog("[GIVE] offer to " + who + " NOT sent: " + why);
         return;
@@ -2088,6 +2111,7 @@ void GiveTakeAll(const swgive::GiveMsg& offer, const std::vector<unsigned int>& 
         if (rec == 1) ForgetEmptiedCopySquad(oldPlatoon); else ++g_recruitRefused;
         const int joined = (rec == 1 && inPlayerFaction) ? 1 : 0;
         const unsigned int hirerUid = joined ? SquadHirerUid(c, uid) : 0u;
+        if (inPlayerFaction) HolderGiftTaken(uid, offer.giverSlot);   /* said to the world server before the giver's game lets him go */
         d.hirerUid = hirerUid; d.taken = 1; d.joined = joined; d.gen = net::MineGenOf(uid);
         if (Send(d, net::kHireNoAsker)) ++g_doneOut;   /* taken: to every game (coophire::HireDoneToEveryGame) */
         DebugLog("[GIVE] take " + who + " uid=" + N(uid) + " recruit=" + N(rec) + " joined=" + N(joined) + " squadMate=" + N(hirerUid)
@@ -2534,7 +2558,10 @@ char detour_recruit(void* pi, ::Character* c, bool edit)
     const bool onMain = mt != 0 && ::GetCurrentThreadId() == mt;
     const std::string leftSquad = (onMain && wasFac != 0 && wasInMine == 0) ? LeftSquadId(c) : std::string();   /* T-1429: the squad the person leaves (main thread) */
     void* const leftPlatoon = (!onMain && wasFac != 0 && wasInMine == 0) ? LeftSquadPlatoon(c) : 0;   /* T-1429: off the main thread its squad, for the queue's drain */
+    std::string listedIn;
+    const unsigned int listedUid = !leftSquad.empty() ? UidKeepUnnumberedListing(c, &listedIn) : 0u;   /* a person with no number yet: the number another squad's record has for him */
     const char rc = g_recruitOrig(pi, c, edit);
+    if (rc != 0 && listedUid != 0 && IsPlayerFaction(FactionOfPod(c))) StoreUidKeepLeft(listedIn, listedUid);   /* that record stops listing him */
     if (rc != 0 && !leftSquad.empty() && IsPlayerFaction(FactionOfPod(c))) StoreUidKeepLeft(leftSquad, FindSpawnedUid(c));   /* T-1429: every recruit (a hire on either game, a dialogue join): the old squad's record stops listing the person */
     if (mt != 0 && ::GetCurrentThreadId() == mt) EngineRecruitSettle(c, Plaus(c) ? FindSpawnedUid(c) : 0u, wasInMine, g_ownRecruitDepth, rc != 0 ? 1 : 0, false, ret, wasFac, talkOpen);
     else if (g_ownRecruitDepth > 0) ++g_engVerdict[recruitguard::kEngineRecruitOwnRoad];   /* the main thread before its id is known: one of this file's roads, which tells the other games itself */
@@ -3402,17 +3429,24 @@ std::vector<std::string> g_ssMadeSids;   /* the squads splitsquad made in this l
 int g_ssAt = 0; float g_ssAtX = 0.0f, g_ssAtZ = 0.0f;   /* `at <x> <z>`: the new squad is made there and its members are put on the ground there */
 long long g_ssRuns = 0, g_ssRefused = 0;
 
-/* POD only (C2712): the engine call; 0 = faulted or no squad made */
-void* SsSpawnEmptySquadPod(void* faction, const Ogre::Vector3* pos, void** activeOut)
+/* POD only (C2712): the engine call; 0 = faulted or no squad made. templateGd: the squad template's GameData, 0 = the engine takes its
+   'blank squad' */
+void* SsSpawnEmptySquadPod(void* faction, void* templateGd, const Ogre::Vector3* pos, void** activeOut)
 {
     *activeOut = 0;
     __try
     {
-        void* platoon = ((SsSpawnEmptySquadFn)(Base() + (uintptr_t)kSsSpawnEmptySquadRva))(faction, 0, true, pos);
+        void* platoon = ((SsSpawnEmptySquadFn)(Base() + (uintptr_t)kSsSpawnEmptySquadRva))(faction, templateGd, true, pos);
         if (Plaus(platoon)) *activeOut = *(void**)((char*)platoon + kSsActivePlatoonOff);
         return platoon;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *activeOut = 0; return 0; }
+}
+/* POD only: the template a squad was made from (Platoon +0x108), 0 = none or unread */
+void* SsTemplateOfPod(const void* platoon)
+{
+    __try { void* const gd = *(void* const*)((const char*)platoon + 0x108); return Plaus(gd) ? gd : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 /* POD only: the squad's id ("<faction name>_<number>"); 0 = faulted */
 int SsPlatoonSidPod(const void* platoon, std::string* out)
@@ -3465,7 +3499,7 @@ std::string SsRun(int n)
     }
     const std::string fromSid = SsSid(sv.platoon);
     void* newAp = 0;
-    void* newPlatoon = SsSpawnEmptySquadPod((void*)f, &pos, &newAp);
+    void* newPlatoon = SsSpawnEmptySquadPod((void*)f, 0, &pos, &newAp);
     if (!Plaus(newPlatoon) || !Plaus(newAp)) return SsRefuse("Faction::spawnEmptySquad made no squad (platoon " + N((long long)(uintptr_t)newPlatoon) + ")");
     std::string uidList;
     int moved = 0;
@@ -3507,15 +3541,15 @@ std::string SsRun(int n)
 } // namespace
 
 /* TEST-ONLY (`spawncontainer new`, spawn.cpp SpawnTemplate): a fresh empty squad of faction f at pos, made by the engine's
-   Faction::spawnEmptySquad as splitsquad makes one (no template, permanent). *activeOut = its ActivePlatoon (0 when none),
+   Faction::spawnEmptySquad as splitsquad makes one (permanent), from templateGd (0 = no template). *activeOut = its ActivePlatoon (0 when none),
    *sid = its id ("?" when unread). 1 made, 0 not (*why says why). MAIN THREAD. */
-int SpawnEmptySquadFor(::Faction* f, const Ogre::Vector3& pos, void** activeOut, std::string* sid, std::string* why)
+int SpawnEmptySquadFor(::Faction* f, const Ogre::Vector3& pos, void* templateGd, void** activeOut, std::string* sid, std::string* why)
 {
     *activeOut = 0; *sid = "?"; *why = "";
     if (kSsSpawnEmptySquadRva == 0) { *why = "Faction_spawnEmptySquad is not in the address table"; return 0; }
     if (!Plaus(f)) { *why = "no faction"; return 0; }
     void* ap = 0;
-    void* platoon = SsSpawnEmptySquadPod((void*)f, &pos, &ap);
+    void* platoon = SsSpawnEmptySquadPod((void*)f, templateGd, &pos, &ap);
     if (!Plaus(platoon) || !Plaus(ap)) { *why = "Faction::spawnEmptySquad made no squad (platoon " + N((long long)(uintptr_t)platoon) + ")"; return 0; }
     if (kSsPlatoonSidRva != 0) *sid = SsSid(platoon);
     *activeOut = ap;
@@ -3886,20 +3920,214 @@ void JoinSquadDrain()
     CommandStatusLate(JsRun());
 }
 
+/* TEST-ONLY lever `hiretest dismiss split:<k> | squadof:<squad id>|newest | uid:<n> | made:<label> | name:<Name> [<faction>]` (the DEV build's only:
+   command_channel.cpp), MAIN THREAD: ONE living character of this player's own is dismissed as the squad screen's DRAG HERE TO DISMISS does it
+   (0x48EFA0): a NEW permanent squad of the world faction (Faction::spawnEmptySquad) and him moved into it - here by Character vt+0xA0 setFaction
+   with that squad given (SetFactionPod), which takes him out of his old squad. The one difference: the game makes that squad from its "Wandering
+   Squad" template, whose AI walks off; this one has no template (SpawnEmptySquadFor), so it has no package that walks it away, and the squad's
+   permanent byte is read back and said (kept=1), since the game discards a squad without it at an area unload. split:<k>: the first living member
+   of the k-th squad `splitsquad` made in this life. <faction>: a world faction's id or name (kDmFaction, the one the game's own dismissal uses,
+   when none is given); never a player's. Refused for a copy, a dead one, and this player's only living character. The verb only ARMS it;
+   DismissDrain runs it at the K2 safe point (combat.cpp, the AI worker paused). One `[HIRE] hiretest dismiss` line (his handle and squad before
+   and after); the result replaces `ok hiretest dismiss armed` in the status file. */
+int OwnSquadKillPick(const std::string& which, unsigned int* uid, std::string* label);   /* store.cpp (ownstore.h): a living member of an own squad */
+namespace {
+const char* const kDmFaction = "1233-gamedata.base";
+int g_dmArmed = 0, g_dmWaits = 0;
+long long g_dmRuns = 0;
+std::string g_dmWho, g_dmFaction;
+std::string DmRefuse(const std::string& why)
+{
+    DebugLog("[HIRE] hiretest dismiss REFUSED - " + why);
+    return "error hiretest dismiss: " + why;
+}
+/* Platoon+0x115, the permanent byte spawnEmptySquad writes: 1 set, 0 clear, -1 unread. POD, guarded */
+int DmPermanentPod(const void* platoon)
+{
+    __try { return *(const unsigned char*)((const char*)platoon + 0x115) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* 1 = *uid set, 0 = refused (*why) */
+int DmPick(const std::string& who, unsigned int* uid, std::string* why)
+{
+    if (who.compare(0, 6, "split:") == 0)
+    {
+        const int k = std::atoi(who.c_str() + 6);
+        if (k < 1 || (size_t)k > g_ssMadeSids.size()) { *why = "split:<k> - splitsquad made " + N((long long)g_ssMadeSids.size()) + " squad(s) in this life"; return 0; }
+        return OwnSquadKillPick(g_ssMadeSids[(size_t)k - 1], uid, why);
+    }
+    if (who.compare(0, 8, "squadof:") == 0) return OwnSquadKillPick(who.substr(8), uid, why);
+    if (who.compare(0, 4, "uid:") == 0) { *uid = (unsigned int)std::strtoul(who.c_str() + 4, 0, 10); *why = "uid"; return *uid != 0 ? 1 : 0; }
+    const int r = LeverNameUid(who, uid, why);
+    if (r == 0) *why = "'" + who + "' names nobody (split:<k>, squadof:<id>, uid:<n>, made:<label>, name:<Name>)";
+    return r == 1 ? 1 : 0;
+}
+std::string DmRun()   /* MAIN THREAD (the K2 safe point, the AI worker paused). The status text. */
+{
+    if (StoreMainThreadId() == 0 || StoreMainThreadId() != ::GetCurrentThreadId()) return DmRefuse("not on the main thread");
+    unsigned int uid = 0; std::string label;
+    if (DmPick(g_dmWho, &uid, &label) != 1) return DmRefuse(label);
+    ::Character* const c = FindSpawned(uid);
+    ::Faction* const own = Plaus(c) ? FactionOfPod(c) : 0;
+    if (!Alive(c) || !net::IsUidMine(uid) || !IsPlayerFaction(own) || IsPeerFaction(own)) return DmRefuse("uid=" + N(uid) + " is not a living character of this player's own");
+    int others = 0;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* o = 0;
+        if (MirrorSlot(i, &u, &o) && u != 0 && u != uid && Plaus(o) && net::IsUidMine(u) && Alive(o) && FactionOfPod(o) == own) ++others;
+    }
+    if (others == 0) return DmRefuse("uid=" + N(uid) + " is this player's only living character");
+    ::Faction* const to = RelationsNpcFaction(g_dmFaction);
+    if (!Plaus(to)) return DmRefuse("no world faction '" + g_dmFaction + "'");
+    Ogre::Vector3 pos(0.0f, 0.0f, 0.0f);
+    if (!SafeReadPosition(c, &pos)) return DmRefuse("uid=" + N(uid) + " has no readable position");
+    ObjId a, b;
+    const bool aRead = CaptureObjId(c, &a);
+    void* const from = TsListedPod(c);
+    const int before = TsCountPod(from);
+    void* newAp = 0; std::string newSid, why;
+    if (SpawnEmptySquadFor(to, pos, 0, &newAp, &newSid, &why) != 1) return DmRefuse("no new squad: " + why);
+    SquadView nv;
+    const int kept = (ReadSquadAt(newAp, &nv) == 1 && Plaus(nv.platoon)) ? DmPermanentPod(nv.platoon) : -1;
+    if (kept != 1) return DmRefuse("the new squad '" + newSid + "' is not permanent (kept=" + N(kept) + "): the game may discard it; nobody moved");
+    if (SetFactionPod(c, to, newAp) == 0) { ++g_setFactionFault; return DmRefuse("setFaction FAULTED on uid=" + N(uid)); }
+    const bool bRead = CaptureObjId(c, &b);
+    ++g_dmRuns;
+    const int joined = TsListedPod(c) == newAp ? 1 : 0;
+    char at[80];
+    _snprintf(at, 79, " pos=%.0f,%.0f,%.0f", pos.x, pos.y, pos.z); at[79] = 0;
+    const std::string body = "uid=" + N(uid) + " to='" + FactionName(to) + "' left=" + N(FactionOfPod(c) == to ? 1 : 0) + " into='" + newSid + "' joined=" + N(joined)
+                             + " kept=" + N(kept) + at + " old=" + (aRead ? TsHand(a) : std::string("unread")) + " new=" + (bRead ? TsHand(b) : std::string("unread"))
+                             + " squadHad=" + N(before) + " others=" + N(others) + " runs=" + N(g_dmRuns);
+    if (FactionOfPod(c) != to || joined != 1) return DmRefuse("not in the new squad of that faction after setFaction: " + body);
+    DebugLog("[HIRE] hiretest dismiss " + body);
+    return "ok hiretest dismiss " + body;
+}
+} // namespace
+
+std::string DismissArm(const std::string& arg)
+{
+    std::istringstream is(arg);
+    std::string who, rest;
+    is >> who;
+    std::getline(is, rest);
+    while (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+    if (who.empty()) return DmRefuse("usage hiretest dismiss split:<k> | squadof:<squad id>|newest | uid:<n> | made:<label> | name:<Name> [<faction>]");
+    g_dmWho = who; g_dmFaction = rest.empty() ? std::string(kDmFaction) : rest; g_dmWaits = 0; g_dmArmed = 1;
+    return "ok hiretest dismiss armed " + who + " (runs at the next safe point; the result replaces this line)";
+}
+
+void DismissDrain()
+{
+    if (g_dmArmed == 0) return;
+    if (EngineWritesBlocked())
+    {
+        if (++g_dmWaits > kSsWaitMax) { g_dmArmed = 0; CommandStatusLate(DmRefuse("engine writes stayed blocked for " + N(kSsWaitMax) + " safe points")); }
+        return;
+    }
+    g_dmArmed = 0;
+    CommandStatusLate(DmRun());
+}
+
 /* TEST-ONLY lever `sbstage` (the verb is the DEV build's only: command_channel.cpp). It calls and changes no decision - each part only
    stretches a window real play has. `sbstage echohold <s>` and `sbstage sweephold gone | after <s>` are store.cpp's (SbStageEchoArm /
    SbStageSweepArm, beside CreateUnknownSquad). `sbstage move nearest` is armed here and run by SbStageMoveDrain at the K2 safe point
    (combat.cpp, the AI worker paused), as twinsquad runs: one living person this game runs, of a world (non-player) faction, listed in a
    squad X whose record here is the world server's stored copy (SbCopyStoredHere) - the nearest such person to this game's first living
-   player-faction character - is added to a NEW squad of his faction (Faction::spawnEmptySquad, SpawnEmptySquadFor) through that squad's
+   player-faction character - is added to a NEW squad of his faction (Faction::spawnEmptySquad, SpawnEmptySquadFor), made from X's template
+   as the engine's own split makes one (0x79B620 passes the old squad's +0x108), through that squad's
    own add (ActivePlatoon vtable slot +0x10, TsApAddPod) while still listed in X: the routine removes him from X itself, as the engine's
-   refugee step does. [SBSTAGE] move lines; the result replaces `ok sbstage move armed` in the status file. */
+   refugee step does. [SBSTAGE] move lines; the result replaces `ok sbstage move armed` in the status file. A squad made so has no
+   behaviours, as the engine's own split leaves it, and its person stands 'Aimless'. `sbstage move worker` makes a squad that works: the
+   person is on his feet with a goal, of a roaming squad with no home building (sbshold::WorkerFits), and is not its leader; the new squad
+   gets the template's behaviours (CopyOwnerSquadSetup) and the old squad's home town before he comes in, and as many of his squadmates
+   follow him as the engine's own rule needs to count the squad as whole (sbshold::WorkerMoveCount). Each `worker` of a game run takes
+   another faction. */
 std::string SbStageEchoArm(int sec);            /* store.cpp */
 std::string SbStageSweepArm(int afterS);        /* store.cpp: 0 = `gone`, 1..120 = `after <s>` */
 int SbCopyStoredHere(const std::string& wid);   /* store.cpp: 1 = the copy of record wid here is the world server's stored copy */
 namespace {
 int g_sbsMoveArmed = 0, g_sbsMoveWaits = 0;
 long long g_sbsMoveRuns = 0;
+#ifdef SW_DEV_BUILD
+int g_sbsMoveWorker = 0;   /* 1 = the armed move is `worker` */
+std::vector< ::Faction*> g_sbsWorkerFactions;   /* the factions `worker` moved somebody of: the next one takes another faction; only compared, never read through */
+/* POD only: a squad's original size (Platoon +0xA4) and type (+0xA8). 1 read, 0 fault */
+int SbsSizeTypePod(const void* platoon, int* original, int* type)
+{
+    __try { *original = *(const int*)((const char*)platoon + 0xA4); *type = *(const int*)((const char*)platoon + 0xA8); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* POD only: the squad of an ActivePlatoon (+0x78), 0 = none or unread */
+void* SbsPlatoonOfPod(const void* ap)
+{
+    __try { void* const p = *(void* const*)((const char*)ap + 0x78); return Plaus(p) ? p : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the squad's people who can be moved: run here, listed in it, on their feet and free (GiveCharBlock), not its leader. *living: its living people */
+void SbsWorkersOf(const SquadView& sv, std::vector< ::Character*>* out, int* living)
+{
+    out->clear(); *living = 0;
+    for (int i = 0; i < sv.stored; ++i)
+    {
+        ::Character* const c = sv.members[i];
+        if (!Plaus(c) || !Alive(c)) continue;
+        ++*living;
+        const unsigned int u = FindSpawnedUid(c);
+        if (u == 0 || !net::IsUidMine(u) || c == sv.leader || c == sv.acting || TsListedPod(c) != sv.ap || GiveCharBlock(c) != swgive::kBlockNone) continue;
+        out->push_back(c);
+    }
+}
+/* 1 = c is a person `worker` may pick from squad sv, with *goal his goal */
+int SbsWorkerOk(::Character* c, const SquadView& sv, std::string* goal)
+{
+    int original = -1, type = -1, living = 0;
+    unsigned char home[32];
+    if (SbsSizeTypePod(sv.platoon, &original, &type) == 0) return 0;
+    std::vector< ::Character*> able;
+    SbsWorkersOf(sv, &able, &living);
+    if (sbshold::WorkerFits(type, PlatoonHomeHandPod(sv.platoon, home), SsTemplateOfPod(sv.platoon) != 0 ? 1 : 0, original, living) == 0) return 0;
+    int listed = 0;
+    for (size_t i = 0; i < able.size(); ++i) if (able[i] == c) listed = 1;
+    if ((int)able.size() < sbshold::WorkerMoveCount(original) || listed == 0) return 0;
+    goal->clear();
+    return (TaskGoalOfChar(c, goal, 0) && !goal->empty() && *goal != "Aimless") ? 1 : 0;
+}
+int SbsWorkerFactionUsed(::Faction* f)
+{
+    for (size_t i = 0; i < g_sbsWorkerFactions.size(); ++i) if (g_sbsWorkerFactions[i] == f) return 1;
+    return 0;
+}
+/* the new squad, still empty: the template's behaviours, then the old squad's home town. The line's words */
+std::string SbsWorkerSquad(void* newAp, void* fromPlatoon, void* tpl, const std::string& newSid)
+{
+    void* const platoon = SbsPlatoonOfPod(newAp);
+    if (platoon == 0) return "setUp=0 homeTown=unread";
+    const int set = CopyOwnerSquadSetup(platoon, tpl, newSid);
+    void* town = 0;
+    const int read = PlatoonHomeTownPod(fromPlatoon, &town);
+    const std::string t = read != 1 ? std::string("unread") : town == 0 ? std::string("none") : PlatoonSetHomeTownPod(platoon, town) == 1 ? std::string("set") : std::string("NOT set");
+    return "setUp=" + N(set) + " homeTown=" + t;
+}
+/* his squadmates after him: `more` of them added as he was. Their uids */
+std::string SbsWorkerMates(void* fromAp, void* newAp, int more)
+{
+    SquadView sv;
+    if (more <= 0 || ReadSquadAt(fromAp, &sv) != 1) return "none";
+    std::vector< ::Character*> able;
+    int living = 0;
+    SbsWorkersOf(sv, &able, &living);
+    std::string s;
+    for (size_t i = 0; i < able.size() && more > 0; ++i)
+    {
+        const unsigned int u = FindSpawnedUid(able[i]);
+        if (TsApAddPod(newAp, able[i]) == 0 || TsListedPod(able[i]) != newAp) continue;
+        s += (s.empty() ? "" : ",") + N(u); --more;
+    }
+    return (s.empty() ? std::string("none") : s) + (more > 0 ? " missing=" + N(more) : std::string());
+}
+#endif
 std::string SbsMoveRefuse(const std::string& why)
 {
     DebugLog("[SBSTAGE] move -> REFUSED - " + why);
@@ -3913,9 +4141,12 @@ std::string SbsMoveRun()
     ::Character* anchorC = MyHirer(&anchorUid);
     Ogre::Vector3 ap;
     if (anchorC == 0 || !SafeReadPosition(anchorC, &ap)) return SbsMoveRefuse("no own living player-faction character with a readable position");
-    ::Character* mover = 0; ::Faction* moverF = 0; void* fromAp = 0;
+    ::Character* mover = 0; ::Faction* moverF = 0; void* fromAp = 0; void* fromPlatoon = 0;
     unsigned int moverUid = 0; float moverD = -1.0f; int candidates = 0;
     std::string fromWid; Ogre::Vector3 moverPos;
+#ifdef SW_DEV_BUILD
+    std::string workerGoal;
+#endif
     const int cap = MirrorCapacity();
     for (int i = 0; i < cap; ++i)
     {
@@ -3931,20 +4162,48 @@ std::string SbsMoveRun()
         if (wid.empty() || SbCopyStoredHere(wid) != 1) continue;
         Ogre::Vector3 q;
         if (!SafeReadPosition(c, &q)) continue;
+#ifdef SW_DEV_BUILD
+        std::string goal;
+        if (g_sbsMoveWorker != 0 && (SbsWorkerFactionUsed(f) != 0 || SbsWorkerOk(c, sv, &goal) == 0)) continue;
+#endif
         ++candidates;
         const float dx = q.x - ap.x, dz = q.z - ap.z, dist = sqrtf(dx * dx + dz * dz);
         if (moverD >= 0.0f && !(dist < moverD || (dist == moverD && u < moverUid))) continue;
-        mover = c; moverF = f; fromAp = a; moverUid = u; moverD = dist; fromWid = wid; moverPos = q;
+#ifdef SW_DEV_BUILD
+        workerGoal = goal;
+#endif
+        mover = c; moverF = f; fromAp = a; fromPlatoon = (void*)sv.platoon; moverUid = u; moverD = dist; fromWid = wid; moverPos = q;
     }
     if (mover == 0) return SbsMoveRefuse("no living person this game runs in a world squad whose record here is stored (candidates=0)");
     void* newAp = 0; std::string newSid, why;
-    if (SpawnEmptySquadFor(moverF, moverPos, &newAp, &newSid, &why) != 1) return SbsMoveRefuse("no new squad: " + why);
+    void* const fromTpl = SsTemplateOfPod(fromPlatoon);
+    if (SpawnEmptySquadFor(moverF, moverPos, fromTpl, &newAp, &newSid, &why) != 1) return SbsMoveRefuse("no new squad: " + why);
     const int fromBefore = TsCountPod(fromAp);
     char pb[200];
     _snprintf(pb, 199, "[SBSTAGE] move picked uid=%u dist=%.1f from=%s (members=%d) to=%s anchor=%u candidates=%d", moverUid, moverD, fromWid.c_str(), fromBefore, newSid.c_str(), anchorUid, candidates); pb[199] = 0;
-    DebugLog(std::string(pb));
+    char tsid[128]; tsid[0] = 0;
+    if (fromTpl == 0 || SquadTemplateSidPod(fromPlatoon, tsid, (int)sizeof(tsid)) != 1) { tsid[0] = '?'; tsid[1] = 0; }
+    DebugLog(std::string(pb) + " template='" + tsid + "'");
+#ifdef SW_DEV_BUILD
+    int need = 1;
+    if (g_sbsMoveWorker != 0)
+    {
+        int original = 0, type = 0, made = 0;
+        if (SbsSizeTypePod(fromPlatoon, &original, &type) != 0) need = sbshold::WorkerMoveCount(original);
+        const std::string set = SbsWorkerSquad(newAp, fromPlatoon, fromTpl, newSid);
+        if (SbsSizeTypePod(SbsPlatoonOfPod(newAp), &made, &type) != 0 && sbshold::WorkerMoveCount(made) > need) need = sbshold::WorkerMoveCount(made);
+        DebugLog("[SBSTAGE] move worker uid=" + N(moverUid) + " goal='" + workerGoal + "' to=" + newSid + " " + set + " size=" + N(made) + " people=" + N(need));
+    }
+#endif
     if (TsApAddPod(newAp, mover) == 0) return SbsMoveRefuse("the new squad's add (vtable slot +0x10) FAULTED on uid=" + N(moverUid) + " into " + newSid);
     const int joined = TsListedPod(mover) == newAp ? 1 : 0;
+#ifdef SW_DEV_BUILD
+    if (g_sbsMoveWorker != 0 && joined == 1)
+    {
+        g_sbsWorkerFactions.push_back(moverF);
+        DebugLog("[SBSTAGE] move worker to=" + newSid + " with=" + SbsWorkerMates(fromAp, newAp, need - 1));
+    }
+#endif
     const int fromAfter = TsCountPod(fromAp), toAfter = TsCountPod(newAp);
     ++g_sbsMoveRuns;
     const std::string tail = " counts from=" + N(fromBefore) + "->" + N(fromAfter) + " to=" + N(toAfter) + " runs=" + N(g_sbsMoveRuns);
@@ -3974,11 +4233,16 @@ std::string SbStageCommand(const std::string& arg)
     }
     if (part == "move")
     {
-        if (a1 != "nearest" || !extra.empty()) return "error sbstage move: usage sbstage move nearest";
+#ifdef SW_DEV_BUILD
+        g_sbsMoveWorker = a1 == "worker" ? 1 : 0;
+        if (a1 == "worker") a1 = "nearest";
+#endif
+        if (a1 != "nearest" || !extra.empty()) return "error sbstage move: usage sbstage move nearest | worker";
         g_sbsMoveArmed = 1; g_sbsMoveWaits = 0;
         return "ok sbstage move armed (runs at the next safe point; the result replaces this line)";
     }
-    return "error sbstage: usage sbstage echohold <seconds 0..120> | sweephold gone | sweephold after <seconds 1..120> | move nearest";
+    if (part == "zeroserial") return FreshSerialStage(a1, extra, more);
+    return "error sbstage: usage sbstage echohold <seconds 0..120> | sweephold gone | sweephold after <seconds 1..120> | move nearest | worker | zeroserial next <0..40> | rule on|off";
 }
 
 void SbStageMoveDrain()
@@ -3994,7 +4258,7 @@ void SbStageMoveDrain()
 }
 
 /* T-1552 F2590 (spawn.h): store.cpp CopyApplyOwnerMoves' engine half - the squad made for an owner's split, and the squad's own add */
-int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void** platoonOut, void** apOut, std::string* why)
+int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void* templateGd, void** platoonOut, void** apOut, std::string* why)
 {
     *platoonOut = 0; *apOut = 0; why->clear();
     if (kSsSpawnEmptySquadRva == 0) { *why = "Faction_spawnEmptySquad is not in the address table"; return 0; }
@@ -4002,7 +4266,7 @@ int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void** platoonOut, void** 
     Ogre::Vector3 pos;
     if (!SafeReadPosition(c, &pos)) { *why = "his position did not read"; return 0; }
     void* ap = 0;
-    void* platoon = SsSpawnEmptySquadPod((void*)f, &pos, &ap);
+    void* platoon = SsSpawnEmptySquadPod((void*)f, templateGd, &pos, &ap);
     if (!Plaus(platoon) || !Plaus(ap)) { *why = "Faction::spawnEmptySquad made no squad"; return 0; }
     *platoonOut = platoon; *apOut = ap;
     return 1;

@@ -1,6 +1,7 @@
 /** 
  @file  enet.h
  @brief ENet public header file
+ ALTERED FROM THE ORIGINAL ENET 1.3.18 by this project: every change is marked with the word OURS.
 */
 #ifndef __ENET_ENET_H__
 #define __ENET_ENET_H__
@@ -169,6 +170,7 @@ typedef struct _ENetOutgoingCommand
    enet_uint16  reliableSequenceNumber;
    enet_uint16  unreliableSequenceNumber;
    enet_uint32  sentTime;
+   enet_uint32  firstSentTime;   /* OURS: serviceTime at its first sending (sentTime is the last one's) */
    enet_uint32  roundTripTimeout;
    enet_uint32  queueTime;
    enet_uint32  fragmentOffset;
@@ -324,6 +326,11 @@ typedef struct _ENetPeer
    enet_uint32   unsequencedWindow [ENET_PEER_UNSEQUENCED_WINDOW_SIZE / 32]; 
    enet_uint32   eventData;
    size_t        totalWaitingData;
+   enet_uint32   reliableSent;   /* OURS: sendings of guaranteed commands on this connection, resends included */
+   enet_uint32   reliableLost;   /* OURS: how many of them no answer came to in time (packetsLost, never set back) */
+   enet_uint32   reliableLate;   /* OURS: how many of those had arrived after all (enetresend.h CountsLate) */
+   enet_uint32   resendMost;     /* OURS: the most sendings of one guaranteed command, answered or not, since the reader set it to 0 */
+   enet_uint32   resendOldest;   /* OURS: the longest time (ms) one of them has gone unanswered since its first sending, likewise */
 } ENetPeer;
 
 /** An ENet packet compressor for compressing UDP packets before socket sends or receives.

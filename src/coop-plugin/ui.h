@@ -25,6 +25,7 @@ void InstallUiTitleClose();
 // 1 when InstallUiTitleClose hooked closeTheOtherBits, so an Escape quit at the title screen writes its [EXIT] quit route line
 // (src/common/crashkeep.h; store.cpp prints the start-up's marker from it). ANY THREAD.
 int UiTitleEscGateOn();
+std::string UiLeaveForTitle();   /* MAIN THREAD (store.cpp StoreTitleReturnTick): the leave after a return to the title, host or joined player; how it ended, for the log */
 int UiStartedServerGone();   /* T-1586 gap 1 (F2563): MAIN THREAD - 1 this game started the world server and it has ended, 0 it runs, -1 none started here */
 
 // One token for the [TITLE] periodic title-pump line. Locale-safe: RE_Kenshi imbues a process-wide
@@ -55,10 +56,21 @@ int UiModsAskPoll(int* ticked);
 int UiModsAskTicked(const std::string& worldId);
 int UiModsAskTickStore(const std::string& worldId);
 int UiModsWarnOkClicked();
+// The same question on HOST GAME, before the world is started (ui.cpp ModsTitleAskStart): taken down unanswered when it is still up. MAIN THREAD.
+void UiModsTitleAskDrop(const char* why);
+// The mod's own windows open on the title screen now, read from the windows themselves (swtitle::TitleWindow bits; REPORT A BUG's own
+// are bugreport.cpp's to add). 0 = none. TITLE PUMP.
+int UiTitleWindowsUp();
 int UiModsWarnClose();
 int UiResetBoxShow(const char* title, const char* text);   /* T-36: the reset box in the reset world, MAIN THREAD (store.cpp ResetBoxTick) - 1 built */
 int UiResetBoxOkClicked();                                  /* T-36: 1 = its OK was pressed since the last ask */
 int UiResetBoxClose();                                      /* T-36: taken down - 1 = it was there */
+// THE WORLD WENT BACK TO A SAVE: this player is told once, "<world>" was set back to <when>, with OK, as soon as the world runs in front of
+// them. savedAtUnix = when the loaded SAVE was made (not when it was loaded), 0 = not known (nothing is shown). inSave 0 = the player was
+// not in the world yet when that save was made. The caller
+// decides that this player has not been told yet; a game that hosts shows nothing. MAIN THREAD.
+void UiWorldSetBackNotice(const std::string& world, long long savedAtUnix, int inSave);
+void UiWorldSetBackForget();   /* a line not shown yet is dropped: the player picked again. MAIN THREAD */
 int UiModsWarnHide();
 // ui1 (connection trouble step 2): the small non-blocking notice - on 1 shows `text`, on 0 takes it down. 1 done, 0 refused,
 // -1 a MyGUI throw, -2 a fault. MAIN THREAD only.

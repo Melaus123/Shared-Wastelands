@@ -131,11 +131,11 @@ inline int CarryReadParse(const std::string& args, std::string* tag, int* full)
     return 1;
 }
 
-const int kCarrySetBad = 0, kCarrySetResearch = 1, kCarrySetMap = 2, kCarrySetStanding = 3, kCarrySetRecent = 4, kCarrySetSquadName = 5;
+const int kCarrySetBad = 0, kCarrySetResearch = 1, kCarrySetMap = 2, kCarrySetStanding = 3, kCarrySetRecent = 4, kCarrySetSquadName = 5, kCarrySetMapForm = 6;
 /* `carryset research <techStringID|any>` | `carryset map <townStringID|town name|any> [explored]` | `carryset standing <faction
    stringID or name>` | `carryset recent <townStringID|town name|town list index> 0|1` (T-1580: *explored carries the 0 / 1) |
    `carryset squadname <own squad index|squad stringID> <name>` (T-1580 squad rename: *target the squad, *name the new name - refused
-   when the caller gives no name output). A town, faction or squad name may hold blanks (single blanks kept as typed); the outputs are
+   when the caller gives no name output) | `carryset mapform old|new`. A town is also named by its placed key (<record>@<x>,<z>). A town, faction or squad name may hold blanks (single blanks kept as typed); the outputs are
    untouched on a refusal. */
 inline int CarrySetParse(const std::string& args, std::string* target, int* explored, std::string* name = 0)
 {
@@ -163,6 +163,7 @@ inline int CarrySetParse(const std::string& args, std::string* target, int* expl
     if (kind == "map") { *target = rest; *explored = ex; return kCarrySetMap; }
     if (kind == "standing") { *target = rest; *explored = 0; return kCarrySetStanding; }
     if (kind == "recent") { *target = rest; *explored = ex; return kCarrySetRecent; }
+    if (kind == "mapform" && (rest == "old" || rest == "new")) { *target = rest; *explored = 0; return kCarrySetMapForm; }
     return kCarrySetBad;
 }
 

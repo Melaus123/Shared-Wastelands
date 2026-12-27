@@ -564,16 +564,47 @@ void detour_ccPeriodic(CombatClass* self, float frametime)
 // and its task field serviced every frame by two different functions**, which is F399's whole claim
 // stated as a measurement rather than a decompile.
 //
-// **No gate here, deliberately.** This build only counts. Whether skipping this call for a puppet is
+// **No gate here, deliberately.** The call always runs. Whether skipping it for a puppet is
 // safe depends on everything else the function does, and that is being established separately -
 // shipping the lever in the same commit as the first evidence it is needed would repeat the pattern
 // that produced five attempts against an unmeasured premise.
 //
-// Same thread rules as the detour below: interlocked counters and a pointer scan, nothing else.
+// Same thread rules as the detour below: interlocked counters and a pointer scan; after the call, for a copy that attacks at
+// range, the two numbers of its shown state (AiShowAfterUpdate). It runs on the AI worker thread.
 volatile LONG64 g_afTotal    = 0;   // every AI in the world
 volatile LONG64 g_afTarget   = 0;   // ... only those with a gate slot (suppressed puppets)
 volatile LONG   g_afThreadId = 0;   // **which thread runs it - not established before this build**
 void (*orig_aiUpdate4Frame)(AI*, float) = 0;
+
+// The copies that attack at range (ai_spike.h AiShowRow). Filled by the main thread only while the worker is paused; one row's
+// address may be zeroed at any time (AiShowDrop), and a zeroed row matches nobody.
+AiShowRow       g_aiShow[kAiShowCap];
+volatile LONG   g_aiShowN = 0;
+volatile LONG64 g_aiShowWrites = 0, g_aiShowOther = 0, g_aiShowFaults = 0;
+
+// AI WORKER, right after the engine's update of `self`: the update (1.0.65 0x50E2D0, 1.0.68 0x50ED60) has just copied the shown attack
+// and the goal's value from the running action and goal into the shown state (self +0x18). It does nothing without the object at
+// self +0x10, and copies neither while the shown state's byte +0x41 is set; then nothing is written here either.
+void AiShowAfterUpdate(AI* self)
+{
+    const LONG n = g_aiShowN;
+    for (LONG i = 0; i < n; ++i)
+    {
+        if (g_aiShow[i].brain != (const void*)self) continue;
+        __try
+        {
+            if (*(void* const*)((const char*)self + 0x10) == 0) return;
+            char* const shown = *(char* const*)((const char*)self + 0x18);
+            if (shown == 0 || (const void*)shown != g_aiShow[i].shown) { InterlockedIncrement64(&g_aiShowOther); return; }
+            if (shown[0x41] != 0) return;
+            *(float*)(shown + 0xA0) = g_aiShow[i].attack;
+            *(float*)(shown + 0xAC) = g_aiShow[i].goal;
+            InterlockedIncrement64(&g_aiShowWrites);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { InterlockedIncrement64(&g_aiShowFaults); }
+        return;
+    }
+}
 
 void detour_aiUpdate4Frame(AI* self, float frametime)
 {
@@ -584,6 +615,7 @@ void detour_aiUpdate4Frame(AI* self, float frametime)
     if (self != 0 && FindSlot(self) != 0) InterlockedIncrement64(&g_afTarget);
 
     orig_aiUpdate4Frame(self, frametime);
+    if (self != 0 && g_aiShowN != 0) AiShowAfterUpdate(self);
 }
 
 void detour_aiPeriodic(AI* self, float frametime)
@@ -1477,8 +1509,8 @@ void InstallAiSpike()
                                      : "[DRIVE] AI::periodicUpdate AddHook FAILED");
 
     // P058 / F399 / F400 - the slot next door. **Resolved, checked and reported on its own line, and
-    // its failure is NOT fatal**: this is an instrument, and a missing instrument must not take the
-    // suppression gate down with it. The expected RVA is compared rather than merely printed, for
+    // its failure is NOT fatal**: without it the copies of other games' shooters show no attack
+    // (AiShowAfterUpdate) and the two counters stay 0, but the suppression gate works on. The expected RVA is compared rather than merely printed, for
     // the reason P045 learned the hard way - a counter measuring a different function carries the
     // name of one and the calls of another.
     SW_DEVLOG("[AITICK] resolving AI::frameTick4 ...");
@@ -1488,9 +1520,9 @@ void InstallAiSpike()
              + " = the loaded table's AI_frameTick4 row (table '" + coop::AddrTableName() + "'; resolve_stub slot 141 -"
                " the slot ADJACENT to AI::periodicTick, which is slot 142)");
     if (af == 0)
-        ErrorLog("[AITICK] AI::frameTick4 resolved to 0 - afTotal/afTarget will read 0 and that"
-                 " is THE PROBE FAILING, not the engine declining to run the function. The"
-                 " suppression gate is unaffected.");
+        ErrorLog("[AITICK] AI::frameTick4 resolved to 0 - NOT HOOKED: here another player's shooter shows"
+                 " no attack, so a character he shoots at does not turn on him. afTotal/afTarget read 0"
+                 " for this reason. The suppression gate is unaffected.");
     else
     {
         unsigned char afBefore[8];
@@ -1504,10 +1536,12 @@ void InstallAiSpike()
                  + (e == coop::SUCCESS ? "SUCCESS" : "FAILED")
                  + " prologuePatched=" + Num(afPatched ? 1 : 0)
                  + "  - **patched=0 means the trampoline did NOT arm**, whatever AddHook returned,"
-                   " and afTotal=0 below is the probe rather than the engine.");
-        if (e == coop::SUCCESS && !afPatched)
-            ErrorLog("[AITICK] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED** for"
-                     " AI::frameTick4. Read no conclusion from afTotal/afTarget this run.");
+                   " and afTotal=0 below is the missing hook rather than the engine.");
+        if (e != coop::SUCCESS || !afPatched)
+            ErrorLog(std::string("[AITICK] AI::frameTick4 is NOT HOOKED (AddHook ")
+                     + (e == coop::SUCCESS ? "returned success, but the function's first bytes are unchanged" : "failed")
+                     + "): here another player's shooter shows no attack, so a character he shoots at does not turn on"
+                       " him. Read no conclusion from afTotal/afTarget this run.");
     }
 
     if (cp != 0)
@@ -1561,12 +1595,35 @@ void AiSpikeWorldTeardown()
         g_gated[i].ch = 0;   // mirror1 fold (review-mirror1 #2)
     }
     InterlockedExchange(&g_gatedHigh, 0);   // T-354 fold 1: AFTER the clear - the next world's claims start the mark again
+    AiShowSet(0, 0);   // the shooters' AI addresses go with the world too
     seatwk::SeatWkReset(&g_seatWk);   // T-578 attempt 2: the seated copies' addresses go with the world (a stranger may get one)
 
     SW_DEVLOG(std::string("[DRIVE] world teardown: forgot the watched target (")
              + (hadTarget ? "one was armed" : "none was armed") + ") and " + Num((long long)gated)
              + " AI gate slots; this instance has no player load centre until re-armed - when the configured"
                " role is host or client the mod re-arms itself once a world runs again (AUD)");
+}
+
+// See ai_spike.h.
+void AiShowSet(const AiShowRow* rows, int n)
+{
+    if (rows == 0 || n < 0) n = 0;
+    if (n > kAiShowCap) n = kAiShowCap;
+    InterlockedExchange(&g_aiShowN, 0);
+    for (int i = 0; i < n; ++i) g_aiShow[i] = rows[i];
+    InterlockedExchange(&g_aiShowN, (LONG)n);
+}
+
+void AiShowDrop(const void* brain)
+{
+    if (brain == 0) return;
+    for (LONG i = 0; i < g_aiShowN; ++i)
+        if (g_aiShow[i].brain == brain) InterlockedExchangePointer((PVOID volatile*)&g_aiShow[i].brain, 0);
+}
+
+void AiShowCounts(long long* writes, long long* other, long long* faults)
+{
+    *writes = g_aiShowWrites; *other = g_aiShowOther; *faults = g_aiShowFaults;
 }
 
 } // namespace coop

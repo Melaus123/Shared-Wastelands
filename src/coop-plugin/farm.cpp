@@ -71,6 +71,7 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/seatkeep.h"    /* T-1223: a living person off the list of the cage or bed he is in */
 static swlogbudget::Gate s_rlFarmL172;   /* [FARM] line */
 static swlogbudget::Gate s_rlMnSaid;   /* [FARM] mn line */
 static swlogbudget::Gate s_rlSpSaid;   /* [FARM] sp line */
@@ -474,6 +475,7 @@ SpTakeFn  orig_take = 0;
 SpTakeFn  orig_craftTake = 0;        /* T-1192 (d): the crafting bench's take 0x2B5BB0; 0 = not hooked */
 SpEraseFn orig_erase = 0;
 int g_hkTake = 0, g_hkErase = 0, g_hkCraftTake = 0;
+long long g_seatBack = 0, g_seatFull = 0, g_seatRefused = 0;   /* T-1223, main thread: FarmSeatPutBack */
 volatile LONG64 g_spBenchSeen = 0;   /* T-1192 (d): bench takes seen by detour_craftTake while linked */
 
 /* ANY THREAD: coopfarm::SpotTakeOf for the building (its work slot's step kind) */
@@ -1072,10 +1074,66 @@ unsigned long long SpTakeGate(SpTakeFn orig, int hooked, void* b, void* hand, un
     if (putIn != 0) SpPutInOweNote(key, uid, act, 0);   /* T-1211: this game's own prisoner refused at the put-in - one redo owed */
     return 0;
 }
+/* ANY THREAD, crash-guarded, no engine call: a useable building's own list (+0x3D0) as SpListed walks it - its size, the most it takes
+   and the first `cap` handles (type and four ids each). The handles copied, -1 unreadable. */
+int CageListWalkPod(const void* b, long long* size, int* limit, unsigned int (*out)[5], int cap)
+{
+    *size = -1; *limit = -1;
+    int n = 0;
+    __try
+    {
+        const char* set = (const char*)b + kBldWorkerSet;
+        const char* head = *(const char* const*)(set + 8);
+        *limit = *(const int*)((const char*)b + kBldWorkerLimit);
+        const unsigned long long count = *(const unsigned long long*)(set + 0x10);
+        if (head == 0 || count > 4096) return -1;
+        *size = (long long)count;
+        const char* stack[64];
+        int sp = 0, steps = 0;
+        const char* root = *(const char* const*)(head + 8);
+        if (root != 0 && root != head && *(root + 0x39) == 0) stack[sp++] = root;
+        while (sp > 0 && steps < 4096 && n < cap)
+        {
+            const char* nd = stack[--sp];
+            ++steps;
+            for (int k = 0; k < 5; ++k) out[n][k] = *(const unsigned int*)(nd + 0x20 + 4 * k);
+            ++n;
+            const char* kid[2];
+            kid[0] = *(const char* const*)nd; kid[1] = *(const char* const*)(nd + 0x10);
+            for (int k = 0; k < 2; ++k)
+                if (kid[k] != 0 && *(kid[k] + 0x39) == 0) { if (sp >= 64) return n; stack[sp++] = kid[k]; }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    return n;
+}
+#ifdef SW_DEV_BUILD
+/* MAIN THREAD: the character a handle's type and four ids name (hand::getCharacter on a handle made of handVt, the class word
+   of any live handle, and the ids), and its uid; 0 none */
+unsigned int CageListUidOf(unsigned long long handVt, const unsigned int* w, void** whoOut)
+{
+    unsigned char h[kHandBytes];
+    std::memset(h, 0, sizeof(h));
+    if (whoOut != 0) *whoOut = 0;
+    if (handVt == 0) return 0;
+    std::memcpy(h, &handVt, 8);
+    std::memcpy(h + 8, w, 5 * sizeof(unsigned int));
+    void* who = SpCharOf(h);
+    if (whoOut != 0) *whoOut = who;
+    return (who != 0) ? FindSpawnedUid(who) : 0u;
+}
+unsigned long long CageListWordPod(const void* p)   /* the 8 bytes at p, 0 unreadable */
+{
+    __try { return *(const unsigned long long*)p; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+#endif
 /* the two takes the gate sits on: Building 0xF7FF0 (production machines, torture buildings, furnaces) and the crafting bench's 0x2B5BB0;
    the caller's return address goes to the first-take refusal line (which call site: a work step or a put-in) */
 unsigned long long detour_take(void* b, void* hand)
-{ return SpTakeGate(orig_take, coopfarm::kSpotTakeBuilding, b, hand, (unsigned long long)_ReturnAddress()); }
+{
+    return SpTakeGate(orig_take, coopfarm::kSpotTakeBuilding, b, hand, (unsigned long long)_ReturnAddress());
+}
 unsigned long long detour_craftTake(void* b, void* hand)
 { return SpTakeGate(orig_craftTake, coopfarm::kSpotTakeBench, b, hand, (unsigned long long)_ReturnAddress()); }
 
@@ -2365,6 +2423,73 @@ long long FarmSeatErase(void* useable, const void* hand)
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+#ifdef SW_DEV_BUILD
+/* MAIN THREAD (items.cpp StateDumpCommand): the own list of a cage or torture building - its size, the most it takes and the uids on it
+   (a handle nobody here answers to stands as '?' and its ids); 0 = unreadable */
+int CageListRead(const void* b, long long* size, int* limit, std::vector<std::string>* who)
+{
+    unsigned int on[16][5];
+    const int n = CageListWalkPod(b, size, limit, on, 16);
+    if (n < 0) return 0;
+    const unsigned long long handVt = CageListWordPod((const char*)b + kObjHandle);
+    for (int i = 0; i < n; ++i)
+    {
+        const unsigned int uid = CageListUidOf(handVt, on[i], 0);
+        char t[96];
+        if (uid != 0) std::sprintf(t, "%u", uid);
+        else std::sprintf(t, "?%u.%u.%u.%u", on[i][1], on[i][2], on[i][3], on[i][4]);
+        who->push_back(t);
+    }
+    return 1;
+}
+#endif
+
+/* T-1223: A CAGED SLAVE STAYS IN HIS CAGE. The engine's slave job 172 (SLAVE_GET_IN_MY_MASTERS_CAGE) asks 0x8C9C20 (AI*, the subject's
+   handle, the found cage's handle out; a score, 0 = none; that job alone names it) for a cage of his master with a free place near him,
+   and it does not look whether he sits in one: far from the players he changes cages up to 3.6 times a second, and the other games, which
+   wait for 1.5 s without a change, never show the right cage. */
+unsigned long long kFreeCageRva = 0; static AddrReg kFreeCageRva_reg("AI_findMastersFreeCage", &kFreeCageRva);   /* Steam_1.0.65 0x8C9C20, 1.0.68 0x8CAAF0 (optional:cagehop) */
+unsigned long long kFreeCageHandBldRva = 0; static AddrReg kFreeCageHandBldRva_reg("HandGetBuilding", &kFreeCageHandBldRva);
+typedef float (*FreeCageFn)(void* ai, const void* subject, void* cageOut, void* a4);
+FreeCageFn orig_freeCage = 0;
+int g_hkFreeCage = 0;
+volatile LONG64 g_cageStays = 0;
+/* ANY THREAD, crash-guarded: the person an AI drives (+0x2F8), his inSomething, and the building his held handle (+0x300) names, 0 when
+   it does not stand. 0 unreadable */
+int FreeCageReadPod(const void* ai, const void** who, int* inSomething, const void** cage)
+{
+    *who = 0; *inSomething = 0; *cage = 0;
+    if (kFreeCageHandBldRva == 0) return 0;
+    __try
+    {
+        const char* c = *(const char* const*)((const char*)ai + 0x2F8);
+        if (c == 0) return 0;
+        *who = c;
+        *inSomething = *(const int*)(c + 0x2F8);
+        if (*inSomething == 2 && *(const int*)(c + 0x308) != 0xB)
+            *cage = ((void* (*)(const void*))((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kFreeCageHandBldRva))(c + 0x300);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* THE ENGINE'S AI THREAD */
+float detour_freeCage(void* ai, const void* subject, void* cageOut, void* a4)
+{
+    const void* who = 0;
+    const void* cage = 0;
+    int ins = 0;
+    if (!RoleIsSingle() && FreeCageReadPod(ai, &who, &ins, &cage) != 0 && ins == 2 && cage != 0)
+    {
+        const unsigned int uid = FindSpawnedUid(who);
+        long long size = -1;
+        int limit = -1;
+        const int full = (CageListWalkPod(cage, &size, &limit, 0, 0) >= 0
+                          && swseatkeep::SafePoint(1, 1, FarmWorkerListedPod(cage, who), size, limit) == swseatkeep::kFull) ? 1 : 0;
+        if (swseatkeep::StaysInCage(0, (uid != 0 && !net::IsUidMineAnyThread(uid)) ? 1 : 0, ins, 1, full) != 0) { ::InterlockedIncrement64(&g_cageStays); return 0.0f; }
+    }
+    return orig_freeCage(ai, subject, cageOut, a4);
+}
+
 void InstallFarm()
 {
     if (::InterlockedCompareExchange(&g_fmInit, 0, 0) != 0) return;
@@ -2407,6 +2532,8 @@ void InstallFarm()
     g_hkCraftTake = (g_hkErase != 1) ? -3 : (kCraftTakeRva == 0) ? -2
         : ((coop::AddHook((void*)(base + (uintptr_t)kCraftTakeRva), (void*)&detour_craftTake, (void**)&orig_craftTake) == coop::SUCCESS) ? 1 : -1);
     if (g_hkCraftTake != 1) orig_craftTake = 0;
+    g_hkFreeCage = (kFreeCageRva == 0) ? -2
+        : ((coop::AddHook((void*)(base + (uintptr_t)kFreeCageRva), (void*)&detour_freeCage, (void**)&orig_freeCage) == coop::SUCCESS) ? 1 : -1);
     char sh[360];
     std::sprintf(sh, "[SPOT] hooks: worker-set erase %d, take a work spot %d, a crafting bench's take %d (1 installed; -1 failed; -2 no address; -3 skipped), hand::getCharacter %s",
                  g_hkErase, g_hkTake, g_hkCraftTake, kSpHandCharRva != 0 ? "bound" : "MISSING");
@@ -2631,6 +2758,52 @@ int FarmWorkerListedPod(const void* b, const void* c)
     if (SpHandIds((const char*)c + kObjHandle, ids, &isNull) == 0 || isNull != 0) return -1;
     return SpListed(b, ids);
 }
+/* crash-guarded: the building's own take (vt+0x4F8), as setPrisonMode and setBedMode call it: 1 taken, 0 refused, -1 a fault */
+int SeatTakeRun(void* b, const void* c)
+{
+    __try { return ((((SpTakeFn)((*(void***)b)[0x4F8 / 8]))(b, (char*)c + kObjHandle) & 0xFF) != 0) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* MAIN THREAD: the spots this game, as the runner, counts in building b for other characters than uid (T-853 #4) */
+int SpCountedForOthers(void* b, unsigned int uid)
+{
+    char key[64];
+    if (::InterlockedCompareExchange(&g_spCtN, 0, 0) == 0 || ObjectPositionKey(b, key, (int)sizeof(key), 0, 3, 0) == 0) return 0;
+    int n = SpCtCount(key);
+    const int i = SrFind(key, uid);
+    if (i >= 0 && g_spRun[i].counted != 0) --n;
+    return n > 0 ? n : 0;
+}
+/* T-1223, MAIN THREAD at K2 (spawn.cpp SeatBackDrain, the AI worker idle): c, alive and in the cage or bed b, goes back on its list when he
+   is not on it and there is room. 1 put back, 2 the list is full (nobody added), 0 nothing to do or unreadable, -1 the take refused or
+   faulted. ins = his +0x2F8. T-1692: a torture building's prisoner too, on every game that shows him in it: the take guard would refuse a
+   copy and make this game's own wait for the runner's yes, which his put-in had already, so the engine's take runs without it; the spots
+   counted for characters with no copy here count as taken, his own counted one does not (swseatkeep::PlaceKind). */
+int FarmSeatPutBack(void* b, const void* c, int ins, unsigned int uid, long long* size, int* limit)
+{
+    *size = -1; *limit = -1;
+    if (b == 0) return 0;
+    const int take = SpTakeOfBuilding(b);
+    const int place = swseatkeep::PlaceKind(take != coopfarm::kSpotTakeNone ? 1 : 0, (take == coopfarm::kSpotTakeBuilding && ins == 2) ? TortBuildingIs(b) : 0, ins);
+    if (place == swseatkeep::kPassBy || CageListWalkPod(b, size, limit, 0, 0) < 0) return 0;
+    const long long taken = *size + (place == swseatkeep::kPastTheGate ? SpCountedForOthers(b, uid) : 0);
+    const int d = swseatkeep::SafePoint(1, 1, FarmWorkerListedPod(b, c), taken, swseatkeep::PlaceLimit(place, *limit));
+    if (d == swseatkeep::kFull) { ++g_seatFull; return 2; }
+    if (d != swseatkeep::kPutBack) return 0;
+    const int took = (place == swseatkeep::kPastTheGate) ? SpTakeRun(b, (char*)c + kObjHandle) : SeatTakeRun(b, c);
+    if (took != 1 || FarmWorkerListedPod(b, c) != 1) { ++g_seatRefused; return -1; }
+    ++g_seatBack;
+    return 1;
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (jobtest offlist), MAIN THREAD at K2 (spawn.cpp SeatOffListRun): c is taken off the list of the building b he sits in and stays
+   in it - the erase a job's end step makes there (0x3472F0), through the erase detour, so a spot the runner granted him is released as after
+   a real one. The entries erased, 0 when he was not on it. */
+long long FarmOffListRun(void* b, const void* c)
+{
+    return FarmWorkerListedPod(b, c) == 1 ? detour_erase((char*)b + kBldWorkerSet, (char*)c + kObjHandle) : 0;
+}
+#endif
 
 /* T-1361 (F1083) LOG ONLY: the engine's 'built' byte (+0x160, fold #4's guard), -1 unreadable. No C++ object here (C2712). */
 int FmPhysicalRead(void* b)
@@ -3674,6 +3847,9 @@ void ReportFarm()
         std::sprintf(rb, "[FARM] REPORT catchUpLoose[kept,adopted,replaced,full,single,waiting]=%lld,%lld,%lld,%lld,%lld,%ld",
                      (long long)g_tlKept, (long long)g_tlAdopted, (long long)g_tlReplaced, (long long)g_tlFull, (long long)g_tlSingle,
                      (long)::InterlockedCompareExchange(&g_tlN, 0, 0));
+        DebugLog(std::string(rb));
+        std::sprintf(rb, "[FARM] REPORT seatBack[putBack,fullAsks,refused]=%lld,%lld,%lld cageStay[hook,answers]=%d,%lld", g_seatBack, g_seatFull, g_seatRefused,
+                     g_hkFreeCage, (long long)::InterlockedCompareExchange64(&g_cageStays, 0, 0));
         DebugLog(std::string(rb));
     }
     int used = 0, high = 0;

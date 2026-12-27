@@ -161,12 +161,18 @@ enum PanelLayoutId
     kLayNewProfileHint = 16,   /* T-1096 part 3: NEW PROFILE with the hint line under START WITH */
     kLaySpImport = 17,         /* T-1096 part 3: IMPORT FROM SINGLE PLAYER - PROFILES' third dialog (kProfDlgImport) */
     kLayOptionsWorld = 18,     /* GAME OPTIONS in a running world: GAME OPTIONS' rows with a full row for the admin line over DEFAULTS / DONE */
-    kLayCount = 19
+    kLaySaves = 19,            /* SAVES OF <WORLD>, over HOST GAME: the saves, DELETE under them, the status line, BACK / LOAD */
+    kLayCount = 20
 };
 /* Screen 4 (the world dialog) is RESET WORLD? while its dialog number (PanelLayoutOf's profDlg on that screen) is this, else DELETE WORLD?. */
 const int kWorldDlgReset = 3;
 /* ...and STOP WORLD? (a world kept running, picked on HOST GAME) while it is this: DELETE WORLD?'s rows (kLayDeleteWorld). */
 const int kWorldDlgStop = 4;
+/* ...and LOAD SAVE / DELETE SAVE, the two questions of SAVES OF <WORLD>, while it is one of these: DELETE WORLD?'s rows too. */
+const int kWorldDlgLoadSave = 6;
+const int kWorldDlgDeleteSave = 7;
+/* SAVES OF <WORLD>'s screen number (ui.cpp g_panelScreen). */
+const int kScreenSaves = 10;
 /* T-1505: screen 3 (NEW WORLD's dialog) is RENAME WORLD while its dialog number (PanelLayoutOf's profDlg on that screen) is this: the
    same rows (kLayNewWorld), its WORLD NAME box filled with the picked world's name. */
 const int kWorldDlgRename = 5;
@@ -239,6 +245,7 @@ inline int PanelLayoutOf(int screen, int profDlg, int nameHint = 0, int vpnRow =
     if (screen == 5 && vpnRow != 0) return kLayHostingVpn;   /* T-631: HOSTING with its VPN row */
     if (screen == 8) return kLayPassword;   /* T-290: PASSWORD REQUIRED */
     if (screen == 9) return kLayInvite;     /* INVITE FRIENDS, over HOSTING */
+    if (screen == kScreenSaves) return kLaySaves;
     if (screen == 4 && profDlg == kWorldDlgReset) return kLayResetWorld;   /* RESET WORLD? */
     if (screen >= 3 && screen <= 6) return screen;
     return kLayLanding;
@@ -375,6 +382,7 @@ inline const PanelSlot* PanelRowsOf(int layout, int* count)
     case kLayHosting:       s = hosting;  n = (int)(sizeof(hosting) / sizeof(hosting[0]));   break;
     case kLayOptions:       s = options;  n = (int)(sizeof(options) / sizeof(options[0]));   break;
     case kLayOptionsWorld:  s = optionsWorld; n = (int)(sizeof(optionsWorld) / sizeof(optionsWorld[0])); break;
+    case kLaySaves:         /* the list, a button under it, the status line, BACK and an action: PROFILES' rows */
     case kLayProfiles:      s = profiles; n = (int)(sizeof(profiles) / sizeof(profiles[0])); break;
     case kLayDeleteProfile: s = delProf;  n = (int)(sizeof(delProf) / sizeof(delProf[0]));   break;
     case kLayHostHint:      s = hostHint; n = (int)(sizeof(hostHint) / sizeof(hostHint[0])); break;   /* T-201 N1b */
@@ -707,10 +715,10 @@ inline int PanelNetAddrValueW(int innerW, int labelCol, int gap)
 
 /* T-1631 rule 2 - EACH WINDOW AS WIDE AS ITS WIDEST ROW NEEDS, in quarter lines of the game font, so it follows the text size and
    not the screen.  Each is the widest row of that window on the approved page (a 1904x993 window, 32 px rows = 2.25 lines of a
-   14.2 px line), less the frame and the side margins: HOST GAME's five world buttons, JOIN GAME's four list columns, HOSTING's
+   14.2 px line), less the frame and the side margins: HOST GAME's six world buttons, JOIN GAME's four list columns, HOSTING's
    INTERNET ADDRESS row with SHOW and COPY, PROFILES' three columns (740 px windows); GAME OPTIONS' four tabs (600); NEW WORLD's
    WORLD NAME row (440); DELETE WORLD?'s two-line sentence (734); MULTIPLAYER's HOST GAME / JOIN GAME buttons (380).  The windows
-   the page does not show take their family's: INVITE FRIENDS and IMPORT FROM SINGLE PLAYER the list windows', NEW PROFILE and
+   the page does not show take their family's: INVITE FRIENDS, SAVES and IMPORT FROM SINGLE PLAYER the list windows', NEW PROFILE and
    PASSWORD REQUIRED NEW WORLD's, DELETE PROFILE? and RESET / STOP WORLD? DELETE WORLD?'s. */
 inline int PanelLayoutWidthQ(int layout)
 {
@@ -721,7 +729,7 @@ inline int PanelLayoutWidthQ(int layout)
     case kLayNewWorld: case kLayPassword:
     case kLayNewProfile: case kLayNewProfileHint:                  return 113;
     case kLayDeleteWorld: case kLayResetWorld: case kLayDeleteProfile: return 196;
-    default:                                                       return 198;   /* HOST, JOIN, HOSTING, PROFILES, INVITE, IMPORT */
+    default:                                                       return 198;   /* HOST, JOIN, HOSTING, PROFILES, INVITE, IMPORT, SAVES */
     }
 }
 inline int PanelLayoutInnerW(int layout, int lineH) { return (PanelLayoutWidthQ(layout) * (lineH > 0 ? lineH : 1)) / 4; }

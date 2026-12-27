@@ -133,7 +133,7 @@ try {
     # (The build scripts stamp no commit into the binaries, so "built from this tree" is asked the only way the files allow:
     # a source changed - by an edit, a merge or a checkout - after the binary was written means the binary is stale.)
     $bins = @(
-        @{ Dst = 'SharedWastelands.dll';             Src = 'src/coop-plugin/SharedWastelands.dll';             Dirs = @('src/coop-plugin', 'src/common');                                     Walk = $false; Build = 'src\coop-plugin\build.bat' }
+        @{ Dst = 'SharedWastelands.dll';             Src = 'src/coop-plugin/SharedWastelands.dll';             Dirs = @('src/coop-plugin', 'src/common'); Also = @('tools/split_big_sources.py'); Walk = $false; Build = 'src\coop-plugin\build.bat' }
         @{ Dst = 'SharedWastelandsLoader.dll';       Src = 'src/kenshi-loader/SharedWastelandsLoader.dll';     Dirs = @('src/kenshi-loader');                                                Walk = $true;  Build = 'src\coop-plugin\build.bat (it builds the loader too)' }
         @{ Dst = 'SharedWastelandsServer.exe';             Src = 'src/coop-store/SharedWastelandsServer.exe';              Dirs = @('src/coop-store', 'src/coop-plugin/third_party/enet');               Walk = $true; Build = 'src\coop-store\build.bat' }
         @{ Dst = 'SharedWastelandsSetup.exe'; Src = 'src/installer/SharedWastelandsSetup.exe';   Dirs = @('src/installer');                                                    Walk = $true;  Build = 'src\installer\build.bat' }
@@ -144,6 +144,8 @@ try {
         foreach ($d in $b.Dirs) { $allInputDirs.Add($d) }
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { $problems.Add("MISSING: $($b.Src) is not built in this tree - run $($b.Build)"); continue }
         $inputs = @(Get-Tracked $b.Dirs | Where-Object { $_ -match $codeExt -and $_ -notlike 'src/coop-plugin/addresses/*' })
+        # a script that writes sources for the compiler (the parts of store.cpp and items.cpp) is a source as well
+        if ($b.Also) { $inputs = @($inputs + @(Get-Tracked $b.Also)) }
         if ($b.Walk) {
             # what it compiles: its own folder's sources plus every ..\common\*.cpp and ..\coop-plugin\*.cpp its build.bat names
             # (SharedWastelandsServer.exe compiles clockmath/storemeta/cfgtext and the plugin's u8file.cpp), then every header those reach through #include

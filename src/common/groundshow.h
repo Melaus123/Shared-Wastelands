@@ -10,8 +10,10 @@
      GONE     (reason 2: another game took it first) - the units that went in are taken back out of the picker: the pickup never
               happened. Units used or eaten before the answer are counted as a shortfall.
      NOT HOLDER / BUSY / no answer / the link down - asked again (the SAME id; the holder answers a repeat of a TAKE it already
-              granted from the item it keeps), never removed silently. Other refusals (unreadable) are asked again up to kReaskMax
-              times, then the item stays with the picker, counted.
+              granted from the item it keeps), never removed silently. Other refusals are asked again up to kReaskMax times, then
+              the item stays with the picker, counted.
+     UNREADABLE xkReaskMax - the holder has the item and cannot hand it over (a pack whose contents cannot travel whole): ended as BUSY
+              below - back on this game's ground where it lay, so the picker is not left with an emptied copy of it.
      BUSY x12 (T-1181) - kBusyMax busy answers for one pickup (about 4 minutes of re-asks) end it as a GONE ends it: the units go
               back out of the picker - and, the holder still having the item, onto this game's ground where it lay (never this
               game's own drop), so both games show it there. Never kept with the picker: that left it on both games.
@@ -46,7 +48,7 @@ inline int AskAction(int mineNow, int unconfHere, int unconfWaiting, int putEver
 
 /* The holder's answer to a shown TAKE. */
 const int kSgGranted = 1, kSgRemove = 2, kSgOwnDrop = 3, kSgReask = 4, kSgHeldHere = 5, kSgKeepStop = 6;
-const int kReaskMax = 12;   /* an unreadable / other refusal: asked this many times, then the item stays with the picker (counted) */
+const int kReaskMax = 12;   /* an unreadable / other refusal: asked this many times; then unreadable = back on the ground, other = it stays with the picker (counted) */
 const int kBusyMax = 12;    /* T-1181: "busy" answers for one pickup, this one counted, that end it (kSgRemove; ReaskDelayMs: about 4 minutes) */
 /* busySeen (T-1181): the busy answers this pickup has had, this answer included (GrRow.busyTries + 1 on a busy answer; 0 = none) */
 inline int SettleAction(int ok, int reason, int unconfHere, int unconfWaiting, int mineNow, int tries, int busySeen = 0)
@@ -60,7 +62,8 @@ inline int SettleAction(int ok, int reason, int unconfHere, int unconfWaiting, i
     if (reason == coopground::kGroundReasonNotHolder) return (mineNow != 0) ? kSgHeldHere : kSgReask;
     if (reason == coopground::kGroundReasonBusy)   /* the holder's own pickup of it is running: gone or yes next time */
         return (busySeen >= kBusyMax) ? kSgRemove : kSgReask;   /* T-1181: a holder still busy after kBusyMax answers - it ends */
-    return (tries >= kReaskMax) ? kSgKeepStop : kSgReask;
+    if (tries < kReaskMax) return kSgReask;
+    return (reason == coopground::kGroundReasonUnreadable) ? kSgRemove : kSgKeepStop;   /* unreadable: the holder surely has it - put back where it lay */
 }
 
 /* The re-ask delay after `tries` failed asks: 1 s doubling to 30 s. */
@@ -148,5 +151,32 @@ inline int KeptCfSent(int prev, int ok, int sent)
 {
     return (ok != 0 && sent != 0) ? 1 : prev;
 }
+
+/* THE LATE FILL: the holder granted a pack with its contents (`grantedRows` stacks) and the copy that went into the picker's inventory
+   at the pickup held `shownRows` (-1 not read). Empty: this game's ground showed the pack without its contents, and they go into that very
+   copy now. Ops is the engine's side (items.cpp GrLateFillOps):
+     Look()      kLfHere the copy is in the picker's inventory and empty; kLfUsed the player has put things into it; kLfAway it is not
+                 in that inventory any more
+     TakeOut()   the copy out of the inventory, 1 done
+     Fill()      every granted stack into it, 1 all in, 0 not (then none counts)
+     Place()     the copy back into the inventory: 1 in, 0 refused, -1 the engine's add faulted
+     Destroy()   the copy taken out goes
+     TakeAway()  the copy that is somewhere else goes, where it is found
+   Answers PLACED: 1 the picker has the whole pack; 0 it has not - the holder puts the full pack back on the ground, so no empty copy
+   may stay beside it. One with the player's things in it stays: they are the only ones. */
+const int kLfHere = 0, kLfUsed = 1, kLfAway = 2;
+template <class Ops> int LateFill(Ops& o, int grantedRows, int shownRows)
+{
+    if (grantedRows <= 0 || shownRows != 0) return 1;
+    const int at = o.Look();
+    if (at == kLfAway) o.TakeAway();
+    if (at != kLfHere || o.TakeOut() == 0) return 0;
+    const int in = (o.Fill() != 0) ? o.Place() : 0;
+    if (in == 0) o.Destroy();
+    return (in == 1) ? 1 : 0;
+}
+/* A pickup that ends with the item taken back out: 1 = the pack stays with the picker - it was empty when it was picked up (shownRows)
+   and holds something now (rowsNow, -1 not read), and those things are the only ones. */
+inline int PackKept(int shownRows, int rowsNow) { return (shownRows == 0 && rowsNow != 0) ? 1 : 0; }
 
 }   /* namespace coopgshow */

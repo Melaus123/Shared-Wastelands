@@ -39,7 +39,8 @@
    (statewire.h kGodBit) so their AI ignores it too. ADMIN_DONE's num echoes on / off.
    /REVIVE (kOpRevive). The world server keeps every player's fallen list (fallenwire.h Book), so it finds which player's list holds
    the name itself (ReviveResolve) - no search - and hands the job to that player's game, which brings back the newest row of that
-   name on the FALLEN tab's own road (resurrect.cpp), beside one of that player's free living characters. An admin's job is free
+   name on the FALLEN tab's own road (resurrect.cpp), beside one of that player's free living characters, or where that player's
+   camera is looking when none is alive or none is free (the answer then names no character beside). An admin's job is free
    (owner 1394) and is not refused by the world's resurrection option (owner 1398); the FALLEN tab's own bring-back keeps both
    (fallentab.h OffRefuses, PriceToPay). The player is told (owner 1396).
 
@@ -74,7 +75,9 @@ enum Op { kOpNone = 0, kOpWhere = 1, kOpFind = 2, kOpMedic = 3, kOpHeal = 4, kOp
           kOpRevive = 9,      /* bring back the newest fallen character called target on this player's fallen list - an admin's job */
           kOpRestore = 10,    /* /restore: /heal's job, and every lost limb of the character grown back (a robotic limb is left on) */
           kOpGod = 11,        /* /god: the character's god mode on (num 1) or off (num 0) on the game that owns it */
-          kOpCount = 12 };
+          kOpDeleteBuilding = 12, /* take down one building (target = its key; kDoTown: a town's) on the game that writes it */
+          kOpWriteHeld = 13,      /* write what this game holds back now (a save of the world is being made); no admin asked, no reply is shown */
+          kOpCount = 14 };
 enum DoneCode { kDoneOk = 0,          /* done: the values are the answer */
                 kDoneNoLead = 1,      /* the player has no lead character on its game now */
                 kDoneFailed = 2,      /* the owning game could not do it (a read or an engine call failed) */
@@ -87,13 +90,16 @@ enum DoneCode { kDoneOk = 0,          /* done: the values are the answer */
                 kDoneNoMate = 8,      /* /revive: no free living character of this player to come back beside - nothing done */
                 kDoneFull = 9,        /* /revive: this player has as many characters as the game lets it lead - nothing done */
                 kDoneAlready = 10,    /* /god: the character's god mode was already as asked - nothing changed; num = on / off asked */
-                kDoneCount = 11 };
+                kDoneInside = 11,     /* kOpDeleteBuilding: someone is inside - nothing done */
+                kDoneWall = 12,       /* kOpDeleteBuilding: the wall's joined pieces are not all loaded - nothing done */
+                kDoneCount = 13 };
 const unsigned kDoAll = 1u;           /* ADMIN_DO flags: every character of the player's squad (target "") */
 const unsigned kDoAskerHere = 2u;     /* ... the admin who asked plays on this same game (no line to the target player) */
 const unsigned kDoHaveY = 4u;         /* ... y is a height to land at where this game reads no ground height at x, z */
 const unsigned kDoNear = 8u;          /* ... kOpMove: land kNearUnits beside x, z, not on it */
 const unsigned kDoHealFirst = 16u;    /* ... kOpMove (/bring, /tp): a knocked-out character is healed first and moved once it stands */
-const unsigned kDoFlagsKnown = kDoAll | kDoAskerHere | kDoHaveY | kDoNear | kDoHealFirst;
+const unsigned kDoTown = 32u;         /* ... kOpDeleteBuilding: a town building nobody bought (without it: a player's piece) */
+const unsigned kDoFlagsKnown = kDoAll | kDoAskerHere | kDoHaveY | kDoNear | kDoHealFirst | kDoTown;
 const float kNearUnits = 50.0f;       /* /bring, /goto: this far beside the other character (about 5 m; Inferred scale) */
 const float kSquadSpacing = 25.0f;    /* a squad move: its characters this far apart, in rows of four */
 const size_t kSquadNamesMax = 32;     /* a squad move's answer: at most this many names moved, and this many that stayed */
@@ -104,16 +110,23 @@ const long kStandWaitMs = 10000;      /* a healed-first move waits at most this 
 /* a job queued on the owning game kJobWaitSec ago (GetTickCount ms) or more: the world server has told its admin it lapsed, so the
    game drops it, never acts on it late */
 inline bool DoStale(unsigned queuedMs, unsigned nowMs) { return (double)(unsigned)(nowMs - queuedMs) >= kJobWaitSec * 1000.0; }
+/* 'Delete building': the game starts no removal this long after the order came, so its answer still reaches the world server before the
+   job lapses there */
+const double kDeleteActSec = 20.0;
+inline bool DeleteStale(unsigned queuedMs, unsigned nowMs) { return (double)(unsigned)(nowMs - queuedMs) >= kDeleteActSec * 1000.0; }
 const size_t kMemoRows = 64;          /* the finished jobs a game remembers on its link */
 const size_t kNameChars = 32;         /* a typed name: at most this many characters */
 const size_t kNameBytes = admincmd::kTargetMax;   /* ... and so at most this many bytes (4 a character) */
 const float kCoordMax = 1.0e7f;       /* a position past this is not one */
 
 /* ---- a name as an admin types it ----
-   plain        Ana  or  "Old Tam"     a player (meaning that player's lead character) or a character
-   @player      @Ana or  @"Old Tam"    a player only
-   #character   #Ruk or  #"Old Tam"    a character only
-   #character@player  #Ruk@Ana  or  #"Old Tam"@"Big Al"   that player's character */
+   plain        Ana  or  Old Tam       a player (meaning that player's lead character) or a character
+   @player      @Ana or  @Old Tam      a player only
+   #character   #Ruk or  #Old Tam      a character only
+   #character@player  #Ruk@Ana  or  #Old Tam@Big Al   that player's character
+   Each part may be quoted ("Old Tam", #"Old Tam"@"Big Al"). A part typed without quotes takes every word up to the command's own ending
+   (NameEnding), its inner spaces as typed: SameName compares them so. A name that ends in a word its command reads as the ending
+   (/god "Walk on" off, /jail "Old Fog") needs the quotes. */
 enum Pick { kPickAny = 0, kPickPlayer = 1, kPickChar = 2 };
 struct Name { int pick; std::string name, player; Name() : pick(kPickAny) {} };
 enum { kNameOk = 0, kNameNone = 1, kNameNoClose = 2, kNameTooLong = 3 };
@@ -125,9 +138,46 @@ inline size_t Chars(const std::string& s)
     for (size_t i = 0; i < s.size(); ++i) if (((unsigned char)s[i] & 0xC0) != 0x80) ++n;
     return n;
 }
-/* one part of a name at s[*at]: "quoted" (to the next quote) or a bare word ending at a space, or also at '@' when stopAtAt.
-   kNameOk with *part filled (control bytes dropped, trimmed), kNameNoClose, kNameTooLong */
-inline int NamePart(const std::string& s, size_t* at, bool stopAtAt, std::string* part)
+inline bool HomeNumber(const std::string& w, float* out);   /* below, with the homes */
+/* a map number as typed for /tp: an optional '-', digits, an optional '.' and digits (a ',' after it is allowed, as /where shows) */
+inline bool TpNumber(std::string w, float* out)
+{
+    if (!w.empty() && w[w.size() - 1] == ',') w.erase(w.size() - 1);
+    return HomeNumber(w, out);
+}
+/* "<x> <z>" as typed for /tp: two map numbers and nothing else, no ',' after the second */
+inline bool TpNumbers(const std::string& s, float* x, float* z)
+{
+    size_t a = 0; while (a < s.size() && !admincmd::IsSpace(s[a])) ++a;
+    const std::string w1 = s.substr(0, a), w2 = admincmd::Trim(s.substr(a));
+    return TpNumber(w1, x) && w2.find(' ') == std::string::npos && TpNumber(w2, z) && w2[w2.size() - 1] != ',';
+}
+/* the words at the end of a command's line that are the command's own, never part of a name typed without quotes */
+enum NameEnding { kNameEndNone = 0,         /* none: every word is the name */
+                  kNameEndOnOff = 1,        /* /god: the last word, on or off (any case) - the command needs it */
+                  kNameEndNumbers = 2,      /* /tp: the last two words, both map numbers (TpNumbers) - the command needs them */
+                  kNameEndJailSpot = 3 };   /* /jail: the last word when it is a jail spot's; else every word is the name */
+inline int JailSpotOf(const std::string& word);   /* below, with the jail spots */
+/* where the ending starts in s (trimmed): whole words with at least one word before them; npos = s has no such ending */
+inline size_t EndingAt(const std::string& s, int ending)
+{
+    if (ending == kNameEndNone) return std::string::npos;
+    size_t at = s.size();
+    for (int words = ending == kNameEndNumbers ? 2 : 1; words > 0; --words)
+    {
+        while (at > 0 && admincmd::IsSpace(s[at - 1])) --at;
+        while (at > 0 && !admincmd::IsSpace(s[at - 1])) --at;
+    }
+    if (at == 0) return std::string::npos;
+    const std::string e = s.substr(at), l = admincmd::LowerAscii(e);
+    float x = 0.0f, z = 0.0f;
+    const bool is = ending == kNameEndOnOff ? (l == "on" || l == "off") : ending == kNameEndNumbers ? TpNumbers(e, &x, &z) : JailSpotOf(e) >= 0;
+    return is ? at : std::string::npos;
+}
+/* one part of a name at s[*at]: "quoted" (to the next quote), or bare: up to s[end] (end = npos: up to the first space), or to an '@'
+   before that when stopAtAt; a bare part that starts with a space is empty. kNameOk with *part filled (control bytes dropped,
+   trimmed), kNameNoClose, kNameTooLong */
+inline int NamePart(const std::string& s, size_t* at, size_t end, bool stopAtAt, std::string* part)
 {
     part->clear();
     std::string raw;
@@ -141,7 +191,8 @@ inline int NamePart(const std::string& s, size_t* at, bool stopAtAt, std::string
     else
     {
         size_t b = *at;
-        while (b < s.size() && !admincmd::IsSpace(s[b]) && !(stopAtAt && s[b] == '@')) ++b;
+        if (b < s.size() && !admincmd::IsSpace(s[b]))
+            while (b < s.size() && (end == std::string::npos ? !admincmd::IsSpace(s[b]) : b < end) && !(stopAtAt && s[b] == '@')) ++b;
         raw = s.substr(*at, b - *at);
         *at = b;
     }
@@ -152,22 +203,25 @@ inline int NamePart(const std::string& s, size_t* at, bool stopAtAt, std::string
     *part = clean;
     return kNameOk;
 }
-/* the name at the start of `rest` (the words after the command): kNameOk with *out filled and *after = what follows it (trimmed);
-   kNameNone = no name (nothing typed, or an empty name); kNameNoClose = a quote is not closed; kNameTooLong = past kNameChars */
-inline int ParseName(const std::string& rest, Name* out, std::string* after)
+/* the name at the start of `rest` (the words after the command): kNameOk with *out filled and *after = what follows it (trimmed) - the
+   command's ending, or the words after a closing quote; kNameNone = no name (nothing typed, or an empty name); kNameNoClose = a quote
+   is not closed; kNameTooLong = past kNameChars. ending: the command's NameEnding. A line without the ending its command needs
+   (kNameEndOnOff, kNameEndNumbers) is read as a one-word name with the rest in *after, which the command then refuses. */
+inline int ParseName(const std::string& rest, Name* out, std::string* after, int ending = kNameEndNone)
 {
     *out = Name(); after->clear();
     const std::string t = admincmd::Trim(rest);
     if (t.empty()) return kNameNone;
-    size_t at = 0;
+    size_t at = 0, end = EndingAt(t, ending);
+    if (end == std::string::npos && ending != kNameEndOnOff && ending != kNameEndNumbers) end = t.size();
     if (t[0] == '@') { out->pick = kPickPlayer; at = 1; }
     else if (t[0] == '#') { out->pick = kPickChar; at = 1; }
-    int r = NamePart(t, &at, out->pick == kPickChar, &out->name);
+    int r = NamePart(t, &at, end, out->pick == kPickChar, &out->name);
     if (r != kNameOk) return r;
     if (out->pick == kPickChar && at < t.size() && t[at] == '@')
     {
         ++at;
-        r = NamePart(t, &at, false, &out->player);
+        r = NamePart(t, &at, end, false, &out->player);
         if (r != kNameOk) return r;
         if (out->player.empty()) return kNameNone;
     }
@@ -357,6 +411,16 @@ inline unsigned JobOpen(Jobs* t, Job j, double now)
     t->open.push_back(j);
     return j.job;
 }
+/* the open 'Delete building' job for the town building `key` handed to the connection `conn`; 0 = none */
+inline unsigned DeleteJobOf(const Jobs& t, unsigned long long conn, const std::string& key)
+{
+    for (size_t i = 0; i < t.open.size(); ++i)
+    {
+        const Job& j = t.open[i];
+        if (j.op == (unsigned)kOpDeleteBuilding && (j.flags & kDoTown) != 0 && conn != 0 && j.target == conn && !key.empty() && j.shown == key) return j.job;
+    }
+    return 0u;
+}
 enum { kTakeAccepted = 0, kTakeNotOpen = 1, kTakeWrongGame = 2 };
 /* an ADMIN_DONE for `job` from the connection `from`: kTakeAccepted (the job ends; *out = it), kTakeNotOpen (never opened, or ended
    already - not acted on), kTakeWrongGame (not the owning game's connection - not acted on, the job stays open) */
@@ -377,20 +441,45 @@ inline std::vector<Job> JobsLapsed(Jobs* t, double now)
     t->open.swap(keep);
     return out;
 }
-/* a connection went: the jobs its game owned lapse now (*lapsed - their admins are told); the jobs it asked end untold */
+/* a connection went: the jobs its game owned lapse now (*lapsed - their admins are told); the jobs it asked end untold - but a
+   'Delete building' it asked of another game stays open, with nobody to tell: that game may be at it, and the world server must learn
+   how it ended */
 inline void JobsConnGone(Jobs* t, unsigned long long conn, std::vector<Job>* lapsed)
 {
     lapsed->clear();
     std::vector<Job> keep;
     for (size_t i = 0; i < t->open.size(); ++i)
     {
-        if (t->open[i].asker == conn) continue;
+        const bool del = t->open[i].op == (unsigned)kOpDeleteBuilding;
+        if (t->open[i].asker == conn && !del) continue;
+        if (t->open[i].asker == conn) t->open[i].asker = 0;
         if (t->open[i].target == conn) lapsed->push_back(t->open[i]); else keep.push_back(t->open[i]);
     }
     t->open.swap(keep);
 }
+/* ---- the admins of a town building's deletion that is done, told once the write that ends it has landed ---- */
+struct Tell { std::string id; Job job; };   /* id: the building's record */
+inline void TellHold(std::vector<Tell>* t, const std::string& id, const Job& j) { Tell n; n.id = id; n.job = j; t->push_back(n); }
+/* the jobs that wait for record `id`, taken out */
+inline std::vector<Job> TellsTake(std::vector<Tell>* t, const std::string& id)
+{
+    std::vector<Job> out;
+    std::vector<Tell> keep;
+    for (size_t i = 0; i < t->size(); ++i) if ((*t)[i].id == id) out.push_back((*t)[i].job); else keep.push_back((*t)[i]);
+    t->swap(keep);
+    return out;
+}
+/* a connection went: its admin is told nothing any more */
+inline void TellsAskerGone(std::vector<Tell>* t, unsigned long long conn)
+{
+    for (size_t i = t->size(); i > 0; --i) if ((*t)[i - 1].job.asker == conn) t->erase(t->begin() + (i - 1));
+}
 /* the admin's reply code for a job that lapsed */
-inline int LapseReply(unsigned op) { return op == (unsigned)kOpWhere ? (int)admincmd::kRepWhereNoAnswer : (int)admincmd::kRepLapsed; }
+inline int LapseReply(unsigned op)
+{
+    if (op == (unsigned)kOpDeleteBuilding) return admincmd::kRepBuildingNotDeleted;
+    return op == (unsigned)kOpWhere ? (int)admincmd::kRepWhereNoAnswer : (int)admincmd::kRepLapsed;
+}
 /* the admin's reply code for a job's ADMIN_DONE */
 inline int DoneReply(unsigned op, unsigned code)
 {
@@ -470,10 +559,19 @@ inline int GodReply(const Job& j, const Done& d, std::string* name)
     *name = j.player.empty() ? j.shown : j.player;
     return admincmd::kRepFailedOnGame;
 }
+/* 'Delete building': the game that writes the building answered */
+inline int DeleteReply(unsigned code)
+{
+    if (code == (unsigned)kDoneOk) return admincmd::kRepBuildingDeleted;
+    if (code == (unsigned)kDoneInside) return admincmd::kRepBuildingInside;
+    if (code == (unsigned)kDoneWall) return admincmd::kRepBuildingWall;
+    return admincmd::kRepBuildingNotDeleted;
+}
 inline int JobReply(const Job& j, const Done& d, std::string* name)
 {
     if (j.op == (unsigned)kOpRevive) return ReviveReply(j, d, name);
     if (j.op == (unsigned)kOpGod) return GodReply(j, d, name);
+    if (j.op == (unsigned)kOpDeleteBuilding) { *name = j.shown; return DeleteReply(d.code); }
     if (MoveOp(j.op)) return MoveReply(j, d, name);
     if (j.op == (unsigned)kOpPos)
     {   /* /sethome's job (the world server keeps the home first), or a first job whose next one could not be opened */

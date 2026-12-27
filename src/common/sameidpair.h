@@ -24,6 +24,9 @@
  *     owner is no longer that game (YieldGate, one verdict each).
  * A verdict other than kYield leaves the earlier roads exactly as they were.
  *
+ * A copy of this game's that is only ASLEEP has its own rule (SleeperYields, below): a sleeper built from the record or from the save
+ * goes for the game that runs the squad, whatever the loads' ages.
+ *
  * THE PAIR GUARD (store.cpp). While two platoons here answer to one world id, neither writes the record - not at its sleep and not at
  * its heartbeat - and neither re-points the id's by-id entry. pairOther: another platoon here is bound to the id, awake or asleep
  * (PartnerStands); pairMarked: a platoon judged earlier was refused for holding this id beside this one, and still stands. Either
@@ -83,7 +86,8 @@ const int kVerdictKeepUnread = 7;       /* its people could not be read */
 const int kVerdictKeepTurn = 8;         /* the load-age order does not name this game's copy as the one to give way (YieldTurn) */
 const int kVerdictKeepLate = 9;         /* the announcing game is not IN_WORLD on this link's roster: the announcement no longer stands */
 const int kVerdictKeepOwnerMoved = 10;  /* the announced person's recorded owner is no longer the announcing game */
-const int kVerdictCount = 11;
+const int kVerdictKeepRunsHere = 11;    /* the announcer's copy stands here already, and this game runs people in its own */
+const int kVerdictCount = 12;
 
 inline const char* VerdictWord(int v)
 {
@@ -100,6 +104,7 @@ inline const char* VerdictWord(int v)
     case kVerdictKeepTurn: return "keepTurn";
     case kVerdictKeepLate: return "keepLate";
     case kVerdictKeepOwnerMoved: return "keepOwnerMoved";
+    case kVerdictKeepRunsHere: return "keepRunsHere";
     default: return "?";
     }
 }
@@ -164,6 +169,80 @@ inline int YieldGate(int verdict, int announcerInWorld, int ownerIsAnnouncer, in
     if (announcerInWorld == 0) return kVerdictKeepLate;
     if (ownerIsAnnouncer == 0) return kVerdictKeepOwnerMoved;
     return turn != 0 ? kVerdictYield : kVerdictKeepTurn;
+}
+
+/* this game's awake copy found BESIDE the announcer's copy that stands here already (copyStands 1), on YieldGate's verdict: it is put away
+   only while this game runs nobody in it - its people then stand in the announcer's copy, or arrive there. With people of this game's own
+   in it a put-away would take them for the few the announcement brings: kept, the pair guard holds. Only a kVerdictYield is changed. */
+inline int YieldBesideCopy(int verdict, int copyStands, int mineMembers)
+{
+    return (verdict == kVerdictYield && copyStands != 0 && mineMembers != 0) ? kVerdictKeepRunsHere : verdict;
+}
+
+/* THIS GAME'S SLEEPING COPY (spawn.cpp SleeperCopyJudge, store.cpp SleeperWakeRefuse). Another game announces a squad it runs, or its copy
+   stands awake here, while this game holds the squad only ASLEEP. Asleep it is no original: what it holds is the world's record. Left in
+   place it wakes beside the arriving people, the squad stands twice, and the pair guard writes neither half. So it goes before the
+   arriving people get their container. The load-age order (YieldTurn) is not asked: the announcer runs the squad awake and a sleeper is
+   never announced, so the two games can never both put theirs away.
+   WHAT BECOMES OF A LISTED PERSON THE ANNOUNCER DOES NOT RUN: the squad's record keeps him on its list (uidkeep.h ForWriteKeep in the
+   announcer's writes, personrec.h KeepAwayList on the world server) and the next build of the squad from its record makes him. So the
+   removal needs that record: with none here, or a list that does not read or is empty, the sleeper stays. It also stays while this game
+   has a part in the squad: it is the registered writer, it keeps people of it asleep un-offered, an offer of it is open, or it is this
+   game's own raid squad (oursNow); or somebody on its list is run by this game (mine) or by a third game (third). A listed person with no
+   number (unnumbered) is not kept by the announcer's write (ForWriteKeep): the sleeper stays for him too. */
+struct SleeperFacts
+{
+    int origin;            /* CopyOrigin of the sleeper */
+    int playerSide;        /* 1 = a player's or another player's faction */
+    int handedOver;        /* 1 = this game handed the whole squad over: that road's own checks decide */
+    int oursNow;           /* 1 = this game has a part in the squad (above) */
+    int announcerInWorld;  /* 1 = the announcing game is IN_WORLD on this link's roster */
+    int announcerRuns;     /* 1 = the announced person's recorded owner is that game */
+    int otherWriter;       /* 1 = the world server lists a third game as the squad's runner */
+    int listRead;          /* 1 = the squad's record is here and its people list read */
+    int listed, mine, third, runs, unnumbered;   /* people on that list; run by this game; by a third game; by the announcer; with no number */
+    SleeperFacts() : origin(kCopyLive), playerSide(0), handedOver(0), oursNow(0), announcerInWorld(0), announcerRuns(0), otherWriter(0), listRead(0), listed(0), mine(0), third(0), runs(0), unnumbered(0) {}
+};
+const int kSleeperNone = 0;             /* no sleeper, or not this rule's */
+const int kSleeperYield = 1;            /* removed; the announcer's people get the one container */
+const int kSleeperKeepLive = 2;         /* made live here: this game's own squad */
+const int kSleeperKeepPlayerSide = 3;
+const int kSleeperKeepOurs = 4;
+const int kSleeperKeepLate = 5;         /* the announcing game is not in the world */
+const int kSleeperKeepNotRunner = 6;    /* it does not run the announced person, or a third game runs the squad */
+const int kSleeperKeepUnlisted = 7;     /* no record that shows its people are kept */
+const int kSleeperKeepMine = 8;
+const int kSleeperKeepThird = 9;
+const int kSleeperCount = 10;
+inline const char* SleeperWord(int v)
+{
+    switch (v)
+    {
+    case kSleeperNone: return "none";
+    case kSleeperYield: return "yield";
+    case kSleeperKeepLive: return "keepLive";
+    case kSleeperKeepPlayerSide: return "keepPlayerSide";
+    case kSleeperKeepOurs: return "keepOurs";
+    case kSleeperKeepLate: return "keepLate";
+    case kSleeperKeepNotRunner: return "keepNotRunner";
+    case kSleeperKeepUnlisted: return "keepUnlisted";
+    case kSleeperKeepMine: return "keepMine";
+    case kSleeperKeepThird: return "keepThird";
+    default: return "?";
+    }
+}
+inline int SleeperYields(const SleeperFacts& f)
+{
+    if (f.playerSide != 0) return kSleeperKeepPlayerSide;
+    if (f.handedOver != 0) return kSleeperNone;
+    if (f.origin != kCopyFromRecord && f.origin != kCopyFromSave) return kSleeperKeepLive;
+    if (f.oursNow != 0) return kSleeperKeepOurs;
+    if (f.announcerInWorld == 0) return kSleeperKeepLate;
+    if (f.announcerRuns == 0 || f.otherWriter != 0) return kSleeperKeepNotRunner;
+    if (f.listRead != 1 || f.listed <= 0 || f.unnumbered != 0) return kSleeperKeepUnlisted;
+    if (f.mine != 0) return kSleeperKeepMine;
+    if (f.third != 0) return kSleeperKeepThird;
+    return kSleeperYield;
 }
 
 /* the pair guard: 1 = refuse this platoon's record write and its by-id re-point */

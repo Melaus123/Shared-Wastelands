@@ -45,6 +45,7 @@ bool StandInExistsForSlot(int slot);          // MAIN THREAD: ... or a coop-p<sl
 int  MakeAreaWriterStandIn(int slot, std::string* detail);   // MAIN THREAD, engine writes allowed: a placeholder stand-in "Player <slot>" for a player not seen here yet; 1 made, 0 one exists, -1 not made (*detail why)
 ::Faction* OwnerFactionForSlot(int slot, bool makePlaceholder);   // MAIN THREAD: my number -> my player faction; another -> its stand-in; makePlaceholder: a save's coop-p<slot> enters the table, else a placeholder is made; 0 none
 int  StandInIsPlaceholder(int slot);            // MAIN THREAD: 1 that player's stand-in is a placeholder its player has not named yet, 0 named, -1 not in the table
+int  MakeLoadStandIn(int slot, std::string* detail);   // MAIN THREAD, engine writes allowed, while a save loads: the placeholder stand-in a record of the save names (this game's number may be unknown); 1 made, 0 one exists, -1 not made (*detail why)
 ::Faction* StandInRecordFaction(int slot);      // MAIN THREAD, read-only: the faction a loaded world carries under coop-p<slot> (table or not), 0 none
 std::string StandInDisplayName(::Faction* f); // MAIN THREAD: a stand-in's name as this game shows it ("" for anything else)
 int  StandInAnyAnyThread();                   // P26s6 fold 1, ANY THREAD: 1 = at least one stand-in (coop-p<n>) is in the table (32 pointer reads)
@@ -62,5 +63,12 @@ std::string PlayerFactionShownDisplaysText();   // MAIN THREAD: the engine's own
 // what was seen and the builds counted, and stops watching (1 = the faction name had read).
 void PlayerFactionPanelCaptureArm(void* character);
 int PlayerFactionPanelCaptureEnd(panelcap::Seen* seen, long long* builds);
+#ifdef SW_DEV_BUILD
+// TEST-ONLY panelshow goal (command_channel.cpp), MAIN THREAD: Arm watches the goal lines the info panel builds for `character` (a
+// [PF] panelgoal line at each change and once a second) and left-clicks him as the player does (1 = made); End stops and hands back what
+// was seen.
+int PlayerFactionPanelGoalArm(void* character, unsigned int uid);
+void PlayerFactionPanelGoalEnd(panelcap::GoalSeen* seen);
+#endif
 bool RenameMyFaction(const std::string& name);              // 'renamemyfaction <name>': Faction::setName + renameRecord on this game's player faction   // the 'peerfaction <name>' verb: create/rename it without a peer (T159)
 }

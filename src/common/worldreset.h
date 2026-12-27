@@ -9,31 +9,45 @@
      KEEP    - the players and the host's choices: world.txt, format.txt, slots.txt, profiles.txt, aliases.txt, owner.txt, options.txt,
                mods.txt, uid_seats.txt (each seat's highest uid: going back could hand a kept character's uid out again), ground_seats.txt (each
                seat's highest ground item id - T-1533 D1: the same reason), fallen.txt,
+               person_holders.txt (which player a given person belongs to: the players' own records are kept, and the numbers written in them stay
+               below the table's next one; people dismissed into the world went with the old world's squads),
                teams.txt, money.txt (money waiting for a player, with what the old world's counters still owed booked in), trade.txt (a
-               decided trade stays until both sides applied it), own_high.txt, world.gen (a number it has seen is never issued again), auth.txt (the world password's lock), admin-auth.txt (0.4.0's admin password lock),
-               access.txt (who may enter), lookalike_list.txt (the world's look-alike copy ids: a kept profile's characters are built from them), the world lock, the logs, server-refused.txt and a keep-buildings-<time>\ folder (the area
+               decided trade stays until both sides applied it), own_high.txt, world.gen (a number it has seen is never issued again), played.txt (the arrivals counted for the autosave), auth.txt (the world password's lock), admin-auth.txt (0.4.0's admin password lock),
+               access.txt (who may enter), bans.txt (who is banned) and admins.txt (who is an admin: both name players by the id the kept
+               profiles carry), rules.made (rules.txt is the world's rule record: without it a missing rules.txt would be made again from
+               options.txt), kenshi_api.cfg (the race rules the host put in the world), lookalike_list.txt (the world's look-alike copy ids: a kept profile's characters are built from them), the world lock, the logs, server-refused.txt and a keep-buildings-<time>\ folder (the area
                records an earlier build's reset kept). A ".1" backup or a ".tmp" leftover is what its file is. The old world keeps each; the
                reset world gets a copy of each but world.txt (written new) and the world lock (made by its first start).
      MOVE    - the world's state: every squad record (<id>.platoon and <id>.meta, with their .prev and .refused; the ground, box and
                piece records - ground.<...>, box.<...>, piece.<...> - are files of this form too), the deleted-number
                bitmaps (deleted.<faction>.bits), uniques.txt, world_relations.txt, town_losses.txt, town_bars.txt, owed_people.txt, owed_done.txt, owed_meta.txt, owed_lived.txt,
-               research_boxes.txt, research_takes.txt, shop-owed.txt (T-965: booked into the reset world's money.txt first), clock.txt, areas.txt, pendingpos.txt, repair.txt, queue.txt, kept-pieces.txt and
+               holder_deletes.txt (deletes of the old world's squads that wait for somebody), research_boxes.txt, research_takes.txt, shop-owed.txt (T-965: booked into the reset world's money.txt first), clock.txt, areas.txt, pendingpos.txt, repair.txt, queue.txt, owed-write-<n>.txt, weather.txt, dlglocks.txt and dlgsaid.txt (which lines
+               the old world's people have said), homes.txt (each admin's /sethome spot: a place in the old world, perhaps in a building
+               that no longer stands), gone_notes.txt, orphans.txt, wholeaway.txt, cagemark.txt, ground_gone_wait.txt and placed-held.txt
+               (marks and waiting deletes of the old world's records), the hosting game's own notes about the old world, one file per
+               player (kResetPlayerNotes), what belongs to one run of the world server (startup.progress, host.key - HOST GAME writes it
+               anew - and the request files), kept-pieces.txt and
                kept-state.txt (the players' pieces an earlier reset kept and how far each was laid back, zonekeep.h), player-towns.txt and kept-towns.txt (the outposts the players' games said they hold,
                and the ones a reset kept - townkeep.h), and the folders
                repair\, recycle\ and mirror-<pid>\ (a host game's mirror copies of the world's records, src/coop-plugin/store.cpp
-               g_dirMirror). The old world keeps it; the reset world starts without it.
+               g_dirMirror) and recover\ (area copies a host game set aside). A record's other files go the same way: a box record's
+               .gens and .stale, a payload set aside as .refused-<unix seconds>, and a temp file a writer left, "<file>.<pid>.tmp" or
+               "<file>.tmp<pid>", of any file named here. The old world keeps it; the reset world starts without it.
      AREA    - an area record's file (record id "zone.<...>", recname.h): the old world keeps it; when the host keeps the players'
                buildings, the pieces players own in it (buildings, furniture, boxes and their contents) are read into the reset
                world's kept-pieces.txt (zonekeep.h).
      UNFINISHED - a before-reset-<time>\ folder an earlier build's reset left (that build deleted the world's state from it and
                stopped part-way): the old world keeps it as it is; nothing is deleted.
-     UNKNOWN - anything else: the old world keeps it, named in the log; the reset world does not get it.
+     UNKNOWN - anything else: the old world keeps it, named in the log; the reset world does not get it. No file the world server or a
+               host game writes may be left here: the offline suite reads their sources for the names they put in a world folder and
+               fails on one this list does not know.
    Pure: names only, no files touched. C++03 (VS2010). */
 #include <string>
 #include <vector>
 #include "worldkeep.h"   /* worldkeep::Lower, EndsWith, kRefusedFile */
 #include "recname.h"     /* recname::IsAreaId */
 #include "worlddir.h"    /* coopworld::WorldNameOk, WorldFolderName, WorldTxtParseEarlier; coopcfg::kCfgWorldFieldMax, CfgLower */
+#include "queuejournal.h"   /* QueueOwedNumberOf: the own files of writes the journal file had no room for */
 #include <cstdio>
 
 namespace worldreset {
@@ -102,14 +116,54 @@ inline int ResetRecordFile(const std::string& lowerName, std::string* id)
     return 1;
 }
 
+/* A file beside a record's own (lower-cased name): a box record's <id>.gens or <id>.stale, or <id>.platoon.refused-<unix seconds>. */
+inline bool ResetRecordSideFile(const std::string& lowerName)
+{
+    if (lowerName.size() > 5 && worldkeep::EndsWith(lowerName, ".gens")) return true;
+    if (lowerName.size() > 6 && worldkeep::EndsWith(lowerName, ".stale")) return true;
+    const std::string mark(".platoon.refused-");
+    const std::string::size_type at = lowerName.rfind(mark);
+    return at != std::string::npos && at > 0 && at + mark.size() < lowerName.size()
+        && lowerName.find_first_not_of("0123456789", at + mark.size()) == std::string::npos;
+}
+
+/* A writer's temp file named with its process id (lower-cased name): "<file>.<pid>.tmp" or "<file>.tmp<pid>"; *of = <file>. */
+inline bool ResetPidTemp(const std::string& lowerName, std::string* of)
+{
+    std::string l(lowerName);
+    const bool tail = worldkeep::EndsWith(l, ".tmp");
+    if (tail) l.erase(l.size() - 4);
+    const std::string::size_type d = l.find_last_not_of("0123456789");
+    if (d == std::string::npos || d + 1 == l.size()) return false;   /* digits only, or none at the end */
+    l.erase(d + 1);
+    const std::string mark(tail ? "." : ".tmp");
+    if (l.size() <= mark.size() || !worldkeep::EndsWith(l, mark.c_str())) return false;
+    *of = l.substr(0, l.size() - mark.size());
+    return true;
+}
+
+/* A hosting game's notes about this world, one file per player: "<prefix><player key>.txt" - its copies of other players' towns
+   (baseshow.h kCopyListFilePrefix), the lines said while its link was down, materials it still owes on others' buildings
+   (build_handoffs_owed_: an earlier build's name), and research takes the world server has not answered. */
+const char* const kResetPlayerNotes[] = { "shown-town-copies-", "dlgsaid_left_", "build_help_owed_", "build_handoffs_owed_", "research_takes_pending_" };
+inline bool ResetIsPlayerNote(const std::string& lowerName)
+{
+    for (size_t i = 0; i < sizeof(kResetPlayerNotes) / sizeof(kResetPlayerNotes[0]); ++i)
+    {
+        const std::string p(kResetPlayerNotes[i]);
+        if (lowerName.size() > p.size() + 4 && lowerName.compare(0, p.size(), p) == 0 && worldkeep::EndsWith(lowerName, ".txt")) return true;
+    }
+    return false;
+}
+
 /* What a reset does with this entry at the top of the world folder. */
 inline int ResetClassify(const std::string& name, int isDir)
 {
     const std::string l = worldkeep::Lower(name);
     if (isDir)
     {
-        if (l == "repair" || l == "recycle") return kResetMove;
-        if (l == "own") return kResetKeep;   /* T-885 piece 1 (owner 1747 a): the players' own records (ownrecwire.h) - copied whole into the reset world, kept in the old */
+        if (l == "repair" || l == "recycle" || l == "recover") return kResetMove;   /* recover: area copies a host game set aside (store.cpp ZoneRecoverSetAside) */
+        if (l == "own") return kResetKeep;   /* T-885 piece 1 (owner 1747 a): the players' own records (ownrecwire.h) - copied whole into the reset world, kept in the old; the reset world's copy is then emptied of the players' buildings and found outposts (ownrecw::ResetBuildingsPlan) and standings (ResetStripPlan) when their box is not ticked */
         if (ResetPrefixDigits(l, "mirror-")) return kResetMove;               /* old-world copies of records a host game made */
         if (ResetIsKeptMirror(l)) return kResetMove;                         /* T-985 C1 fold 1: and a game's kept mirror-k<16 hex> folder */
         if (ResetPrefixDigits(l, kAsidePrefix)) return kResetUnfinished;      /* an earlier reset's delete that stopped part-way */
@@ -119,20 +173,50 @@ inline int ResetClassify(const std::string& name, int isDir)
     const std::string b = ResetBaseName(name);
     if (worldkeep::EndsWith(l, ".log") || worldkeep::EndsWith(b, ".log")) return kResetKeep;
     static const char* const keep[] = { "world.txt", "format.txt", "slots.txt", "profiles.txt", "aliases.txt", "owner.txt", "options.txt", "rules.txt",
-                                        "mods.txt", "uid_seats.txt", "ground_seats.txt", "fallen.txt", "teams.txt", "own_high.txt", "world.gen", "server.lock",
+                                        "mods.txt", "uid_seats.txt", "ground_seats.txt", "fallen.txt", "teams.txt", "own_high.txt", "world.gen", "played.txt", "server.lock",
                                         "auth.txt", "admin-auth.txt", "access.txt", "lookalike_list.txt", worldkeep::kRefusedFile, "owner-proven.txt",
-                                        "money.txt", "trade.txt" };   /* T-965: money waiting for a player (moneywire.h; store_main.cpp ResetSettleMoney books what the old world's counters still owe into the copy), and a finished trade not yet applied on both sides (tradebook.h) */   /* worldpw::kOwnerProvenFile (T-247 owner 1706 b), authproof::kAuthFile, adminauth::kAuthFile (T-1255 F), accessrule::kAccessFile, lalist::kListFile */
+                                        "bans.txt", "admins.txt",   /* store_main.cpp BansPath, AdminsPath (admincmd.h) */
+                                        "rules.made", "kenshi_api.cfg",   /* rulesfile::kMadeFile, worldrace::kFile */
+                                        "money.txt", "trade.txt", "person_holders.txt" };   /* T-965: money waiting for a player (moneywire.h; store_main.cpp ResetSettleMoney books what the old world's counters still owe into the copy), and a finished trade not yet applied on both sides (tradebook.h) */   /* worldpw::kOwnerProvenFile (T-247 owner 1706 b), authproof::kAuthFile, adminauth::kAuthFile (T-1255 F), accessrule::kAccessFile, lalist::kListFile */
     static const char* const move[] = { "uniques.txt", "world_relations.txt", "town_losses.txt", "town_bars.txt", "owed_people.txt",
                                         "owed_done.txt", "owed_meta.txt", "owed_lived.txt", "research_boxes.txt", "research_takes.txt", "clock.txt", "areas.txt", "pendingpos.txt", "repair.txt",
                                         "queue.txt", "kept-pieces.txt", "kept-state.txt", "player-towns.txt", "kept-towns.txt",
-                                        "recorded_areas.txt", "area_holders.txt", "town_versions.txt", "camps.txt", "world_creator.txt", "shop-owed.txt" };   /* town_versions.txt: the old world's town versions (store_main.cpp TownVersFile); camps.txt: the old world's camp list (T-929, campwire.h); owed_lived.txt: the old world's 'people lived here' marks (T-1367, owedpop.h LivedSet); world_creator.txt: the
+                                        "weather.txt", "homes.txt", "dlgsaid.txt", "dlglocks.txt", "gone_notes.txt", "ground_gone_wait.txt",
+                                        "wholeaway.txt", "orphans.txt", "cagemark.txt", "placed-held.txt",
+                                        "startup.progress", "loading.txt", "host.key", "stop.request", "stop.request.taken",   /* startprog::kFile, worldsave::kStageMark, keeprun::kKeyFile, kStopFile */
+                                        "netthrottle.request", "netthrottle.request.taken", "loopstall.request", "loopstall.request.taken",   /* netthrottle.h, stalllever.h */
+                                        "recorded_areas.txt", "area_holders.txt", "town_versions.txt", "camps.txt", "world_creator.txt", "shop-owed.txt",
+                                        "holder_deletes.txt" };   /* town_versions.txt: the old world's town versions (store_main.cpp TownVersFile); camps.txt: the old world's camp list (T-929, campwire.h); owed_lived.txt: the old world's 'people lived here' marks (T-1367, owedpop.h LivedSet); world_creator.txt: the
                                         old world's creator claim (T-1383, worldhist.h - a reset world has profiles, so it never has a creator); T-1084 step 3: the area-recorded marks (store_main.cpp RecordedAreasFile) and the holder history (AreaHoldersFile) belong to the old world's records */
     for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); ++i) if (b == keep[i]) return kResetKeep;
     for (size_t i = 0; i < sizeof(move) / sizeof(move[0]); ++i) if (b == move[i]) return kResetMove;
+    if (coopqueue::QueueOwedNumberOf(b) != 0) return kResetMove;   /* a write to the world server kept in its own file (queuejournal.h) */
     if (b.size() > 13 && b.compare(0, 8, "deleted.") == 0 && worldkeep::EndsWith(b, ".bits")) return kResetMove;
     std::string id;
     if (ResetRecordFile(b, &id)) return recname::IsAreaId(id) ? kResetArea : kResetMove;
+    if (ResetRecordSideFile(b) || ResetIsPlayerNote(b)) return kResetMove;
+    std::string of;
+    if (ResetPidTemp(l, &of) && ResetClassify(of, 0) != kResetUnknown) return kResetMove;   /* half a file of a writer that stopped: never copied */
     return kResetUnknown;
+}
+/* The entry is counted with the records in the reset's log, not named there: a record's file, a file beside it, or a temp file of one. */
+inline bool ResetCountsAsRecord(const std::string& name)
+{
+    const std::string b = ResetBaseName(name);
+    std::string of;
+    return ResetRecordFile(b, 0) != 0 || ResetRecordSideFile(b) || (ResetPidTemp(worldkeep::Lower(name), &of) && ResetRecordFile(of, 0) != 0);
+}
+/* The log line for a list of players the reset world got: what = "bans" / "admins", file = its name, read = it could be read (or is not
+   there), there = the reset world has it, n = its entries, bad = its lines that are none (copied as written). */
+inline std::string ResetCarriedLine(const char* what, const char* file, bool read, bool there, long long n, int bad)
+{
+    const std::string head = std::string("reset: ") + what + " carried: ";
+    if (!read) return head + "not counted (" + file + " is copied as it is, but it could not be read or is too large)";
+    if (!there) return head + "0 (no " + file + ")";
+    char b[64]; std::sprintf(b, "%lld", n);
+    std::string s = head + b;
+    if (bad > 0) { std::sprintf(b, " (and %d line(s) that name nobody, copied as written)", bad); s += b; }
+    return s;
 }
 
 /* WHAT THE RESET WORLD GETS of one entry (its ResetClassify kind): Copy = a copy of it (a folder with everything below it), Buildings =
@@ -385,6 +469,15 @@ inline bool ResetBoxKept(const std::vector<std::string>& ids, const std::vector<
             return true;
         }
     return false;
+}
+/* THE CARRY'S QUESTION (store.cpp ResetCarryRekey): 1 = a reset from the carried save's world id on is KNOWN not to have kept the
+   buildings. An id the history does not list is not known: false, as ResetBoxKept is false for it. */
+inline bool ResetBoxNotKept(const std::vector<std::string>& ids, const std::vector<int>& kept, const std::string& carriedId)
+{
+    if (ids.size() != kept.size() || carriedId.empty()) return false;
+    bool listed = false;
+    for (size_t i = 0; i < ids.size() && !listed; ++i) listed = ids[i] == carriedId;
+    return listed && !ResetBoxKept(ids, kept, carriedId);
 }
 /* The box's words (owner-approved), its title, and its memo in the player's records store of the reset world: one reset world id per
    line - a second start in that world does not show it again. */

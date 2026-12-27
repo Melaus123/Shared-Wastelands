@@ -150,6 +150,30 @@ inline bool NodeTakeClearsStealing(int engineAnswer, int nodeA, int whoA, int no
     return (nodeA == 1 && whoB == kOwn) || (nodeB == 1 && whoA == kOwn);
 }
 
+/* T-1571: MOVING AN ITEM BETWEEN THIS PLAYER'S OWN WINDOW AND A TEAMMATE'S BUILDING, OR A ROCK, IS NEVER A TRADE. The engine asks of two
+   open windows "is this pair a money trade" (InventoryGUI::isTradingForMoney, 1.0.65 0x70F340) and says yes when either window's record
+   carries the trade flag and not both owners are the player's (decomp_70f340). With a shop open this player's own window carries that
+   flag, and a teammate's building belongs to a stand-in faction and a rock to nobody, so an item moved to or from either was paid for.
+   Single player never pays there: its own box is its own, and a mined rock is claimed for the player first.
+   A free side is a BUILDING (building == 1) of a current teammate (kTeam), or a world resource node (node == 1). The pair is free when one
+   side is this player's own (kOwn) and the other is a free side, in either order. The engine's "no" is always kept; a shop, a shopkeeper's
+   own box, a player who is no teammate and any character's window keep the engine's answer. */
+inline bool MoneyFreeSide(int who, int building, int node) { return building == 1 && (who == kTeam || node == 1); }
+inline bool MoneyPairFree(int engineAnswer, int whoA, int buildingA, int nodeA, int whoB, int buildingB, int nodeB)
+{
+    if (engineAnswer == 0) return false;
+    return (whoA == kOwn && MoneyFreeSide(whoB, buildingB, nodeB)) || (whoB == kOwn && MoneyFreeSide(whoA, buildingA, nodeA));
+}
+/* The engine finds the open shop (1.0.65 0x710240, which the shop's price multiplier 0x710B20 hangs on) by asking the question above of
+   ONE pair of the open windows only (decomp_710240). With a free side open beside the shop that one pair can be own + free side (now "no
+   trade", so no shop would be found and the shop's prices would change) or free side + shop (the free side named as the trader). Then every
+   open window is looked at for the shop. named: the engine named an owner; namedFree: that owner is itself a free side; changed: the pair
+   answer was changed while the engine looked. */
+inline bool TraderLookAgain(bool named, bool namedFree, bool changed) { return named ? namedFree : changed; }
+/* which window is the shop when several qualify: a trader's stand-in or character before a building, an owner who is no player before a
+   player; the highest wins, the first of equals */
+inline int TraderRank(int building, int who) { return (building == 1 ? 0 : 2) + (who == kNotPlayer ? 1 : 0); }
+
 /* the trade / loot window choice (ForgottenGUI::_showTradeWindow 0x790D00, last argument: 1 always the shop window, 2 never, any
    other value the engine's own choice; decomp_790d00.txt:56-90). For another player's thing (owner 1188, 1189 a):
      a box, or a character DOWN or carried (the engine's own test there, Character_inRagdoll 0x7D08A0, decomp_790d00.txt:61):

@@ -449,5 +449,21 @@ inline int CopySplitSettingsDue(int madeHere, int madeForSplit) { return (madeHe
 /* a squad CmMove made here whose add did not list the man is removed as the other failures' squads are (unbound, then removed) - only
    while it reads as listing nobody (members: its member count, -1 unread), so no body is ever removed with it */
 inline int CopyAddFailUnmakes(int madeHere, int addResult, int members) { return (madeHere != 0 && addResult != 1 && members == 0) ? 1 : 0; }
+/* the template a squad made here for an owner's split is made from and set up with - the one the squad's own record names, never
+   the template of the squad its people stood in. sid: the record's template id; found: this game's data holds a squad template of that id.
+   Anything but kTplOwners passes no template: the engine then takes its 'blank squad', the people still move, the squad has no behaviour.
+   A record that itself names 'blank squad' is left as it is. */
+enum { kTplOwners = 1, kTplNoRecord = 0, kTplBlank = -1, kTplNotFound = -2 };
+inline int CopySquadTemplate(int haveRecord, const std::string& sid, int found)
+{
+    if (haveRecord == 0 || sid.empty()) return kTplNoRecord;
+    if (sid == "blank squad") return kTplBlank;
+    return found != 0 ? kTplOwners : kTplNotFound;
+}
+inline void* CopySquadTemplateGd(int choice, void* templateGd) { return choice == kTplOwners ? templateGd : 0; }
+inline const char* CopySquadTemplateWord(int choice)
+{
+    return choice == kTplOwners ? "its record's" : choice == kTplBlank ? "its record names 'blank squad'" : choice == kTplNotFound ? "its record's template is not in this game's data" : "no record here names one";
+}
 
 }   /* namespace sqsplit */

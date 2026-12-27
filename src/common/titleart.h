@@ -130,4 +130,20 @@ inline NoteFit PlaceTitleNote(int modArt, int pw, int ph, int w, int h, int marg
     return PlaceNote(pw, ph, w, h, margin, columnRight, btn, margin, verTop - margin, pw - w - 2 * margin, ph * 58 / 100);
 }
 
+/* THE NOTE AND THE WINDOWS OVER IT. The mod's own windows on the title screen, one bit each (ui.cpp UiTitleWindowsUp reads the first
+   four from the windows themselves, bugreport.cpp adds its own): the MULTIPLAYER window with every screen and dialog in it, a message
+   box, the identity box, the mods question, and REPORT A BUG with its boxes. The note is shown only while none of them is open and
+   Kenshi's CREDITS panel is closed. TitleNoteHideWhy: what hides it, for the log ("" = it is shown). */
+enum TitleWindow { kTwPanel = 1, kTwBox = 2, kTwIdentity = 4, kTwModsAsk = 8, kTwBugReport = 16 };
+inline const char* TitleNoteHideWhy(int windows, int creditsUp)
+{
+    if (creditsUp) return "the CREDITS panel is open";
+    if (windows & kTwBugReport) return "the REPORT A BUG window is open";
+    if (windows & kTwModsAsk) return "the mods question is open";
+    if (windows & kTwPanel) return "the MULTIPLAYER window is open";
+    if (windows & kTwIdentity) return "the identity box is open";
+    if (windows & kTwBox) return "a message box is open";
+    return "";
+}
+
 }   // namespace swtitle

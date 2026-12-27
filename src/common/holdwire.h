@@ -43,7 +43,8 @@ const int kConfirmOkLand = 2;    /* ITEM_CONFIRM: the ok byte 2 = ok, with an 'L
    hold with no put-back (its escrow object is destroyed, nothing published - the asker's copy is the one that counts). */
 const int kHowPlaced = 0, kHowMerged = 1, kHowBack = 2, kHowSwap = 3, kHowKeep = 4, kHowCount = 5;
 /* F2629 (game protocol 264): kHowGround - the asker's player let the held item go over open ground and the asker made NO ground item
-   (its engine's spill of that item was not run): the writer drops the held item on the ground at its container on the one drop road
+   (its engine's spill of that item, or its body's drop, was not run): the writer drops the held item on the ground at its container (a
+   box, or a body: at its feet) on the one drop road
    (announced to every game as the writer's own spill) and answers where kWhereGround. A ground LAND names no rest. A game of 263 refuses
    how 6 as out of range (TakeHoldTail), so the pair SHIPS TOGETHER. */
 const int kHowGround = 6;
@@ -218,12 +219,30 @@ inline int GroundDropNext(int d)
     if (d < 0) return kGdEndedFault;
     return kGdPutBack;
 }
-/* F2629: THE WRITER'S GROUND LAND (HdServeLand, how kHowGround). isBox: the hold is a box's; next: GroundDropNext of the held item's drop
-   at the box. kGlGround = on the ground, or a drop that faulted (it may be on the ground: never put back) - answered ok, where
-   kWhereGround, the hold ends; kGlBack = not placed (no position read, no ground code) or a character's hold - served as a LAND onto the
-   hold's own square, so the item is never lost (the asker re-asks the box on the answer) */
+/* F2629: THE WRITER'S GROUND LAND (HdServeLand, how kHowGround). next: GroundDropNext of the held item's drop at the box, or at the feet of
+   the character the hold is out of (T-1224). kGlGround = on the ground, or a drop that faulted (it may be on the ground: never put back) - answered ok, where
+   kWhereGround, the hold ends; kGlBack = not placed (no position read, no ground code) - it goes back into the
+   hold's own container, so the item is never lost (a box: the asker re-asks it on the answer; a character: published to every game) */
 const int kGlGround = 0, kGlBack = 1;
-inline int GroundLandServe(int isBox, int next) { return (isBox != 0 && next != kGdPutBack) ? kGlGround : kGlBack; }
+inline int GroundLandServe(int next) { return (next != kGdPutBack) ? kGlGround : kGlBack; }
+/* T-1224: A BODY'S DROP OF AN ITEM LIFTED OUT OF IT (GrCharDrop on the main thread, before the engine's drop). srcMine: this game runs that
+   character now; held: a HOLD of this game names the item (the held row, or the units off its stack) and heldUnits are its units; fresh: the
+   item was lifted and dropped before a drain could open its HOLD, or none could be opened; units: the item's count now; partGiven: a give
+   just before took units off it into another inventory and left this count. 1 = NOT run here: the game that runs the body drops the item
+   (one ground LAND naming the units left, HdLandBack); 0 = the engine's drop, as always - also when units went some other way */
+inline int BodyDropUnseen(int srcMine, int held, int heldUnits, int fresh, int units, int partGiven)
+{
+    if (srcMine != 0) return 0;
+    if (held != 0) return (units > 0 && (units == heldUnits || (partGiven != 0 && units < heldUnits))) ? 1 : 0;
+    return (fresh != 0) ? 1 : 0;
+}
+/* the writer's ground LAND: how many of the hold's units go down. asked: the units its HOLD named (0 = a rest's hold: all of it); named: the
+   units the LAND names - fewer: a give took the difference into the asker's inventory, whose game published it */
+inline int GroundUnitsLeft(int units, int asked, int named)
+{
+    const int taken = (asked > 0 ? asked : units) - named;
+    return (named > 0 && taken > 0 && taken < units) ? units - taken : units;
+}
 /* FOLD 2 (H3): WHICH ANSWERS THE WRITER REMEMBERS (kind 0 HOLD, 1 LAND). A grant and a refusal "gone" are final, and for a HOLD the
    access policy's refusal too: a repeat of that id is answered from the record, nothing moved. "Not the writer" and "busy" are asked
    again under the same id and decided afresh - never remembered. */

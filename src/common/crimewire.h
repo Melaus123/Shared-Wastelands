@@ -524,6 +524,21 @@ inline int CopyClearKeep(bool haveMark, int markCrime, bool markRunOut, int live
 }
 inline bool CopyMarkMet(int markCrime, int ownerCrime) { return markCrime != 0 && ownerCrime == markCrime; }
 
+/* CARRYING SOMEBODY OFF. The engine's Kidnap task records crime 15 on the carrier and in the same step sets a mark on the body
+ * ('kidnapped'). A witness reacts to a carried body only while it has the mark (0x7911B0): the crime runs out after 3 s, the mark stays
+ * until the body is carried by an ally or lies in a bed of its own town (0x851B60). The crime travels with the body's uid, the mark does
+ * not, so the game that runs the body sets it when that crime is in its owner's last state for the carrier. A slave gets none here: the
+ * witness test reads no mark on a slave, and leading a slave away is the same crime.
+ * slaveState: SlaveStateEnum, 0 not a slave, -1 not readable. */
+const int kCrimeKidnap = 15;
+const int kKidnapNone = 0, kKidnapSet = 1, kKidnapSlave = 2, kKidnapUnread = 3;
+inline int KidnapMarkDecide(int ownerCrime, unsigned int crimeVictim, unsigned int body, bool bodyMine, int slaveState)
+{
+    if (ownerCrime != kCrimeKidnap || body == 0 || crimeVictim != body || !bodyMine) return kKidnapNone;
+    if (slaveState < 0) return kKidnapUnread;
+    return slaveState == 0 ? kKidnapSet : kKidnapSlave;
+}
+
 /* KIND 2. The FactionEvents that move a standing and name something the stand-in's player did to the faction (0 ATTACKED_US
  * defensively, 6, 7, 9, 10 and 11 change nothing in 0x6B29D0): 1 attacked aggressively, 2 / 3 defeated one of us, 4 killed
  * directly, 5 killed indirectly, 8 first aid, 12 captured. */

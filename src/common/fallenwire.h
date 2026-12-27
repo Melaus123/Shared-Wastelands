@@ -33,6 +33,7 @@
  */
 #pragma once
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -43,6 +44,7 @@
 #include "statswire.h"
 #include "slavewire.h"
 #include "deferredmerge.h"
+#include "spimport.h"   /* TemplateOfRaceCopy */
 
 namespace swfallen {
 
@@ -1124,6 +1126,13 @@ inline bool RetryDue(int sentGen, unsigned int sentMs, int gen, unsigned int now
 {
     return gen >= 0 && (sentGen != gen || (unsigned int)(nowMs - sentMs) >= kRetryMs);
 }
+/* An answered pending bring-back (SAVED or UNDO) the TABLE still shows pending is judged and answered again: on a new link, and after this on
+   the same one (the world server could not read who has a named character now). Longer than kRetryMs: it reads other players' squad files. */
+const unsigned int kPendAskMs = 60000;
+inline bool PendAskDue(int sentGen, unsigned int sentMs, int gen, unsigned int nowMs)
+{
+    return gen >= 0 && (sentGen != gen || (unsigned int)(nowMs - sentMs) >= kPendAskMs);
+}
 const int kAddTries = 6;   /* an ADD the server never lists after this many sends is dropped, with a log line */
 /* T-1492: an unanswered REMOVE when its retry is due (RetryDue): sent again while it has gone out fewer than kAddTries times,
    else given up (the world never dropped the row: refused - not-saved - or never handled; the row shows again). */
@@ -1180,13 +1189,8 @@ inline size_t DropRemovesOfOtherWorlds(std::vector<Taken>* taken, int epochNow, 
    template or race - is alive in the save (the save predates the death). Never a NAMED character's row: a named character's life
    is the world server's unique state, which every game follows - while the server holds it dead the mod kills it in every world
    (worldstate.cpp), so its row must stay to bring it back; a save in which it is alive does not make it alive.
-   PENDING (once per world load): a bring-back is in the loaded world (SAVED) when a living character has its NEW serial, or -
-   because a character made during play is not proven to keep its handle serial through a save and a load - the same name,
-   template and race while not being the row's own character (its original serial). Otherwise it is UNDOne - except a NAMED
-   character's: that one is undone only when the row's own character is alive in the loaded world (the save predates the death,
-   so it predates the bring-back too); with no such proof it stays pending (held) for the next load or save. */
-struct LiveChar { unsigned int serial; std::string name, templateName, race; LiveChar() : serial(0) {} };
-struct Reconciled { std::vector<unsigned int> alive, saved, undo, held; };
+   The pending bring-backs are judged by PendJudge below. */
+struct LiveChar { unsigned int serial; std::string name, templateName, race; int inSave; LiveChar() : serial(0), inSave(0) {} };   /* inSave 1: a squad file of the loaded save lists his serial */
 inline bool SameKind(const LiveChar& c, const Fallen& f) { return c.templateName == f.templateName || (!f.race.empty() && f.race != "?" && c.race == f.race); }
 inline bool OriginalAlive(const Fallen& f, const std::vector<LiveChar>& live)
 {
@@ -1194,29 +1198,270 @@ inline bool OriginalAlive(const Fallen& f, const std::vector<LiveChar>& live)
     for (size_t k = 0; k < live.size(); ++k) if (live[k].serial == f.handSerial && SameKind(live[k], f)) return true;
     return false;
 }
-inline bool BroughtBackPresent(const PendWire& p, const std::vector<LiveChar>& live)
+/* the listed rows whose own character is alive in the loaded world, in list order; never a named character's */
+inline void Reconcile(const std::vector<Fallen>& listed, const std::vector<LiveChar>& live, std::vector<unsigned int>* alive)
 {
+    alive->clear();
+    for (size_t i = 0; i < listed.size(); ++i)
+        if (!listed[i].unique && OriginalAlive(listed[i], live)) alive->push_back(listed[i].uid);
+}
+/* ---- after a world load: the pending bring-backs (brought back, in no finished save) ----
+   A bring-back is told to the world server before its character is in any squad record, so a game that ends in between leaves a pending
+   row and no character; one that ends later leaves both. Which of the two it was is read from this load's records and the loaded save,
+   never from whether somebody of this player's is alive: a player with nobody left is not a world still loading, and a squad rebuilt from
+   its record shows its people many seconds after the load.
+   Two pure steps: PendRecJudge says what this load's records and save say about one brought-back character, PendJudge gives every
+   pending row its verdict from that, the living characters and the listed deaths.
+   A squad record this load knows of (PendRec), by what becomes of it:
+     kPrLaid   the engine loaded it                                     kPrBuild  its squad is rebuilt from it after the load
+     kPrNext   not laid now, tried again at the next load (the world server's copy comes back, the copy could not be written, ...)
+     kPrWrite  refused for good, but it stands until its squad's next write replaces it
+     kPrNever  refused, and no later load can lay it: its bytes do not read and there is no other copy, or its squad has no usable head
+     kPrClose  refused because its squad's template is not in the game's data now: a mod put back would let a later load lay it
+   chars: its people's hand ids ("S=<serial>;T=<type>;I=<index>"; '?' first = a person whose hand did not read). unread 1: they are
+   not known. A brought-back character is known by his hand serial only, and two people can share one: a record that names the serial is
+   taken to hold him, which can only make a row wait. */
+enum { kPrLaid = 0, kPrBuild = 1, kPrNext = 2, kPrWrite = 3, kPrNever = 4, kPrClose = 5 };
+/* What this load did with a squad record, as store.cpp met it, and the state that leaves it in. comesBack: the world server lists the key, so
+   the next load's take brings a good copy; read for a failed check value, a load copy not written and a refusal by the roster check only. */
+enum { kPfIndexLine = 0, kPfCheckValue = 1, kPfSquadCap = 2, kPfCopyFail = 3, kPfRoster = 4, kPfRosterRebuilt = 5, kPfRebuilt = 6,
+       kPfNoRebuildNever = 7, kPfNoRebuildNext = 8, kPfNoRebuildClose = 9,   /* a squad not rebuilt: coopown::NewSquadLater's answers, in its order */
+       kPfLoaded = 10, kPfNotLoaded = 11 };
+inline int PendRecState(int fate, bool comesBack)
+{
+    switch (fate)
+    {
+    case kPfIndexLine:      return kPrNext;                          /* a line of the index that does not parse: a record it may name */
+    case kPfCheckValue:     return comesBack ? kPrNext : kPrNever;   /* no good copy anywhere: never laid */
+    case kPfSquadCap:       return kPrWrite;
+    case kPfCopyFail:       return comesBack ? kPrNext : kPrWrite;
+    case kPfRoster:         return comesBack ? kPrNext : kPrWrite;   /* kept for the world server's copy, else the squad's next write replaces it */
+    case kPfRosterRebuilt:  return kPrNext;                          /* a squad the save lacks: nothing writes it, the next load tries again */
+    case kPfRebuilt:        return kPrBuild;
+    case kPfNoRebuildNever: return kPrNever;
+    case kPfNoRebuildNext:  return kPrNext;
+    case kPfNoRebuildClose: return kPrClose;
+    case kPfLoaded:         return kPrLaid;
+    case kPfNotLoaded:      return kPrWrite;                         /* the engine loaded the save's squad instead */
+    }
+    return kPrNext;   /* unknown: waits */
+}
+struct PendRec
+{
+    std::string key, sid; unsigned long long seq; std::vector<std::string> chars; int unread, state;
+    std::vector<std::pair<int, std::string> > kinds;   /* ownrec.h GdcLivingKinds: hand serial, character template id of its people not known dead */
+    PendRec() : seq(0), unread(0), state(kPrLaid) {}
+};
+/* what PendRecJudge answers; None and Close let the row go back on the list, every other one makes it wait */
+enum { kPendRecNone = 0, kPendRecClose = 1, kPendRecUnknown = 2, kPendRecNoSerial = 3, kPendRecSave = 4, kPendRecSaveUnread = 5, kPendRecLaid = 6, kPendRecBuild = 7,
+       kPendRecNext = 8, kPendRecWrite = 9, kPendRecUnread = 10, kPendRecNoHand = 11, kPendRecOthers = 12, kPendRecClosing = 13, kPendRecKind = 14, kPendRecOther = 15 };
+/* PendJudge's own reasons, after the answers above */
+enum { kPendWhyAlive = 20, kPendWhyDied = 21, kPendWhyLaterSaved = 22, kPendWhyLaterWaits = 23, kPendWhyTwin = 24 };
+/* 1 = a person of that hand serial is in the list, -1 = not named, but a person whose hand did not read could be him, 0 = not there */
+inline int PendListsSerial(const std::vector<std::string>& chars, unsigned int serial)
+{
+    char b[24]; std::sprintf(b, "S=%d;", (int)serial);
+    const std::string pre(b);
+    int r = 0;
+    for (size_t i = 0; i < chars.size(); ++i)
+    {
+        if (chars[i].compare(0, pre.size(), pre) == 0) return 1;
+        if (!chars[i].empty() && chars[i][0] == '?') r = -1;
+    }
+    return r;
+}
+/* One brought-back character against this load. known: the player's records were fetched whole before the load and every squad of them has
+   been laid or given up. inSave: a squad file of the loaded save lists his serial; saveUnread: a file of it did not read. *key = the record
+   that makes him wait. Close: the only records that list him are kPrClose ones with nobody else in them - *close their squads' ids, to be
+   closed (a gone head) before he goes back on the list, so no later load lays them and doubles him. Others: such a record has more people,
+   who would be lost with it - he waits. */
+inline int PendRecJudge(bool known, const std::vector<PendRec>& recs, bool inSave, bool saveUnread, unsigned int serial, std::string* key, std::vector<std::string>* close)
+{
+    key->clear(); close->clear();
+    if (!known) return kPendRecUnknown;
+    if (serial == 0) return kPendRecNoSerial;
+    if (inSave) return kPendRecSave;
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        const PendRec& r = recs[i];
+        if (r.state == kPrNever) continue;
+        const int m = r.unread != 0 ? -1 : PendListsSerial(r.chars, serial);
+        if (m == 0) continue;
+        if (r.state == kPrClose && m == 1 && r.chars.size() == 1 && !r.sid.empty()) { close->push_back(r.sid); continue; }
+        *key = r.key; close->clear();
+        if (r.unread != 0) return kPendRecUnread;
+        if (m < 0) return kPendRecNoHand;
+        return r.state == kPrLaid ? kPendRecLaid : r.state == kPrBuild ? kPendRecBuild : r.state == kPrNext ? kPendRecNext : r.state == kPrWrite ? kPendRecWrite : kPendRecOthers;
+    }
+    if (saveUnread) { close->clear(); return kPendRecSaveUnread; }
+    return close->empty() ? kPendRecNone : kPendRecClose;
+}
+/* The hand serials of the dead person of row p and of those he was before: a bring-back whose new character is one of them was made from an
+   earlier death of his. They are not the character row p made. */
+inline std::set<unsigned int> PendEarlierDead(const PendWire& p, const std::vector<PendWire>& pend, const std::vector<BackRow>& back)
+{
+    std::set<unsigned int> dead;
+    if (p.row.handSerial != 0) dead.insert(p.row.handSerial);
+    for (bool more = true; more; )
+    {
+        more = false;
+        for (size_t i = 0; i < pend.size(); ++i)
+            if (pend[i].newSerial != 0 && pend[i].row.handSerial != 0 && dead.count(pend[i].newSerial) != 0 && dead.insert(pend[i].row.handSerial).second) more = true;
+        for (size_t i = 0; i < back.size(); ++i)
+            if (back[i].newSerial != 0 && back[i].origSerial != 0 && dead.count(back[i].newSerial) != 0 && dead.insert(back[i].origSerial).second) more = true;
+    }
+    return dead;
+}
+/* PendRecJudge for one pending row, and where it finds him nowhere (None, Close) one more look: a person who is still listed in his old
+   squad when another squad takes him gets a new hand serial, and a crash can leave a record and the world server with different ones. So a
+   record that can still be laid and has a living person of the row's character template under a serial that is not in the save, not alive
+   here and not an earlier dead one of his makes the row wait (Kind; nothing is closed). It ends when that person appears: by his name he is
+   the brought-back character (PendJudge), under another name he no longer counts; when a refused record is replaced by its squad's next
+   write; else at the next load. A row with no template id is not asked. Humans are often
+   brought back on a race look-alike of their template: it counts as that template on both sides. */
+inline int PendRowJudge(bool known, const std::vector<PendRec>& recs, const std::set<int>& save, bool saveUnread, const PendWire& p, const std::set<unsigned int>& dead,
+                        const std::vector<LiveChar>& live, std::string* key, std::vector<std::string>* close)
+{
+    const int f = PendRecJudge(known, recs, save.count((int)p.newSerial) != 0, saveUnread, p.newSerial, key, close);
+    if ((f != kPendRecNone && f != kPendRecClose) || p.row.sid.empty()) return f;
+    const std::string want = spimport::TemplateOfRaceCopy(p.row.sid);
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        if (recs[i].state == kPrNever) continue;
+        for (size_t k = 0; k < recs[i].kinds.size(); ++k)
+        {
+            const int s = recs[i].kinds[k].first;
+            if (spimport::TemplateOfRaceCopy(recs[i].kinds[k].second) != want || s == (int)p.newSerial || save.count(s) != 0 || dead.count((unsigned int)s) != 0) continue;
+            if (PendListsSerial(recs[i].chars, (unsigned int)s) != 1) continue;   /* taken out of the record at this load: another player has him */
+            bool here = false;
+            for (size_t l = 0; l < live.size() && !here; ++l) here = live[l].serial == (unsigned int)s;
+            if (here) continue;
+            *key = recs[i].key; close->clear();
+            return kPendRecKind;
+        }
+    }
+    return f;
+}
+/* 1 = the brought-back character is alive here: his new serial on a character of his name, template or race.
+   2 = only his name, template and race are here, under another serial: a person still listed in his old squad when another squad takes him
+   gets a new one, which the world server was not told. Never the dead character himself, never a person the loaded save lists: a pending
+   bring-back is in no finished save, so that one is a namesake (two animals of one name and kind).
+   -1 = only his serial is here, on somebody who is otherwise nobody like him (two people can share a serial). 0 = not here.
+   claims: a living person's serial -> the uid of the row he answers for; he answers for no other. *serial: with 1 and 2, whose it is. */
+inline int BroughtBackAlive(const PendWire& p, const std::vector<LiveChar>& live, const std::map<unsigned int, unsigned int>& claims, unsigned int* serial)
+{
+    int r = 0;
+    bool byName = false, mine = false;
+    *serial = 0;
     for (size_t k = 0; k < live.size(); ++k)
     {
-        if (p.newSerial != 0 && live[k].serial == p.newSerial) return true;
-        if (live[k].serial != p.row.handSerial && !p.row.name.empty() && live[k].name == p.row.name && live[k].templateName == p.row.templateName
-            && live[k].race == p.row.race) return true;
+        const bool named = !p.row.name.empty() && live[k].name == p.row.name;
+        const std::map<unsigned int, unsigned int>::const_iterator c = claims.find(live[k].serial);
+        const bool others = c != claims.end() && c->second != p.uid;
+        if (p.newSerial != 0 && live[k].serial == p.newSerial)
+        {
+            if (!others && (named || SameKind(live[k], p.row))) { *serial = live[k].serial; return 1; }
+            r = -1;
+        }
+        else if (!others && !mine && live[k].serial != p.row.handSerial && live[k].inSave == 0 && named && live[k].templateName == p.row.templateName && live[k].race == p.row.race)
+        {
+            mine = c != claims.end();   /* the one who answered for this row before stays the one */
+            if (mine || !byName) *serial = live[k].serial;
+            byName = true;
+        }
     }
-    return false;
+    return byName ? 2 : r;
 }
-inline void Reconcile(const std::vector<Fallen>& listed, const std::vector<PendWire>& pend, const std::vector<LiveChar>& live,
-                      bool checkPending, Reconciled* out)
+/* the pending row that is the death of row i's brought-back character, himself brought back again; -1 none */
+inline int PendLater(const std::vector<PendWire>& pend, size_t i)
 {
-    *out = Reconciled();
-    for (size_t i = 0; i < listed.size(); ++i)
-        if (!listed[i].unique && OriginalAlive(listed[i], live)) out->alive.push_back(listed[i].uid);
-    if (!checkPending) return;
-    for (size_t i = 0; i < pend.size(); ++i)
+    for (size_t j = 0; j < pend.size(); ++j)
+        if (j != i && ((pend[i].diedUid != 0 && pend[j].uid == pend[i].diedUid) || (pend[i].newSerial != 0 && pend[j].row.handSerial == pend[i].newSerial))) return (int)j;
+    return -1;
+}
+/* The claims known before a look: a brought-back character's new serial is his own row's, pending or final (back: the TABLE's back rows) - a
+   final one can still be in no save, and a namesake's row must not take him. */
+inline void PendClaimsSeed(const std::vector<PendWire>& pend, const std::vector<BackRow>& back, std::map<unsigned int, unsigned int>* claims)
+{
+    for (size_t i = 0; i < pend.size(); ++i) if (pend[i].newSerial != 0) claims->insert(std::make_pair(pend[i].newSerial, pend[i].uid));
+    for (size_t i = 0; i < back.size(); ++i) if (back[i].newSerial != 0) claims->insert(std::make_pair(back[i].newSerial, back[i].uid));
+}
+/* THE VERDICTS. facts: PendRecJudge's answer per row (kPendRecOther = the row is not this load's question: made in this world, or already
+   answered). *out: one per row, in the order they are to be sent - of a chain (a brought-back character who died and was brought back
+   again) the newest first, so the world server takes an older row's later death off the list again and one person never has two rows.
+     saved  he is alive here
+     undo   he is in no record and not in the save of a load that is settled and known; the row goes back on the list
+     wait   anything else: looked at again when a record is laid, a squad built, a person appears or a record replaced
+   Never undone: a row whose character is known dead (his own death is a row already), an earlier row of a chain whose later one is saved
+   or waits. A named character is judged like any other: a settled and known load that has him nowhere is older than his bring-back.
+   *claims (BroughtBackAlive; kept by the caller for the whole world): every pending row's new serial is that row's, and a person who settles
+   a row by his name is added, so one living person never settles two rows - also not at two looks. Pure. */
+enum { kPendWait = 0, kPendSaved = 1, kPendUndo = 2 };
+struct PendVerdict { size_t at; int verdict, why; PendVerdict() : at(0), verdict(kPendWait), why(0) {} };
+inline void PendJudge(const std::vector<PendWire>& pend, const std::vector<int>& facts, const std::vector<Fallen>& listed, const std::vector<LiveChar>& live,
+                      std::vector<PendVerdict>* out, std::map<unsigned int, unsigned int>* claims = 0)
+{
+    out->clear();
+    std::map<unsigned int, unsigned int> own;
+    if (claims == 0) claims = &own;
+    PendClaimsSeed(pend, std::vector<BackRow>(), claims);
+    std::vector<int> done(pend.size(), -1);
+    bool ring = false;   /* rows that name each other as the later one: judged as they stand, and wait */
+    while (out->size() < pend.size())
     {
-        if (BroughtBackPresent(pend[i], live)) out->saved.push_back(pend[i].uid);
-        else if (!pend[i].row.unique || OriginalAlive(pend[i].row, live)) out->undo.push_back(pend[i].uid);
-        else out->held.push_back(pend[i].uid);
+        const size_t before = out->size();
+        for (size_t i = 0; i < pend.size(); ++i)
+        {
+            if (done[i] != -1) continue;
+            const int later = PendLater(pend, i);
+            if (later >= 0 && done[later] == -1 && !ring) continue;
+            const int fact = i < facts.size() ? facts[i] : (int)kPendRecUnknown;
+            unsigned int who = 0;
+            int here = fact == kPendRecOther ? 0 : BroughtBackAlive(pend[i], live, *claims, &who);
+            if (here == 2) here = (fact == kPendRecUnknown || fact == kPendRecSaveUnread) ? 0 : 1;   /* a name says nothing until the save's own people are known */
+            PendVerdict v; v.at = i;
+            if (fact == kPendRecOther) v.why = fact;
+            else if (here > 0) { v.verdict = kPendSaved; v.why = kPendWhyAlive; (*claims)[who] = pend[i].uid; }
+            else if (pend[i].diedUid != 0 || SerialDied(pend[i].newSerial, listed)) v.why = kPendWhyDied;
+            else if (later >= 0 && done[later] == kPendSaved) v.why = kPendWhyLaterSaved;
+            else if (later >= 0 && done[later] != kPendUndo) v.why = kPendWhyLaterWaits;
+            else if (here < 0) v.why = kPendWhyTwin;
+            else if (fact != kPendRecNone && fact != kPendRecClose) v.why = fact;
+            else { v.verdict = kPendUndo; v.why = fact; }
+            done[i] = v.verdict;
+            out->push_back(v);
+        }
+        if (out->size() == before) ring = true;
     }
+}
+/* a verdict's reason in the log */
+inline const char* PendWhyWords(int why)
+{
+    switch (why)
+    {
+    case kPendRecNone:       return "no record of this load and no squad of the save has him";
+    case kPendRecClose:      return "the only record that lists him cannot be laid now (its squad's template is not in the game's data) and was closed for good";
+    case kPendRecUnknown:    return "this load's records are not known, or its squads are still being laid";
+    case kPendRecNoSerial:   return "his hand was not read when he was brought back, so no record can be asked for him";
+    case kPendRecSave:       return "the loaded save lists him";
+    case kPendRecSaveUnread: return "a squad file of the loaded save did not read and could list him";
+    case kPendRecLaid:       return "a record laid at this load lists him";
+    case kPendRecBuild:      return "a squad rebuilt from its record at this load lists him";
+    case kPendRecNext:       return "a record that lists him was not laid - the next load tries it again";
+    case kPendRecWrite:      return "a record that lists him was refused for good and stands until his squad is written again";
+    case kPendRecUnread:     return "a record whose people did not read could list him - the next load tries it again";
+    case kPendRecNoHand:     return "a record has a person whose hand did not read, who could be him";
+    case kPendRecOthers:     return "a record that lists him cannot be laid now (its squad's template is not in the game's data) and has other people in it";
+    case kPendRecClosing:    return "the record that lists him is not closed yet";
+    case kPendRecKind:       return "a record has a living person of his kind, under another number, who is not here yet and could be him";
+    case kPendRecOther:      return "brought back in this world, or already answered";
+    case kPendWhyAlive:      return "he is alive here";
+    case kPendWhyDied:       return "he died after he was brought back - that death has its own row";
+    case kPendWhyLaterSaved: return "he died and was brought back again, and that one is saved";
+    case kPendWhyLaterWaits: return "he died and was brought back again, and that one waits";
+    case kPendWhyTwin:       return "somebody else here has his hand's number, nothing else of him";
+    }
+    return "?";
 }
 /* A TAKE or ALIVE still unanswered when its world was torn down is judged again against the newly loaded world before it is sent
    again: a TAKE whose new character is not there is dropped (the pending rule settles that bring-back), an ALIVE whose character
@@ -1372,6 +1617,33 @@ inline void UniqueOnUndo(UniqueRow* row)
     row->state = 0;
     if (row->back > 0) --row->back;
     if (row->backNow > 0) --row->backNow;
+}
+/* MAY AN UNDO MAKE THE NAMED CHARACTER DEAD? The row in uniques.txt says only that he is alive, not where, and an UNDO's DEAD kills him in
+   every game that runs him. He was dead until the TAKE, so whatever shows him alive after it is he: newerRow - a later bring-back of him that
+   is not known dead (NamedNewerRow); living - other players' own squad records written after the TAKE that hold him alive; unread - such
+   records that do not read.
+     kNamedUndo    dead already, or nothing shows him: DEAD again, the row back on the list
+     kNamedKeep    alive with somebody: untouched, and the bring-back is final - the row does not come back, or he could be had twice
+     kNamedUnsure  a record does not read: nothing changes, the row stays pending and the game asks again (kPendAskMs) */
+enum { kNamedUndo = 0, kNamedKeep = 1, kNamedUnsure = 2 };
+inline int NamedUndoVerdict(int state, bool newerRow, int living, int unread)
+{
+    if (state == 0) return kNamedUndo;
+    if (newerRow || living > 0) return kNamedKeep;
+    return unread > 0 ? kNamedUnsure : kNamedUndo;
+}
+/* a bring-back of the same named character after p's TAKE, by any player, whose character is not known dead: a pending row (by the template
+   id) or a final one (by the template's name: it keeps no id) */
+inline bool NamedNewerRow(const Book& b, const Pend& p)
+{
+    for (std::map<std::string, std::vector<Pend> >::const_iterator it = b.pending.begin(); it != b.pending.end(); ++it)
+        for (size_t i = 0; i < it->second.size(); ++i)
+            if (it->second[i].row.uid != p.row.uid && it->second[i].diedUid == 0 && spimport::TemplateOfRaceCopy(it->second[i].row.sid) == spimport::TemplateOfRaceCopy(p.row.sid) && it->second[i].takenUnix > p.takenUnix) return true;
+    for (std::map<std::string, std::vector<BackRow> >::const_iterator it = b.back.begin(); it != b.back.end(); ++it)
+        for (size_t i = 0; i < it->second.size(); ++i)
+            if (it->second[i].uid != p.row.uid && it->second[i].diedUid == 0 && !p.row.templateName.empty() && it->second[i].templateName == p.row.templateName
+                && it->second[i].takenUnix > p.takenUnix) return true;
+    return false;
 }
 inline std::string UniqueFileLine(const std::string& sid, const UniqueRow& r)
 {

@@ -1,4 +1,5 @@
 #include "command_channel.h"
+#include "hostrun.h"   /* this game's stand-stills, and the TEST-ONLY gamestall lever */
 #include "perf.h"   /* owner 2041: the frame-cost meter - one lap after each part of the tick */
 #include "../common/tradecharge.h"   /* T-164 B4-1: buytest keeper cats=<n> */
 #include "../common/keeperaim.h"   /* T-608 T1389: buytest keeper's word forms (KeeperForm) */
@@ -53,12 +54,20 @@ namespace coop { std::string StoreBoundIdOf(void* platoon); }   /* T-1557 TEST-O
 #include "../common/npchold.h"   /* T-1552 TEST-ONLY platoonnudge hold: the hold's task number and rules */
 namespace coop { std::string NpcHoldArm(unsigned uid, const std::string& name, float x, float y, float z); std::string NpcHoldOff(); }   /* T-1552 TEST-ONLY platoonnudge hold: store.cpp. MAIN THREAD */
 namespace coop { std::string SaveFaultTestCommand(const std::string& arg); }   /* T-1573 item 5: store.cpp - the TEST-ONLY savefaulttest lever (DEV build) */
+namespace coop { std::string PowerDumpCommand(const std::string& tag); }   /* build.cpp - the TEST-ONLY powerdump command */
+namespace coop { std::string OwnFilesSlowCommand(long ms, long secs); }   /* ownstore.cpp - the TEST-ONLY setwriteslow lever */
+#ifdef SW_DEV_BUILD
+namespace coop { std::string PerfSlowFramesCommand(long ms, long secs); }   /* perf.cpp - the TEST-ONLY slowframes lever */
+#endif
+namespace coop { std::string SetLayHoldCommand(long secs); }   /* store.cpp - the TEST-ONLY setlayhold lever */
+namespace coop { std::string KeepTakeHoldCommand(const std::string& squadSid, long secs); }   /* store.cpp - the TEST-ONLY keeptakehold lever */
 namespace coop { std::string StateDumpCommand(const std::string& tag); }   /* T-1429 step 2: items.cpp - the TEST-ONLY statedump lever */   /* P104: combat.cpp */
 namespace coop { std::string GroundLineLever(const std::string& args); std::string GroundFindLever(const std::string& args); }   /* T-310: combat.cpp */
 namespace coop { bool GroundFindLastPick(bool target, float* x, float* z, long long* id); }   /* T-310: combat.cpp, playerteleport groundpick */
 namespace coop { int CameraReadPod(float* q, float* zoom); int CameraTurnPod(const float* q, float zoom); }   /* T-890 TEST-ONLY lever camturn: handoff.cpp (the engine's camera setter after focusCamera; read back through Ogre). MAIN THREAD */
 #include "../common/camturn.h"   /* T-890: camturn's arguments and the rig's yaw / pitch as a quaternion */
 #include "../common/spawnage.h"   /* the spawncontainer word (SpawnContainerWord) */
+#include "../common/statepace.h"   /* the clock steps of the periodic health update, the watches, the skills and the crimes */
 namespace coop { int FocusCameraPod(float x, float y, float z); int GroundTerrainHeightAt(float x, float z, float* out); }   /* TEST-ONLY lever camlook: handoff.cpp (PlayerInterface::focusCamera, row FocusCameraOn) / combat.cpp (1 height, 0 no terrain, -1 no row or a fault). MAIN THREAD */
 #include "speech.h"   /* ReportCrimeTest */
 #include "../common/saywire.h"   /* the name levers' argument shapes (koself name, talkcarriers ev/act) */
@@ -86,8 +95,10 @@ namespace coop { int ItemsTradeCursorBusy(); int ItemsTradeCloseInventory(void* 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include "navlist.h"  /* NavTestStitchRace - the TEST-ONLY navtest lever */
+#include "tips.h"     /* TipsCommand - the TEST-ONLY tips lever */
 #include "wayout.h"   /* WayOutTick; WayOutTest - the TEST-ONLY waytest lever */
 #include "ping.h"     /* T-1393: PingTestCommand - the TEST-ONLY pingtest lever */
+#include "limittest.h"   /* TEST-ONLY: the `limittest` command */
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls - PathNextToDll's answer is UTF-8 */
 
 #include <fstream>
@@ -507,6 +518,75 @@ void ReportEverything()
 void ReportEverythingForReport() { ReportEverything(); coop::OwnSaveReport(); }   /* T-1401 fold (F1161 LEG P): the [OWNSAVE] line
                                                                                  too - `report` wrote it after ReportEverything, so a pack lacked it */
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `limittest` (limittest.h): the set limits, -1 = none, and the tick each ends at (0 = until `off`). */
+volatile LONG g_ltCap[kLtCount] = { -1 };
+volatile LONG g_ltUntil[kLtCount] = { 0 };
+const char* const kLtName[kLtCount] = { "queue" };
+int LimitTestCap(int which, int real)
+{
+    if (which < 0 || which >= kLtCount) return real;
+    const LONG c = g_ltCap[which];
+    if (c < 0 || c >= (LONG)real) return real;
+    const LONG u = g_ltUntil[which];
+    if (u != 0 && (LONG)(::GetTickCount() - (DWORD)u) >= 0) return real;
+    return (int)c;
+}
+std::string LimitTestCommand(const std::string& arg)
+{
+    const std::string usage = "error limittest: usage limittest show | queue <0-4096|off> [for <1-600 s>] ...";
+    std::istringstream is(arg);
+    std::string w;
+    int sets = 0;
+    LONG cap[kLtCount]; LONG until[kLtCount]; int touched[kLtCount];
+    for (int i = 0; i < kLtCount; ++i) { cap[i] = -1; until[i] = 0; touched[i] = 0; }
+    is >> w;
+    while (!w.empty() && w != "show")
+    {   /* the whole line is read before anything is set */
+        int which = -1;
+        for (int i = 0; i < kLtCount; ++i) if (w == kLtName[i]) which = i;
+        std::string v; is >> v;
+        if (which < 0 || v.empty()) return usage;
+        if (v != "off")
+        {
+            if (v.size() > 4 || v.find_first_not_of("0123456789") != std::string::npos) return usage;
+            const int n = std::atoi(v.c_str());
+            if (n > 4096) return usage;
+            cap[which] = (LONG)n;
+        }
+        else cap[which] = -1;
+        until[which] = 0; touched[which] = 1; ++sets;
+        w.clear(); is >> w;
+        if (w == "for")
+        {
+            std::string t; is >> t;
+            if (t.empty() || t.size() > 3 || t.find_first_not_of("0123456789") != std::string::npos) return usage;
+            const int s = std::atoi(t.c_str());
+            if (s < 1 || s > 600) return usage;
+            const LONG u = (LONG)(::GetTickCount() + (DWORD)s * 1000u);
+            until[which] = (u != 0) ? u : 1;
+            w.clear(); is >> w;
+        }
+    }
+    if (sets == 0 && w != "show") return usage;
+    std::ostringstream os;
+    for (int i = 0; i < kLtCount; ++i)
+    {
+        if (touched[i] != 0)
+        {   /* off first: another thread never reads the new limit with the old end */
+            ::InterlockedExchange(&g_ltCap[i], -1);
+            ::InterlockedExchange(&g_ltUntil[i], until[i]);
+            ::InterlockedExchange(&g_ltCap[i], cap[i]);
+        }
+        const int now = LimitTestCap(i, 0x7FFFFFFF);
+        os << ' ' << kLtName[i] << '=';
+        if (now == 0x7FFFFFFF) os << "real"; else os << now;
+    }
+    DebugLog("[LIMITTEST] TEST-ONLY limits in force:" + os.str());
+    return "ok limittest" + os.str();
+}
+#endif
+
 std::string PathNextToDll(const char* filename)
 {
     /* The DLL's own file name through the wide call, handed back as UTF-8: an install folder holding letters outside the ANSI
@@ -752,6 +832,71 @@ static std::string PanelShowStart(unsigned int uid)
 }
 #endif
 
+/* TEST-ONLY levers that take uids: each name form in *arg (made:<label>, spawned:<Template>[#k], name:<Name>[#k]) becomes its uid; every
+   other word stays. false = a name did not resolve, *why says it */
+static bool LeverNamesToUids(std::string* arg, std::string* why)
+{
+    std::istringstream is(*arg);
+    std::ostringstream o;
+    std::string w;
+    for (int i = 0; is >> w; ++i)
+    {
+        unsigned int uid = 0; std::string lab;
+        const int r = coop::LeverNameUid(w, &uid, &lab);
+        if (r < 0) { *why = lab; return false; }
+        if (i != 0) o << ' ';
+        if (r > 0) o << uid; else o << w;
+    }
+    *arg = o.str();
+    return true;
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever `panelshow goal <uid | made: / spawned: / name: form> [<seconds>]` (DEV build): that character left-clicked as the player
+   clicks him, so this game's info panel shows him, and the goal line the panel is given watched for that long (5 s, 1 to 120): a
+   [PF] panelgoal line at each change and once a second - the text shown, the engine's own answer for this game's body, where the shown
+   one came from - then the late status and a [PF] panelgoal end line. He stays selected, as after a click; nothing is ordered. */
+static unsigned int g_goalShowUid = 0;
+static ::Character* g_goalShowChar = 0;
+static DWORD g_goalShowUntil = 0;
+static void GoalShowEnd(const std::string& cut)
+{
+    if (g_goalShowUid == 0) return;
+    panelcap::GoalSeen seen;
+    coop::PlayerFactionPanelGoalEnd(&seen);
+    const std::string body = panelcap::GoalBody(g_goalShowUid, seen), why = panelcap::GoalWhy(1, seen.lines, cut);
+    DebugLog("[PF] panelgoal end " + body + (why.empty() ? std::string() : " (" + why + ")"));
+    CommandStatusLate((why.empty() ? "ok panelshow goal " : "error panelshow goal ") + body + (why.empty() ? std::string() : " (" + why + ")"));
+    g_goalShowUid = 0; g_goalShowChar = 0;
+}
+static void GoalShowStep()
+{
+    if (g_goalShowUid == 0) return;
+    if (coop::FindSpawned(g_goalShowUid) != g_goalShowChar) GoalShowEnd("the character left this game during the watch");
+    else if ((LONG)(::GetTickCount() - g_goalShowUntil) >= 0) GoalShowEnd(std::string());
+}
+static std::string GoalShowVerb(std::istream& is)
+{
+    std::string arg, why;
+    std::getline(is, arg);
+    if (!LeverNamesToUids(&arg, &why)) return "error panelshow goal: " + why;
+    std::istringstream w(arg);
+    unsigned int uid = 0; int secs = 5; std::string extra;
+    if (!(w >> uid) || uid == 0) return "error panelshow usage: panelshow goal <uid> [<seconds 1-120>]";
+    if (!w.eof() && !(w >> secs)) secs = w.eof() ? 5 : 0;
+    w.clear();
+    if (secs < 1 || secs > 120 || (w >> extra)) return "error panelshow usage: panelshow goal <uid> [<seconds 1-120>]";
+    GoalShowEnd("replaced by a new panelshow goal");
+    std::ostringstream u; u << "uid=" << uid;
+    ::Character* const c = coop::FindSpawned(uid);
+    if (c == 0) return "error panelshow goal " + u.str() + " (no live character with that uid on this game)";
+    const int clicked = coop::PlayerFactionPanelGoalArm(c, uid);
+    if (clicked != 1) return "error panelshow goal " + u.str() + " (" + panelcap::GoalWhy(clicked, 0, std::string()) + ")";
+    g_goalShowUid = uid; g_goalShowChar = c; g_goalShowUntil = ::GetTickCount() + (DWORD)secs * 1000;
+    u << " for " << secs << " s";
+    DebugLog("[PF] panelgoal watch " + u.str());
+    return "ok panelshow goal watching " + u.str() + " (the goal line follows: the late status and [PF] panelgoal lines)";
+}
+#endif
 void CommandChannelTick()
 {
     // F322. THIS function IS the main thread, by definition - everything below it is documented
@@ -764,6 +909,7 @@ void CommandChannelTick()
     coop::NoteMainThread();
     coop::SpawnPaceFrameStart();   /* the copy budget is per frame: both drains below share it */
     coop::ItemOwnParkFrameStart();   /* a stolen mark's item is never held by address from one frame to the next */
+    coop::StoreTitleReturnTick();   /* a return to the title seen last frame: the world is left here, above everything that reads the link or writes for the world */
     coop::PerfLap(swperf::kMisc);
 
     // Network servicing runs EVERY tick, not on the command throttle: a 300-tick delay
@@ -806,6 +952,7 @@ void CommandChannelTick()
     CamFollowStep();         /* TEST-ONLY camfollow: the camera re-aimed at the followed character, every frame */
     FileHoldStep();          /* T-1280 TEST-ONLY filehold: a held file let go once its time is up */
     PanelShowStep();         /* T-1501 part 2 TEST-ONLY panelshow: the shown window closed and its line written once its time is up */
+    GoalShowStep();          /* TEST-ONLY panelshow goal: the watch on a goal line ended once its time is up */
 #endif
     /* E24.3 (review-p5o HIGH-3): THE DRAIN RUNS BEFORE THE LINK PUMP. StoreTick pumps the notebook link, and an
        inbound UNIQUE_STATE is APPLIED inside that pump - it writes the engine's state table. With the drain after
@@ -815,6 +962,7 @@ void CommandChannelTick()
     coop::PerfLap(swperf::kMisc);
     coop::WorldStateTick();    /* E5: drains the unique-NPC state changes the writers' detours queued */
     coop::PerfLap(swperf::kWState);
+    coop::HostRunFrame();    /* above StoreTick, which reads the link: a stand-still that just ended is told before anything is answered */
     coop::StoreTick();       // P1 persistence (1 Hz inside)
     SaveAtLoadStep();        /* T-1027 TEST-ONLY saveatload: an armed launch's one save at its first IN_WORLD */
     coop::PerfLap(swperf::kStore);
@@ -843,28 +991,31 @@ void CommandChannelTick()
     coop::TwinSleepTick();         /* a withdrawn save-born twin: taken, or its squad put to sleep - before the engine's main loop, never inside its faction update */
     coop::PerfLap(swperf::kSpawn);
 
-    // M4 step 3 (F126): periodic authoritative state, ~1 Hz, one owned character per tick.
+    // M4 step 3 (F126): periodic authoritative state, each owned character once in statepace::kRoundMs.
     // Throttled here rather than inside StateTick so the cadence is visible at the call
     // site. Rides the same main-thread pump as everything else that touches the transport.
-    static long long s_stateTicks = 0;
+    // By the clock, not by drawn frames: the pace is the same at every frame rate. The last number of each StepDue sets the four apart in time,
+    // so that they seldom share a frame.
+    static statepace::StepClock s_stateClock, s_watchClock, s_statsClock, s_crimeClock;   /* zero-initialised statics: not started */
+    const unsigned int paceNow = (unsigned int)::GetTickCount();
     coop::LimbEventDrainTick();   /* T-1442 step 2: an owned character's amputation (noted by the hook) -> STATE the next frame, every frame */
     coop::PerfLap(swperf::kState);
     coop::CrimeEventDrainTick();  /* T-1442 step 5: an owned character's crime (noted by the setCrime hook) -> MSG_CRIME the next frame; CrimeTick below the backstop */
     coop::PerfLap(swperf::kCrime);
-    if (++s_stateTicks % 120 == 0)
+    if (statepace::StepDue(&s_watchClock, paceNow, statepace::kWatchMs, 60))
     {
         coop::RestWatchTick();   // R3 (read-ragdoll): an owned body whose ragdoll settled (or moved > 20) -> STATE at once
         coop::LimbOwnWatchTick();   // an owned character's limb lost or robotic limb fitted -> STATE at once
-        coop::StateTick();
     }
+    if (statepace::StepDue(&s_stateClock, paceNow, statepace::kStepMs, 0)) coop::StateTick(s_stateClock.last);
     /* S1 (read-stats): the owner's stat values - changed ones, and each character every ~30 s; at most
        kStatsMaxPerTick (16) MSG_STATS per call, 128 owned characters read per call. */
-    if (s_stateTicks % 30 == 0) coop::StatsTick();
+    if (statepace::StepDue(&s_statsClock, paceNow, statepace::kStepMs, 120)) coop::StatsTick();
     coop::ResurrectTick();   /* T-556: this game's own dead are snapshotted here; a bring-back's look is finished here */
     coop::PerfLap(swperf::kState);
-    /* crime3: the owner's crime sampler - a crime lives ~20 game s, so each owned character is read every few ticks
+    /* crime3: the owner's crime sampler - a crime lives ~20 game s, so the owned characters are read four times a second
        (128 per call, at most 16 MSG_CRIME a call). */
-    if (s_stateTicks % 15 == 7) coop::CrimeTick();
+    if (statepace::StepDue(&s_crimeClock, paceNow, statepace::kStepMs, 190)) coop::CrimeTick();
     coop::PerfLap(swperf::kCrime);
 
     if (++g_ticks % kPollInterval != 0)
@@ -1690,6 +1841,14 @@ void CommandChannelTick()
         WriteStatus(coop::StoreReportPauseLever(Trim(rest)));
         finished = true;
     }
+#ifdef SW_DEV_BUILD
+    else if (verb == "limittest")   /* TEST-ONLY, DEV build: limittest show | queue <n|off> [for <s>] - a fixed limit made small */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::LimitTestCommand(Trim(rest)));
+        finished = true;
+    }
+#endif
     else if (verb == "loopstall")   /* T-1547 TEST-ONLY: loopstall <seconds 1-60> - the hosting game asks its world server's main loop to sleep that long once (loopstall.request; store.cpp StoreLoopStallLever, store_main.cpp LoopStallTick) */
     {
         std::string rest; std::getline(is, rest);
@@ -1703,6 +1862,12 @@ void CommandChannelTick()
         finished = true;
     }
 #ifdef SW_DEV_BUILD
+    else if (verb == "turretsplit")   /* TEST-ONLY (DEV build): turretsplit arm <key part> | disarm | status - the next launch files own turrets of that key by their bodies' keys alone (build.cpp BdTurretSplitLever) */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::BdTurretSplitLever(Trim(rest)));
+        finished = true;
+    }
     else if (verb == "modverclaim")   /* T-1578 T3473 TEST-ONLY (DEV build): modverclaim <major.minor.patch> | off - this game's HELLO names that mod version, through restarts, until off (store.cpp StoreModVerClaimLever) */
     {
         std::string rest; std::getline(is, rest);
@@ -1785,7 +1950,7 @@ void CommandChannelTick()
         WriteStatus(coop::RangedTestLever(Trim(rest)));
         finished = true;
     }
-    else if (verb == "ffshow")   /* T-546 (owner 512) verb, read only: ffshow <uid1> <uid2> - how two characters stand towards each other ([FF] line) */
+    else if (verb == "ffshow")   /* T-546 (owner 512) verb, read only: ffshow <who1> <who2> - how two characters stand towards each other ([FF] line) */
     {
         std::string rest; std::getline(is, rest);
         WriteStatus(coop::FfShowLever(Trim(rest)));
@@ -1826,7 +1991,7 @@ void CommandChannelTick()
         }
         finished = true;
     }
-    else if (verb == "handleskew")   /* TEST-ONLY verb: handleskew <uid> | name:<Name> | spawned:<Template> [refuse] - a copy's stored engine handle (with refuse also its stored fingerprint) is changed, as if the engine had given the copy a new handle: the liveness check should renote it (refuse: finish it and ask its owner for a fresh copy) - spawn.cpp HandleSkewLever; copies only */
+    else if (verb == "handleskew")   /* TEST-ONLY verb: handleskew <uid> | name:<Name> | spawned:<Template> [refuse] - a copy's stored engine handle (with refuse also its stored fingerprint) is changed, as if the engine had given the copy a new handle: the liveness check should renote it (refuse: finish it and ask its owner for a fresh copy) - spawn.cpp HandleSkewLever; copies only. DEV build: handleskew <who> reused | reused-away - this game's OWN person is taken for somebody new standing at a removed person's address (spawn.cpp HandleReusedLever) */
     {
         std::string arg, opt; is >> arg >> opt;
         unsigned int uid = 0; std::string lab;
@@ -1835,16 +2000,106 @@ void CommandChannelTick()
         else
         {
             if (nr == 0) uid = (unsigned int)strtoul(arg.c_str(), 0, 10);
+#ifdef SW_DEV_BUILD
+            if (opt == "reused" || opt == "reused-away") WriteStatus(coop::HandleReusedLever(uid, opt == "reused-away") + (nr > 0 ? " (" + lab + ")" : std::string()));
+            else
+#endif
             if (uid == 0 || (!opt.empty() && opt != "refuse"))
                 WriteStatus("error handleskew: usage handleskew <uid> | name:<Name> | spawned:<Template> [refuse]");
             else WriteStatus(coop::HandleSkewLever(uid, opt == "refuse") + (nr > 0 ? " (" + lab + ")" : std::string()));
         }
         finished = true;
     }
+#ifdef SW_DEV_BUILD
+    else if (verb == "gamestall")
+    {
+        /* TEST-ONLY lever (DEV build): gamestall <seconds 1-90> - this game's main thread stands still that long once, as a frozen game's
+           does; the status is written first (hostrun.cpp HostRunStallAsk / HostRunStallNow) */
+        long secs = -1;
+        if (!(is >> secs)) secs = -1;
+        WriteStatus(coop::HostRunStallAsk(secs));
+        coop::HostRunStallNow();
+        finished = true;
+    }
+    else if (verb == "slowframes")
+    {
+        /* TEST-ONLY lever (DEV build): slowframes <ms per frame 20-500> <seconds 1-600> | slowframes 0 - this game's frames last at least
+           that long, as on a slower computer; ends by itself (perf.cpp PerfSlowFramesCommand) */
+        long ms = -1, secs = -1;
+        if (!(is >> ms)) ms = -1;
+        else if (ms != 0 && !(is >> secs)) secs = -1;
+        WriteStatus(coop::PerfSlowFramesCommand(ms, secs));
+        finished = true;
+    }
+    else if (verb == "copytown")
+    {
+        /* TEST-ONLY lever (DEV build): copytown <uid | name:<Name>[#k] | spawned:<Template>[#k]> show | set | clear - a character's current
+           town and the town found at its place; set / clear write a copy's (items.cpp CopyTownCommand) */
+        std::string who, mode; is >> who >> mode;
+        WriteStatus(coop::CopyTownCommand(who, mode));
+        finished = true;
+    }
+    else if (verb == "guardcapture")
+    {
+        /* TEST-ONLY lever (DEV build): guardcapture <guard> <target> [seconds 1-120] | guardcapture <guard> end [seconds] - this game's own
+           NPC gets the orders of the talk's arrest action on the target, or has them ended; guard and target are a uid, name:<Name>[#k] or
+           spawned:<Template>[#k]; his goal is watched for that long, 15 s when not named (medical.cpp GuardCaptureLever) */
+        std::string gw, tw; is >> gw >> tw;
+        int secs = 15; if (!(is >> secs)) secs = 15;
+        unsigned int gu = 0, tu = 0; std::string gl, tl;
+        const bool end = tw == "end";
+        const int gr = coop::LeverNameUid(gw, &gu, &gl);
+        if (gr == 0) gu = (unsigned int)strtoul(gw.c_str(), 0, 10);
+        const int tr = end ? 1 : coop::LeverNameUid(tw, &tu, &tl);
+        if (tr == 0) tu = (unsigned int)strtoul(tw.c_str(), 0, 10);
+        std::string st;
+        if (gr < 0) st = "error guardcapture: " + gl;
+        else if (tr < 0) st = "error guardcapture: " + tl;
+        else if (gu == 0 || (!end && tu == 0) || secs < 1 || secs > 120) st = "error guardcapture: usage guardcapture <guard> <target> | end [seconds 1-120]";
+        else st = coop::GuardCaptureLever(gu, tu, secs);
+        if (gr < 0 || tr < 0) DebugLog("[TEST] guardcapture REFUSED: " + (gr < 0 ? gl : tl));
+        WriteStatus(st);
+        finished = true;
+    }
+    else if (verb == "kidnaporder")
+    {
+        /* TEST-ONLY lever (DEV build): kidnaporder <who> <body> - this game's own character gets the engine's Kidnap order on a body that is
+           down; each a uid, name:<Name>[#k], spawned:<Template>[#k] or made:<label> (medical.cpp KidnapOrderLever) */
+        std::string ww, bw; is >> ww >> bw;
+        unsigned int wu = 0, bu = 0; std::string wl, bl;
+        const int wr = coop::LeverNameUid(ww, &wu, &wl), br = coop::LeverNameUid(bw, &bu, &bl);
+        if (wr == 0) wu = (unsigned int)strtoul(ww.c_str(), 0, 10);
+        if (br == 0) bu = (unsigned int)strtoul(bw.c_str(), 0, 10);
+        std::string st;
+        if (wr < 0 || br < 0) st = "error kidnaporder: " + (wr < 0 ? wl : bl);
+        else if (wu == 0 || bu == 0) st = "error kidnaporder: usage kidnaporder <who> <body>";
+        else st = coop::KidnapOrderLever(wu, bu);
+        if (wr < 0 || br < 0) DebugLog("[TEST] kidnaporder REFUSED: " + (wr < 0 ? wl : bl));
+        WriteStatus(st);
+        finished = true;
+    }
+#endif
     else if (verb == "decaysoon")   /* TEST-ONLY: decaysoon <uid> <hours> - that dead body's rot start is set so the game rots it after <hours> in-game hours on this game (own or a copy; medical.cpp DecaySoonLever) */
     {
         unsigned int uid = 0;
         float hours = -1.0f;
+#ifdef SW_DEV_BUILD
+        std::string args; std::getline(is, args); args = Trim(args);
+        is.clear(); is.str(args);
+        if (args.compare(0, 6, "squad ") == 0)
+        {   /* decaysoon squad kill <n> | decaysoon squad away <n> | decaysoon squad wound <n> | decaysoon squad <hours> - the biggest awake world squad here (store.cpp DecaySquadLever) */
+            std::istringstream sq(args.substr(6));
+            int n = 0, away = 0, wound = 0;
+            std::string word;
+            if (args.compare(6, 5, "kill ") == 0) sq >> word >> n;
+            else if (args.compare(6, 5, "away ") == 0) sq >> word >> away;
+            else if (args.compare(6, 6, "wound ") == 0) sq >> word >> wound;
+            else sq >> hours;
+            if (sq.fail() || (n <= 0 && away <= 0 && wound <= 0 && hours < 0.0f)) WriteStatus("error decaysoon: usage decaysoon squad kill <n> | decaysoon squad away <n> | decaysoon squad wound <n> | decaysoon squad <hours>");
+            else WriteStatus(coop::DecaySquadLever(n, hours, away, wound));
+        }
+        else
+#endif
         if (!(is >> uid >> hours) || uid == 0) WriteStatus("error decaysoon: usage decaysoon <uid> <hours>");
         else WriteStatus(coop::DecaySoonLever(uid, hours));
         finished = true;
@@ -1914,13 +2169,23 @@ void CommandChannelTick()
 #endif
         finished = true;
     }
-    else if (verb == "sbstage")   /* TEST-ONLY verb (DEV build): sbstage echohold <seconds 0..120> | sweephold gone | sweephold after <seconds 1..120> | move nearest - echohold: RECORD_SEQ echoes of this game's own squad-record writes applied unchanged that much later, in order; sweephold: builds from squad records not decided until the next PLAYER_GONE here (after: s seconds after it) or 180 s, then queued for the kept-record sweep; move: at the next K2 safe point one person this game runs is added to a new squad of his faction while still listed in the nearest stored world squad; [SBSTAGE] lines; every hold ends with the world (hire.cpp SbStageCommand / SbStageMoveDrain, store.cpp beside CreateUnknownSquad) */
+    else if (verb == "sbstage")   /* TEST-ONLY verb (DEV build): sbstage echohold <seconds 0..120> | sweephold gone | sweephold after <seconds 1..120> | move nearest | move worker - echohold: RECORD_SEQ echoes of this game's own squad-record writes applied unchanged that much later, in order; sweephold: builds from squad records not decided until the next PLAYER_GONE here (after: s seconds after it) or 180 s, then queued for the kept-record sweep; move: at the next K2 safe point one person this game runs is added to a new squad of his faction while still listed in the nearest stored world squad (worker: with a goal, into a squad that keeps its behaviours and home town, a few squadmates with him); [SBSTAGE] lines; every hold ends with the world (hire.cpp SbStageCommand / SbStageMoveDrain, store.cpp beside CreateUnknownSquad) */
     {
         std::string arg; std::getline(is, arg);
 #ifdef SW_DEV_BUILD
         WriteStatus(coop::SbStageCommand(Trim(arg)));
 #else
         WriteStatus("error sbstage: TEST-ONLY lever - the test build only");
+#endif
+        finished = true;
+    }
+    else if (verb == "titlereturn")   /* TEST-ONLY verb (DEV build): the engine's resetGame called at the end of this frame with no save request, then the title screen shown, as another mod's "return to main menu" button does (store.cpp StoreTitleReturnLever) */
+    {
+#ifdef SW_DEV_BUILD
+        std::string sid; std::getline(is, sid);   /* titlereturn [<sid>]: with one, the first item of it in the character's bag is dropped just before the reset */
+        WriteStatus(coop::StoreTitleReturnAsk(Trim(sid)));
+#else
+        WriteStatus("error titlereturn: TEST-ONLY lever - the test build only");
 #endif
         finished = true;
     }
@@ -1934,6 +2199,41 @@ void CommandChannelTick()
         else WriteStatus("error navtest <stitchrace|refile> <on|off|loaded>");
 #else
         WriteStatus("error navtest: TEST-ONLY lever - the test build only");
+#endif
+        finished = true;
+    }
+    else if (verb == "worldsave")   /* TEST-ONLY verb (DEV build): worldsave now - a save of the running world asked of the world server, as the owner's game asks it; worldsave state - its answer */
+    {
+        std::string what; is >> what;
+#ifdef SW_DEV_BUILD
+        std::string folder;
+        if (what == "now")
+        {
+            const int sent = coop::AdminWorldSaveAsk();
+            WriteStatus(sent == 1 ? "ok worldsave asked" : sent == 0 ? "error worldsave: no link to a world server" : sent == -1 ? "error worldsave: this game is not the world owner's" : "error worldsave: one is asked and not answered yet");
+        }
+        else if (what == "state")
+        {
+            const int st = coop::AdminWorldSaveState(&folder);
+            std::ostringstream o;
+            o << "ok worldsave state ";
+            if (st == -1) o << "none"; else if (st == -2) o << "waiting"; else if (st == -3) o << "linklost";
+            else o << "code=" << st << " folder=" << (folder.empty() ? std::string("-") : folder);
+            WriteStatus(o.str());
+        }
+        else WriteStatus("error worldsave <now|state>");
+#else
+        WriteStatus("error worldsave: TEST-ONLY lever - the test build only");
+#endif
+        finished = true;
+    }
+    else if (verb == "tips")   /* TEST-ONLY verb (DEV build): tips list | x <row> | open <row> | forget - Kenshi's tutorial list read back, a row's X or the row itself clicked, the closed tips forgotten (tips.cpp TipsCommand) */
+    {
+#ifdef SW_DEV_BUILD
+        std::string rest; std::getline(is, rest); rest = Trim(rest);
+        WriteStatus(coop::TipsCommand(rest));
+#else
+        WriteStatus("error tips: TEST-ONLY lever - the test build only");
 #endif
         finished = true;
     }
@@ -2258,7 +2558,8 @@ void CommandChannelTick()
     else if (verb == "chat")
     {
         // chat open everyone|faction|<slot> | send everyone|faction|<slot> sample <1-4> | fill sample <1-4> | tolist [search <letters>]
-        //      | tab | click <line, 1 = newest> | opacity <0-100> | move <x> <y> <w> <h> | esc | close | state   - TEST-ONLY:
+        //      | tab | click <line, 1 = newest> | opacity <0-100> | move <x> <y> <w> <h> | esc | close | options | tick <1-3>
+        //      | over on|off (DEV build: the bar and the ground without the mouse) | arrow up|down (DEV build) | state   - TEST-ONLY:
         // drives the chat window as the keys and clicks do (chat.cpp ChatCommand). It never takes free text - every command is
         // logged, and chat words never are - only the four fixed sample sentences; a command with more words than its form
         // is refused.
@@ -2470,6 +2771,19 @@ void CommandChannelTick()
         // so its BOX_STALE marks the record out of date on the world server; the box's next write after it checks as usual and clears the
         // mark. [BOXREC] TEST-ONLY boxtest stalewrite lines (ARMED, FIRED, HOLD ENDED)
         else if (!tok.empty() && tok[0] == "stalewrite") { WriteStatus(coop::BoxTestStaleWrite(Trim(rest.substr(10)))); finished = true; }
+        // boxtest unread <record id | box key> [for=answer|write|push|work] [hold <s>]   - TEST-ONLY (DEV build; a release build refuses it): this
+        // game's next read of that box's whole contents for an answer, its record write or a push (for=: for that one only) answers
+        // 'unreadable' (hold: every such read for s seconds, 1-600). for=work: a crafting bench's contents read, its work does not. A key's
+        // start is enough when one box has it. [BOXREC] TEST-ONLY boxtest unread lines (ARMED, FIRED, HOLD ENDED)
+        else if (!tok.empty() && tok[0] == "unread")
+        {
+#ifdef SW_DEV_BUILD
+            WriteStatus(coop::BoxTestUnread(Trim(rest.substr(6))));
+#else
+            WriteStatus("error boxtest unread: TEST-ONLY lever - the test build only");
+#endif
+            finished = true;
+        }
         // boxtest cantmake <item string id> | off   - TEST-ONLY: this game reads that item template as missing from its data
         else if (!tok.empty() && tok[0] == "cantmake") { WriteStatus(coop::BoxTestCantMake(tok.size() >= 2 ? tok[1] : std::string())); finished = true; }
         else { WriteStatus(coop::BoxTest(nm, sid, cnt) ? "ok boxtest" : "error boxtest"); finished = true; }
@@ -2617,7 +2931,7 @@ void CommandChannelTick()
         // bagtest wear <who> <packSid|auto> | put <who> <sid> [count] | list <who> | out <who> <x> <y> | take <ghost> <x> <y>
         // | out <who> sid <baseSid> | take <ghost> sid <baseSid> | unwear <who> | wearback <who>   (bag23 lever: by record; a pack move with its contents)
         // | wear <who> <packSid|auto> <sid> [count] (worn and filled) | tobox <who> <boxKey> (a new pack holding the worn pack's rows, put
-        // into that box; the worn pack untouched) | inbox <boxKey> [who] (read-only: every pack in that box and its rows, then who's pack)
+        // into that box; the worn pack untouched) | emptyground <packSid> (the shown pack on another game's ground, empty from now on) | inbox <boxKey> [who] (read-only: every pack in that box and its rows, then who's pack)
         // (out / take: bag23 part 2 - one inner item of a pack to main, on our own character / out of the other game's)   - inv3a TEST lever (inv3-backpack-design.md
         // phase 1 test): create and wear a backpack on THIS game's own character, put items into it, or list any loaded
         // character's pack (read-only). <who> is `me`, `peer` or a name substring (coop::BagTestCommand).
@@ -3023,6 +3337,8 @@ void CommandChannelTick()
         // carryset research <techStringID|any> | map <townStringID|town name|any> [explored] | standing <faction> - TEST-ONLY
         // lever (store.cpp CarrySetCommand): one change of each through the engine's own setter, made before the reset so that
         // carryread's before and after are not a new game's defaults. [CARRY] set lines (standing: the [REL] change line).
+        // carryset map / recent also take a town's key, <record>@<x>,<z> (townlist prints it): the one name that tells towns of one
+        // record apart. carryset mapform old|new: pp.map written as older versions wrote it, by name without places, or as now.
         // carryset recent <townStringID|town name|town list index> 0|1 (T-1580): the town's recently-discovered byte (+0x182)
         // written directly, as a play change for the pp.map record to carry; one [CARRY] set recent line.
         // carryset squadname <own squad index|squad stringID> <name> (T-1580 squad rename): the squad's name (Platoon+0x18) set as the
@@ -3088,6 +3404,8 @@ void CommandChannelTick()
         // and whose shop this game HOLDS; a squad another game holds is refused and counted. [PARITY] restocknow line.
         // restocknow wander near   - T-1 B2 TEST-ONLY: the same, for every loaded wandering trader squad within ~200 m of this
         // game's player; a squad this game does not run is refused and counted (refusedNotWriter / refusedUnrun).
+        // restocknow wander near <hours>   - TEST-ONLY: no restock; the refill timer of each such squad this game runs becomes now + <hours>,
+        // if the engine fills its packs by that timer (its template is a trader's); one line per squad names it and why it was planted or not.
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::RestockNowCommand(Trim(arg))); finished = true;
     }
@@ -3150,6 +3468,9 @@ void CommandChannelTick()
         //                                        made and dropped through Inventory::dropItem with the mod's drop noting muted, then put
         //                                        dx, dz (default 2, 0) from the character, 0.4 apart - ground no hook saw, on demand,
         //                                        as the engine's nest eggs lie. [GROUND] unhookedplace line with each item's ground key.
+        // groundtest goneplant <n 1..4096>    - DEV build, TEST-ONLY (items.cpp GpGonePlant), on the holder: n gone rows of items that never
+        //                                        were join the gone list of the area the first own character stands in; its next record
+        //                                        write carries them. [GROUND] goneplant line with the list's length.
         // groundtest unhookedtwin <sid> aside - T-1636 TEST lever (items.cpp GpUnhookedTwin), on a game that does not hold the area: the
         //                                        shared items of <sid> within 1000 are moved off their spots on this game only.
         // groundtest unhookedtwin <sid> [<n 1..12>] - sent after `aside`: an unnamed item of <sid> laid at the very key in the name of
@@ -3223,8 +3544,9 @@ void CommandChannelTick()
         // state, slave-owner hand and who it names, inSomething, every inventory section with records and shackle locks.
         // T-1557: also chained=<0|1|?> (the chained mark, Character +0x320) and ownerSlaves=<n|?> (the count of the owner's
         // squad slave list - the Ownerships set changeSlaveOwner 0x32E3F0 adds to; '?' unreadable or the owner not on this game).
-        std::string arg; std::getline(is, arg);
-        WriteStatus(coop::CaptureStateCommand(Trim(arg))); finished = true;
+        // ownerSaid=<uid>: the owner as MSG_SLAVE names it (a squad by its leader; 4294967295 unknown). <uid> may be a name form.
+        std::string arg, why; std::getline(is, arg);
+        WriteStatus(LeverNamesToUids(&arg, &why) ? coop::CaptureStateCommand(Trim(arg)) : "error capturestate: " + why); finished = true;
     }
     else if (verb == "capturetest")
     {
@@ -3260,8 +3582,9 @@ void CommandChannelTick()
         // chaintest off <uid>   - P11 f6 TEST-ONLY lever (items.cpp ChainTestCommand), on the game that OWNS <uid>: the engine's
         // setChainedMode(<uid>, false, empty hand) through the hooked entry - unchains it and takes its worn shackles off; slave
         // state and owner stay. Refused unless <uid> is this game's own, alive and chained. One [CAPT] chaintest line.
-        std::string arg; std::getline(is, arg);
-        WriteStatus(coop::ChainTestCommand(Trim(arg))); finished = true;
+        // chaintest on <uid> <ownerUid>   - chains it with that character as its owner. A uid may be a name form (LeverNamesToUids).
+        std::string arg, why; std::getline(is, arg);
+        WriteStatus(LeverNamesToUids(&arg, &why) ? coop::ChainTestCommand(Trim(arg)) : "error chaintest: " + why); finished = true;
     }
     else if (verb == "crimetest")
     {
@@ -3384,9 +3707,21 @@ void CommandChannelTick()
            hiretest editor near|uid <n> [price] (and editor near same ...) - the same hire with join type 3: the engine's recruit
            with edit = true, the call the dialogue's join-with-edit reply makes, so the engine opens the character editor.
            hiretest [editor] nearestpeer [<radius>] - T-1022: the nearest living character of ANOTHER player (hire.cpp OwnedVerdict,
-           the test every hire road refuses by) within <radius> (default 3000) of my first player character, then the same hire road. */
+           the test every hire road refuses by) within <radius> (default 3000) of my first player character, then the same hire road.
+           hiretest dismiss split:<k> | squadof:<squad id>|newest | uid:<n> | made:<label> | name:<Name> [<faction>] - DEV build: one own
+           living character dismissed into a new squad of a world faction by the engine's setFaction (hire.cpp DismissArm / DismissDrain). */
         std::string arg; std::getline(is, arg);
-        WriteStatus(coop::HireTestArm(Trim(arg))); finished = true;
+        const std::string hireArg = Trim(arg);
+        if (hireArg == "dismiss" || hireArg.compare(0, 8, "dismiss ") == 0)
+        {
+#ifdef SW_DEV_BUILD
+            WriteStatus(coop::DismissArm(Trim(hireArg.substr(7))));
+#else
+            WriteStatus("error hiretest dismiss: TEST-ONLY lever - the test build only");
+#endif
+        }
+        else WriteStatus(coop::HireTestArm(hireArg));
+        finished = true;
     }
     else if (verb == "givetest")
     {
@@ -3416,6 +3751,13 @@ void CommandChannelTick()
         // (upgrade|downgrade <key-substring> [wall|copy]: the engine's own upgrade / downgrade on an own piece - an upgrade needs it
         //  complete, a downgrade also takes an unfinished one (the Downgrade button's cancel) - T-609 U, T-1620;
         //  `wall` lets an own lone wall (group count 0) through - T-1294; `copy` lets another game's copy through - T-1620)
+        // (order pick [door] <key-substring>: DEV build - the pick-lock order on the piece or its door 0 through both hooked order
+        //  gates, a click's and a Shift job's; one [BUILD] buildtest order pick GIVEN / NOT GIVEN line - T-1370; cut / force / smash
+        //  (task 226) / smashgate (290) in place of pick; a second line shows the right-click list built on the same thing; open = a
+        //  click's plain Open, task 72, alone - T-1704)
+        // (hit <key-substring> <cut> <blunt> [door] [times] [by=<uid>|me|npc]: the engine's hit routine on an own or copied piece, through
+        //  the hooks; by = the loaded character passed as the attacker, judged as a real blow's: me = the watched character, npc = the
+        //  nearest NPC this game runs - T-904, T-1704)
         // (town <sid|key-substring>: a registered piece's town, read now - T-899)
         // (areaflag <x,y>: an area's first-time flag read as createBuilding reads it, nothing written - T-959)
         // (townhit <key> <cut> <blunt> [door|door=<i>] [times]: THIS game's engine hits a town building found by its whole key - the wall,
@@ -3468,6 +3810,55 @@ void CommandChannelTick()
         // height against its input. One [BUILD] bldparts line ending INTACT or MISSING <what>.
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::BuildPartsCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "admindelete")
+    {
+        // admindelete nearest|key:<key> [town|own] [occupied|empty] - TEST-ONLY (DEV build): what the Level Editor window's 'Delete building' and its
+        // 'Delete' send for the nearest deletable building (town: nobody's, the default; own: a player's; occupied / empty: with or
+        // without somebody living inside) or the named one. admindelete hold <ms>: this game's stored orders wait that long before the answer; with `removal`: nothing deleted is taken down here for that long.
+        // `player` in place of occupied: the building a player's character is in.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::BdAdminDeleteCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "buildingnear")
+    {
+        // buildingnear [key:<key>] [town|own] [occupied|empty] - TEST-ONLY (DEV build), read-only: the nearest deletable building, its key, name,
+        // distance and how many living characters are inside. In all these verbs `key:<text> own` takes the nearest players' piece whose key
+        // holds the text, furniture inside a house too.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::BdTownNearCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "handclick")
+    {
+        // handclick ... - T-1224 TEST-ONLY (DEV build), single player too: a click on an inventory item as a hand makes it, over several
+        // frames through the engine's own key and mouse listeners (items.cpp HandClickTick). `open deadanimal|deadperson [new]` opens the nearest
+        // dead body's looting window with the looter's own, `list` names its items and their spots on the screen,
+        // `item:<n|word>|<x> <y> left|right [shift] [to:<x>,<y>|to:ground]` clicks, `result` answers ok or error for the last click,
+        // `spawn <Template> [dx] [dz]` makes a character in single player, `close` closes the windows.
+        std::string arg; std::getline(is, arg);
+        const std::string r = coop::HandClickCommand(Trim(arg));
+        WriteStatus(r); finished = true;
+    }
+    else if (verb == "buildingclick")
+    {
+        // buildingclick nearest|key:<key> [town|own] [occupied|empty] [door|wall] - TEST-ONLY (DEV build), 1.0.68: the camera is aimed at the building
+        // and, once the camera stands still, the game's own left click is made on its middle, on its first door, or (`wall`) through its roof
+        // from the first of four sides on which nothing else stands in front of it (build.cpp
+        // BdBuildingClickTick); the last line names what the Level Editor window then holds.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::BdBuildingClickCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "buildingenter")
+    {
+        // buildingenter nearest|key:<key> [town|own] [occupied|empty] - TEST-ONLY (DEV build): this game's watched character gets the move order a
+        // player's click on that building's floor gives (as `moveorder abs`).
+        std::string arg; std::getline(is, arg);
+        float at[3] = { 0.0f, 0.0f, 0.0f };
+        std::string key;
+        ::Character* const who = coop::GetTarget();
+        const bool ok = who != 0 && coop::BdBuildingFloorSpot(Trim(arg), at, &key) != 0 && coop::InjectOrder(who, 29, 0, Ogre::Vector3(at[0], at[1], at[2]));
+        DebugLog("[EDITOR] (TEST) buildingenter " + Trim(arg) + ": " + (ok ? "ordered into key='" + key + "'" : std::string("NOT ordered (no character, no such building, or the order was not taken)")));
+        WriteStatus(ok ? "ok buildingenter " + key : "error buildingenter"); finished = true;
     }
     else if (verb == "editorkey")
     {
@@ -3537,11 +3928,15 @@ void CommandChannelTick()
         // window closed the engine's own way after about 2 s (PanelShowStart / PanelShowStep above). "ok panelshow shown ..." at once,
         // then the late "ok panelshow uid=<n> window=<0/1> at50=<0/1> line='<shown>' raw='<engine>' swapped=<0/1> lines= builds=
         // closed=" or "error panelshow ... (<why>)"; the same body on a [PF] panelshow line.
+        // panelshow goal <uid | made: / spawned: / name: form> [<seconds>] - the character left-clicked and the info panel's goal line
+        // watched (GoalShowVerb above): "ok panelshow goal watching ..", [PF] panelgoal lines, then "ok panelshow goal uid= shown='..'
+        // own='..' from=runner|runner-none|own copy= received= type= lines= changes=" or "error panelshow goal .. (<why>)".
         std::string a, extra;
         is >> a;
         unsigned int uid = 0;
         { std::istringstream ns(a); ns >> uid; if (ns.fail()) uid = 0; }
-        if (uid == 0 || (is >> extra)) WriteStatus("error panelshow usage: panelshow <uid>");
+        if (a == "goal") WriteStatus(GoalShowVerb(is));
+        else if (uid == 0 || (is >> extra)) WriteStatus("error panelshow usage: panelshow <uid>");
         else WriteStatus(PanelShowStart(uid));
         finished = true;
     }
@@ -3605,8 +4000,9 @@ void CommandChannelTick()
     }
     else if (verb == "restockdue")
     {
-        // restockdue <homeKey>   - TEST: on the holder of the shop's area, the shop record's restock time becomes now through the
-        // record, so the holder's next pass refills every keeper squad of that building once (items.cpp ShopRestockDueCommand).
+        // restockdue <homeKey> [hours]   - TEST: on the holder of the shop's area, the shop record's restock time becomes now through
+        // the record, so the holder's next pass refills every keeper squad of that building once (items.cpp ShopRestockDueCommand).
+        // hours: the time becomes now + that many in-game hours instead (may be negative).
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::ShopRestockDueCommand(Trim(arg))); finished = true;
     }
@@ -3716,6 +4112,8 @@ void CommandChannelTick()
         // jobtest stop <characterUid>   - T-610 TEST-ONLY: this game's own character's orders dropped (dropAllOrders 0x506A10), its order
         // target reset (0x506AA0), its standing jobs dropped (0x5067F0) and its current task ended (the task's end flag); ok only when
         // the order list and the standing job list both read empty after.
+        // jobtest offlist <characterUid>   - T-1692 TEST-ONLY (dev build): this game's own character is taken off the list of the cage,
+        // bed or machine he is in, as a job's end step does, and stays in it (spawn.cpp SeatOffListRun). One [JOB] jobtest offlist line.
         // jobtest craft <buildingKey> <productSid> [count]   - T-1192 TEST-ONLY: that product added `count` times (default 1) to a
         // crafting bench's craft list as the crafting window's recipe click does (CraftQueueAdd 0x2B5C60, which sets the recipe
         // and switches its inputs on when none is set); the list count, recipe, state, each section's on/off byte and item count
@@ -3723,6 +4121,7 @@ void CommandChannelTick()
         // jobtest click <characterUid> <buildingKey> [near=<x>,<z>]   - T-1191 TEST-ONLY: this game's own character gets the DIRECT
         // order a player's right click on the building gives (the building's own task rule, giveOrder without Shift, old orders
         // cleared), so it walks there and works; [JOB] jobtest click line with the task, the click point and the character's position.
+        // The character may also be name:<Name>, spawned:<Template>[#k] or made:<label> (one made during the run).
         // T-1294: a storage piece (a chest) takes the loot road a right click on it takes - task 26 with no click point.
         // jobtest craftread <buildingKey>   - T-1558 TEST-ONLY (dev build), read-only: what the crafting window's description panel
         // shows for the bench's head order, through the panel's own calls - smith (uid, record), skill, kind, predicted result, costs,
@@ -3793,8 +4192,9 @@ void CommandChannelTick()
     {
         // kitgive <ownUid> <itemSid> [n 1..5]   - TEST-ONLY lever (spawn.cpp KitGiveCommand): n items made from the record sid are added
         // to this game's own character at the K2 safe point through the engine's whole-inventory add. [HEAL] kitgive lines.
-        std::string arg; std::getline(is, arg);
-        WriteStatus(coop::KitGiveCommand(Trim(arg))); finished = true;
+        // The character may be named made:<label>, spawned:<Template> or name:<Name> (LeverNamesToUids).
+        std::string arg, why; std::getline(is, arg);
+        WriteStatus(LeverNamesToUids(&arg, &why) ? coop::KitGiveCommand(arg) : "error kitgive: " + why); finished = true;
     }
     else cmdChainD = true;   /* no verb of the third part - try the fourth */
     if (cmdChainD)
@@ -3857,6 +4257,7 @@ void CommandChannelTick()
     {
         // slavetest <uid> <state 0..3>   - TEST-ONLY lever (spawn.cpp SlaveTestCommand): the engine's setSlaveState on that
         // character as a task would call it; on a copy the owner is asked when this game runs its area. [SLAVE] lines.
+        // slavetest own <state 0..3>   - the same on every living own character of this game; the answer counts set and refused.
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::SlaveTestCommand(Trim(arg))); finished = true;
     }
@@ -3905,7 +4306,8 @@ void CommandChannelTick()
     {
         // dooronstop <flip|lock>:<door key|last> ...   - TEST-ONLY, DEV build only: 1 to 8 doors armed while the world server runs; in the
         // tick its area map has been silent for 2 s each is opened if shut and shut if open (flip), or gets its lock button (lock), so
-        // the changes are written to a server that is gone. doors.cpp DoorOnStopCommand / DoorOnStopTick. [DOORTEST] onstop lines.
+        // the changes are written to a server that is gone. Also wall:<town wall key>=<damage> and <cage|camp|shop>:<x,y>; `show` before
+        // the words only reads them. doors.cpp DoorOnStopCommand / DoorOnStopTick. [DOORTEST] onstop lines.
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::DoorOnStopCommand(Trim(arg))); finished = true;
     }
@@ -4006,7 +4408,8 @@ void CommandChannelTick()
     {
         // refill [now <town stringID or name>]   - refill1 (T374, docs/design-refill1.md s4; TEST-ONLY): with no argument the
         // [REFILL] counters. `refill now <town>` marks that town due at its next check-up on the game that holds it: the
-        // 5-day wait is skipped, the nearby-player rule is NOT. Never used in play.
+        // 5-day wait is skipped, the nearby-player rule is NOT. `refill ahead <hours> <town>` stamps that town's last fill <hours>
+        // ahead of now at that check-up, as a game on a faster clock left it. Never used in play.
         std::string rest; std::getline(is, rest);
         WriteStatus(coop::RefillCommand(rest)); finished = true;
     }
@@ -4486,11 +4889,21 @@ void CommandChannelTick()
     else if (verb == "wound")
     {
         // wound <uid> <part> <stun> [cut]  - TEST HARNESS: damage one part on a character we
-        // own, so the KO question can be asked deterministically instead of by lottery.
-        unsigned int uid = 0; int part = -1; double stun = 0, cut = 0;
-        is >> uid >> part >> stun;
-        if (!(is >> cut)) cut = 0;
-        if (uid == 0 || part < 0)
+        // own, so the KO question can be asked deterministically instead of by lottery. The part is
+        // 0.. (the same part on every game: partlist.h) or a name as statedump prints it (Chest, Left_Arm).
+        // The character may be named made:<label>, spawned:<Template> or name:<Name> (LeverNamesToUids).
+        unsigned int uid = 0; std::string part, words, why; double stun = 0, cut = 0;
+        std::getline(is, words);
+        const bool named = LeverNamesToUids(&words, &why);
+        std::istringstream ws(words);
+        ws >> uid >> part >> stun;
+        if (!(ws >> cut)) cut = 0;
+        if (!named)
+        {
+            DebugLog("[cmd] wound refused: " + why);
+            WriteStatus("error wound: " + why);
+        }
+        else if (uid == 0 || part.empty())
         {
             DebugLog("[cmd] usage: wound <uid> <part> <stun> [cut]");
             WriteStatus("error wound usage");
@@ -4615,7 +5028,7 @@ void CommandChannelTick()
     else if (verb == "koself")
     {
         // koself <uid> [seconds]  - P11 fold 1 TEST-ONLY lever (appearance.cpp KoSelfLever): on the game that DRIVES <uid>,
-        // knock it out with the engine's own knockout (medical.cpp KnockOutOwned) and push its STATE; seconds (0..600, default
+        // knock it out with the engine's own knockout (medical.cpp KnockOutOwned) and push its STATE; seconds (0..7200, default
         // 0 = the engine's own clock) holds the wake-up clock at least that long (T-1411: kept through the engine's own resets of
         // the clock, e.g. a put-down - appearance.cpp KoSelfHoldTick). [KOTEST] koself lines: the call, then a check
         // one tick and 2 s later (prone / unconcious / took). T652: `wound` did not knock the character out.
@@ -4739,9 +5152,9 @@ void CommandChannelTick()
             else uid = (unsigned int)strtoul(uidWord.c_str(), 0, 10);
             if (!(ks >> seconds)) seconds = 0;
             if (spawnedRefused) {}   // the refusal above is the status
-            else if (uid == 0 || seconds < 0 || seconds > 600)
+            else if (uid == 0 || seconds < 0 || seconds > 7200)
             {
-                DebugLog("[cmd] usage: koself <uid> [seconds 0..600] | koself spawned:<Template> [seconds 0..600] | koself name <name, '_' = a space> [seconds 0..600] | koself name <name> near <anchorUid> [seconds 0..600] (DEV)");
+                DebugLog("[cmd] usage: koself <uid> [seconds 0..7200] | koself spawned:<Template> [seconds 0..7200] | koself name <name, '_' = a space> [seconds 0..600] | koself name <name> near <anchorUid> [seconds 0..600] (DEV)");
                 WriteStatus("error koself usage");
             }
             else WriteStatus(coop::KoSelfLever(uid, (float)seconds));
@@ -4913,9 +5326,9 @@ void CommandChannelTick()
     }
     else if (verb == "spawncontainer")
     {
-        // spawncontainer 1  - explicit-faction spawns keep the reference platoon (default)
+        // spawncontainer 1  - explicit-faction spawns keep the reference platoon (a player's own squad)
         // spawncontainer 0  - explicit-faction spawns pass a null container (F103 original)
-        // spawncontainer new - TEST-ONLY: explicit-faction local spawns go into a fresh empty squad of that faction
+        // spawncontainer new - TEST-ONLY: explicit-faction local spawns go into a fresh empty squad of that faction (the default)
         //                      (spawn.cpp SpawnTemplate), so the engine cannot put them into a nearby squad another game runs
         // spawncontainer with:<label> - T-1467 TEST-ONLY (DEV build): explicit-faction local spawns go into the NPC squad of the
         //                      lever-made character <label> this game runs (spawn.cpp SetSpawnContainerWith), so 2+ share one squad
@@ -5043,7 +5456,25 @@ void CommandChannelTick()
         }
         else
         {
-            bool ok = coop::SpawnTemplate(tmpl, (float)dx, (float)dz, 0, verb == "spawn", spawnLabel);
+            bool ok = false;
+#ifdef SW_DEV_BUILD
+            if (tmpl.compare(0, 6, "crowd:") == 0)
+            {   /* TEST-ONLY: spawn crowd:<n> <template name> [dx] [dz] - n (1-60) of them, 8 apart in rows of ten, no label; with
+                   `spawncontainer with:<label>` they all join that person's squad */
+                std::istringstream cs(tmpl.substr(6));
+                int n = 0, made = 0; std::string one;
+                cs >> n; std::getline(cs, one); one = Trim(one);
+                if (n >= 1 && n <= 60 && !one.empty() && spawnLabel.empty())
+                    for (int i = 0; i < n; ++i)
+                        if (coop::SpawnTemplate(one, (float)dx + 8.0f * (float)(i % 10), (float)dz + 8.0f * (float)(i / 10), 0, verb == "spawn", std::string())) ++made;
+                std::ostringstream cl; cl.imbue(std::locale::classic());
+                cl << "spawn crowd: made " << made << " of " << n;
+                DebugLog("[cmd] " + cl.str());
+                ok = made > 0 && made == n;
+            }
+            else
+#endif
+            ok = coop::SpawnTemplate(tmpl, (float)dx, (float)dz, 0, verb == "spawn", spawnLabel);
             WriteStatus(ok ? (spawnLabel.empty() ? std::string("ok spawn") : "ok spawn as " + spawnLabel) : std::string("error spawn"));
         }
         finished = true;
@@ -5282,6 +5713,43 @@ void CommandChannelTick()
         WriteStatus(coop::StateDumpCommand(tag));
         finished = true;
     }
+    else if (verb == "setwriteslow")
+    {
+        /* TEST-ONLY lever (DEV build): setwriteslow <ms 0-2000> <seconds 1-600> - the writer thread pauses before each plain file, so that files
+           wait to be written when the game is ended (ownstore.cpp OwnFilesSlowCommand) */
+        long ms = -1, secs = -1;
+        if (!(is >> ms >> secs)) secs = -1;
+        WriteStatus(coop::OwnFilesSlowCommand(ms, secs));
+        finished = true;
+    }
+    else if (verb == "keeptakehold")
+    {
+        /* TEST-ONLY lever (DEV build): keeptakehold <squad template> <seconds 0-600> - this game sends no KEEP take for such a squad when it
+           newly holds its area (store.cpp KeepTakeHoldCommand); 0 ends it */
+        std::string sid; long secs = -1;
+        if (!(is >> sid >> secs)) secs = -1;
+        WriteStatus(coop::KeepTakeHoldCommand(sid, secs));
+        finished = true;
+    }
+    else if (verb == "setlayhold")
+    {
+        /* TEST-ONLY lever (DEV build): setlayhold <seconds 0-600> - the squads' sets that arrive on this game wait that long before they are put
+           together (store.cpp SetLayHoldCommand); 0 ends it */
+        long secs = -1;
+        if (!(is >> secs)) secs = -1;
+        WriteStatus(coop::SetLayHoldCommand(secs));
+        finished = true;
+    }
+    else if (verb == "powerdump")
+    {
+        /* TEST-ONLY (DEV build): powerdump <tag> - one [DUMP] <tag> usable <key> f=v .. line for every loaded usable building on this
+           game, with no limit on their number, written over many frames (build.cpp PowerDumpCommand). The answer comes at once; the
+           dump is whole when its `[DUMP] <tag> usable-end` line is in the log. Read only: nothing is written, moved, made or sent. */
+        std::string tag;
+        is >> tag;
+        WriteStatus(coop::PowerDumpCommand(tag));
+        finished = true;
+    }
     else if (verb == "dumpdie")
     {
         /* T-1552 TEST-ONLY lever (DEV build ONLY - inside the DEV-build block of levers: the release build has no such verb, it is an unknown command there): dumpdie <tag> -
@@ -5406,6 +5874,13 @@ void CommandChannelTick()
            file once, not the shared world's copy (store.cpp ZoneOwnNextRead), so an own building the save lacks is remade from its record */
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::ZoneOwnNextCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "wentbacknext")
+    {
+        /* TEST-ONLY lever (DEV build): wentbacknext on | off | show - the NEXT join of a world this computer has an earlier save of runs as
+           the join into a world that went back (store.cpp WentBackNextTake), without the world server having gone back */
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::WentBackNextCommand(Trim(arg))); finished = true;
     }
 #endif
     else if (verb == "itemlook")

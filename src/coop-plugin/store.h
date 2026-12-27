@@ -14,9 +14,11 @@
 #include <vector>
 #include <utility>
 #include <map>
+#include <set>
 #include "../common/townrefill.h"   /* townrefill::Tally - StoreTownRecordTally */
 #include "../common/playermods.h"   /* T-247: coopmods::ModList, playermods flags - StoreWorldMods */
 class Faction;
+namespace sameid { struct SleeperFacts; }   /* src/common/sameidpair.h */
 namespace moneyw { struct Ledger; }   /* T-810: src/common/moneywire.h */
 namespace swteam { struct WorkSum; }   /* teamwire.h: one topic's steps and level (a pointer here, so no include) */
 namespace coopwrel { struct Row; }   /* T-1383: worldrelwire.h - the creator's save standings (saverel.h's Table), a pointer here */
@@ -70,6 +72,7 @@ void StorePeerGone();
 void SetStoreOn(bool on);
 void SetZoneStateOn(bool on);   // piece 3a: zone capture + load override (default OFF until piece 3b)
 #ifdef SW_DEV_BUILD
+std::string WentBackNextCommand(const std::string& arg);   // TEST-ONLY, DEV build, MAIN THREAD: `wentbacknext on|off|show` - the next join with an earlier save runs as one into a world that went back
 std::string ZoneOwnNextCommand(const std::string& arg);   // T-1372 TEST-ONLY, DEV build, MAIN THREAD: `zoneownnext <x.y>|off|show` - the next game start loads that area from the save's own file, not the shared world's copy (one [ZONE] zoneownnext line)
 #endif
 /* T-948 b: Character::moveToNewSquad 0x5CDA50 refuses another game's character (store.cpp detour_sqMove) - except inside this pair, on
@@ -121,6 +124,9 @@ const int kHbCauseHurt = 8, kHbCauseLimb = 9, kHbCauseStats = 10;
    noted (squadevent.h HurtNotes); off the main thread the address is queued in the hurt ring (interlocked only: nothing read, allocated,
    locked or logged; a full ring sets the character's drop bit - squadevent.h HurtDropBit) and the store's 1 Hz block marks its squad. */
 const int kHurtWhyHit = 0, kHurtWhyRanged = 1, kHurtWhyLimb = 2, kHurtWhyKnockout = 3, kHurtWhyLevel = 4;
+/* MAIN THREAD: 1 = a squad whose record this game writes holds the character - *id its record, marked changed; the record holds what the
+   character carries now once its next whole write (items.cpp SpotTakerWrote) is stored (SpotTakerStored). 0 = no such squad */
+int StoreTakerSquad(void* character, std::string* id);
 void StoreNoteHurt(const void* character, int why);
 /* T-1084: a character died (worldstate.cpp detour_declareDead, after the engine's call): the awake world squad this game writes
    that holds it is marked due (kHbCauseSquad). ANY THREAD - off the main thread the address is queued, never read, and the store's
@@ -172,20 +178,31 @@ void StoreRoleLeftSingle();                         /* E38 / decision 43: a `joi
 struct KeylessGroup { void* platoon; float x, z; int posKnown; KeylessGroup() : platoon(0), x(0.0f), z(0.0f), posKnown(0) {} };
 int StoreKeylessRecordGroups(const std::string& townSid, KeylessGroup* out, int cap);   /* MAIN THREAD - those still bound here whose record names this town or names none ("" = every town); -1 = more than cap. One whose record has gained a key since leaves the list and its home is owed (StoreGiveOwedHomes) */
 void StoreGiveOwedHomeTowns(const std::string& townPopId, void* town);   /* MAIN THREAD (towngen.cpp TpEvent, a town's check-up) - T-1590 piece 2 (b): the squads made from their world records whose home town was owed (hometownrec.h) are given this town now, unless a home building was set since */
+/* MAIN THREAD (spawn.cpp's camp events): the squads made from their records whose home town is a camp not built here then (hometownrec.h).
+   Given `town`, now this game's camp of that list key - returns the entries that ended; the camp left the world's list - the entries
+   dropped; the list keys of the camps owed, added to *keys; a squad about to wake, given its camp when that stands */
+int StoreGiveOwedCampHomes(const std::string& campKey, void* town);
+int StoreDropOwedCampHomes(const std::string& campKey);
+void StoreDropOwedCampsOffList();   /* the world's whole camp list has arrived: the entries whose camp it lacks dropped */
+void StoreOwedCampKeys(std::set<std::string>* keys);
+void StoreOwedHomeWoke(void* platoon);
+void StoreOwedHomeAreaLoaded(int sx, int sy);   /* MAIN THREAD (build.cpp's zone scan) - an area has finished loading here: the squads made from their world records whose home building stands in it are given it in the next frames (store.cpp HomeOwedLookTick) */
 int StoreGiveOwedHomes(const char* buildingKey, void* building);   /* MAIN THREAD - the groups made from their world records while this building (its position key) was not loaded here are given it as their home now (towngen.cpp TownGenGiveHomeTo); returns how many the building's residents hand now names */
 void StoreNoteCopyHome(void* platoon, const std::string& worldId, const unsigned char* handRaw32, int buildingSent, int buildingResolved);   /* MAIN THREAD - a copy just built (spawn.cpp PrepareContextForSpawn): a building sent that did not resolve here leaves its home owed, given by the store's once-a-second owed-home check (store.cpp CopyHomeOwedTick) once that building is loaded here [t755-copyhome-owe] */
 void StoreCopyHomeCheck(const std::string& worldId, int reused, int buildingSent);   /* MAIN THREAD - T-1508: a copy of another game's group just built (reused 0) or re-used (reused 1) by an announcement (spawn.cpp PrepareContextForSpawn) is listed for the once-a-second check against its record's home (store.cpp CopyHomeCheckTick, coopstore::CopyHomeCheckDecide); buildingSent 1 = the announcement named a building (its own owed road has it) */
 std::string StoreHomeReport();   /* the home[...] counts for the [TG] report line (plain counter reads) */
+void StoreHomeGiven(void* platoon, void* town, int byName);   /* MAIN THREAD: this game gave the squad `town` as its home town. byName 1: told by a name several towns share (hometownrec.h HtByName), so its loaded home building may still correct it and no placed key is sent or recorded for it; 0: known, an earlier note of the squad goes */
+int  StoreHomeByName(const void* platoon, const void* town);   /* 1 = the squad's present home town `town` is one given by name; 0 for one the engine set since */
 void StoreHomeClearGroup(const std::string& worldId);   /* MAIN THREAD, review MED 2 - one group's home key marked "-" (a copy's home that is a player's house, spawn.cpp) */
 int StoreSetPersistentPod(void* platoon, int on);   /* Platoon::setPersistentSquad (0x7EB230): 1 called, 0 faulted, -1 no address row (T-805 b, build.cpp's buy callback) */
 int StoreHomeClearForBuilding(const char* buildingKey);   /* MAIN THREAD - a house a player bought (build.cpp P18, here or applied from another game): every group whose home key names it is marked "-" (coopstore::kMetaHomeCleared, no home); returns how many */
 int StoreTownPeoplePending(const char* townSid, int askSx, int askSy, char* holderOut, int holderCap);   /* decision 34 / T-580, ANY thread: does the notebook hold this town's creation back - townpending::kTownNotListed / kTownElsewhere / kTownHeld (src/common/townpending.h). (askSx, askSy) = the area the creation is for (-1 unread); holderOut (may be 0) names the note that holds it */
 void StorePreTownWaitRefused(const char* townSid, const char* holder);   /* T-985 C2b fold 2, ANY thread: a town creation refused as held (holder = StoreTownPeoplePending's holder text) - counted and the town named when the holder is the load's town wait */
 int StoreBuildingPeoplePending(const char* townSid, const char* buildingKey, void* bldTemplate, float bx, float bz, int askSx, int askSy, char* holderOut, int holderCap);   /* T-698, MAIN THREAD: StoreTownPeoplePending's answer for ONE building - only a held note homed at buildingKey, or a keyless note of the building's resident template (bldTemplate, may be 0) at (bx, bz), holds it; a note that cannot be told (no record here, a template or its position not known) holds every building of its town (townpending::NoteHoldsBuilding) */
-int StoreTownRecordTally(const std::string& townSid, townrefill::Tally* out);   /* MAIN THREAD - what this world's records say about one town's groups (deleted, or living: placed here, waiting here, elsewhere, unplaceable, creation failed); 1 = counted */
+int StoreTownRecordTally(const townrefill::TownId& town, townrefill::Tally* out);   /* MAIN THREAD - what this world's records say about one placed town's groups (deleted, or living: placed here, waiting here, elsewhere, unplaceable, creation failed); 1 = counted */
 std::string StoreWorldStamp();   /* MAIN THREAD - the world this game is in now (townrefill::WorldStamp of its world name and the world id it holds); an unsent REFILLED or RECORD_GONE waits with it */
 std::string StoreGoneTownReport();   /* the goneTown[...] counts for the [TG] report line (plain counter reads) */
-int StoreTownGoneUnsent(const std::string& townSid);   /* MAIN THREAD - this game's gones naming this town not sent to the world server yet */
+int StoreTownGoneUnsent(const townrefill::TownId& town);   /* MAIN THREAD - this game's gones naming this town not sent to the world server yet */
 int StoreRecordFacts(const std::string& worldId, int* owner, long long* writtenAt, int* gone, std::string* home);   /* T-984 (TEST lever's read), MAIN THREAD: 1 = a record of this world id is held here (*owner = the slot that wrote it, *writtenAt its stamp - 0 = a position-only entry, *gone = wiped out / thrown away); *home = the home key the records carry (g_homeOf: "" none, "-" cleared) either way */
 /* T-1402 (owner 1740 a), MAIN THREAD: what a bug report reads of map square x,y - *mirrorFile = this game's mirror copy of its area
    file, <world>\<mirror>\zone.X.Y.zone ("" = no mirror folder yet); *serverDir = the world server's folder (where it writes <id>.platoon
@@ -198,7 +215,7 @@ int StoreAreaReportFiles(int x, int y, std::string* mirrorFile, std::string* ser
    holds no world.txt naming the world's id - the bench's world server, started with its own --root); no folder for the world. */
 std::string StoreAreaServerNoneWhy();
 int StoreRecordsHomedAt(const std::string& buildingKey);   /* MAIN THREAD - living world records whose group's home building is this key (the town refill's home test) */
-int StoreTownGoneThisLaunch(const std::string& townSid);   /* MAIN THREAD - groups of this town this game deleted since it started */
+int StoreTownGoneThisLaunch(const townrefill::TownId& town);   /* MAIN THREAD - groups of this town this game deleted since it started */
 std::string StorePendNoteCommand(const std::string& op, const std::string& town, float x, float z, const std::string& kind = std::string(), const std::string& homeKey = std::string());   /* TEST-ONLY (pendnote verb, T-580), main thread: test notes in decision 34's pending set; kind "" / stale / asleep picks the note's id; kind home (T-1099): a note homed at building homeKey */
 std::string StoreTestCommand(const std::string& arg);   /* TEST-ONLY (storetest verb), main thread: storetest nopos <worldId or part of one> | storetest nopos off | (T-1334, DEV build) storetest home show|drop <buildingKey> | storetest home move <buildingKey> <toBuildingKey> */
 std::string StorePersonTripCommand(const std::string& arg);   /* TEST-ONLY (persontrip verb), main thread: persontrip check <worldId> - an awake group saved, cut, assembled again and compared */
@@ -221,10 +238,11 @@ void StoreUkWriteDrop(const std::string& wid);      /* T-1552s review fold 6: sq
 void StoreUkWriteRelease(const std::string& wid);   /* T-1552s (owner 2104): a wait of squad wid ended - a write held for its record goes out once none of its people waits for it. MAIN THREAD */
 unsigned int StoreUidListedPeek(void* platoon, unsigned int serial, unsigned int type, unsigned int index);   /* T-1586 (F2573): the same listed uid when the list reads (0 otherwise); sends nothing, logs nothing. MAIN THREAD */
 unsigned int StoreUidListedElsewhere(void* platoon, unsigned int serial, unsigned int type, unsigned int index, int* records, std::string* listedIn, int* writer, unsigned int* keySerial, unsigned int* keyType, unsigned int* keyIndex, std::string* memberTemplate, std::string* uidsSeen = 0, const std::string* bodyTemplate = 0, std::string* refused = 0);   /* T-1586 (T3452): the uid exactly one OTHER squad record here lists for the handle when the body's own squad's record lists nothing of its serial + type (*records how many list it, -1 not asked; *listedIn, *writer that record's id and writer verdict - not known while the link is down; *memberTemplate the template it stores for the member; T-1629 (F2634): with *bodyTemplate the body's template, an entry (keyed or old) whose stored template is not it lists another person - not counted, *refused names it); sends nothing, logs nothing. MAIN THREAD */
-int StoreSquadWriterAskId(const std::string& wid);   /* T-1586 (T3452) review fold 2: the ask 'am I still the registered writer?' for squad id wid by SwAskSend's rule (once per wake); 1 = sent now. MAIN THREAD */
+int StoreSquadWriterAskId(const std::string& wid);   /* T-1586 (T3452) review fold 2: the take this game has a basis for, else the ask 'am I still the registered writer?', for squad id wid by SwAskSend's rule (once per wake); 1 = sent now. MAIN THREAD */
 int StoreSquadWriterAskOutId(const std::string& wid);   /* T-1586 (T3452) review fold 2: 1 = this game's take or ask for squad id wid is unanswered on a live link; read live, sends nothing. MAIN THREAD */
 std::string StoreUkIdxToken();   /* fold 4 (F2601): the handle index catch-ups and their ms, for the REPORT. MAIN THREAD */
 int StoreUkListWhole();     /* attempt 2 (F2601): 1 = this link's record feed has finished (a record absent now is a new person's). MAIN THREAD */
+int StoreRecordFactionSame(void* platoon, const std::string& wid);   /* 1 = squad record wid here is of the faction platoon's squad is in; 0 = another one, or either did not read. MAIN THREAD */
 int StoreUkOfflineLong();   /* attempt 2 (F2601): 1 = the link has been down longer than the list's grace. MAIN THREAD */
 void StoreUidElseMoved(void* platoon, const std::string& from, unsigned int uid);   /* T-1586 (T3452) review fold 3: uid adopted from squad from's record for a body of platoon's squad - from's writes keep him listed until the echo of a write of platoon's squad listing him. MAIN THREAD */
 void StoreUidElseCounts(long long* set, long long* ended, long long* cut, long long* capSkipped, long long* writes);   /* T-1586 (T3452) review fold 3: the REPORT's elseKept counts */
@@ -240,11 +258,24 @@ unsigned int StoreOwnUidListed(void* platoon, unsigned int serial, unsigned int 
    the uid in its list and sent. 1 written again, 0 nothing listed or not this game's to write, -1 not read or not written. MAIN THREAD.
    StoreRecordIdOf: the squad's record id (the bound id first, else the engine's), read before the person moves; "" none. */
 std::string StoreRecordIdOf(void* platoon);
-int StoreUidKeepLeft(const std::string& wid, unsigned int uid);
-/* a person of the squad wid left the world for good (the engine deleted him): his uid goes on the squad's gone list, which this game's next
+/* the world squad the records here place the person uid in - the newest one listing him (personrec::OwnerOf), read through the uid
+   index. "" = not known: no list names him, his newest record is deleted, or a list that could name him (or that of `squad`, the squad
+   asked about) does not read. MAIN THREAD. */
+std::string StorePersonSquadHere(unsigned int uid, const std::string& squad);
+int StoreUidKeepLeft(const std::string& wid, unsigned int uid);   /* a hire or a recruit */
+int StoreUidKeepLeft(const std::string& wid, unsigned int uid, unsigned int why);   /* why: personrec::kSetGoneLeft, or kSetGoneDeleted for a person the engine deleted here while the squad sleeps */
+/* a person of the squad wid left the world for good (the engine deleted him, or another person stands at his address under the handle the
+   record lists for him): his uid goes on the squad's gone list, which this game's next
    set of the squad carries. Returns uidkeep::GoneRoute: kGoneWriter (this game writes the record), kGoneNotWriter (filed; the record is its
    writer's, whose next write lists only its members), kGoneRefused (off the main thread, no id or uid, or the list full). MAIN THREAD. */
 int StoreSetGoneNote(const std::string& wid, unsigned int uid);
+/* the same for a person the engine deleted here as "wandered out of zone" while others of the squad stay awake: filed by the store's tick
+   personrec::kGoneWanderMs later (link-up time; sooner when no other game is in the world), and only when no other game runs him by then and he has no body here (GoneWanderStep) - until then, and
+   when another game took him over, he stays on the squad's list. The answer is the road he would take now. MAIN THREAD. */
+int StoreSetGoneWander(const std::string& wid, unsigned int uid);
+void StoreMoneyOrigin(void* platoon, const void* own, int* decided, int* copy, int* savedUnknown);   /* who gave that squad's pot its money, for the announce pass (coopsquad::MoneyMadeHere) */
+int StoreMoneyNoFigure(void* platoon, const void* own, int people, int sx, int sy);   /* its record carried no money: 0 no, 1 not yet, 2 ready (coopsquad::MoneyNoFigure) */
+void StoreMoneyFigured(void* platoon);   /* that squad's money is known now: its record is written with it */
 /* T-1552 F2451: 1 = this game built platoon from its squad's record (CreateUnknownSquad), 0 not. MAIN THREAD. */
 int StoreMadeFromRecord(void* platoon);
 /* T-1552 F2451: 1 = the record bodyWid here lists uid and owns him over the record holderWid by the world server's rule (recordbuild.h
@@ -258,7 +289,14 @@ void* FindSleepingPlatoon(::Faction* f, const std::string& worldId);
 /* T-1555 F2392: the sleeping platoon of squad worldId a road may remove as a copy - `self` when the sleeping list holds it, else the first of
    that id that is not this game's own raid squad (a lent raid squad's original is never taken); `road` names the remover in its line. MAIN THREAD. */
 void* StoreFindSleepingCopy(::Faction* f, const std::string& worldId, void* self, const char* road);
-void* FindAwakePlatoon(::Faction* f, const std::string& worldId);      // P3: the faction's ACTIVE list, by id (0 if none)
+void* FindAwakePlatoon(::Faction* f, const std::string& worldId, const void* skip = 0);      // P3: the faction's ACTIVE list, by id (0 if none); skip: a platoon the search passes over (the announcement's own squad here)
+/* a sleeping copy of squad worldId was put away for another game's: the squad waits, and is built again from its record once nobody runs it
+   and no copy of it stands here (LoadedWaitTick). MAIN THREAD. */
+void StoreSleeperWaits(const std::string& worldId);
+/* THIS GAME'S SLEEPING COPY of squad worldId (never skip, never its own raid squad) and what the rule asks of it (sameidpair.h SleeperFacts:
+   its origin, this game's part in the squad, the announcer at announcerSlot, the record's people list); announcerRuns, handedOver and
+   playerSide are the caller's. copy: the sleeper itself when the caller holds it (a wake), else 0 = looked up. 0 = none. Reads only. MAIN THREAD. */
+void* StoreSleeperFacts(::Faction* f, const std::string& worldId, const void* skip, void* copy, int announcerSlot, sameid::SleeperFacts* out);
 long StoreWorldGenNow();            /* inv7e2 fold: this game's world-load generation (g_worldGen) */
 unsigned int StoreWorldLoadAgeMs(); /* ms since this game's current world load reached its first running tick; squadorigin.h kLoadAgeUnknown before that. Any thread. */
 void StoreNoteLinkDown();           /* inv7e2 fold: the game link went down / the session was left - remember the world-load generation. Any thread. */
@@ -266,7 +304,12 @@ long StoreWorldGenAtLinkDown();     /* inv7e2 fold: -1 until the first link down
 int PlatoonSessionMemberUids(void* platoon, unsigned int* out, int cap);   /* inv7e2: the session uids of the live members; -1 = unreadable or more than cap */
 int StorePlatoonMineMembers(void* platoon);   /* M7a3f4 item 1 [m7a3f4-sh0]: live members this game runs (retired-before-destroy rows too); -1 = unreadable */
 int StoreArHoldPeople(void* platoon);   /* T-1084 step 3: 1 = a save's group held pending (its area's records not all here yet) - its people are not adopted until it is settled; the first sight of a group loaded awake is decided here when the sweep sees it first. MAIN THREAD */
+int StoreIdBoundElsewhere(void* platoon, const std::string& worldId);   /* 1 = another squad here is bound to worldId; MAIN THREAD */
+void StoreNameSettled(void* platoon, const std::string& worldId);   /* the squad bound to worldId now carries it as its engine id too: the id's entry names it, unless another squad here still answers to it; MAIN THREAD */
+int StoreSeatListed(void* platoon, unsigned int uid);   /* 1 = the squad's record lists uid, everybody in it has a number and nobody has this one; 0 = not listed, or the list did not read; -1 = not yet: he stands in it, somebody in it has no number, or its people did not read; MAIN THREAD */
 int StoreIsWakeDup(void* platoon);   /* 1 = a save copy whose wake was refused beside this game's live copy of the squad (its people are not adopted; it is destroyed); MAIN THREAD */
+void StoreSquadHoldFill(void* platoon);   /* T-1657, MAIN THREAD: a squad made here for another game's people, or a person announced into one - it counts as whole while they arrive and live (src/common/squadhold.h) */
+std::string StoreSquadHoldReport();   /* T-1657: the squadHold REPORT line */
 void StoreCtxSleptForget(void* platoon);   /* T-1229 fold 1: the platoon reused for the other game's live announcement - its last sleep's take-back answer (g_ctxSleptMine and the counts) no longer holds; MAIN THREAD */
 int StoreCtxSleptCounts(void* platoon, int* chars, int* known, int* mine);   /* T-1229: 1 = a context platoon whose last sleep here held a person this game runs (the wake rule's g_ctxSleptMine), with that sleep's member counts (0s if not kept); 0 = not; MAIN THREAD */
 int PlatoonHasSessionMembers(void* platoon);                          // section 13: 1 if any live member is a session uid
@@ -283,6 +326,9 @@ void StoreRunHeldSettle(unsigned int uid);   /* T-850 fold 1b, MAIN THREAD: hand
 int StorePlacedHeldAnyHere();   /* T-1627 last check: 1 = on the main thread with a held squad delete open (reads the held list only there); else 0 - the destroy hook asks nothing more */
 void StorePlacedHeldUnloaded(const void* character, int hasUid, int justUnloaded, int reasonClass);   /* T-1627 re-check fold 3, MAIN THREAD: worldgen.cpp's destroy detour, an unload removal of a character before its uid row is retired (hasUid: its uid read there) - a held prisoner put away with no uid drops his old squad's held delete (nothing deleted) */
 void StoreOtherRunDied(unsigned int uid);   /* T-850 fold 1, MAIN THREAD: the runner's DESPAWN of a copy (it died) */
+void StoreDeadBodyEnded(void* platoon, int offThread, unsigned int uid, int justUnloaded, const char* reason, int deadState);   /* spawn.cpp, MAIN THREAD: the engine ended the body of a person of platoon (rotted, eaten, burned) - a dead one goes on the squad's gone list (removalreason.h DeadBodyGone); offThread 1: platoon is only looked up by address */
+void StoreDeadBodyNoUid(void* platoon, int offThread, const void* body, unsigned int serial, unsigned int type, unsigned int index, const std::string& bodyTemplate, int justUnloaded, const char* reason, int deadState);   /* the same for a body with no uid: his handle and template name him, and any doubt leaves him listed */
+void StoreDeadBodyOffThread();   /* any thread: such an end of a body with no uid off the main thread, counted */
 void StoreNoteUnloadEmptied(void* platoon, int offThread);   /* T-999 fold 3, MAIN THREAD: spawn.cpp's UNLOAD removal of a character notes its squad (the Platoon, 0 = none) - a bound squad emptied by the engine's own unload keeps its discard to its destroy; offThread = 1: counted, not noted */
 void StoreModRemovalElseNext(unsigned int uid);   /* attempt 2 (F2601 third body): the next StoreModRemovalMark is the removal of a second body of uid, which another squad's record lists (worldsync.cpp TakenRemakeDrain). MAIN THREAD */
 void StoreModRemovalMark(void* platoon, int livingAfter);   /* T-1080: this game is about to remove a person of platoon; livingAfter = its living members left (-1 not read) - a squad left with nobody living keeps its record at its discard */
@@ -320,6 +366,9 @@ void ClearNearNoteRunSquad(void* platoon);
 bool QuitViaMenu();
 bool KillNamed(const std::string& nameSubstring);   /* E21 (T223) lever, MAIN THREAD: declare dead the first LOADED character whose game-data name contains this substring and whose Character::isUnique says it is a named character. `platoonkill nearest` picks by distance and T223 got a passing group; this picks by name. */
 bool PlatoonKill(const std::string& worldId);       // T203 lever: every member declared dead through the engine (the natural wipe-out chain)       // T199 lever: destroy a group as the engine would after a wipe-out (the delete path end to end)
+#ifdef SW_DEV_BUILD
+std::string DecaySquadLever(int killN, float hours, int awayN = 0, int woundN = 0);   /* TEST-ONLY, MAIN THREAD: the biggest awake world squad here - killN > 0: its last killN living members declared dead; awayN > 0: the bodies of its last awayN living members put away, they stay on its list; woundN > 0: its last woundN living members lose 60 of the left arm's health; else its dead members rot after <hours> in-game hours */
+#endif
 int  StoreRecordCreated(void* platoon);            // P4e: a group created asleep -> the notebook now (1 ok, 0 off, -1 failed)
 void StoreOwnRaidNote(void* platoon);              /* T-1122 own raid squads: a raid squad the creation gate made here (towngen.cpp) - ANY THREAD */
 void StoreAdminDestroyBegin();                     // P4e: our own destroys (retire/supersede) are not "gone"
@@ -329,8 +378,11 @@ void ApplyDeletedBits(const std::string& faction, const std::vector<char>& bits,
 int  StoreAreasTaken();   /* fold 4 (review): 1 = the world server takes this game's AREAS now (a world-road game only after its IN_WORLD on this link) */
 void StoreAreaFileNote(const int* xy, int count, const int* playerXY, int playerCount);   /* MAIN THREAD: one zone tick's loaded areas and player-character areas (as StoreSendAreas takes them) for this game's area file - written, read back at the next join and measured; nothing is filtered by it */
 int StoreLoadMarkHeld();   // T-1547: MAIN THREAD - 1 from the loader's own pause press to its loading field's 0: every AREAS this game sends carries the loading mark
+int  StoreNewGameScreenNow();   /* T-1665, MAIN THREAD: 1 = the new-game character screen is open now (not the hiring editor) */
+int  StoreAreasScreenSent();    /* T-1665, MAIN THREAD: 1 = the last area report on the wire said so */
+long long StoreAreasScreenReports();   /* T-1665: area reports sent with that bit */
 int  StoreSendAreasSkip();   /* T-1576 (F2445), MAIN THREAD: why the last StoreSendAreas refused (areawatch::Gate; kGateNone = it sent) - log only */
-bool StoreSendAreas(const int* xy, int count, const int* playerXY, int playerCount, int loading);   // decision 1556: loading 1 = the AREAS loading mark (coopdrop::kAreasFlagLoading); my loaded areas (x,y pairs) to the world server, then this game's player-character areas (x,y pairs, the followed character's first, at most coopdrop::kAreasPlayerSectorsMax); playerCount 0 = not known, and the world server drops this game's rows
+bool StoreSendAreas(const int* xy, int count, const int* playerXY, int playerCount, int loading, int worldLeft = 0);   // worldLeft 1 = the world it reported is gone (coopdrop::kAreasFlagWorldLeft); decision 1556: loading 1 = the AREAS loading mark (coopdrop::kAreasFlagLoading); my loaded areas (x,y pairs) to the world server, then this game's player-character areas (x,y pairs, the followed character's first, at most coopdrop::kAreasPlayerSectorsMax); playerCount 0 = not known, and the world server drops this game's rows
 bool StoreProfileFactionName(const std::string& name, const char* why, int rename);   /* names2a: MAIN THREAD - PROFILES kind 3 (a load) or 5 (rename != 0: the player renamed), my faction's name for my profile's notebook row; false = not sent now (no profile / link down) */
 bool StoreProfileFactionSeen(unsigned num, const std::string& name);   /* T-368, MAIN THREAD: PROFILES kind 6 - this game has the FACTION answer naming `name` for profile num; false = not sent (another pick, link down) */
 bool StoreFactionNameTakenInWorld(const std::string& name);   /* T-368, MAIN THREAD: another profile of this world (connected or not) has this faction name (coopprof::FactionTakenIn over the world's TAKEN list; false in single player) */
@@ -355,6 +407,8 @@ int  StoreSpImportMoving();   /* T-1096 part 3, MAIN THREAD: 1 while the carry S
 int  StoreSpImportSaves(std::vector<std::pair<std::string, unsigned long long> >* rows);   /* T-1096, MAIN THREAD: the single-player saves (folder, quick.save FILETIME), newest first */
 int  StoreResetCarryPost(const std::string& folder);   /* T-36 S2, MAIN THREAD: PostLoadChecked(folder), or Kenshi's IMPORT GAME in its place when the pick is carried into the reset world - the same return codes */
 int  StoreResetCarryMoving();   /* T-36, MAIN THREAD: 1 while this pick is carried into the reset world (decided, its own save not yet made) - the HOST GAME / JOIN line says so */
+int  StoreWorldWentBack(unsigned long long* at);   /* MAIN THREAD: 1 = this stay's world went back to an earlier save of it since this player's own save here was made (from the
+                                                      WELCOME until the title); *at = when it was loaded back, unix seconds, 0 = not known. For the notice; may be asked every frame */
 int  StoreNewGameReshowTake();
 int  StoreNewGameReshowPending();   /* 1 = a refused NEW GAME's window is shown again on the next title tick (not taken) - MAIN THREAD */
 int  StoreSaveRequestCode(const void* saveMgr);   /* T-201 PP6': SaveManager+0xA0, the pending request code (-1 unreadable) - MAIN THREAD */   /* T-201 PP6' fold (F1): 1 once after a refused NEW GAME - the title pump shows the NEW GAME window again */
@@ -443,6 +497,8 @@ bool StoreDlgSaidLinkUp();   /* T-1516 design B: MAIN THREAD - the world-server 
 double StoreJoinShiftHours();         /* T-1516 review 2: MAIN THREAD - how far the join jump moved this game's clock in this world epoch (hours, + forward; 0 = not jumped) */
 std::string StoreLoadedSaveWorld();   /* T-1516 review 2: MAIN THREAD - the world stamp of the keyed save of this world the load gate last let in ("" = none) */
 double StoreSharedHoursNow();   /* T-1516 design B: MAIN THREAD - the world server's clock interpolated to now, < 0 = none yet */
+int StoreCopySettingsOwed(void* platoon);   /* MAIN THREAD - 1 = the squad came to this game and its record's settings (its refill timer too) are still to be put on it */
+int StoreClockIsWorlds();       /* MAIN THREAD - 1 = this game's clock is the world's now (coopclock::ClockIsWorlds): the world server's clock came on this link, the join jump landed in this world, the two agree */
 bool StoreSendDlgLock(const std::vector<char>& payload);   /* T-1429 s14: MAIN THREAD - an encoded DLG_LOCK (SEED or CHANGE) to the world server; false = the link is down */
 bool StoreSendWorldRel(const std::vector<char>& payload);   /* par24: MAIN THREAD - an encoded WORLD_REL (SEED or CHANGE) to the notebook; false = the link is down */
 /* T-1383 (F1069): MAIN THREAD - the save's own faction standings (saverel.h) while this world is the one the creator's import with
@@ -487,10 +543,32 @@ void StoreJoinAdminAnswered(unsigned code);
 void StoreJoinAdminEnded(const char* why);
 // T-247, MAIN THREAD: the world's mod list as PLAYER_MODS last said it on this link (GAME OPTIONS' MODS tab); 0 = none said yet
 int StoreWorldMods(int* haveList, coopmods::ModList* list, std::string* by, std::string* at, unsigned* flags, long long* seq);
+// MAIN THREAD: the world's list as this game last heard it, in the form USE MY MODS sends (coopmods::ModsShownOf)
+std::string StoreModsShown();
 // T-247: the mod list this game's HELLO carried (its own mods)
 const coopmods::ModList& StoreOwnMods();
+// MAIN THREAD: the mods question was answered on HOST GAME for the world being started, so it is not asked again in this stay
+void StoreModsAskedAtTitle();
 int StoreWrongWorldRefusal(std::string* opened, std::string* theirs);   // T-201 N1 fold, MAIN THREAD: 1 = a WELCOME was refused as another world since the last leave
 void StoreLeftAtTitle();                       // T-201 N1, MAIN THREAD: ConfigLeave - the refusal and the profile lobby belong to the link just closed
+/* A WORLD LEFT (src/common/titleleave.h). StoreWorldLeftOff: MAIN THREAD, ConfigLeave - the store is off and the left world's index and
+   deleted marks are put aside until a HOST or JOIN press leaves single player (StoreRoleLeftSingle). StoreTitleReturnTick: MAIN THREAD, the
+   top of every frame - the leave a return to the title owes. The rest are ANY THREAD: StoreWorldLeft 1 = the store is off after a leave;
+   StoreLeftRefuses 1 = nothing may be sent or queued for the world (the store is off, or this player is back at the title and the leave
+   is not made yet); StoreLeftForTitle 1 = this game went back to the title since it started, from any world - HOST and JOIN wait for a restart;
+   StoreAtReturnTitle 1 = this player stands at that title now, whatever the engine's own title pointer and frame count say, until a load, an
+   import or a new game resets the world. */
+void StoreWorldLeftOff(const char* why);
+void StoreTitleReturnTick();
+int  StoreWorldLeft();
+int  StoreLeftRefuses();
+int  StoreLeftForTitle();
+int  StoreAtReturnTitle();
+#ifdef SW_DEV_BUILD
+std::string StoreTitleReturnAsk(const std::string& dropSid);   // TEST-ONLY `titlereturn [<sid>]`: drops that item when one is named, and asks for the reset below; its status line
+void StoreTitleReturnLever();        // TEST-ONLY, the end of the main loop's frame: the reset asked for, made; then the title, made and updated
+void StoreTitleLeverDown();          // TEST-ONLY, detour_resetGame: that title hidden and deleted
+#endif
 /* M11a S1 (store protocol 61; src/common/joinstage.h) - THE WORLD ROAD (every joining game). MAIN THREAD. */
 bool StoreJoinViaWorld();                                  // role=client: every joining game takes the world road
 int  StoreJoinGateVerdict();                               // coopjoin::JoinGate - 0 = a load may go ahead
@@ -549,9 +627,17 @@ bool StoreHostToken(unsigned char out[32]);              // MAIN THREAD: this ho
 // this link's WELCOME named ("" = none) - the admin proof is bound to it. MAIN THREAD.
 bool StoreSendAdmin(unsigned type, const std::vector<char>& payload);
 std::string StoreLinkWorldId();
+std::string StoreWriteHeldNow();     // MAIN THREAD: a save of the running world is being made - what this game holds back is written now; the counts for the log line
+bool StoreHeldAllUp();               // MAIN THREAD: every record of this player's written so far is with the world server
+bool StoreSendHostRun(const std::vector<char>& payload);   // MAIN THREAD: one HOST_RUN up (src/common/hostrun.h); false = the link is down or not welcomed
+bool StoreSendReportThread(const std::vector<char>& payload);   // MAIN THREAD: one REPORT_THREAD up (src/common/serverlog.h); false = the link is down or not welcomed
+std::string StoreHeldWorldId();                                 // MAIN THREAD: the id of the multiplayer world this game holds, its link up or not ("" = single player, or none)
 std::string StoreAccessTest(const std::string& args);    // TEST-ONLY `accesstest`: the hosting game writes its world's access.txt
 std::string StoreNetThrottle(const std::string& word);   // T-1168 TEST-ONLY `netthrottle off|on`: this game's ENet links, and (hosting) netthrottle.request for its world server
 std::string StoreReportPauseLever(const std::string& arg);   // T-1547 TEST-ONLY `reportpause <s> [nextload]`: no area report leaves this game for s seconds - from now, or (nextload, T3247) from its next loading mark, after the marked report leaves. MAIN THREAD
+#ifdef SW_DEV_BUILD
+int StoreLoadPauses(long long* loads);   // T-1522: 1 = this game's area loader paused the game in the load running now; *loads = such loads so far. MAIN THREAD
+#endif
 int StoreReportPauseMarkSend();   // T-1547: the loading mark's send (ZonesSendLoadingMark's result), then an armed TEST-ONLY reportpause starts. MAIN THREAD (LoadKeepPressed)
 void StoreReportPauseStep();   // T-1547 TEST-ONLY: the reportpause end line once its time is up. MAIN THREAD, every frame
 std::string StoreLoopStallLever(const std::string& arg);   // T-1547 TEST-ONLY `loopstall <s>`: (hosting) loopstall.request for its world server - its main loop sleeps s seconds once. MAIN THREAD
@@ -594,6 +680,7 @@ int  StoreOwnSideSlot();
 // which is what makes "a link-up edge landing between the two reads answers 0" true. The other order left both
 // reads holding the old generation, so they agreed and the answer was 1 for a link whose WELCOME had not arrived.
 int  StoreLinkGen();
+int  StoreRecordListWhole();   /* T-1724, ANY thread: 1 = every record of the world server has reached this game on this link (UkListWhole) */
 int  StoreWelcomedThisLink();
 /* U2, MAIN THREAD ONLY: is the notebook link actually up RIGHT NOW?  StoreWelcomedThisLink() compares
    generations and can still answer 1 for a link that has since dropped (see the paragraph above), so the
@@ -606,6 +693,9 @@ bool StoreLinkConnected();
 /* MAIN THREAD ONLY: the world-server link's state as coopstore::StoreSocketState (src/common/storelink.h) - down / connecting /
    up and welcomed / up and not welcomed / up and refused. config.cpp's title re-dial reads it. */
 int  StoreLinkSockState();
+/* MAIN THREAD ONLY: why the last dial of the world server could not look its address up (net::ITransport::LookupError), 0 = it could.
+   Every dial sets it, a re-dial too: config.cpp ConfigTitleTick reads it right after a JOIN's first dial, and nothing else does. */
+int  StoreDialLookupError();
 /* MAIN THREAD ONLY, like StoreLinkSockState: 1 while the world-server link can still deliver a WELCOME (connecting, up
    mid-handshake, or welcomed), 0 when it is down, absent or refused (coopstore::StoreSockCouldArm). The load waits read it. */
 int  StoreLinkCouldArm();
@@ -855,6 +945,7 @@ const int kActPeerGone = 1, kActSessionLeave = 2, kActResendHello = 3;
      StoreTearingDown()   the engine-teardown DEPTH. At HEAD this term adds nothing - both callers of
                           TeardownBroadcast already hold the load depth across it - so it is a DEFENSIVE term
                           against a third caller and it is written down as such rather than claimed as a fix.
+     back at the title    a multiplayer world was reset with no load asked for, and the leave (the top of the next frame) is not made yet.
    ONE PREDICATE, NEVER A COPY, AND THE ENUMERATION NOW NAMES THE ACTIONS (review-p7p M-7): the enqueue's
    deferred stamp, the drain (per entry), both no-world detectors, the clock/speed/weather applies, the picture
    verdict's loading term, and the two teardown ACTION kinds that used to run straight out of the welcome-only
@@ -863,13 +954,12 @@ bool EngineWritesBlocked();
 /* T-546 step 5: a load's own-record restore (money, research, map, faction) is armed and has not run yet - the team's standing
    writes wait for it, so the save's record does not overwrite them. MAIN THREAD. */
 bool StoreOwnRestorePending();
+/* 1 = this load's money record is not laid yet (its restore has not run, or the record is held), so the purse may show the save's older
+   balance; 0 = the purse is this player's present balance. MAIN THREAD. */
+int StoreOwnMoneyHeld();
 /* 1 = this world load's own pp.build rows were read and handed to the restore (own records on, the row record readable or absent); 0 =
    not (own records off, unreadable, refused, disarmed, an import). Meaningful once StoreOwnRestorePending() is false. MAIN THREAD. */
 int StoreOwnBuildRowsRead();
-/* T-1240: 1 = this world load's own-record restore was armed as a whole for "no-record" (coopown::kRsWhyAllNoRecord: the records
-   store has no record yet for this world and profile - at a load's overlay or at a reset world's import), read from the store's own
-   reason; 0 = any other load. Meaningful once StoreOwnRestorePending() is false. MAIN THREAD. */
-int StoreOwnRestoreNoRecord();
 /* T-546 step 6 (shared research; team.cpp, src/common/teamresearch.h). MAIN THREAD unless said.
    StoreResearchTakeOwnFinished: the techs (stringIDs) the Research::setResearched hook saw finished on this game since the last
    take - this game's own player's finishes - and how many were dropped past the list's cap.
@@ -999,7 +1089,8 @@ void StoreNoteRecordEngineTouchNoWorld(const char* what);
    `recordKey` is the NOTEBOOK RECORD the entry's conflict is decided against - the box family's sector zone
    record, the zone family's own id, and for a door a key that resolves to no record at all, which is
    correct: a door has no notebook record, so nothing can have changed it and its entries always replay.
-   `payload` is the family's own saved write. Returns 1 when the entry is in the journal and on disk.
+   `payload` is the family's own saved write. Returns 1 when the write waits for the world server - in the journal, or, when that is
+   full, in a file of its own; a full journal refuses nothing.
    MAIN THREAD ONLY (it reads the record index and rewrites the journal file); an off-thread call is
    refused, counted and said, never served. */
 int StoreQueueWrite(int family, const std::string& recordKey, const std::vector<char>& payload);

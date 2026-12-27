@@ -26,6 +26,7 @@
 static unsigned long long kMig3GetAppearanceData = 0; static coop::AddrReg kMig3GetAppearanceData_reg("Appearance_readLook", &kMig3GetAppearanceData);   /* Steam_1.0.65 0x5B0650 */
 static unsigned long long kMig3RecUpdateAppearance = 0; static coop::AddrReg kMig3RecUpdateAppearance_reg("AppearanceHuman_rebuildLook", &kMig3RecUpdateAppearance);   /* Steam_1.0.65 0x532E60 */
 static unsigned long long kMig3SetAppearanceData = 0; static coop::AddrReg kMig3SetAppearanceData_reg("Appearance_writeLook", &kMig3SetAppearanceData);   /* Steam_1.0.65 0x5378D0 */
+static unsigned long long kAnimTakeLook = 0; static coop::AddrReg kAnimTakeLook_reg("AnimationClass_takeLook", &kAnimTakeLook);   /* Steam_1.0.65 0x5B8DF0 */
 #include "game/Character.h"
 #include "game/GameWorld.h"
 #include "game/GameData.h"
@@ -46,6 +47,8 @@ namespace {
 
 const size_t kCharAnimationOff  = 0x448;
 const size_t kAnimAppearanceOff = 0x0E8;
+const size_t kAnimSetOff        = 0x2C0;   /* the animation set the stance is looked up in; 0 until the animation is made */
+const size_t kAnimIdleStanceOff = 0x2E0;   /* the standing animation the engine plays; 0 = it picks one from its list */
 
 bool Ptr(const void* p)
 {
@@ -90,6 +93,26 @@ uintptr_t ResolveSetAppearanceData()
 {
     __try { return (uintptr_t)coop::AddrAbs(kMig3SetAppearanceData); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* The engine's own "take this look" of a character's animation (0x5B8DF0): Appearance_writeLook, then the standing animation the record's
+   'idle stance' names. Without the second step a copy keeps the stance its game chose when it made the copy. 1 = done; 0 = the animation
+   is not made yet (its making reads the record itself) or the row is unbound; -1 = fault. MAIN THREAD */
+int AnimTakeLookPod(void* c, void* app, void* record, uintptr_t* was, uintptr_t* now)
+{
+    *was = 0; *now = 0;
+    __try
+    {
+        const uintptr_t fn = (uintptr_t)coop::AddrAbs(kAnimTakeLook);
+        char* const anim = *(char**)((char*)c + kCharAnimationOff);
+        if (fn == 0 || anim == 0 || *(void**)(anim + kAnimAppearanceOff) != app || *(void**)(anim + kAnimSetOff) == 0) return 0;
+        *was = *(uintptr_t*)(anim + kAnimIdleStanceOff);
+        typedef void (*TakeFn)(void*, void*);
+        ((TakeFn)fn)(anim, record);
+        *now = *(uintptr_t*)(anim + kAnimIdleStanceOff);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
 uintptr_t g_getAppData = 0, g_setAppData = 0, g_updateApp = 0;
@@ -381,7 +404,22 @@ bool ApplyAppearanceRecord(::Character* c, const RecordCopy& rec, bool runUpdate
     // This stays inside the "write the source, let the engine derive" family. It is NOT a
     // return to writing `female` directly: that is refuted (F160) and left a flag lying about
     // the body mesh on screen.
-    if (g_setAppData != 0)
+    int took = 0;
+    std::string stance;
+    for (size_t i = 0; i < rec.strKeys.size(); ++i)
+        if (rec.strKeys[i] == "idle stance") stance = rec.strVals[i];
+    if (!stance.empty())   // an animal's record names none: the engine draws its stance
+    {
+        uintptr_t was = 0, now = 0;
+        took = AnimTakeLookPod(c, app, gd, &was, &now);
+        static int s_lines = 0;
+        if ((took != 1 || was != now) && s_lines < 200)
+        {
+            ++s_lines;
+            SW_DEVLOG("[LOOKDATA] idle stance '" + stance + "' took=" + S(took) + " changed=" + S(was != now ? 1 : 0) + " set=" + S(now != 0 ? 1 : 0) + " (200 lines at most)");
+        }
+    }
+    if (took != 1 && g_setAppData != 0)
     {
         typedef void (*SetFn)(void*, void*);
         ((SetFn)g_setAppData)(app, gd);

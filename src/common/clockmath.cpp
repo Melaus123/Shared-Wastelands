@@ -349,6 +349,74 @@ const char* SpeedChangeKindName(int kind)
     }
 }
 
+void SpeedVoteEncode(char out5[5], float choice, int pressed)
+{
+    std::memcpy(&out5[0], &choice, 4);
+    out5[4] = (char)(pressed ? 1 : 0);
+}
+
+int SpeedVoteDecode(const char* p, std::size_t n, float* choice, int* pressed)
+{
+    if (p == 0 || n < kSpeedVoteBytes) return 0;
+    std::memcpy(choice, &p[0], 4);
+    *pressed = (p[4] == 1) ? 1 : 0;
+    return 1;
+}
+
+void VotePressStep(VotePress* s, int event, int arg, float speed)
+{
+    if (s == 0) return;
+    if (event == kVpChosen) { s->pressed = (arg || s->worldLinked) ? 1 : 0; s->pause = (s->pressed && speed == 0.0f) ? 1 : 0; s->covered = 0; }
+    else if (event == kVpOwn) { s->pressed = 0; s->covered = 1; }
+    else if (event == kVpBack) { s->pressed = s->pause; s->covered = 0; }
+    else if (event == kVpAgain) { if (s->pause && !s->covered) s->pressed = 1; }
+    else if (event == kVpSent) { if (arg) s->pressed = 0; }
+    else if (event == kVpWorldLinked) s->worldLinked = 1;
+    else if (event == kVpWorldClosed) { s->pressed = 0; s->worldLinked = 0; s->pause = 0; s->covered = 0; }
+}
+
+int SpeedVoteCounted(int linkUp, int clockSeen, int mode, int inWorldThere)
+{
+    if (!linkUp || !clockSeen) return 0;
+    return (mode == kTimeModeLatest || inWorldThere) ? 1 : 0;
+}
+
+int SpeedVoteWaits(int pressed, int counted) { return (pressed && !counted) ? 1 : 0; }
+
+int WorldSpeedChangeKind(float before, float after)
+{
+    if (after == before) return kSpeedChangeNone;
+    if (after == 0.0f) return kSpeedChangePaused;
+    return (before == 0.0f) ? kSpeedChangeUnpaused : kSpeedChangeSet;
+}
+
+int SpeedChangeSaid(int mode, int pressed, int kind)
+{
+    if (!pressed || (mode != kTimeModeSlowest && mode != kTimeModeLatest)) return kSpeedChangeNone;
+    return (kind == kSpeedChangePaused || kind == kSpeedChangeUnpaused || kind == kSpeedChangeSet) ? kind : kSpeedChangeNone;
+}
+
+int SlowestChoiceSaid(long long* pauseSaid, long long order, int inWorld, int pressed, float chosen, float before, float after)
+{
+    if (chosen != 0.0f)
+    {
+        *pauseSaid = 0;
+        return SpeedChangeSaid(kTimeModeSlowest, pressed, WorldSpeedChangeKind(before, after));
+    }
+    if (!pressed || !inWorld || *pauseSaid) return kSpeedChangeNone;
+    *pauseSaid = order;
+    return kSpeedChangePaused;
+}
+
+int SlowestStillHolds(long long ownSaid, int pressed, float chosen, float after, const std::vector<long long>& pauseSaid, const std::vector<int>& inWorld)
+{
+    if (ownSaid == 0 || !pressed || chosen == 0.0f || after != 0.0f) return -1;
+    int best = -1;
+    for (size_t i = 0; i < pauseSaid.size() && i < inWorld.size(); ++i)
+        if (inWorld[i] && pauseSaid[i] != 0 && (best < 0 || pauseSaid[i] > pauseSaid[(size_t)best])) best = (int)i;
+    return best;
+}
+
 void SpeedChangedEncode(char out9[9], unsigned int slot, int kind, float speed)
 {
     std::memcpy(&out9[0], &slot, 4);
@@ -395,7 +463,7 @@ int PressLiftsPauseFlag(int linked, int inWorld, int flag, float srvSpeed, int l
 {
     return (linked && inWorld && flag == 1 && srvSpeed > 0.0f && loadField == 0 && hostLeftHold == 0) ? 1 : 0;
 }
-int SpeedChangedShown(int mode, int worldOpen) { return (mode == kTimeModeLatest && worldOpen) ? 1 : 0; }
+int SpeedChangedShown(int mode, int worldOpen) { return ((mode == kTimeModeLatest || mode == kTimeModeSlowest) && worldOpen) ? 1 : 0; }
 int MenuRestoreSends(int mode) { return mode == kTimeModeLatest ? 0 : 1; }
 int LatestLeftRepublish(int oldMode, int newMode) { return (oldMode == kTimeModeLatest && newMode != kTimeModeLatest) ? 1 : 0; }
 int ResumeVoteHeld(int resumeOwed, int linkUp, int clockSeenThisLink) { return (resumeOwed && linkUp && !clockSeenThisLink) ? 1 : 0; }

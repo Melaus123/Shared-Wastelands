@@ -39,6 +39,7 @@
  * C++03 (VS2010 v100).
  */
 #pragma once
+#include "clockmath.h"   /* DateNotOfThisClock */
 
 namespace coopwander {
 
@@ -94,6 +95,20 @@ inline int WanderRestockRunsHere(int decision)
 inline int WanderRestockFullDefer(int decision) { return (decision == kWanderSkipNotWriter) ? 1 : 0; }
 /* 1 = the short step (the answer can change soon and nobody writes meanwhile) */
 inline int WanderRestockShortRetry(int decision) { return (decision == kWanderSkipUnrun || decision == kWanderSkipSplit) ? 1 : 0; }
+
+/* A TIMER OF A SQUAD THIS GAME RUNS THAT NO WRITER ON THE WORLD'S CLOCK CAN HAVE SET (coopclock::DateNotOfThisClock). What is written
+   ahead of now, and so the bound, is the longest of: the squad's own period, ownPeriod (0 = not read); floorHours, the longest period
+   another player's mods can give it (shoprec::kSrPeriodFloorHours); and the short step of a skip, which may still stand when the squad
+   has just come to this game. A FULL put-off (WanderRestockFullDefer: one engine period, enginePeriod) can still stand then too. It is
+   thousands of hours ahead, not weeks; the squad's record brings the right date, so a timer beyond half of that period is left alone. */
+inline int WanderTimerTooFar(int clockIsWorlds, double timer, double now, double ownPeriod, double floorHours, double enginePeriod)
+{
+    if (timer > now + 0.5 * enginePeriod) return 0;
+    double bound = enginePeriod / (double)kWanderShortRetryDiv;
+    if (ownPeriod > bound) bound = ownPeriod;
+    if (floorHours > bound) bound = floorHours;
+    return coopclock::DateNotOfThisClock(clockIsWorlds, timer, now, bound);
+}
 
 inline const char* WanderRestockName(int decision)
 {

@@ -62,6 +62,8 @@ bool NameSetOwn(::Character* c, const std::string& name);
 void* FirstSelectedCharacter();
 // T-1135: the characters of the player's selection (the same read), up to cap, into out; -1 = no world or a read faulted. MAIN THREAD.
 int SelectedCharacters(void** out, int cap);
+// The cage (pole, torture seat) a character is in, from its own furniture hand; 0 = in none, or unreadable. MAIN THREAD, reads only.
+void* CageHolding(void* character);
 std::string RenameTestCommand(const std::string& arg);
 // P11: what `tasks <uid>` prints, handed back - the adopted goal and hasPendingOrders (-1 = unreadable). False = not readable here.
 bool TaskGoalOf(unsigned int uid, std::string* goal, int* hasPendingOrders);
@@ -127,6 +129,10 @@ std::string MirrorTestCapLever(int cap);   // `mirrorcap <n>` - TEST-ONLY
 std::string BedHoldLever(const std::string& arg);   // `bedhold on|off` - TEST-ONLY
 
 ::Character* FindSpawned(unsigned int uid);
+#ifdef SW_DEV_BUILD
+std::string SeatOffListAsk(unsigned int uid);   // TEST-ONLY (jobtest offlist <uid>), MAIN THREAD: done at the next K2 safe point
+#endif
+int UidTakenHere(unsigned int uid);   /* 1 = somebody has this uid now: a live body here, a uid table row whose body is not destroyed, or another game that runs him (net::UidRunsElsewhereNow) - a body built here for it would be a new person. MAIN THREAD */
 /* T-1552 F2451 (recordbuild.h): a live registered body here holds the listed uid u, for a build from a squad's record (store.cpp
    CreateUnknownSquad): 1, *platoon its squad (0 unread) and *where that squad's record id ("?" unread); 0 none. MAIN THREAD. */
 int UidBodyHere(unsigned int u, void** platoon, std::string* where);
@@ -140,6 +146,7 @@ int UidKeepElseWriterHere(::Character* c);   /* T-1586 (T3452): 1 = c's own squa
 int SquadListedCounts(void* platoon, void** members, int count, int* living, int* noUid, int* listedFree, int* blocked, int* otherUids);   /* T-1586 (T3462): the counts behind squadwriterreg.h ListedRunner, read live from a squad's members; 1 = read. MAIN THREAD */
 int UidKeepElseAskOut(::Character* c);   /* T-1586 (T3452) review fold 2: 1 = c is held for the writer of another squad's record listing it and this game's ask or take for that record is unanswered on a live link (the orphan clean-up waits). MAIN THREAD */
 const std::string& TakenRemakeListedIn();   /* T-1586 (T3452): the listing record of TakenRemakeCheck's last answer when it came from another squad's record ("" otherwise). MAIN THREAD */
+unsigned int UidKeepUnnumberedListing(::Character* c, std::string* from);   /* the uid another squad's record (*from) lists for a body with no uid that is surely its person and stands nowhere else; 0 none. MAIN THREAD */
 std::string UidKeepElseToken();   /* T-1586 (T3452): the REPORT's uidKeepElse[..] counts (spawn.cpp UkElseDecide) */
 int TakenRemakeCheck(::Character* c, unsigned int* listed, void** platoon, std::string* wid, std::string* name);   /* T-1586 (F2573): recbuild::TakenRemakeDecide for an unregistered body - kWakeSecondBody: a re-made body of a person another game runs, whose copy is here. MAIN THREAD */
 void SquadBuildWakeCounts(long long* secondBodyRemoved, long long* reusedUid, long long* removeFailed, long long* playerKept);   /* the REPORT's squadBuild wake counts (spawn.cpp) */
@@ -187,7 +194,7 @@ int  CreateLastRefusal();
 bool SendContextFor(unsigned int uid, ::Character* c);
 void ApplyRemoteContext(unsigned int uid, const std::string& squadSid, int squadType, const std::string& townSid,
                         const unsigned char* handRaw32, const unsigned char* charRaw32, float bx, float by, float bz, int memberType,
-                        const std::string& platoonId, unsigned int peerLoadAgeMs, int senderSlot, int birth, unsigned int peerOriginWire, const std::string& campKey);   // + the home camp's world camp list key (T-929 part 6, "" none); + where the sender's copy came from (sameidpair.h WireOfOrigin, 0xFFFFFFFF unknown); + the squad's birth flag (squadbirth.h, -1 unknown). P1: + the sender's platoon id; + the age of the sender's current world load in ms (squadorigin.h kLoadAgeUnknown unknown); + the sending game's seat (-1 unknown)
+                        const std::string& platoonId, unsigned int peerLoadAgeMs, int senderSlot, int birth, unsigned int peerOriginWire, const std::string& campKey, const std::string& townKey);   // + the home town's placed key (hometownrec.h, "" not known); + the home camp's world camp list key (T-929 part 6, "" none); + where the sender's copy came from (sameidpair.h WireOfOrigin, 0xFFFFFFFF unknown); + the squad's birth flag (squadbirth.h, -1 unknown). P1: + the sender's platoon id; + the age of the sender's current world load in ms (squadorigin.h kLoadAgeUnknown unknown); + the sending game's seat (-1 unknown)
 // M-B / H026 - `context on|off`, DEFAULT OFF: when on, a SPAWN whose CONTEXT arrived first creates the copy the way
 // the engine creates a town NPC (npc-context.md section 6): a platoon from the same squad template, the same
 // SquadType, home town and home building, the copy created INTO that platoon with that home, then the same
@@ -200,6 +207,14 @@ void SetContextApply(bool on);
 // read at all. Doing this by hand crashed the host in T086; do not write the raw call again.
 // Returns false and leaves `out` untouched when the position cannot be read safely.
 bool SafeReadPosition(::Character* c, Ogre::Vector3* out);
+// Where a fallen character's body lies now: its ragdoll's root part. The engine's own getPosition (SafeReadPosition) answers for such a
+// character with a field only the animation update writes, so out of view it can be old. False, and *out left as it was, when the
+// character is not in ragdoll, is carried or in a bed / cage (getPosition is right there), or the part is not there. MAIN THREAD.
+bool FallenPlaceNow(::Character* c, Ogre::Vector3* out);
+#ifdef SW_DEV_BUILD
+// TEST-ONLY, read only (statedump): one [REST] body line for every character in ragdoll here - its root part's place, and the old field.
+void RestBodiesSay(const std::string& tag);
+#endif
 
 // THE ONE WAY TO CALL INTO A CHARACTER POINTER THE MOD STORED EARLIER (a table, a map, a member, a queue). Asks the engine
 // in the same frame, before any call that dereferences the character: the object's own handle must resolve through the
@@ -259,6 +274,8 @@ void DrainOffThreadDespawns();
 // window of time, which would also swallow any nested destroy) and `justUnloaded` from the engine's
 // own signature (an unload is not a death and must not be announced).
 void NotifyDespawn(unsigned int uid, const void* obj, bool justUnloaded, const char* reason, int dead);   /* M7a3: reason = the engine's literal (any thread may pass it - the 85 sites pass .rdata literals); dead = Character::hasDied read at the hook for an AMBIGUOUS reason (1/0, -1 not read) */
+void DeadBodyEndedNoUid(const void* obj, int justUnloaded, const char* reason);   /* worldgen.cpp's destroy detour, an object with no uid: a dead person's body that is over (removalreason.h RemovalEndsBody) takes him off his squad's list by his handle */
+void NoNumberPersonDeleted(const void* obj, int justUnloaded, const char* reason);   /* LOG ONLY, any thread: this game's engine deleted a person with no network number - queued; DrainOffThreadDespawns says it */
 void ApplyRemoteDespawn(unsigned int uid);
 // M-A step 2: the owner says we no longer hold this character's sector. Same removal as DESPAWN (the copy is
 // dropped, withdrawn and destroyed) but counted apart - it is not a death, and the owner re-announces later.
@@ -383,6 +400,8 @@ unsigned int AddrReuseTestRow(const void* obj);
 void AddrReuseTestDrop(const void* obj, unsigned int uid);
 // M7a3f3 T-425 [m7a3f3-sh0]: 1 = another game's copy of squad `platoonId` under `faction` is live here (the platoon its CONTEXT built, awake). MAIN THREAD.
 int CtxPlatoonLiveForId(const void* faction, const std::string& platoonId);
+// the same platoon (*platoonOut, 0 = none awake) and the slot of the game whose person was last built into it (-1 = none or not known). MAIN THREAD.
+int CtxPlatoonLiveSlot(const void* faction, const std::string& platoonId, void** platoonOut);
 
 // Enumerate the uid mirror. M5 needs to walk every replicated character every frame (the
 // prone/death watch) without going through the std::map, and it needs the OCCUPANCY, because
@@ -428,6 +447,7 @@ bool KnownUidRetired(unsigned int uid);
 long long LostUidOverflowCount();   // F342: the lost-uid ring dropped this many, 0 = it did not
 
 int  MirrorCapacity();
+long long OwnBodiesTaken();   // MAIN THREAD: this player's own bodies given a uid by the adoption so far - it changes when one appears after a load
 // T-1125, MAIN THREAD (FarmTick, every 500 ms inside): the [CAGED] in / out / building gone lines - reads only
 void CageOccupantWatch();
 int  MirrorUsed();
@@ -436,12 +456,18 @@ int  MirrorUsed();
 // list. Returns how many rows were released.
 int  MirrorReclaimDestroyed();
 // A copy whose engine handle changed: the rows the liveness check refused are finished (the object untouched) and their owners
-// asked for a fresh copy, an owner's death a copy missed is applied, probe P156's lines are written. MAIN THREAD, every frame
+// asked for a fresh copy; a row of this game's own at whose address another person stands is finished and its uid withdrawn from the
+// other games; an owner's death a copy missed is applied, probe P156's lines are written. MAIN THREAD, every frame
 // (ReplicateTick, before the reclaim).
 void RehandleTick();
 // TEST-ONLY (`handleskew` lever): the copy's stored handle serial - and with `refuse` its stored fingerprint - is changed, so the
 // next liveness check meets a handle that is not the stored one. Copies only. MAIN THREAD. Returns the [ATTACK] line or an error.
 std::string HandleSkewLever(unsigned int uid, bool refuse);
+#ifdef SW_DEV_BUILD
+// TEST-ONLY (`handleskew <who> reused | reused-away`): this game's own person is taken for somebody new at a removed person's address
+// (away: that person's row was withdrawn before). "ok .." or "error ..". MAIN THREAD.
+std::string HandleReusedLever(unsigned int uid, bool away);
+#endif
 bool MirrorSlot(int i, unsigned int* uid, ::Character** out);
 
 // F155: the BEHAVIOUR of a replicated character, as one short string.
@@ -542,7 +568,7 @@ bool SetSpawnFaction(const std::string& factionName);
 // `flesh` alone left both machines with identical flesh and opposite conclusions (F127).
 // And the ceiling the engine clamps `flesh` against is `age * maxHealthBase * healthScale -
 // limbWear` (F131, read out of clampHealth at 0x644B10), so sending `maxHealthBase`
-// alone left two of the three factors behind. Buffers are `parts[maxParts * kPartFloats]`.
+// alone left two of the three factors behind. Buffers are `parts[maxParts * kPartFloats]`, the parts in wire order (partlist.h).
 // All-or-nothing: a partial record puts a wound on the wrong limb, which is worse than none.
 const int kPartFloats = 8;
 int  SnapshotHealth(unsigned int uid, float* parts, int maxParts, float* blood);
@@ -562,6 +588,7 @@ bool ApplyState(unsigned int uid, const float* parts, int count, float blood,
 // K1 (read-carry 2026-09-22). The uid of the registered character `uid` carries (Character +0x348 set and its
 // carryingObject hand, +0x380, names that character's own hand), 0 = nothing. Reads only; no engine call.
 unsigned int CarryingUidOf(unsigned int uid);
+int CarriesAnyoneNow(::Character* c);   // 1 = the character's own 'carrying' flag is set, whoever it carries; 0 no or unreadable. Reads only.
 // T-1467 (src/common/carryhand.h), MAIN THREAD, reads only: CarrierOfBodyHere - the registered character whose carry hand names `bodyUid`
 // here (0 none); CarryFarKeepHere - 1 = this game's copy `carrierUid` carries a body this game runs whose carry hand-over is not refused
 // (OWNER AWAY leaves such a copy; replicate.cpp's far branch and RetireCopyOwnerUnloaded ask it).
@@ -663,6 +690,7 @@ void SellWindowDisarm();
 int SellWindowMoneyRead(void* npc, int* money, int* cheapest, long long* rows, int* buyerIsSlaver);
 /* TEST LEVER `slavetest <uid> <state 0..3>`: the engine's setSlaveState on that character through the hooked entry, as a task
    would call it - our own character: MSG_SLAVE follows; a copy: refused here and the owner asked when this game runs its area.
+   `slavetest own <state 0..3>`: the same on every living own character of this game; the answer counts set and refused.
    [SLAVE] slavetest line. MAIN THREAD. */
 std::string SlaveTestCommand(const std::string& arg);
 // P42 TEST-ONLY lever `locktest read <uid> | open|close <uid> shackles|cage | escape <uid>` (spawn.cpp): a prisoner's shackle and
@@ -732,7 +760,7 @@ std::string P141ReleaseRouteText(unsigned int uid, unsigned int nowMs);   /* the
 /* PROBE P141 END */
 void SlaveTick();                                                 // MAIN THREAD: send the owned changes the hooks marked; log refusals
 void SlaveSendWithSpawn(unsigned int uid, const void* character); // MAIN THREAD: net::SendSpawn, after each SPAWN it sent
-void SlaveNoteRecv(unsigned int uid, int state, unsigned int ownerUid, unsigned int fromPeer);   // MAIN THREAD (dispatch): held for the K2 safe point
+void SlaveNoteRecv(unsigned int uid, int state, unsigned int ownerUid, unsigned int fromPeer, bool ownerSquad);   // MAIN THREAD (dispatch): held for the K2 safe point
 void SlaveNoteBad();
 void SlaveSafePointDrain();                                       // K2 safe point (combat.cpp): the owner's value set on its copy
 void SlaveForgetUid(unsigned int uid);                            // the uid is retired / despawned
@@ -800,16 +828,17 @@ unsigned char FreedCopyLeftCageNow(unsigned int uid, int cagedAtEvent);
 std::string PrisonReportToken();
 // arrest3 TEST-ONLY lever (`crimetest sentence <hours>`): the sentence of every copy THIS game's guard jailed that is still in
 // its cage becomes <hours>, so this game's jailer frees it within a run (a real 2500 bounty is ~50 game hours). Returns how many.
+// startAhead > 0: its start also becomes now + that many hours, as a save from a faster clock leaves it.
 // MAIN THREAD.
-int PrisonTestSentence(float hours);
+int PrisonTestSentence(float hours, double startAhead);
 
 // R3 (read-ragdoll 2026-09-22): a downed body's RESTING position is shared.
 // Owner: the rest position last sent for an owned uid whose ragdoll is settled and not carried / held (false = none).
 bool RestOfOwned(unsigned int uid, float* out3);
 // MAIN THREAD, the STATE tick: an owned body's ragdoll settled (ragdoll +0x10 flipped to 1), or a settled body moved
-// > 20 units since last sent -> StatePush at once (restSent). Reads only; no engine call.
+// > 20 units since last sent -> StatePush at once (restSent). The place is the ragdoll's root part; not known = nothing sent.
 void RestWatchTick();
-// MAIN THREAD, every in-game frame: post a copy's move (owner rest - its AnimationClass +0x98) for the 0x7D38D0 detour,
+// MAIN THREAD, every in-game frame: post a copy's move (owner rest - its own root part's place) for the 0x7D38D0 detour,
 // once it is ragdolled, settled, not carried / held and CharacterBuilt; verify the effect on the second frame after the
 // last step (R3-b). One attempt per owner rest update; a move is forgotten only once the table confirms it is out.
 void RestApplyTick();
@@ -912,6 +941,9 @@ void ReportHealth(unsigned int uid);
 // the ownership guard still accepts the sender; drop a uid that FindSpawned no longer returns.
 // Does nothing while EngineWritesBlocked(). MAIN THREAD, every in-game frame beside AppearanceTick.
 void ProneParkTick();
+// K2 safe point (combat.cpp detour_tsRagdollUpdates), MAIN THREAD, the AI worker idle: a copy made knocked out goes into the engine's
+// queue of people whose turn comes first (src/common/koturn.h), so that it lies down soon after it appears.
+void KoTurnSafePoint();
 // true = this copy's knockdown is held for its looks right now (KnockdownMustWait's record: held, not given up, inside
 // coopkolook::kFirstLookWaitMs). The look and clothing gates let an owner-KO copy's first dress through only then. MAIN THREAD.
 bool CopyKnockdownHeld(unsigned int uid);
@@ -924,7 +956,7 @@ void WatchTask(unsigned int uid, int seconds);
 void WatchTaskTick();
 
 // Whether an explicit-faction spawn ALSO keeps the reference character's platoon as its
-// container. Only consulted when a faction is set explicitly. Default true.
+// container. Only consulted when a faction is set explicitly. Without any `spawncontainer` word a fresh squad is made (T-1142).
 // F106: the faction and the container were two decisions welded into one code path, so the
 // T029 runaway could not be attributed to either. This separates them so one run can
 // compare the two variants directly instead of guessing which mattered.
@@ -944,6 +976,12 @@ void ListTemplates(const std::string& filter, int maxCount);
 
 } // namespace coop
 namespace coop { void ForgetContextPlatoons(); void ForgetContextPlatoon(void* platoon); }
+/* The names still owed: context squads refused the other game's id because another squad here held it. CtxNameFreed: a squad answering
+   to goneId goes - the squads waiting for it are looked at by CtxNameTick (each frame; at once out when none is marked). The looks before
+   a save (all) and a hand-over (one squad, by its id or by a person in it). MAIN THREAD. */
+namespace coop { int CtxNamesOwed(); void CtxNameFreed(const std::string& goneId); void CtxNameTick(); void CtxNameLook(const char* at); void CtxNameLookId(const std::string& worldId, const char* at); void CtxNameLookUid(unsigned int uid, const char* at); std::string CtxNameReport(); }
+namespace coop { void CampHomeGone(const std::string& campKey); void CampHomesOffList(); int CampHomeOwedTo(void* platoon); void CampHomeWoke(void* platoon); void CampOwedKeysChanged(); std::string CampOwedHomeTownId(void* platoon, std::string* campKey); }   /* MAIN THREAD: the camp leaves the world's list (camp.cpp, before it does); the whole list has arrived - the homes owed of camps it lacks end; 1 = the squad is owed a home camp, whatever the list holds; a squad is about to wake (store.cpp detour_activate); store.cpp's own owed camp homes changed; the home-town id of the camp a squad is owed and its list key (*campKey; both "" none) */
+namespace coop { int HtTownAskPod(const void* town, void** answer); int SquadTemplateSidPod(const void* platoon, char* out, int cap); }   /* ANY THREAD, guarded: the engine's question to a home town (hometownrec.h kAsk...); a squad's template id (Platoon+0x108), 1 read */
 namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); std::string CtxCampHomeToken(); }   /* T-929 part 6, MAIN THREAD: camp.cpp CpRegSet / CampReportToken - the groups owed their home camp */
 namespace coop { int EnterSplitCopyPlatoon(const void* faction, void* platoon, const std::string& id, unsigned int uid, int runsHere); }   /* T-1599: a squad CmMove made for an owner's split, on the context list by the announcement road's step (ctxkey.h kCtxEnter*). MAIN THREAD */
 namespace coop { std::string ContextKeyOfCopy(unsigned int uid); }   /* the same context platoon's whole map key, "" = none (net/session.cpp's roster withdrawal). MAIN THREAD */
@@ -979,10 +1017,12 @@ namespace coop { int SquadIdHeldHere(const std::string& id, std::string* holderT
 /* T-1552 F2590 (store.cpp CopyApplyOwnerMoves): the engine half of a copy following its owner's split. CopyOwnerSquadIdCarry (spawn.cpp) -
    a squad made here for the owner's new squad takes the OWNER's id as a context squad does (CarryPeerPlatoonId: the live field and the saved
    entry, refused while any squad here holds it; the caller reads the id back). CopyOwnerSquadSpawn (hire.cpp) - an empty squad of faction f
-   at c's position (Faction::spawnEmptySquad, as `sbstage move` makes one): 1 made (*platoonOut, *apOut), 0 not (*why). CopyOwnerSquadAdd
+   at c's position (Faction::spawnEmptySquad, as `sbstage move` makes one), from templateGd, the squad template's GameData (0 = the engine's
+   'blank squad'): 1 made (*platoonOut, *apOut), 0 not (*why). CopyOwnerSquadSetup (spawn.cpp) - the engine's template setup on that squad
+   while it is still empty (its behaviours; as a context squad gets it), one log line naming `id`: 1 ran, 0 not. CopyOwnerSquadAdd
    (hire.cpp) - c added to the squad ap by its own add (ActivePlatoon slot +0x10), which takes him out of his old squad itself: 1 listed in
    ap after, 0 not listed, -1 the add faulted. MAIN THREAD, at the K2 safe point (the AI worker paused). */
-namespace coop { void CopyOwnerSquadIdCarry(::Faction* f, void* platoon, const std::string& id); int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void** platoonOut, void** apOut, std::string* why); int CopyOwnerSquadAdd(void* ap, ::Character* c); }
+namespace coop { void CopyOwnerSquadIdCarry(::Faction* f, void* platoon, const std::string& id); int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void* templateGd, void** platoonOut, void** apOut, std::string* why); int CopyOwnerSquadSetup(void* platoon, void* templateGd, const std::string& id); int CopyOwnerSquadAdd(void* ap, ::Character* c); }
 /* review fold: CopyOwnerSquadRemove (spawn.cpp) - a squad made for an owner's split that did not take its id or bind removed by the engine's
    own removal under the admin flag (DestroyPlatoonPod; 1 removed). CopyOwnerManAlive (hire.cpp) - 1 the man is not dead (his death byte; knocked out or carried still 1), 0 dead or unread */
 namespace coop { int CopyOwnerSquadRemove(::Faction* f, void* platoon); int CopyOwnerManAlive(::Character* c); }
@@ -998,6 +1038,9 @@ namespace coop { int CopyOwnerPrisonerPackage(void* platoon, ::Character* c, int
    not be renamed (T-1096 fold (review 2026-10-31): the caller holds the save). MAIN THREAD. */
 namespace coop { int SquadIdsHere(std::vector<std::string>* out, const std::vector<void*>& except); }
 namespace coop { int ImportSquadIdWrite(void* platoon, const std::string& engineId, const std::string& fresh, std::string* note); }
+/* another id for a squad whose file the engine has not read: the live id and the saved entry only. The file keeps its name, so a read that
+   is not given a record still finds the squad's own people. 1 written, 0 no state record, -1 faulted (nothing written). MAIN THREAD. */
+namespace coop { int SquadIdTake(void* platoon, const std::string& id); }
 /* snap1 (user decision 2026-09-26): the `snapshot` verb's per-character engine facts. Every engine read is a guarded POD
    frame (spawn.cpp SnapCharFacts). MAIN THREAD. 1 = read (fields that would not read are flagged), 0 = not a live character. */
 namespace coop {
@@ -1012,4 +1055,14 @@ struct SnapFacts
     char town[96];         /* the town sid `roster full` reads (the platoon's Ownerships town); "" none */
 };
 int SnapCharFacts(void* character, SnapFacts* out);
+}
+/* A turret named for another game (common/shotgate.h). TurretGunOf: the gun of a turret building, 0 when b is no turret or has no gun
+   yet (guarded reads, any thread). TurretKeysOf: the building the five hand numbers name (type first), as its position key and the key
+   of the building it stands in or on ("" none), each buffer cap characters: 1 named, 0 not. TurretByKeys: this game's own turret
+   building of that name, or 0 with *why a shotgate::kTurret* word (kTurretReadyNow with a building); an answer is kept per name, a miss
+   for shotgate::TurretLookDue's time, so many fires cost one look. Both MAIN THREAD. */
+namespace coop {
+void* TurretGunOf(const void* b);
+int   TurretKeysOf(const int* hand5, char* key, char* outer, int cap);
+void* TurretByKeys(const char* key, const char* outerKey, int* why);
 }

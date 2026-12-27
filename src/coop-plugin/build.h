@@ -40,6 +40,7 @@ int  BdCraftFinishHolds(const std::string& key, void* box);   // MAIN THREAD (it
 void BuildTestDrain();                                // K2 safe point (combat.cpp detour_tsRagdollUpdates): runs the armed request
 std::string BuildListCommand();
 #ifdef SW_DEV_BUILD
+std::string BdTurretSplitLever(const std::string& arg);   // TEST-ONLY, DEV build, MAIN THREAD: `turretsplit arm <key part> | disarm | status` - one later launch gives a lowered turret a second name
 std::string BuildPartsCommand(const std::string& arg);   // T-1372 decision 1690, TEST-ONLY, DEV build, MAIN THREAD, read-only: `bldparts <key-substring|key>` - is a building intact (one [BUILD] bldparts line)
 std::string BdEditorKeyArm();   // T-1414, TEST-ONLY, DEV build, MAIN THREAD: `editorkey` - the Level Editor key's own call runs on the next game frame
 void BdEditorKeyTick();         // T-1414, TEST-ONLY, DEV build: each frame after the engine loop - runs an armed editorkey press (one [EDITOR] line)
@@ -86,6 +87,7 @@ int  BuildEngineDestroyNote(void* obj, int justUnloaded, const char* reason);
 void BuildEngineDestroyDone(void* obj, int ticket, int destroyed);
 /* mmo8a (mmo8-buildings-read.md 5): the buildings this player owns, kept in the own-records store as pp.build (store.cpp writes it) */
 void BuildOwnRows(std::vector<coopown::BuildRow>* rows, std::vector<std::string>* retired, int* skipped);   // MAIN THREAD: own rows (own, not a copy, not removed) as PLACE + STATE bytes; retired = own keys taken down here
+void BuildSavedRowsOfOthers(const std::vector<coopown::BuildRow>& base, std::vector<std::string>* retired);   // MAIN THREAD: adds the keys of base's own rows whose piece record names another player - the write drops them
 int  BuildLedgerHandNow();                            // P14 fold 2 (D5), MAIN THREAD: 1 = pp.build handed to the writer (a parked ground-pickup hold ends)
 int  BuildOwnDirty();                                 // MAIN THREAD: 0 nothing new, 1 progress (written after the 2 s gap), 2 placed / handed here / removed (written now)
 void BuildOwnDirtyClear();                            // MAIN THREAD: store.cpp took the mark
@@ -116,6 +118,7 @@ void PieceRecordArrive(const std::string& id, const std::vector<char>& bytes, un
 void PieceRecordGone(const std::string& id, const char* from);   // MAIN THREAD (store.cpp): a piece record's removal - its kept copy is forgotten
 void PieceRecordEcho(const std::string& id, int hasStamp, long long stamp, unsigned long long seq);   // MAIN THREAD (store.cpp RECORD_SEQ): this game's piece write sent with that stamp is on the world server's disk, with that seq (T-1429)
 int  PieceRecLeaveFlush();   // T-1429 machine age (B), MAIN THREAD (store.cpp OwnLeaveSaveBegin): every changed piece of a loaded area marked as an unload marks it; the count
+int  PieceRecSendNow();      // MAIN THREAD (store.cpp TitleReturnSeen): the marked pieces sent now, all of them; the count
 int  PieceRecLeavePending(int* confirmed, int* held);   // T-1429 (B), MAIN THREAD (the leave save's drain): flushed pieces whose writes are not stored yet; *confirmed stored, *held not this game's to write
 void PieceRecSaveFlush();    // T-1429 machine age, MAIN THREAD (store.cpp detour_saveGame): pending LIVE and door values marked before a plain save
 void PieceRefuseArrive(const std::vector<char>& payload);   // MAIN THREAD (store.cpp): PIECE_REFUSE (79) - counted, the piece marked again or its mark dropped
@@ -124,9 +127,24 @@ void PieceRefuseArrive(const std::vector<char>& payload);   // MAIN THREAD (stor
    construction state. MAIN THREAD, each. */
 void TownBldgRecordArrive(const std::string& id, const std::vector<char>& bytes, unsigned long long seq, long long writtenAt);   /* store.cpp: a building record from the world server - kept, laid when its area is laid */
 void TownBldgRecordGone(const std::string& id);   /* store.cpp: a building record removed on the world server - forgotten */
+void TownBldgGoneLost(const std::string& id);   /* store.cpp: this game's removal of it was lost with its link: queued again */
 void TownBldgRecordEcho(const std::string& id, int hasStamp, long long stamp, unsigned long long seq);   /* store.cpp: RECORD_SEQ - this game's write was stored, with the world server's seq */
 void TownBldgRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* items.cpp: BOX_REFUSE for a building record */
 void TownBldgMapEvent();   /* store.cpp: an area map arrived - queued removals tried against the holders it names */
+/* AN ADMIN DELETES A BUILDING (common/admindelete.h). MAIN THREAD, each. */
+int BdAdminDelete(unsigned job, const std::string& key, int town, unsigned owner, unsigned long at);   /* owner: a player's piece - its owner's slot + 1 (0 not said); at: when the order came (GetTickCount). admin.cpp at the K2 safe point: an admintool::DoneCode now, or -1 = AdminDeleteAnswer brings it */
+void BdAdminSelReset();                       /* ui.cpp: the Level Editor window opened */
+void BdAdminSelTick(int overWidget);          /* ui.cpp, each frame while it is open: the player's clicks followed */
+int BdAdminSelGet(std::string* key, int* town, std::string* label);   /* 1 = the selected building may be deleted: its key, 1 a town's / 0 a player's, "<name> (<owner or town>)" */
+#ifdef SW_DEV_BUILD
+std::string BdAdminDeleteCommand(const std::string& args);   /* TEST-ONLY `admindelete nearest|key:<key> [town|own] [occupied|empty]` (command_channel.cpp) */
+std::string BdTownNearCommand(const std::string& args);      /* TEST-ONLY `buildingnear [town|own] [occupied|empty]` */
+std::string BdBuildingClickCommand(const std::string& args); /* TEST-ONLY `buildingclick nearest|key:<key> [town|own] [occupied|empty]` */
+void BdBuildingClickTick();                                  /* TEST-ONLY: its steps, each frame */
+std::string BdAdminSelectedIs(const std::string& key);      /* TEST-ONLY `admintest selected <key>` */
+std::string BdAdminSpot(const std::string& key);            /* TEST-ONLY `admintest spot <key>` */
+int BdBuildingFloorSpot(const std::string& args, float* at, std::string* key);   /* TEST-ONLY `buildingenter`: 1 = the named building's floor middle */
+#endif
 void TownBldgAreaRebuilt(int c);   /* townver.cpp: area c's town was rebuilt for a new version - its records are never laid; the holder removes them */
 void TbAreaLay(int c);   /* PieceRecApplyTick: area c's record list is complete - its kept building records are laid */
 void TbAreaLeft(int c);   /* PieceRecApplyTick: area c left - laid again at its next load */

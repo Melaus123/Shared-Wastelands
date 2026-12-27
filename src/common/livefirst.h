@@ -8,7 +8,8 @@
      - a frame longer than kChunkBytes travels as CHUNK messages (kMsgChunk) of up to kChunkBytes of it each, cut only as the link
        has room and each carrying at most the room left under the budget (PieceBytes; sendbound.h Outbox, live-first mode) and joined back into the whole frame at the far end (Joiner) before anything
        reads it, so every caller above sees exactly the whole message it saw before;
-     - the waiting line has a LIVE line (live messages: the LIVE envelope 53, except bug-report LOG_PART pieces) that goes before the
+     - the waiting line has a LIVE line (live messages: the LIVE envelope 53, except bug-report LOG_PART pieces and a host's
+       closing word toward the world server) that goes before the
        REST line (records and everything else, in order), so a live message passes a record's pieces that have not gone yet;
      - record pieces go to the network only while what it holds is under a BUDGET - about 100 ms of what the link drains (Rate), at
        least kBudgetMin - so a live message waits behind at most that much that was already handed over;
@@ -21,14 +22,15 @@
        still waits on this link is held until that announcement has gone (sendbound.h), so the far end never hears of a character
        before its announcement.
    THE CHUNK WIRE. payload = whole frame length u32 | this piece's offset in the frame u32 | the piece (1..kChunkBytes bytes). The pieces
-   of one frame go in order, one frame at a time (the REST line is first-in first-out); live messages may come between them, never
+   of one frame go in order, one frame at a time (sendbound.h: a frame that must be cut waits for the one in pieces); live messages may come between them, never
    another frame's pieces. The frame is the transport's own frame (type u8 | length u32 | payload), so the joined frame is read
    exactly as a received packet is. Guaranteed lane only.
    THE STEAM LEG (T-1118 (b) stage 2). A Steam joiner's link to the host's bridge runs the same mode (net/steam_transport.cpp): the
    joiner's link cuts its own big frames and joins the world server's pieces; the bridge's links do NEITHER - a CHUNK the bridge takes
    from one side goes on to the other as it came (HandOn below), never joined there and never cut again (sendbound.h: a CHUNK is
-   never cut), so the world server and the joiner join what the other cut. Every CHUNK is a whole Steam message (at most kChunkBytes,
-   32 KB, under relaysplit's 256 KB piece), so relaysplit's own pieces never meet a CHUNK. The Steam budget is 100 ms of the link's send rate
+   never cut), so the world server and the joiner join what the other cut. The pieces of a live message wait there on the BULK line, as
+   the whole message did where it was cut, and hold back the later messages about its characters (sendbound.h HandOnItem). Every CHUNK is
+   a whole Steam message (at most kChunkBytes, 32 KB, under relaysplit's 256 KB piece), so relaysplit's own pieces never meet a CHUNK. The Steam budget is 100 ms of the link's send rate
    (BudgetOf), counted against the bytes Steam has not sent yet. */
 #ifndef SW_LIVEFIRST_H
 #define SW_LIVEFIRST_H
@@ -42,7 +44,7 @@
 
 namespace livefirst {
 
-const unsigned int kProtocol = 227;     /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries CHUNK (store_main.cpp kProtocol, store.cpp kStoreProtocol) */
+const unsigned int kProtocol = 231;     /* 231: T-1724 (one base, one outpost for a faction) - an outpost row of the SHOW carries the outpost it stands in for (baseshow.h ShowRow into). 230 (unreleased): WORLD_SAVE (118, worldsave.h) and the WELCOME's word that the world went back (storelink.h kWelcomeWentBack). 229 (0.5.2; 228 = a copy of 0.5.2 taken back before its release, refused): the shell of a squad's set may carry the home camp's own list key (ownrec.h kRecHomeCampKey) - a world server or game of 227 refuses such a shell. 227 (0.5.0): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries CHUNK (store_main.cpp kProtocol, store.cpp kStoreProtocol) */
 
 
 
@@ -74,8 +76,8 @@ enum { kLineAnswerBulk = 5 };   /* T-1320 B: the ANSWER-BULK line - an area answ
    sender still waits on the BULK line (no same-kind overtaking). A waiting BULK frame holds later live frames naming the same
    characters (the ANNOUNCE line's per-character gate). Only LIVE envelopes are measured (KindOf); announcements stay on ANNOUNCE.
      kBulkFrameBytes 1024 (the whole frame, header included): a MOVE, a STATE, a HIT, a TASK or a SWING is a fixed record of one
-     character, well under it; a town price table (about 1.85 KB) is over it, and a box answer or a big squad's hand-over (up to
-     64 KB) is bulk by any measure (APPEARANCE, about 1.6 KB, rides the ANNOUNCE line and is never measured).
+     character, well under it; a town price table (about 1.85 KB) is over it, and a box answer or a big squad's hand-over is
+     bulk by any measure (APPEARANCE, about 1.6 KB, rides the ANNOUNCE line and is never measured).
    ORDER KEPT (review of e8d97198): an announcement never leaves before a waiting BULK frame put before it that names one of its
    characters, nor before a live frame held behind one (sendbound.h AnnBlocked); a BULK frame naming no character holds its
    sender's later live frames that name no character only within its ORDER FAMILY (BareFamily: its own kind, or the item road for
@@ -93,9 +95,11 @@ const double kBulkWindowSec = 0.100;
 enum { kBulkNot = 0, kBulkSize = 1, kBulkShare = 2, kBulkSticky = 3 };
 
 const unsigned int kTypeLive = 53, kTypeWelcome = 30, kTypeAreaMap = 35, kTypePlayerGone = 57, kTypeJoinStage = 55;   /* the world-server link's numbers */
+const unsigned int kTypePlayers = 54;                         /* PLAYERS: the player list (RosterLine) */
 const unsigned int kTypePlayerSectors = 37;                   /* PLAYERSECTORS: sent right after each AREAMAP (MapRepeat) */
 const unsigned int kInnerLogPart = 204;                       /* = cooplive::kInnerLogPart (liverelay.h; the offline suite checks) */
 const unsigned int kInnerSpawn = 10, kInnerContext = 22;      /* = cooplive::kInnerSpawn / kInnerContext (liveenvelope.h; the offline suite checks) */
+const unsigned int kInnerHostClosing = 56;                    /* = cooplive::kInnerHostClosing (liverelay.h; the offline suite checks) */
 const unsigned int kInnerCatchupEnd = 201;                    /* = cooplive::kInnerCatchupEnd (liverelay.h; the offline suite checks) */
 const unsigned int kInnerAppearance = 15, kInnerClothing = 16; /* = cooplive::kInnerAppearance / kInnerClothing (liveenvelope.h; the offline suite checks) */
 const unsigned int kInnerItemMove = 37, kInnerItemRequest = 38, kInnerItemConfirm = 39, kInnerItemPlaced = 40, kInnerItemRevoke = 41,
@@ -123,7 +127,9 @@ inline int LineOfInner(unsigned int inner)
     return kLineLive;
 }
 /* Which line a guaranteed frame waits on: a well-formed LIVE envelope goes on its inner type's line (LineOfInner); every other frame
-   (records, answers, anything unreadable) on the REST line - the safe side. */
+   (records, answers, anything unreadable) on the REST line - the safe side. A host's closing word (SESSION_CLOSING) toward the world
+   server waits on the REST line too, behind the records put before it: a world server that keeps running without its host ends the
+   host's connection at that word and reads nothing behind it. Toward a game it is live. */
 inline int LineOf(unsigned int type, const char* p, size_t n, int dir)
 {
     if (type != kTypeLive || p == 0) return kLineRest;
@@ -131,6 +137,7 @@ inline int LineOf(unsigned int type, const char* p, size_t n, int dir)
     if (dir == kDirUp) { if (n < kLiveUpHeader) return kLineRest; inner = (unsigned char)p[1]; }
     else if (dir == kDirDown) { if (n < kLiveDownHeader) return kLineRest; inner = (unsigned char)p[2]; }
     else return kLineRest;
+    if (dir == kDirUp && inner == kInnerHostClosing) return kLineRest;
     return LineOfInner(inner);
 }
 /* T-1279 (T2290) - THE WORLD SERVER'S AREA ANSWERS DO NOT WAIT BEHIND THE RECORD STREAM. Every AREA_FRESH went on the REST line,
@@ -160,8 +167,8 @@ inline int AreaFreshLine(unsigned int kind, int zoneRecordWaiting)
     return kLineRest;
 }
 /* T-1320 B - THE WORLD SERVER'S OWN LINES FOR AN AREA ANSWER (store_main.cpp AfSend; the Steam bridge keeps AreaFreshLine). The answer's
-   RECORD goes on the ANSWER-BULK line (kLineAnswerBulk: after LIVE and ANNOUNCE, ahead of BULK and REST, cut in pieces under the
-   budget like REST - sendbound.h Outbox), and toward a game, by kind:
+   RECORD goes on the ANSWER-BULK line (kLineAnswerBulk: after LIVE and ANNOUNCE, ahead of BULK and REST - but behind the opening tables
+   that still wait on REST (sendbound.h Outbox::OpeningWaits) - cut in pieces under the budget like REST), and toward a game, by kind:
      - FRESH (kFreshKindFresh): the REST line while a RECORD of its area waits on REST (behind it, as before); otherwise the ANSWER-BULK
        line - behind its own record when that waits there (frames of one area keep their order there; T-1320 (b): the line itself is taken
        out of put order, sendbound.h AnsBulkPick), else ahead of the record stream.
@@ -527,34 +534,158 @@ private:
    a wrapped in-transit read counts as nothing in transit. */
 inline long long HeldBytes(long long unsent, unsigned int inTransit) { return unsent + (Confirmed::Wrapped(inTransit) ? 0 : (long long)inTransit); }
 
+/* WHEN AN ENET LINE IS FULL, AND WHAT PEOPLE'S POSITIONS MAY TAKE OF IT THEN (sendbound.h Outbox SetPace holds them to it).
+   Positions go out without the guarantee, so nothing at the far end answers them and ENet's window does not slow them: on a line too
+   small for them they fill its queue, and the guaranteed messages are lost there with them.
+   FULL is read from what ENet found lost (an answer that only came late is no loss), never from the round trip. A slot lasts kPaceSlotSec,
+   or longer until kPaceSlotSends guaranteed sendings are in it, at most kPaceSlotMaxSec; it is LOSSY when at least kPaceLostMin of them
+   were lost and these are kPaceLossPct or more, and the line is full when kPaceLossySlots of the last kPaceSlots slots are. A radio line's
+   1 to 2 % spread over the time does not reach that.
+   A FAR END THAT STANDS STILL (a game's long frame, a game loading its world) answers everything late, after ENet sent it again: late
+   answers beyond their own slot's losses are taken from the slots before it, newest first, so only the newest slot can hold losses that
+   are not settled yet. A slot in which nothing at all was answered while something was under way says nothing about the line; its sendings
+   and losses are judged with the next slot's, which holds their answers.
+   WHAT THE LINE DELIVERS: the guaranteed bytes answered plus the positions' bytes at the share of the guaranteed sendings that arrived, over
+   the last kPaceSlots slots.
+   THE POSITIONS' SHARE while the line is full: while guaranteed messages wait, a fixed quarter of that (kPaceShare); otherwise all the
+   guaranteed ones leave, but never under half of it (kPaceShareAlone). What they leave is taken from the bytes sent while the line loses
+   under kPaceLossPct (a steady loss of its own does not cut it slot after slot), and while positions wait it grows by kPaceRaise a slot
+   from what it was: a line that has become faster is found so. At kPaceLossPct and more it is taken from the bytes delivered. The
+   guaranteed messages are held by their budget (Rate) and by ENet's window, and grow into what is left. So neither starves the other: this
+   is the fixed budget per second that games give a connection, with its measure taken from the line instead of from a setting, and the
+   split a fixed share instead of a priority for each person.
+   NO LONGER FULL: kPaceQuietSlots slots in a row under kPaceLossPct in which the positions had all they asked for - none waited longer than
+   kPaceWaitSec, and a newer one replaced a waiting one for at most kPaceHeldPct of their bytes. (Everybody is reported in one burst, and a
+   burst spread over a moment is no want: it has gone out before the next one, and nothing is replaced.) So a line is let go only when it
+   already carries, at a loss under kPaceLossPct, what positions get when nothing holds them; a line far too small keeps replacing them and
+   stays full. A line only just too small fills again: each time that happens within kPaceCalmSec of its release the slots asked for double,
+   up to kPaceQuietMost, so it is tried ever more seldom. Waiting for them costs people nothing, as their positions have all they ask for. */
+const double kPaceSlotSec = 0.5, kPaceSlotMaxSec = 2.0, kPaceShare = 0.25, kPaceShareAlone = 0.5, kPaceRaise = 1.10, kPaceMinPerSec = 4096.0, kPaceWaitSec = 0.5, kPaceCalmSec = 60.0;
+enum { kPaceSlots = 4, kPaceLossySlots = 3, kPaceSlotSends = 30, kPaceLostMin = 4, kPaceLossPct = 10, kPaceHeldPct = 10, kPaceQuietSlots = 4, kPaceQuietMost = 128 };
+class Pace
+{
+public:
+    Pace() : m_at(-1.0), m_n(0), m_quiet(0), m_need(kPaceQuietSlots), m_times(0), m_leftAt(-1.0), m_ticks(0), m_waitTicks(0), m_waitMax(0.0), m_full(false), m_line(0.0), m_pos(0.0) {}
+    /* What is counted since the connection began: guaranteed bytes answered, bytes gone without the guarantee, bytes of waiting positions a
+       newer one replaced; ENet's sendings of guaranteed packets, how many no answer came to in time, how many of those were answered late. */
+    struct Counts { long long answered, loose, replaced; unsigned int sent, unanswered, late; Counts() : answered(0), loose(0), replaced(0), sent(0), unanswered(0), late(0) {} };
+    /* Each tick: the counts, the guaranteed bytes under way now, whether guaranteed messages wait in the send line, and how long the first
+       position there has waited (s, 0 = none waits). A count that went back (a new connection) starts the slot again. */
+    void Note(double now, const Counts& c, long long underWay, bool othersWait, double positionWait)
+    {
+        if (m_at < 0.0 || now < m_at || c.answered < m_base.answered || c.loose < m_base.loose || c.replaced < m_base.replaced || c.sent < m_base.sent || c.unanswered < m_base.unanswered || c.late < m_base.late) { Begin(now, c); return; }
+        ++m_ticks; if (othersWait) ++m_waitTicks;
+        if (positionWait > m_waitMax) m_waitMax = positionWait;
+        const double dt = now - m_at;
+        if (dt < kPaceSlotSec || (dt < kPaceSlotMaxSec && c.sent - m_base.sent < (unsigned int)kPaceSlotSends)) return;
+        Slot s; s.sec = dt; s.answered = c.answered - m_base.answered; s.loose = c.loose - m_base.loose; s.sent = c.sent - m_base.sent; s.lost = c.unanswered - m_base.unanswered;
+        if (s.answered == 0 && underWay > 0)
+        {   /* its losses wait for their answers */
+            Counts from = c; from.sent = m_base.sent; from.unanswered = m_base.unanswered; from.late = m_base.late;
+            Begin(now, from);
+            return;
+        }
+        unsigned int late = c.late - m_base.late;
+        const long long replaced = c.replaced - m_base.replaced;
+        const bool others = m_waitTicks * 2 > m_ticks, some = m_waitMax > 0.0, held = m_waitMax > kPaceWaitSec || replaced * 100 > s.loose * (long long)kPaceHeldPct;
+        Begin(now, c);
+        for (int i = kPaceSlots - 1; i > 0; --i) m_slot[i] = m_slot[i - 1];
+        m_slot[0] = s; if (m_n < kPaceSlots) ++m_n;
+        int lossy = 0;
+        Slot a; a.sec = 0.0;
+        for (int i = 0; i < m_n; ++i)
+        {
+            Slot& x = m_slot[i];
+            const unsigned int back = late < x.lost ? late : x.lost;
+            x.lost -= back; late -= back;
+            if (x.lost >= (unsigned int)kPaceLostMin && x.lost * 100 >= x.sent * (unsigned int)kPaceLossPct) ++lossy;
+            a.sec += x.sec; a.answered += x.answered; a.loose += x.loose; a.sent += x.sent; a.lost += x.lost;
+        }
+        const double lossShare = a.sent == 0 ? 0.0 : (a.lost >= a.sent ? 1.0 : (double)a.lost / (double)a.sent);
+        const bool lossyNow = lossShare * 100.0 >= (double)kPaceLossPct;
+        m_line = ((double)a.answered + (double)a.loose * (1.0 - lossShare)) / a.sec;
+        if (!m_full && lossy < kPaceLossySlots) return;
+        const bool was = m_full;
+        if (!m_full) 
+        {
+            m_full = true; m_quiet = 0; ++m_times;
+            const bool soon = m_leftAt >= 0.0 && now - m_leftAt < kPaceCalmSec;
+            m_need = !soon ? (int)kPaceQuietSlots : (m_need * 2 < (int)kPaceQuietMost ? m_need * 2 : (int)kPaceQuietMost);
+        }
+        const double sure = (double)a.answered / a.sec, gone = (double)a.loose / a.sec;   /* gone = the positions' bytes sent, delivered or not */
+        double left = lossyNow ? m_line - sure : gone;
+        if (was && !lossyNow && some && m_pos * kPaceRaise > left) left = m_pos * kPaceRaise;
+        m_pos = (others ? kPaceShare : kPaceShareAlone) * m_line;
+        if (!others && left > m_pos) m_pos = left;
+        if (m_pos < kPaceMinPerSec) m_pos = kPaceMinPerSec;
+        m_quiet = !lossyNow && !held ? m_quiet + 1 : 0;
+        if (m_quiet >= m_need) { m_full = false; m_n = 0; m_leftAt = now; }
+    }
+    bool Full() const { return m_full; }
+    int Times() const { return m_times; }                    /* how often the line became full since the connection began */
+    double LinePerSec() const { return m_line; }             /* what the line delivers, bytes per second */
+    double PositionsPerSec() const { return m_pos; }         /* what positions may take of it (the last full state's) */
+private:
+    struct Slot { double sec; long long answered, loose; unsigned int sent, lost; Slot() : sec(0.0), answered(0), loose(0), sent(0), lost(0) {} };
+    void Begin(double now, const Counts& c) { m_at = now; m_base = c; m_ticks = 0; m_waitTicks = 0; m_waitMax = 0.0; }
+    double m_at; Counts m_base; Slot m_slot[kPaceSlots]; int m_n, m_quiet, m_need, m_times; double m_leftAt; long long m_ticks, m_waitTicks; double m_waitMax; bool m_full; double m_line, m_pos;
+};
+
 /* T-1118 (b) stage 2 - A LINK THAT HANDS PIECES ON (the host's Steam bridge: from the world server to a Steam joiner and back). The
    bridge never sees a cut frame whole, so it cannot read a barrier's type from the CHUNK it hands on; this remembers the type from
    each frame's first piece and says which piece is the LAST of a barrier frame - that piece is put on the far side as the barrier.
    Why the last: the sender holds every live frame put after a barrier until the barrier's last piece has gone, so on the wire those
    live frames come after that piece; live frames between the pieces were put before the barrier and may pass it. A last piece of a
    frame whose first piece was not seen here is a barrier too (the safe side: it only holds live frames a little). */
+/* A LIVE frame's pieces too: what they hold back is read from the frame itself, so the pieces of a frame of the LIVE line are copied here
+   until its last one, which is put with the characters of the whole frame (Live / Last / Frame, sendbound.h HandOnItem): they may lie in
+   any piece. Only the last piece needs them: the sender lets a later message about them go after that piece. A LIVE frame whose envelope
+   its first piece does not show is not followed, and its last piece is a barrier. */
+enum { kPieceNone = 0, kPieceMore = 1, kPieceLast = 2 };   /* sendbound.h Item.piece: no piece handed on / more of its frame follow / the last of its frame */
 class HandOn
 {
 public:
-    HandOn() : m_type(0), m_open(false) {}
-    void Reset() { m_type = 0; m_open = false; }
+    HandOn() : m_type(0), m_open(false), m_live(false), m_unread(false), m_last(true) {}
+    void Reset() { m_type = 0; m_open = false; m_live = false; m_unread = false; std::vector<char>().swap(m_frame); }
+    /* The piece LastOfBarrier just read: it belongs to a frame of the LIVE line / it is the last of its frame / that frame's bytes so far
+       (its header included; the whole frame at the last piece), kept until the next first piece or Reset. */
+    bool Live() const { return m_live; }
+    bool Last() const { return m_last; }
+    const std::vector<char>& Frame() const { return m_frame; }
     /* One CHUNK's payload handed on toward `dir` (kDirUp / kDirDown): true = put it as a barrier. */
     bool LastOfBarrier(const char* p, size_t n, int dir)
     {
+        m_last = true;
         if (p == 0 || n <= kChunkHeader) { Reset(); return false; }
         unsigned int total = 0, at = 0;
         std::memcpy(&total, p, 4);
         std::memcpy(&at, p + 4, 4);
-        if (at == 0) { m_type = (unsigned char)p[kChunkHeader]; m_open = true; }
-        if ((size_t)at + (n - kChunkHeader) < (size_t)total) return false;   /* more pieces follow */
-        const bool known = m_open;
-        const unsigned int type = m_type;
-        Reset();
-        return !known || IsBarrier(type, dir);
+        const char* body = p + kChunkHeader;
+        const size_t bytes = n - kChunkHeader;
+        if (at == 0)
+        {
+            Reset();
+            m_type = (unsigned char)body[0]; m_open = true;
+            if (m_type == kTypeLive)
+            {
+                const size_t head = kFrameHeader + (dir == kDirUp ? kLiveUpHeader : kLiveDownHeader);
+                const int line = bytes < head || (size_t)total > kJoinMax ? -1 : LineOf(m_type, body + kFrameHeader, bytes - kFrameHeader, dir);
+                m_live = line == kLineLive;
+                m_unread = line != kLineLive && line != kLineRest;
+            }
+        }
+        else if (!m_open || (m_live && (size_t)at != m_frame.size())) Reset();   /* its first piece, or one between, was not seen here */
+        if (m_live) m_frame.insert(m_frame.end(), body, body + bytes);
+        m_last = (size_t)at + bytes >= (size_t)total;
+        if (!m_last) return false;   /* more pieces follow */
+        const bool barrier = !m_open || m_unread || IsBarrier(m_type, dir);
+        m_open = false;   /* m_live and m_frame stay for the caller */
+        return barrier;
     }
 private:
     unsigned int m_type;
-    bool m_open;
+    bool m_open, m_live, m_unread, m_last;
+    std::vector<char> m_frame;
 };
 
 /* THE AREAMAP REPEAT. The world server sends every game its AREAMAP (35) every second and PLAYERSECTORS (37) right after it. The
@@ -564,8 +695,9 @@ private:
    later live message behind the whole of a big download, about a second into it. MAPS AND SECTORS ARE LATEST-VALUE: the game applies
    each map whole (store.cpp ~22985), so a newer map makes every earlier one not yet started redundant. So, per link (Reset at a new
    connection; Forget after a refused send), the line (MapLine):
-     - the FIRST map since the last Reset or Forget: REST, a barrier - kMapChanged (the game ends its welcome push at the first frame
-       type not on its list, and AREAMAP is not on it: store.cpp ~22678);
+     - the FIRST map since the last Reset or Forget: REST, a barrier - kMapChanged. At an admission the world server puts it right behind
+       the CLOCK, the player list and the PLAYER_GONE rows (store_main.cpp OnHello), in front of the opening tables, so REST does not
+       hold it behind them; the player list the map is judged by stays ahead of it;
      - any later map while the link's first map still waits on the REST line, while an AREAMAP or a PLAYERSECTORS there is partly sent,
        or when it is over one piece (the LIVE line never cuts): REST - kMapChanged (a barrier) when its bytes differ from the last map
        put here, else kMapRepeatRest (no barrier);
@@ -592,6 +724,12 @@ inline int MapLine(bool changed, bool first, bool firstWaiting, bool partly, boo
     if (firstWaiting || partly || cuts) return changed ? kMapChanged : kMapRepeatRest;
     return changed ? kMapChangedLive : kMapRepeatLive;
 }
+/* THE PLAYER LIST (PLAYERS 54) WHILE A GAME'S OPENING TABLES STILL WAIT. An area whose holder the list does not show in the world is frozen
+   at the game (areadrop.h AreaFrozenDecide), and a player who comes into the world during a slow opening is shown by the next list
+   alone. So while the opening tables wait on the link's REST line a new list goes LIVE - unless an earlier list still waits on REST
+   (it would arrive after the newer one) or the frame is over one piece (the LIVE line never cuts). Otherwise REST. A PLAYER_GONE put
+   before the list still holds it (a barrier), and one put after it still leaves after it (the LIVE line goes first). */
+inline int RosterLine(bool openingWaits, bool rosterWaits, bool cuts) { return (openingWaits && !rosterWaits && !cuts) ? (int)kLineLive : (int)kLineRest; }
 class MapRepeat
 {
 public:

@@ -1,7 +1,7 @@
 /* src/common/kolook.h - A COPY MET WHILE ITS OWNER SAYS KNOCKED OUT TAKES ITS OWNER'S LOOKS BEFORE IT GOES DOWN.
  *
  * ONE RULE, ownedmirror.h's: nothing in here reads engine memory, reads a global, calls the operating system or includes a
- * header, so the offline suite drives it directly.
+ * header but kohold.h, which keeps the same rule, so the offline suite drives it directly.
  *
  * WHY. Applying a copy's appearance (or its worn items) rebuilds its body. A rebuild on a body that is lying down or limp
  * reads a scene node the rebuild has already destroyed (a crash), and a rebuild on a corpse turns its ragdoll off (the
@@ -21,6 +21,8 @@
  */
 #ifndef COOP_COMMON_KOLOOK_H
 #define COOP_COMMON_KOLOOK_H
+
+#include "kohold.h"   /* the bound on a wake clock */
 
 namespace coopkolook {
 
@@ -96,11 +98,11 @@ inline bool KitPassesLookHold(int dead, int downed, bool ownerKo, bool ownerDead
 }
 
 /* T-601 D1: a wake-up clock held back with a parked knockdown (spawn.cpp ProneParkTick) goes on when the hold ends, less the
-   time it waited: koTimer - waitedMs / 1000, never below 0. A value outside the range ApplyLatch writes (0 or below, 3600 and
-   above, or not a number: no clock running) comes back unchanged, so ApplyLatch treats it exactly as the owner sent it. */
+   time it waited: koTimer - waitedMs / 1000, never below 0. A value that is no running clock (kohold.h ClockRuns: 0 or below, a day
+   and above, or not a number) comes back unchanged, so ApplyLatch treats it exactly as the owner sent it. */
 inline float HeldKoTimerLeft(float koTimer, unsigned long waitedMs)
 {
-    if (!(koTimer > 0.0f) || !(koTimer < 3600.0f)) return koTimer;
+    if (!kohold::ClockRuns(koTimer)) return koTimer;
     const float left = koTimer - (float)waitedMs / 1000.0f;
     return left > 0.0f ? left : 0.0f;
 }

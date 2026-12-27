@@ -392,15 +392,15 @@ inline int TakenMintHolds(int adoptHow, int busyWhy, int runsElsewhere)
    of it here (a retired body that may come back): held (kElseHoldRow). Free: adopted under that uid only when this game is the listing
    record's registered writer (writer kWriterGranted), the template the record stores for his entry is the body's (recordSame 1, store.cpp
    StoreUidListedElsewhere's *memberTemplate against the body's template) and the body is no player's character (playerClass 0)
-   (kElseAdopt); a template that differs or did not read, or a player's character or a class unread: not adopted, minted as before
-   (kElseNotSame); no game writes the record (kWriterNobody - the link is up; StoreUidListedElsewhere gives kWriterUnknown while it is
+   (kElseAdopt); a template that differs or did not read, or a player's character or a class unread: not adopted (kElseNotSame) - minted as
+   before, but for the template that did not read (ElseUnread); no game writes the record (kWriterNobody - the link is up; StoreUidListedElsewhere gives kWriterUnknown while it is
    down): not adopted, minted as before (kElseNoWriter); the writer not known yet: held until it is known (kElseHoldWriter - the ask
    for the listing record goes, spawn.cpp UkElseDecide); the writer another game: kElseHoldWriter too, a wait noted under the listing
    record's id (spawn.cpp UkElseWaitNote) - decided again at that record's events (its writer's answer or note, its record arriving or
    written), ended by that game's copy of the uid (retired as the person here), the sleep of the squad the body stands in, its destroy */
 enum { kElseNone = 0, kElseAdopt = 1, kElseSecondBody = 2, kElseCopyDoomed = 3, kElseReusedUid = 4, kElsePlayerKept = 5, kElseHoldTaken = 6, kElseHoldRow = 7, kElseHoldWriter = 8, kElseTwoRecords = 9,
-       kElseNoWriter = 10, kElseNotSame = 11, kElseHoldList = 12 };
-const int kElseKinds = 13;
+       kElseNoWriter = 10, kElseNotSame = 11, kElseHoldList = 12, kElseHoldRead = 13 };
+const int kElseKinds = 14;
 /* attempt 2 (decision 2123 site 3): how many DIFFERENT uids the records listing a handle give (uids: one per listing record; 0 skipped) */
 inline int ElseUidsCount(const std::vector<unsigned int>& uids)
 {
@@ -439,8 +439,16 @@ inline int ElseListedDecide(int records, unsigned int listed, int runsElsewhere,
     if (writer != uidkeep::kWriterGranted) return kElseHoldWriter;
     return (recordSame == 1 && playerClass == 0) ? kElseAdopt : kElseNotSame;
 }
+/* ElseListedDecide's answer how for a body that is no player's character while a template did not read, the record's or his own (recordSame
+   -1) and the record is of his squad's faction (factionSame 1, as uidkeep::ListedOnce asks): held with no uid (kElseHoldRead) while that record
+   lists his handle - he may be the listed person, and a new uid would write him twice. Met again at the sweep's next tick; ended by a template
+   that reads or by the record listing him no more. Any other answer stays: a body of another faction is minted */
+inline int ElseUnread(int how, int recordSame, int playerClass, int factionSame) { return (how == kElseNotSame && recordSame < 0 && playerClass == 0 && factionSame == 1) ? kElseHoldRead : how; }
+/* 1 = a body with no uid that is hired is the person another squad's record lists as `listed`, so he leaves that list: his template read and
+   the same, no body here holding the uid (busyWhy) and no other game running it */
+inline int UnnumberedLeaves(unsigned int listed, int templateSame, int busyWhy, int runsElsewhere) { return (listed != 0 && templateSame == 1 && busyWhy == uidkeep::kBusyNone && runsElsewhere == 0) ? 1 : 0; }
 /* 1 = the answer holds the body this pass: no uid is taken or minted for it (the sweep meets it again at its next tick) */
-inline int ElseHolds(int how) { return (how == kElseSecondBody || how == kElseCopyDoomed || how == kElseHoldTaken || how == kElseHoldRow || how == kElseHoldWriter || how == kElseTwoRecords || how == kElseHoldList) ? 1 : 0; }
+inline int ElseHolds(int how) { return (how == kElseSecondBody || how == kElseCopyDoomed || how == kElseHoldTaken || how == kElseHoldRow || how == kElseHoldWriter || how == kElseTwoRecords || how == kElseHoldList || how == kElseHoldRead) ? 1 : 0; }
 /* the world sweep's answer for the answers about a live holder (spawn.cpp TakenRemakeCheck): kWakeSecondBody queues the body for the
    removal (worldsync.cpp TakenRemakeDrain); the kept answers are counted there; any other answer is not the sweep's (kWakeNone) */
 inline int ElseWake(int how)
@@ -455,8 +463,9 @@ inline const char* ElseName(int how)
          : how == kElseHoldRow ? "held, no uid: a retired row of that uid is here (it may come back)" : how == kElseHoldWriter ? "held, no uid: that record's writer is another game or not known yet"
          : how == kElseTwoRecords ? "held, no uid: records here list it under different uids (they disagree)"
          : how == kElseHoldList ? "held, no uid: no record here lists it yet and the records list is not whole"
+         : how == kElseHoldRead ? "held, no uid: that record's template for it, or its own, did not read"
          : how == kElseNoWriter ? "no game writes that record: not adopted, minted as before"
-         : how == kElseNotSame ? "that record's template for it is not the body's (or did not read), or a player's character (or its class did not read): not adopted, minted as before" : "none";
+         : how == kElseNotSame ? "that record's template for it is not the body's, or a player's character (or its class did not read): not adopted, minted as before" : "none";
 }
 /* the other way round, at the adoption of a body whose listed uid a different live body here holds: bodyMade / holderMade 1 the body's /
    the holder's squad was built here from its record; bodyOwns 1 the body's squad record owns the uid by the world server's rule over the

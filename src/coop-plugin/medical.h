@@ -28,7 +28,7 @@ void CopyNoteOwnerKo(unsigned int uid, bool ko);   // crash1c (R3a): write the o
 // T-540 D1: the owner's latest STATE prone for this copy - a copy plays dead while its owner does ('safe to get up'). MAIN THREAD.
 void CopyNoteOwnerProne(unsigned int uid, int prone);
 // T-540 D1: the owner's game is gone and its copy was withdrawn, not removed - its knocked-out / playing-dead word (and a knockout
-// hold) end. MAIN THREAD.
+// hold) end, its hunger is let go, and its hunger collapse is this game's own again. MAIN THREAD.
 void CopyKoWordOwnerGone(unsigned int uid);
 // The per-copy word tables (the owner's hunger, knocked-out and dead words per copy uid): uid's words are forgotten - its copy
 // was removed here, or its ownership moved to or from this game. MAIN THREAD.
@@ -121,17 +121,10 @@ std::string LatchString(::Character* c);
 // F140 / register P-11: push one owned character's state RIGHT NOW, because something just
 // happened to it. MAIN THREAD.
 //
-// Why this exists. The periodic push is not the ~1 Hz it looks like: `NextOwnedUid` round-robins
-// ONE character per tick, so with four replicated characters each one is revisited about every
-// FOUR SECONDS.
-//
-// **AND THAT NUMBER NOW UNDERSTATES IT BY THIRTY-FOLD.** P-16 Option A replicates the whole world
-// population - T083 adopted 136 characters - so the round-robin revisits any one of them roughly
-// **every two minutes**. Recorded here rather than "fixed", because the round-robin is the BACKSTOP,
-// not the mechanism: F144's event-driven push sends immediately on a prone or dead transition
-// (median follow latency 1.0 ms), and that is what carries anything a player would see. What the
-// slow backstop loses is slow DRIFT in values nothing transitions on - and whether that is visible
-// is unmeasured at this scale. Raising the rate is still the band-aid it always was. T042 recorded six knockout episodes lasting 9-127 ms and `corrections = 0` on
+// Why this exists. The periodic push reaches each character once in statepace::kRoundMs. It is the BACKSTOP, not the
+// mechanism: the event-driven push sends immediately on a prone or dead transition (median follow latency 1.0 ms), and
+// that is what carries anything a player would see at once. The periodic push carries what nothing transitions on: blood, slow
+// healing, bandages, hunger. T042 recorded six knockout episodes lasting 9-127 ms and `corrections = 0` on
 // both instances - not agreement, and not disagreement either. The channel simply never looked.
 //
 // Raising the poll rate is the band-aid: it scales with character count and still loses anything
@@ -140,9 +133,8 @@ std::string LatchString(::Character* c);
 // knockout **1 ms apart** (T043), the only genuinely shared episode ever recorded.
 //
 // Returns true if something was actually sent (owned, resolvable, link up).
+// It goes on the reliable channel (medical.cpp).
 bool StatePush(unsigned int uid);
-// T-540 fold 1 R1: the same STATE on the reliable channel - an owned character's prone / dead change (soak.cpp). MAIN THREAD.
-bool StatePushReliable(unsigned int uid);
 
 // T-1205 /god (medical.cpp's god table): god mode for a character this game owns is this game's memory alone; a copy's comes from
 // its owner's STATE. GodOn: ANY THREAD. GodSet: MAIN THREAD, the /god job only - 1 changed, 0 already so, -1 the table is full.
@@ -189,7 +181,8 @@ const unsigned int kLatchLeftArmOk  = 1u << 5;
 void SetMedicalGate(bool on);
 
 // H029: `koTimer` = MedicalSystem::knockoutClock (+0xA0), the INPUT the peer's reassessCollapseMode derives
-// `unconcious` from (medical.md, 'The knockout revert, localised'). nextKnockoutAt (+0x158) is read by nobody.
+// `unconcious` from (medical.md, 'The knockout revert, localised'). nextKnockoutAt (+0x158) is the wait, in
+// game minutes, from the starvation roll's last yes to its next one; only that roll (0x643890) reads it.
 unsigned int SnapshotLatch(::Character* c, float* nextKnockoutAt, float* koTimer);
 void         ApplyLatch(::Character* c, unsigned int bits, float nextKnockoutAt, float koTimer);
 
@@ -222,10 +215,10 @@ void MedJoinRebaseArm(double before, double after);
 void MedJoinRebaseLanded(double before, double after);
 void MedJoinRebaseOff();
 
-// M4 step 3 (F126): push the authority's full state for one owned character per call,
-// round-robin, from the main-thread pump. Periodic rather than on-change so that ANY
-// divergence self-heals within a second without needing to know its cause.
-void StateTick();
+// M4 step 3 (F126): push the authority's full state for the owned characters that are due, from the
+// main-thread pump, once every statepace::kStepMs; stepAt = that step's grid time (statepace.h StepDue).
+// Periodic rather than on-change so that ANY divergence self-heals within one round without needing to know its cause.
+void StateTick(unsigned int stepAt);
 
 // Counters + the measured thread id (extends the report command).
 void ReportMedical();
@@ -238,9 +231,10 @@ void ReportKO(unsigned int uid);
 // TEST HARNESS ONLY (F128). Damage one part directly on a character we OWN, so the KO
 // question can be asked deterministically instead of waiting for a brawl to land a lucky
 // blow on the right limb - four runs produced a knockout twice, in opposite directions,
-// and not at all the other two. Refuses on any uid we do not own. Returns the status reply
+// and not at all the other two. part: its place in partlist.h's order, or its record's name (Chest). Refuses on any uid we do not own. Returns the status reply
 // ("ok wound ... knockout=not-attempted ..." or "error wound: <why>").
-std::string WoundPartLever(unsigned int uid, int part, float stun, float cut);
+std::string WoundPartLever(unsigned int uid, const std::string& part, float stun, float cut);
+std::string PartRecordName(const void* part);   // a HealthPartStatus's data record name, spaces as '_' ("?" unread). Log lines and levers only.
 
 // T-556: how Character::declareDead was reached, from the caller's return address (swfallen::kCause*). ANY THREAD.
 int DeathCallerCause(unsigned long long ret);
@@ -249,5 +243,14 @@ int DeathCallerCause(unsigned long long ret);
 // 25 first aid, 60 robot repair) through the entry a player's right-click reaches, after a guarded read of the patient's needs,
 // the medic's kits and the treatment score. Logs one [HEAL] playerorder line; true when the order was given. MAIN THREAD.
 bool PlayerOrderLever(unsigned int medicUid, unsigned int patientUid, int task);
+#ifdef SW_DEV_BUILD
+// TEST-ONLY lever `guardcapture`, DEV build only: this game's own NPC guardUid is given the two orders the talk's arrest action gives
+// (Capture Target, then the cage) on targetUid; targetUid 0 = his orders are ended. His goal is watched for `seconds`. One [TEST]
+// guardcapture line, also the return ("ok .." / "error .."). MAIN THREAD.
+std::string GuardCaptureLever(unsigned int guardUid, unsigned int targetUid, int seconds);
+// TEST-ONLY lever `kidnaporder`, DEV build only: this game's own character whoUid is given the engine's Kidnap order on bodyUid (its own
+// or a copy), as a right-click gives it. One [TEST] kidnaporder line, also the return ("ok .." / "error .."). MAIN THREAD.
+std::string KidnapOrderLever(unsigned int whoUid, unsigned int bodyUid);
+#endif
 
 } // namespace coop

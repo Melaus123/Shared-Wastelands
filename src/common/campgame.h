@@ -6,8 +6,9 @@
  * picks a camp kind from the region's "nests" list (0x57F880), a spot (0x8F5480) and builds the camp (0x582970), then returns. The
  * game turns that pass into ONE ROAD whatever the player count:
  *   DRAW   the engine's own kind and spot become a PROPOSE (nothing is built); later regions are skipped; the pass ends.
- *   BUILD  an accepted camp (this game's proposal, or one another game's proposal added to the list) is built by the same pass with
- *          its kind and spot forced in the two pickers: the engine's own build, town-list entry and furniture step run as for any camp.
+ *   BUILD  a camp of the list this game has not built waits (WaitList below). The engine's pass asks for a kind only for a region that is
+ *          loaded and under its limit; asked for a region with a waiting camp, the game answers with that camp's kind and spot: the
+ *          engine's own build, town-list entry and furniture step run as for any camp. A region with none waiting draws as above.
  *   SKIP   the pass does nothing (a proposal waits for its answer, or the world's list is not here).
  * A single-player game answers its own proposal (there is no other game to agree with): accepted at once, then built by BUILD. */
 #ifndef COOP_COMMON_CAMPGAME_H
@@ -34,8 +35,8 @@ inline unsigned int CampCapOf(int limit, float scale)
 
 /* WHAT ONE ENGINE PASS DOES (read at the pass's start, under the camp lock). hooked = all four hooks are in (else the engine runs as
    itself - nothing of this rule is in force); single = a single-player game; scanDue = this game's own camps are to be read (SCAN: the
-   pass reads the town list's camps instead of running - for the seed or for matching the list, CampScanWhy); haveBuild = an accepted
-   camp waits to be built (CampTakeViewRetry says when a camp waiting out the view rule counts); waiting = this game's proposal waits
+   pass reads the town list's camps instead of running - for the seed or for matching the list, CampScanWhy); haveBuild = a camp of
+   the list waits to be built here (such a pass draws too where CampPassDraws allows it); waiting = this game's proposal waits
    for its answer; listComplete / listState = the world server's whole list arrived (BEGIN..END) and its state (campl::kListNone = no
    list yet: the seed comes first; kListUnreadable = the world server refuses every change this session). */
 enum { kPassEngineAlone = 0, kPassBuild = 1, kPassDraw = 2, kPassSkip = 3, kPassScan = 4 };
@@ -48,6 +49,21 @@ inline int CampPassMode(int hooked, int single, int scanDue, int haveBuild, int 
     if (single) return kPassDraw;
     if (!listComplete || listState != (unsigned int)campl::kListHere) return kPassSkip;
     return kPassDraw;
+}
+/* May this pass draw a new camp? The same rule whether or not a listed camp waits: a waiting camp whose region is not loaded here never
+   stops the draws of the regions that are. */
+inline int CampPassDraws(int single, int waiting, int listComplete, unsigned int listState) { return CampPassMode(1, single, 0, 0, waiting, listComplete, listState) == kPassDraw ? 1 : 0; }
+
+/* WHAT THE PASS DOES IN ONE REGION, asked when the engine asks for its camp kind - which it does only for a region with a loaded cell
+   and fewer camps than its limit. A waiting camp of the region that may be built now comes before any draw; the engine returns after one
+   camp, so one pass builds at most one, and after a build the engine refused the rest of the pass does nothing. One draw a pass; none in
+   a region the world server answered "full" for. */
+enum { kRegionNone = 0, kRegionBuild = 1, kRegionDraw = 2 };
+inline int CampRegionStep(int builtThisPass, int haveWaiting, int mayDraw, int drawnThisPass, int regionFull)
+{
+    if (builtThisPass) return kRegionNone;
+    if (haveWaiting) return kRegionBuild;
+    return (mayDraw && !drawnThisPass && !regionFull) ? kRegionDraw : kRegionNone;
 }
 
 /* WHO ANSWERS A CALL TO THE KIND PICKER 0x57F880 ON A CAMP PASS'S THREAD. The picker serves every caller of the engine: the pass asks
@@ -82,35 +98,23 @@ inline int CampListEndComplete(int begun, unsigned int beginCount, unsigned int 
     return (begun && beginCount == endCount && held == beginCount) ? 1 : 0;
 }
 
-/* A FORCED BUILD'S ENDING, read after the engine's pass returned: the forced kind was handed out in the camp's region, the spot was
-   near this game's view point (CampNearView - the spot was withheld), the forced spot was handed out after the kind, and the engine's
-   build (0x582970) returned a camp. Built ends it; NEAR VIEW keeps it (it waits for the view point to leave - CampTakeViewRetry); every
-   other outcome ends it as NOT_BUILT (campl::kNbEngineRefused) - the region was not reached this pass (it holds its limit on this
-   game, or it is not in the engine's table) or the engine refused the spot. */
-enum { kBuiltOk = 0, kBuiltRegionNotReached = 1, kBuiltEngineRefused = 2, kBuiltNearView = 3 };
-inline int CampBuildOutcome(int kindGiven, int nearView, int spotGiven, int spawned)
-{
-    if (!kindGiven) return kBuiltRegionNotReached;
-    if (nearView) return kBuiltNearView;
-    if (spotGiven && spawned) return kBuiltOk;
-    return kBuiltEngineRefused;
-}
+/* A FORCED BUILD'S ENDING, read after the engine's pass returned: the camp's kind was handed out, then its spot, and the engine's build
+   (0x582970) returned a camp. Anything else is the engine's refusal (campl::kNbEngineRefused). A pass that handed out no waiting camp's
+   kind built nothing and refused nothing: the camps go on waiting. */
+enum { kBuiltOk = 0, kBuiltEngineRefused = 1 };
+inline int CampBuildOutcome(int spotGiven, int spawned) { return (spotGiven && spawned) ? kBuiltOk : kBuiltEngineRefused; }
 
 /* T-929 part 7 - THE ENGINE'S VIEW RULE ON EVERY GAME. The engine never draws a camp spot closer than its distance (the constant
    1382.4 the spot test 0x8F4200 copies from 0x172F4F0, the CampViewDistance row) to this game's view point (PlayerInterface 0x7F1DC0):
    a camp never appears in front of a player. The proposer's draw obeys it for its own view point only, so every game applies it to
    its own view point when it BUILDS a camp of the list - the real position, read on the pass's thread as the engine's test reads it.
-   A spot within the distance (squared 3-D distance, as Ogre::Vector3::squaredDistance) is not built now: it waits. */
+   A spot within the distance (squared 3-D distance, as Ogre::Vector3::squaredDistance) is not built now: the camp goes on waiting. */
 inline int CampNearView(const float* view, const float* spot, float dist)
 {
     if (!(dist > 0.0f)) return 0;
     const float dx = view[0] - spot[0], dy = view[1] - spot[1], dz = view[2] - spot[2];
     return (dx * dx + dy * dy + dz * dz < dist * dist) ? 1 : 0;
 }
-/* A camp waiting out the view rule is tried again only on every other pass while nothing else is queued, so a view point that
-   stays put cannot stop this game's other builds or its draws: the pass retries it when the build queue is empty, one waits, and the
-   previous pass was not itself such a retry. */
-inline int CampTakeViewRetry(int buildQueued, int viewWaiting, int lastWasRetry) { return (!buildQueued && viewWaiting && !lastWasRetry) ? 1 : 0; }
 
 /* T-929 parts 2 / 3 - WHY THIS GAME READS ITS OWN CAMPS (main thread, when a whole list ends or a world was loaded). SEED: the world
    has no list and this game has not sent its seed on this link (owner 1376 - its camps become the list); a single-player game reads
@@ -125,6 +129,22 @@ inline int CampScanWhy(int single, int loadScanned, int listComplete, unsigned i
     if (listState == (unsigned int)campl::kListNone) return seededThisLink ? kScanNone : kScanSeed;
     if (listState == (unsigned int)campl::kListHere) return kScanMatch;
     return kScanNone;
+}
+
+/* THE LIST KEYS OF THIS GAME'S CAMPS. A camp is looked up by its list key, so its key has to be known before anything that waited for a camp
+   (a held furniture step, a stored camp pieces record) is decided. HERE: the camps have their keys (named: the match or the naming ran for
+   this list) - a camp without one is not on the list. NOW: the whole list is here and the world runs - name them. WAIT: they have none yet.
+   The wait ends with the whole list (while the world has no list: the one made from a seed) or with the area's unload, never by a clock.
+   NEVER: no naming comes in this session (the list rule is off, single player - its camps are its list -, or the world server cannot read
+   its list). */
+enum { kNamesHere = 0, kNamesNow = 1, kNamesWait = 2, kNamesNever = 3 };
+inline int CampNamesState(int ruleOn, int single, int named, int receiving, int listComplete, unsigned int listState, int worldReady)
+{
+    if (!ruleOn || single) return kNamesNever;
+    if (named) return kNamesHere;
+    if (receiving || !listComplete) return kNamesWait;
+    if (listState == (unsigned int)campl::kListUnreadable) return kNamesNever;
+    return (listState == (unsigned int)campl::kListHere && worldReady) ? kNamesNow : kNamesWait;
 }
 
 /* ONE CAMP READ FROM THIS GAME'S TOWN LIST (its kind's sid, its region's world-record sid, the region's limit, the world's camp scale,
@@ -215,12 +235,92 @@ inline int CampRemoveWhen(int keep) { return keep == 0 ? kRemoveNow : kRemoveHol
    town list read before that may hold part of the save's camps, and a seed made from it would become the world's list. */
 inline int CampScanWorldReady(int loadAgeKnown, int writesBlocked) { return (loadAgeKnown && !writesBlocked) ? 1 : 0; }
 
-/* A LIST CAMP THAT ENDED NOT BUILT here (its region was not reached - it held its limit on this game, e.g. while a removal waits for its
-   area to unload - or the engine refused the build) is queued again at the next match, at most kCampBuildTries times in one world load.
-   A camp whose kind this game does not have is never tried again (CampTriesNoKind). */
+/* A LIST CAMP THE ENGINE REFUSED TO BUILD here is tried at most kCampBuildTries times in one world load. A camp whose kind this game does
+   not have is never tried again (kCampTriesNoKind). */
 const int kCampBuildTries = 3;
 const int kCampTriesNoKind = 1000;
 inline int CampRetryBuild(int tries) { return tries < kCampBuildTries ? 1 : 0; }
+
+/* THE CAMPS OF THE LIST THIS GAME HAS NOT BUILT, by list key. "Not loaded here" and "no room here now" are not refusals: the camp waits
+   until the engine itself asks for a camp in its region. It stops waiting when it is built, when its tries are used up, when the
+   list no longer holds it, and with the world load or the link its list came on. taken = a pass handed it to the engine's build and the
+   main thread has not read the answer yet: it is not handed out again. tries = how often the engine refused it in this world load. since
+   = GetTickCount as the wait began. */
+struct WaitCamp { campl::Camp rec; void* kindGd; int taken; int tries; unsigned int since; WaitCamp() : kindGd(0), taken(0), tries(0), since(0) {} };
+typedef std::map<std::string, WaitCamp> WaitList;
+
+/* MAY A LIST CAMP START TO WAIT? Not when it waits already, not when this game built it in this world load, and not when its tries are used
+   up. A camp of this game's save that the engine's cell check removed starts to wait like any other while the list still holds it. Built
+   here = once a world load: the cell check can take the rebuilt camp again at the next load of its cell, and it is not built a second time. */
+enum { kWaitStart = 0, kWaitAlready = 1, kWaitBuiltHere = 2, kWaitGaveUp = 3 };
+inline int CampWaitDecide(int waiting, int builtHere, int tries)
+{
+    if (waiting) return kWaitAlready;
+    if (builtHere) return kWaitBuiltHere;
+    return CampRetryBuild(tries) ? kWaitStart : kWaitGaveUp;
+}
+/* Does a camp the engine refused go on waiting? While it has tries left and the list this game's camps were matched to holds it; without
+   such a list the match to come decides. */
+inline int CampRefusedWaits(int tries, int listed, int matched) { return (CampRetryBuild(tries) && listed && matched) ? 1 : 0; }
+/* An accepted camp waits at once when this game drew it (its spot is new), in single player, or once this game's own camps were matched
+   to the list. Before that match this game's save may hold the camp already: it is only listed, and the match decides. */
+inline int CampStoredWaits(int ownDraw, int single, int matched) { return (ownDraw || single || matched) ? 1 : 0; }
+/* THE WAITING CAMP A REGION GETS: among those not taken and not near the view (CampNearView) the one the engine refused least often - a
+   refused camp goes behind the others of its region - and of these the nearest to this game's view point on the ground (the list's height
+   can be the engine's "no ground"). With no view point: the first by key. "" = none may be built now.
+   heldByView = how many the view rule alone holds back. */
+inline std::string CampWaitPick(const WaitList& w, const std::string& region, int haveView, const float* view, float dist, int* heldByView)
+{
+    std::string best; float bestD2 = 0.0f; int bestTries = 0;
+    *heldByView = 0;
+    for (WaitList::const_iterator it = w.begin(); it != w.end(); ++it)
+    {
+        const campl::Camp& c = it->second.rec;
+        if (it->second.taken || c.region != region) continue;
+        float d2 = 0.0f;
+        if (haveView)
+        {
+            const float spot[3] = { c.x, c.y, c.z };
+            if (CampNearView(view, spot, dist)) { ++*heldByView; continue; }
+            const float dx = view[0] - c.x, dz = view[2] - c.z;
+            d2 = dx * dx + dz * dz;
+        }
+        const int t = it->second.tries;
+        if (best.empty() || t < bestTries || (t == bestTries && d2 < bestD2)) { best = it->first; bestD2 = d2; bestTries = t; }
+    }
+    return best;
+}
+/* The waiting camps a whole list no longer holds stop waiting (one a build has taken is left to its answer). Returns how many. */
+inline unsigned int CampWaitKeep(WaitList* w, const std::map<std::string, campl::Camp>& list)
+{
+    unsigned int n = 0;
+    for (WaitList::iterator it = w->begin(); it != w->end(); )
+    {
+        if (it->second.taken || list.find(it->first) != list.end()) { ++it; continue; }
+        w->erase(it++); ++n;
+    }
+    return n;
+}
+/* The log's words for camps that start to wait: "'region' count" for each region, at most cap regions named. */
+inline std::string CampWaitRegions(const std::vector<campl::Camp>& c, size_t cap)
+{
+    std::map<std::string, int> n;
+    for (size_t i = 0; i < c.size(); ++i) ++n[c[i].region];
+    std::string s; size_t named = 0;
+    char b[48];
+    for (std::map<std::string, int>::const_iterator it = n.begin(); it != n.end() && named < cap; ++it, ++named)
+    {
+        _snprintf(b, sizeof(b) - 1, "' %d", it->second); b[sizeof(b) - 1] = 0;
+        s += (named != 0 ? ", '" : "'") + it->first + b;
+    }
+    if (n.size() > named) { _snprintf(b, sizeof(b) - 1, ", %d more region(s)", (int)(n.size() - named)); b[sizeof(b) - 1] = 0; s += b; }
+    return s;
+}
+/* A CAMP BUILT LATE IS NOT FILLED BEFORE ITS OWN GROUPS HAVE THEIR HOME. The engine's spawner runs right after the camp pass, on the
+   pass's thread; groups already here that belong to the camp get it as their home town on the main thread, when it reads the build's
+   answer. Until then the engine counts the camp as empty and would make its people a second time. inBuild = the camp's own build runs
+   now, unanswered = it was built and the main thread has not read the answer; homesOwed = groups here are owed it. */
+inline int CampFillHold(int inBuild, int unanswered, int homesOwed) { return ((inBuild || unanswered) && homesOwed) ? 1 : 0; }
 
 /* T-929 part 6 - A GROUP'S HOME CAMP. A group whose home is a camp of the list names it by the camp's list key; the kind's sid alone
    names the FIRST camp of that kind (GetTownBySid), the wrong one where a kind has several camps. The receiver resolves a key to its
@@ -239,10 +339,54 @@ inline int CampKeyToSend(int mappedStill, int listHeld, int onCampList) { return
    - a sent handle can name another camp's building here by chance; else none, and the owed-home check gives it by its position key */
 inline int CampHomeBuildingKept(int keyPath, int haveBuilding, int buildingTownIsCamp) { return (haveBuilding && (!keyPath || buildingTownIsCamp)) ? 1 : 0; }
 /* A GROUP BUILT WITH A KEY WHOSE CAMP IS NOT BUILT HERE is owed its home town: listed (at most kCampHomeOwedCap groups), and given when
-   that key's camp is built or matched here; an entry leaves when the group goes or the world unloads. */
+   that key's camp is built or matched here, or when the group wakes and the camp stands. Asleep or awake, run here or elsewhere, on the
+   context list or off it: the entry stays with the squad. It leaves when the squad is freed (its record then carries the home: store.cpp
+   HtPut), the camp leaves the world's list, or the world unloads. */
 const unsigned int kCampHomeOwedCap = 512;
 enum { kOweNo = 0, kOweYes = 1, kOweFull = 2 };
 inline int CampHomeOwe(int homeWay, int townFound, unsigned int owedNow) { return (homeWay != kHomeByCampKey || townFound) ? kOweNo : owedNow < kCampHomeOwedCap ? kOweYes : kOweFull; }
+/* an owed home at one of its events, its camp standing here (campHere). squadHere: the address still is the squad it was owed to;
+   homeRead / hasHome: its home town now - one it got since wins */
+enum { kDebtKeep = 0, kDebtGive = 1, kDebtGone = 2, kDebtHasHome = 3 };
+inline int CampDebtAct(int squadHere, int campHere, int homeRead, int hasHome)
+{
+    if (!squadHere) return kDebtGone;
+    if (homeRead && hasHome) return kDebtHasHome;
+    return (campHere && homeRead) ? kDebtGive : kDebtKeep;
+}
+/* after the set (spawn.cpp's setter: 1 set and read back, 2 refused by the engine's resident rule, 0 the engine did not take it - a fault, or
+   a missing or other faction, which it passes over in silence): only a 0 leaves the debt for the next event */
+inline int CampDebtEnds(int setAnswer) { return setAnswer != 0 ? 1 : 0; }
+/* THE CAMP A HOME-TOWN ID NAMES (townpop.<sx>.<sy>.<kind>), for a record that does not carry the camp's own key. The id holds the kind and the area square, not the spot: of the listed camps
+   of that kind in that square, the only one; of several, the nearest to the squad's own spot; several and no spot known: none. */
+struct CampSpot { std::string key; float x, z; CampSpot() : x(0.0f), z(0.0f) {} };
+inline std::string CampHomePick(const std::vector<CampSpot>& c, int spotKnown, float x, float z)
+{
+    if (c.empty() || (c.size() > 1 && !spotKnown)) return std::string();
+    size_t at = 0; float best = 0.0f;
+    for (size_t i = 0; i < c.size(); ++i)
+    {
+        const float dx = c[i].x - x, dz = c[i].z - z, d = dx * dx + dz * dz;
+        if (i == 0 || d < best) { best = d; at = i; }
+    }
+    return c[at].key;
+}
+/* what the world's camp list says of a camp: gone only while this game holds the whole list (receiving: it is arriving now; complete / state:
+   as CampPassMode's) and the list lacks it; before that nothing is known of a camp it does not hold */
+enum { kListUnknown = 0, kListHas = 1, kListGone = 2 };
+inline int CampOnList(int receiving, int complete, unsigned int state, int listed)
+{
+    if (receiving || !complete || state != (unsigned int)campl::kListHere) return kListUnknown;
+    return listed ? kListHas : kListGone;
+}
+/* a quick test before the look-up above: the camp key's kind (before its '@') is the kind the home-town id ends in */
+inline int CampKindInTownId(const std::string& campKey, const std::string& townPopId)
+{
+    const size_t n = campKey.rfind('@');
+    if (n == std::string::npos || n == 0 || townPopId.size() <= n) return 0;
+    const size_t at = townPopId.size() - n;
+    return (townPopId[at - 1] == '.' && townPopId.compare(at, n, campKey, 0, n) == 0) ? 1 : 0;
+}
 
 /* A PROPOSAL'S WAIT ENDS when its answer arrives (above), or when the link it went out on is gone: the link is down, or a newer link
    (another connection) is up - that link's world server never saw it. */

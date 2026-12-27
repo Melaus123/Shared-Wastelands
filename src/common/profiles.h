@@ -873,6 +873,19 @@ const char* const kEditorToolRegenCaption = "Regenerate sector";
 const char* const kEditorToolRegenHover   = "Rebuild walking paths for the area in view (your game only).";
 const char* const kEditorToolCloseCaption = "Close";
 const char* const kEditorToolDoneText     = "Walking paths rebuilt for this area.";
+/* The same window for an admin, and its question, word for word as approved. */
+const char* const kEditorAdminText        = "Only these tools work in multiplayer.";
+const char* const kEditorAdminBuilding    = "Building";
+const char* const kEditorAdminNone        = "none selected";
+const char* const kEditorAdminDelete      = "Delete building";
+const char* const kEditorAskTitle         = "Delete building";
+const char* const kEditorAskText          = "Everything inside is deleted too. This can't be undone.";
+const char* const kEditorAskCancel        = "Cancel";
+const char* const kEditorAskDelete        = "Delete";
+/* "<name> (<owner or town>)"; "" when either is not known (the button stays grey) */
+inline std::string EditorBuildingLabel(const std::string& name, const std::string& who) { return (name.empty() || who.empty()) ? std::string() : name + " (" + who + ")"; }
+inline std::string EditorBuildingShown(const std::string& label) { return label.empty() ? std::string(kEditorAdminNone) : label; }
+inline std::string EditorAskLine(const std::string& label) { return "Delete " + label + "?"; }
 /* Decision 1839: the engine's hidden 'rebuild_navmesh' key action - key command 0x386 in processKeys (1.0.65 0x7875C0; part of the
    editor's Fix stuff 0x771C70, then the area rebuild 0x3AB700) - is refused in a multiplayer world, silently (a log line only).
    fromKeyStep = the call's return address lies inside processKeys (both builds call each of the two there once, in that branch only:

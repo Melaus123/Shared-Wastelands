@@ -25,6 +25,7 @@
 #include <map>
 #include <cstdio>
 #include "mirrorkeep.h"
+#include "queuejournal.h"   /* QueueOwedNumberOf: the own files of writes the journal file had no room for */
 
 namespace joinedclean {
 
@@ -201,7 +202,7 @@ enum { kBesideNo = 0, kBesideWhole = 1, kBesideHelp = 2, kBesideHost = 3 };
 inline int BesideKindOf(const std::string& name)
 {
     const std::string l = mirrorkeep::LowerAscii(name);
-    if (l == "queue.txt" || l == "placed-held.txt" || StartsWith(l, "research_takes_pending_") || StartsWith(l, "build_handoffs_owed_")) return kBesideWhole;
+    if (l == "queue.txt" || coopqueue::QueueOwedNumberOf(l) != 0 || l == "placed-held.txt" || StartsWith(l, "research_takes_pending_") || StartsWith(l, "build_handoffs_owed_")) return kBesideWhole;
     if (StartsWith(l, "build_help_owed_")) return kBesideHelp;
     if (EndsWith(l, ".meta") || l == "server.lock" || l == "shared-wastelands-server.log") return kBesideHost;
     return kBesideNo;

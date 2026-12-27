@@ -74,7 +74,7 @@ namespace coop { void TownPriceEvent(void* town, int sx, int sy, const std::stri
 namespace coop { int ItemsWorldClockHours(double* now); }   /* T-4 fold 2 (items.cpp): the shop record's clock read */
 namespace coop { void GroundDiffDue(int sx, int sy, int reason); }   /* items.cpp (items.h): the holder's shared-ground compare asked for an area (any thread) */
 namespace coop { int PolicyTeamBaseFactions(void** facs, int* slots, int cap); int PolicyFactionSlot(void* faction); int StoreRaidCampBorrowed(void* camp); void* StoreRaidCampTargetObj(void* camp); }   /* T-1122 roller: policy.cpp / store.cpp */
-namespace coop { int BdTownReadPod(void* t, float* pos, int* hand, void** faction); unsigned TlIdOfTownWords(const int* w); }   /* build.cpp (namespace coop): a town's position, handle words and faction (1 read); the outpost id of a town of this game by its handle words (0 = none known) - MAIN THREAD */
+namespace coop { int BdTownReadPod(void* t, float* pos, int* hand, void** faction); unsigned TlIdOfTownWords(const int* w); unsigned TlResolve(unsigned id); }   /* build.cpp (namespace coop): a town's position, handle words and faction (1 read); the outpost id of a town of this game by its handle words (0 = none known) - MAIN THREAD */
 #include "game/Faction.h"   /* raidnow: FactionDirectory::findFactionByName */
 
 #include "../common/wanderspawn.h"   /* T-1235: the [SPAWN] wander line's distances and cap - the SAME header the offline suite compiles */
@@ -82,6 +82,13 @@ namespace coop { int BdTownReadPod(void* t, float* pos, int* hand, void** factio
 #include "camp.h"        /* T-1235: CampViewPoint - this game's view point and the engine's spot distance */
 #include "playerstab.h"  /* T-1235: PlayersTabPlayerWords - a player's name by slot */
 #include "game/Faction.h"   /* T-1235: Faction::getName (main thread) */
+/* PROBE-START: P385 */
+#include "../common/campwire.h"   /* P385: CampKey - a camp's name on every game */
+#include "../common/lairask.h"    /* P385: when a camp's request is written, and the lines - the SAME header the offline suite compiles */
+#ifdef SW_DEV_BUILD
+namespace coop { int P385IsLair(void* town); void P385NearSquads(void* town, float x, float z, swlair::Near* n); }   /* P385: store.cpp */
+#endif
+/* PROBE-END: P385 */
 
 namespace coop {
 /* T-392 (owner 335 a): items.cpp's position key and its resolver (items.h declares the same three) - a building set aside
@@ -366,6 +373,7 @@ static int TownPendingAsk(void* town, const void* pos, const char* sid, char* ho
    Every other creation asks the town's question (TownPendingAsk). */
 static int T1099CreationAsk(void* town, const void* pos, const char* sid, char* holder, int holderCap)
 {
+    if (coop::CampFillHeld(town, holder, holderCap) != 0) return townpending::kTownHeld;   /* a camp just built here whose groups do not have it as their home yet */
     const int inRun = townpending::InRun(g_t580RunTid, ::GetCurrentThreadId());
     if (townpending::CreationAsk(inRun, g_t1099RunBld) == townpending::kAskBuilding)
     {
@@ -1155,6 +1163,12 @@ static void RaidCreationLine(unsigned long long callerRva, void* town, unsigned 
     DebugLog(b);
 }
 
+/* PROBE-START: P385 */
+#ifdef SW_DEV_BUILD
+static int P385AskBefore(void* town, unsigned int squadType, unsigned long long callerRva, swlair::Facts* f);   /* defined after T2TownFlagsPod */
+static void P385AskAfter(void* town, const swlair::Facts& f, void* made, const char* why, unsigned long long callerRva);
+#endif
+/* PROBE-END: P385 */
 /* The hook on createRandomUnloadedSquad: the gate above, then the raid creation line for a call from the raid caller. The return
    address is read HERE, in the function the engine called. */
 void* detour_create(void* self, void* faction, void* pos, void* town, unsigned long long p5, void* p6, void* p7,
@@ -1162,7 +1176,18 @@ void* detour_create(void* self, void* faction, void* pos, void* town, unsigned l
 {
     const unsigned long long callerRva = (unsigned long long)((uintptr_t)_ReturnAddress() - (uintptr_t)::GetModuleHandleA(0));
     CreateVerdict cv; cv.why = "?"; cv.sx = -1; cv.sy = -1; cv.pending = 0;
+    /* PROBE-START: P385 */
+#ifdef SW_DEV_BUILD
+    swlair::Facts lairFacts;
+    const int lairAsk = P385AskBefore(town, squadType, callerRva, &lairFacts);   /* read before a new squad joins the camp's list */
+#endif
+    /* PROBE-END: P385 */
     void* made = CreateJudged(callerRva, &cv, self, faction, pos, town, p5, p6, p7, p8, p9, p10, p11, p12, squadType);
+    /* PROBE-START: P385 */
+#ifdef SW_DEV_BUILD
+    if (lairAsk != 0) P385AskAfter(town, lairFacts, made, cv.why, callerRva);
+#endif
+    /* PROBE-END: P385 */
     if (raidnow::IsRaidCaller(callerRva, kRaidSquadCreateRetRva) != 0) RaidCreationLine(callerRva, town, squadType, made, &cv);
     return made;
 }
@@ -1365,7 +1390,7 @@ void RecruitReport()   // MAIN THREAD
    sector, position in tenths - ObjectPositionKey), never by pointer, with the stringID of the building's town and its x/z.
    Both are offered again from the engine's own per-town check-up (T392Reoffer, beside RefillCheck). Cleared at every world
    teardown, beside g_barPend. Under g_tgLock. */
-struct T392ResPend { std::string sid; float x, z; long tries; int stateAtLoad; long sentGen; int acked; int pendAside; int reopen; T392ResPend() : x(0.0f), z(0.0f), tries(0), stateAtLoad(0), sentGen(0), acked(0), pendAside(0), reopen(0) {} };   /* reopen = set aside by the empty-building repair: its row goes up as REOPEN, not ADD */   /* pendAside = set aside because a note of the town held (T591PendingAside) */   /* sentGen = the link generation this entry's ADD went out on (0 = not sent; -1 = not sendable) */   /* stateAtLoad = the building-state step ran when the squads were set aside */
+struct T392ResPend { std::string sid; std::string town; /* town: the placed key of its town, for the repair's REOPEN ("" = not set aside by the repair) */ float x, z; long tries; int stateAtLoad; long sentGen; int acked; int pendAside; int reopen; T392ResPend() : x(0.0f), z(0.0f), tries(0), stateAtLoad(0), sentGen(0), acked(0), pendAside(0), reopen(0) {} };   /* reopen = set aside by the empty-building repair: its row goes up as REOPEN, not ADD */   /* pendAside = set aside because a note of the town held (T591PendingAside) */   /* sentGen = the link generation this entry's ADD went out on (0 = not sent; -1 = not sendable) */   /* stateAtLoad = the building-state step ran when the squads were set aside */
 std::map<std::string, T392ResPend> g_t392Res;   /* T-392 fold (owner 317 a): grows as needed, never refuses */
 std::map<std::string, std::string> g_t392ResCursor;   /* T-392 fold (review MED): town sid -> the last key its check-up looked at (round-robin) */
 std::set<std::string> g_t392DeferLogged, g_t392WaitLogged;   /* "<kind>|<town sid>": the first-per-town lines */
@@ -1379,7 +1404,7 @@ long long g_t798WhyLines = 0;
 struct T798Fault { int run; long long round; int logged; T798Fault() : run(0), round(-1), logged(0) {} };
 std::map<const void*, T798Fault> g_t798GroupFaults;
 long long g_t798Checkup = 0, g_t798GroupFaultGivenUp = 0, g_t798GroupFaultLines = 0;
-/* T-798 (c): the empty-building repair - town sid -> the last building key it looked at (round-robin, as g_t392ResCursor); the
+/* T-798 (c): the empty-building repair - town key (townrefill::TownId) -> the last building key it looked at (round-robin, as g_t392ResCursor); the
    buildings it set aside this session (each at most once); the towns this game set residents aside in this session (the
    owedpop::kT392RepairOldWorlds 0 eligibility). Under g_tgLock */
 std::map<std::string, std::string> g_t392RepairCursor;
@@ -2162,7 +2187,8 @@ void detour_barFlies(void* town)
      mark 1 with a count and no deferral -> that count; else the remembered length); a list not known yet records
      nothing and waits for a later check-up (usualWaitList - coopbar::BarUsualFromLive).
    - DUE: 5 in-game days (LocalWorldHours, the engine clock every game keeps in step with the notebook's CLOCK) since
-     the shared last-filled time; `refill now <town>` skips the wait only.
+     the shared last-filled time; `refill now <town>` skips the wait only. A last-filled time that lies ahead of the world's clock is due
+     at once (coopbar::RefillDue).
    - NEARBY RULE (design s3): no top-up while any player character - this game's own or a copy of another player's
      (IsPlayerFaction / IsPeerFaction) - is within 250 units of the bar building, found with the engine's own pick
      0x38AEC0 exactly as spawnTheBarFlies calls it (9fbe50:200). No bar found = skipped, counted noBar. A wait is not
@@ -2207,6 +2233,9 @@ std::map<std::string, unsigned> g_rfServerGen;          /* MAIN THREAD: T-1590 p
 std::map<std::string, coopbar::BarInflight> g_rfInflight;   /* MAIN THREAD: review check (i) - per town, this game's writes sent and not yet answered */
 std::set<std::string> g_rfForced;                       /* MAIN THREAD: `refill now` targets, lower case, stringID or name */
 struct RfForcedNote { DWORD lastLine; int logged; int matched; DWORD whyAt; std::string why; std::string nm; RfForcedNote() : lastLine(0), logged(0), matched(0), whyAt(0) {} };
+std::map<std::string, double> g_rfPlant;                 /* MAIN THREAD: `refill ahead` targets (TEST), lower case, stringID or name -> hours ahead */
+std::map<std::string, double> g_rfAheadSaid;             /* MAIN THREAD: per town, the last fill ahead of the clock its line was written for */
+long long g_rfAhead = 0;                                 /* last fills ahead of the world's clock taken as due */
 std::map<std::string, RfForcedNote> g_rfForcedWhy;       /* MAIN THREAD: refill3 (T382) - per forced town (stringID): why its last check-up did not act */
 
 static void RfLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
@@ -2613,6 +2642,7 @@ static void RefillCheck(void* town)
         }
         return;
     }
+    if (g_linkedCached == 0) return;   /* T-1342: the bars' rows are among the opening tables: before those are in, a bar without a row here is not one without a record */
     const double now = LocalWorldHours();
     if (now < 0.0) { ++g_rfNoClock; return; }
     char nm[96]; if (RcTownNamePod(town, nm, 96) == 0) std::strcpy(nm, "?");
@@ -2624,8 +2654,32 @@ static void RefillCheck(void* town)
     }
     const coopbar::BarRow row = it->second;
     const bool forced = RfForced(key, nm);
-    if (coopbar::RefillDue(now, row.lastFilled, forced ? 1 : 0) != 1) return;
+    if (!g_rfPlant.empty())   /* TEST verb `refill ahead`: this town's last fill is stamped that far ahead, once */
+    {
+        std::map<std::string, double>::iterator pl = g_rfPlant.find(RfLower(key));
+        if (pl == g_rfPlant.end()) pl = g_rfPlant.find(RfLower(nm));
+        if (pl != g_rfPlant.end())
+        {
+            coopbar::BarRow planted = row; planted.lastFilled = now + pl->second;
+            g_rfPlant.erase(pl);
+            RfWrite(town, key, planted);
+            char pb[96]; _snprintf(pb, 95, "lastFilled=%.2f now=%.2f", planted.lastFilled, now); pb[95] = 0;
+            RfLine("[REFILL] refill ahead: town '" + RfStr(nm) + "' stamped " + std::string(pb) + " (TEST)");
+            return;
+        }
+    }
+    if (coopbar::RefillDue(now, row.lastFilled, forced ? 1 : 0, row.lastFilled > now ? StoreClockIsWorlds() : 0) != 1) return;
     ++g_rfDue;
+    if (!forced && row.lastFilled > now)   /* due by a last fill ahead of the clock; said once per stamp (a full bar is looked at again and again) */
+    {
+        const std::map<std::string, double>::const_iterator said = g_rfAheadSaid.find(key);
+        if (said == g_rfAheadSaid.end() || said->second != row.lastFilled)
+        {
+            g_rfAheadSaid[key] = row.lastFilled; ++g_rfAhead;
+            char ab[96]; _snprintf(ab, 95, "lastFilled=%.2f now=%.2f", row.lastFilled, now); ab[95] = 0;
+            RfLine("[REFILL] town '" + RfStr(nm) + "' is due: its last fill lies ahead of the world's clock " + std::string(ab));
+        }
+    }
     if (forced) RfForcedMatched(key, nm);
     if (nowMs - S.first < kRfSettleMs)
     {
@@ -3069,6 +3123,112 @@ static int T2TownFlagsPod(void* town, int* active, int* dead)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+/* PROBE-START: P385 */
+/* T-1657: the [LAIR] ask / state lines (src/common/lairask.h). Read only, MAIN THREAD - the thread the engine's own check-up of a camp
+   asks on. The camp's list and target are read where the engine reads them (T2NodesPod: Town+0xE0, vt+0x8, type 2); a squad's living
+   people are added up as its own counter does (1.0.65 0x7923F0): awake, the members that have not died; asleep, the stored number
+   Platoon+0xA0. Every read is guarded; a camp that does not read is counted, not written. */
+#ifdef SW_DEV_BUILD
+static std::map<std::string, swlair::Gate> g_p385Gates;   /* MAIN THREAD: by camp key; emptied with the world */
+static long long g_p385Asked = 0, g_p385Made = 0, g_p385Written = 0, g_p385Unread = 0;
+static void P385Clear() { g_p385Gates.clear(); }
+static int P385CapPod(void* town, int* cap)
+{
+    *cap = 0;
+    __try
+    {
+        char* mgr = *(char* const*)((const char*)town + 0xE0);
+        if (mgr == 0) return 0;
+        const char* b = ((T2BucketFn)((*(void* const* const*)mgr)[1]))(mgr, 2);
+        if (b == 0) return 0;
+        *cap = *(const int*)(b + 0x8);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* One listed squad: 1 read, 2 the hand no longer resolves, 3 an implausible member list, 0 fault */
+static int P385SquadPod(const void* h, void** platoon, int* living, int* awake)
+{
+    *platoon = 0; *living = 0; *awake = 0;
+    __try
+    {
+        void* p = (void*)((const hand*)h)->getSquad();
+        if (p == 0) return 2;
+        *platoon = p;
+        const char* ap = *(const char* const*)((const char*)p + 0x1D8);
+        if (ap == 0 || *(const unsigned char*)(ap + 0xF0) == 0) { *living = *(const int*)((const char*)p + 0xA0); return 1; }
+        *awake = 1;
+        const unsigned n = *(const unsigned*)(ap + 0x58);
+        ::Character* const* mem = *(::Character* const* const*)(ap + 0x60);
+        if (n > 512 || (n != 0 && mem == 0)) return 3;
+        for (unsigned i = 0; i < n; ++i) if (mem[i] != 0 && !mem[i]->hasDied()) ++*living;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* The camp's facts; names (when not 0): each registered squad but leaveOut as id:living:awake|asleep:run=<slot that runs it>. 1 = read */
+static int P385Read(void* town, swlair::Facts* f, std::string* names, void* leaveOut)
+{
+    static unsigned char hs[kT2Nodes][kT2HandBytes];   /* main thread only */
+    char sid[128]; float p[3] = { 0, 0, 0 };
+    int total = 0;
+    if (town == 0 || TownSidPod(town, sid, 128) == 0 || TownPosPod(town, p) == 0) return 0;
+    if (P385CapPod(town, &f->cap) == 0 || T2NodesPod(town, 2, hs, kT2Nodes, &total, &f->target) != 1) return 0;
+    f->key = campl::CampKey(sid, p[0], p[2]);
+    const Sector s = SectorOf(p[0], p[2]);
+    f->sx = s.x; f->sy = s.y;
+    if (total > kT2Nodes) f->unread += total - kT2Nodes;
+    for (int i = 0; i < total && i < kT2Nodes; ++i)
+    {
+        void* platoon = 0; int living = 0, awake = 0;
+        const int r = P385SquadPod(hs[i], &platoon, &living, &awake);
+        if (r == 2) { ++f->gone; continue; }
+        if (r != 1) { ++f->unread; continue; }
+        if (platoon == leaveOut) continue;
+        if (names != 0)
+        {
+            int run = -1, other = -1, held = 0;
+            run = coop::StoreGroupRunner(platoon, &other, &held);
+            if (run < 0) run = other;
+            swlair::AddName(names, f->squads, T2Wid(platoon) + ":" + N((long long)living) + (awake != 0 ? ":awake" : ":asleep") + ":run=" + (run >= 0 ? N((long long)run) : std::string("?")));
+        }
+        ++f->squads; f->count += living;
+        if (awake != 0) ++f->awake;
+    }
+    return 1;
+}
+static std::string P385Text(void* town, const swlair::Facts& f, const std::string& names)
+{
+    swlair::Near n;
+    float p[3] = { 0, 0, 0 };
+    if (TownPosPod(town, p) != 0) coop::P385NearSquads(town, p[0], p[2], &n);
+    Sector s; s.x = f.sx; s.y = f.sy;
+    return swlair::FactsText(f, names, n, coop::AreaHolderSlotTS(s), StoreMySlot());
+}
+/* 1 = a camp's or den's own request for a roaming squad, its facts in *f */
+static int P385AskBefore(void* town, unsigned int squadType, unsigned long long callerRva, swlair::Facts* f)
+{
+    if (town == 0 || squadType != 2 || ::GetCurrentThreadId() != g_mainThread) return 0;
+    if (raidnow::IsRaidCaller(callerRva, kRaidSquadCreateRetRva) != 0 || coop::P385IsLair(town) != 1) return 0;
+    ++g_p385Asked;
+    if (P385Read(town, f, 0, 0) == 0) { ++g_p385Unread; return 0; }
+    return 1;
+}
+static void P385AskAfter(void* town, const swlair::Facts& f, void* made, const char* why, unsigned long long callerRva)
+{
+    if (made != 0) ++g_p385Made;
+    const std::string answer(why != 0 ? why : "?");
+    long long skipped = 0;
+    if (swlair::AskDue(&g_p385Gates[f.key], f.count, swlair::WholeTarget(f.target), answer, ::GetTickCount(), &skipped) == 0) return;
+    ++g_p385Written;
+    swlair::Facts named; std::string names;
+    P385Read(town, &named, &names, made);   /* the names only: the numbers written are the ones read before the answer */
+    DebugLog(swlair::AskLine(P385Text(town, f, names), made != 0 ? T2Wid(made) : std::string(), answer, callerRva, skipped));
+}
+#else
+static void P385Clear() {}
+#endif
+/* PROBE-END: P385 */
 /* T-4 design (d): the town's resident list as this game reads it - *read 1 = the list read; *n its groups (hands that no longer resolve
    left out); *living the living ones (coopt2::LivingGroup - own groups and copies alike); *unread groups that could not be read. MAIN THREAD */
 static void T2ResidentsLiving(void* town, int* read, int* n, int* living, int* unread)
@@ -4206,7 +4366,7 @@ static void Towns2Report()
     for (std::map<std::string, int>::const_iterator k = g_t2Kill.begin(); k != g_t2Kill.end(); ++k)
         DebugLog("[TOWNS2] townres kill '" + RfStr(k->first.c_str()) + "' " + N((long long)(k->second & kT2KillCountMask)) + " still pending on this game - no check-up of that town has come here while this game holds it");
 }
-static void Towns2Teardown() { RaidRollRecTeardown(); RaidCampRecTeardown(); g_t2Queue.clear(); g_t2Verify.clear(); g_tt.clear(); g_tp.clear(); g_tpArtHeld.clear(); g_tpDropArmed = 0; g_t2WhyAt.clear(); g_t2GenOut.clear(); g_t2GenWorld = coop::WorldStateGeneration(); }   /* hands, holds and range sightings belong to the world that made them; the TEST targets stay */
+static void Towns2Teardown() { RaidRollRecTeardown(); RaidCampRecTeardown(); g_t2Queue.clear(); g_t2Verify.clear(); g_tt.clear(); g_tp.clear(); g_tpArtHeld.clear(); g_tpDropArmed = 0; g_t2WhyAt.clear(); g_t2GenOut.clear(); g_t2GenWorld = coop::WorldStateGeneration(); P385Clear(); }   /* hands, holds and range sightings belong to the world that made them; the TEST targets stay */
 /* T-392 (owner 335 a): THE SECOND CHANCE. Run from the post-hook on the engine's own per-town check-up, after the engine's
    check-up and before RefillCheck, so a bar settled here is then topped up by the refill's own rules. MAIN THREAD.
    WHY THIS IS NOT THE RE-OFFER P8e-b DELETED (review-p8e C-2): that pass called the engine through a Town* cached for up to
@@ -4337,6 +4497,7 @@ static void OwedFlush()
         else if (step == owedpop::kFlushSend)
         {
             owedpop::Row r; r.kind = owedpop::kKindResidents; r.key = it->first; r.sid = it->second.sid; r.x = it->second.x; r.z = it->second.z;
+            if (it->second.reopen != 0) r.town = it->second.town;   /* the world server judges it by this town's losses */
             adds.push_back(r); inTable.push_back(0); reopen.push_back(it->second.reopen);
         }
     }
@@ -4994,7 +5155,7 @@ static void T392ReofferResidents(void* town, const std::string& sid)
         T392ReofferOne(town, factory, sid, keys[i], rows[i], rSx, rSy, &o1);
     }
 }
-/* T-1099 - UN-PARK, MAIN THREAD (the end of every pending-notes publish, store.cpp PublishPendingTowns): only the parked list is walked.
+/* T-1099 - UN-PARK, MAIN THREAD (the end of every pending-notes publish, store.cpp PublishPendingTowns, and every frame that keeps the published list): only the parked list is walked.
    A building whose note no longer holds it by the building's own question, asked with the decision's arguments (the note gone, released,
    no longer homed there, or another note named), is un-parked: its kept count starts again and the town's next check-up offers it as any
    waiting building (its own decision waits on a note that still holds it, without a run). */
@@ -5107,6 +5268,7 @@ static void T392Reoffer(void* town)
 {
     if (town == 0 || !g_on || RoleIsSingle()) return;
     if (::GetCurrentThreadId() != g_mainThread) return;
+    if (g_linkedCached == 0) return;   /* T-1342: not linked, or the opening tables are still on their way: the owed rows are not in yet, and an area map alone must not settle what is set aside (it would be let go untold) */
     OwedFlush();   /* T-581: this game's set-aside work reaches the world server before anything is decided about it */
     const size_t owedRows = OwedRowCount();
     const bool barLocal = orig_barFlies != 0 && BarPendHas(town);
@@ -5342,7 +5504,8 @@ static long long T392BarWaitingNow() { size_t c = 0; TgLockInit(); ::EnterCritic
    AN EMPTY TOWN THAT NOTHING ACCOUNTS FOR IS REFILLED ONCE, BUILDING BY BUILDING, BY THE GAME THAT HOLDS ITS AREA; A TOWN WITH A
    RECORDED LOSS STAYS WIPED.
    The world server keeps, per town, how many of its groups were deleted and whether a game has refilled it (src/common/townrefill.h;
-   TOWN_LOSS rows at WELCOME and on change, g_erLoss). At a town's check-up (main thread, one look per town per 30 s) the game that
+   TOWN_LOSS rows at WELCOME and on change, g_erLoss). Every table here is kept by the town's placed key - its own record and its place
+   (ErTownId) - so of several towns of one name each has its own losses, records, hold clock and refill. At a town's check-up (main thread, one look per town per 30 s) the game that
    holds the town's area with its zone live and the town in loaded range, held for the refill's settle time, with the opening push
    and this world's record snapshot in, reads the town's residents list live and, when it is empty, the town's world records
    (StoreTownRecordTally): townrefill::RefillDecide. When it says refill and the empty-town verdict right after it (EmptyTownCheck)
@@ -5358,14 +5521,14 @@ static long long T392BarWaitingNow() { size_t c = 0; TgLockInit(); ::EnterCritic
    ------------------------------------------------------------------------------------------------------------------ */
 const DWORD kErLookMs = 30000;
 townrefill::Table g_erLoss;                          /* MAIN THREAD: the world server's rows */
-std::map<std::string, std::string> g_erUnsent;       /* MAIN THREAD: towns refilled here whose REFILLED is not sent yet -> the world they were refilled in (townrefill::WorldStamp) */
+std::map<std::string, std::string> g_erUnsent;       /* MAIN THREAD, by town key: towns refilled here whose REFILLED is not sent yet -> the world they were refilled in (townrefill::WorldStamp) */
 struct ErSeen { DWORD first; DWORD nextLook; DWORD repairLook; int holding; int nothing; ErSeen() : first(0), nextLook(0), repairLook(0), holding(0), nothing(0) {} };   /* nothing = 1: a refill found nothing to fill in the town while this hold lasts; repairLook = the empty-building repair's next look at the town */
-std::map<std::string, ErSeen> g_erSeen;              /* MAIN THREAD, by town stringID */
+std::map<std::string, ErSeen> g_erSeen;              /* MAIN THREAD, by town key */
 std::set<std::string> g_erLossLogged;                /* MAIN THREAD: towns whose recorded-loss refusal was logged in this world */
-/* THE TOWNS THIS GAME IS REFILLING, by town stringID (MAIN THREAD): the town's area, its name for the lines, and the position keys of
+/* THE TOWNS THIS GAME IS REFILLING, by town key (MAIN THREAD): the town (its key and the name it shows now), what the world server's rows say of it (read at the start, at each row of its name and when its shown name changes), its area, its name for the lines, and the position keys of
    its buildings still to handle (each with its calls so far and when it may be tried again) */
 struct TfBld { std::string key; int tries; int waits; int setAside; DWORD nextTry; TfBld() : tries(0), waits(0), setAside(0), nextTry(0) {} };   /* tries = engine calls; waits = looks put off (townrefill::FillWaitStep); setAside = a call of this refill was set aside by the residents gate */
-struct TfTown { std::string name; int sx, sy; std::vector<TfBld> left; size_t cursor; int filled; long long groups; int force; TfTown() : sx(0), sy(0), cursor(0), filled(0), groups(0), force(0) {} };   /* force = started by the TEST-ONLY lever */
+struct TfTown { townrefill::TownId id; townrefill::Row row; std::string name; int sx, sy; std::vector<TfBld> left; size_t cursor; int filled; long long groups; int force; TfTown() : sx(0), sy(0), cursor(0), filled(0), groups(0), force(0) {} };   /* force = started by the TEST-ONLY lever */
 std::map<std::string, TfTown> g_tfRun;
 static void TfEndTown(const std::map<std::string, TfTown>::iterator& it, const std::string& why);   /* logs the end of a town's refill and drops it */
 std::string g_tfCursor;                              /* MAIN THREAD: the town the tick handled last (round robin over the towns) */
@@ -5387,16 +5550,37 @@ if ((sw_qd = QuietLogDecide(&s_rlErLines, "[TOWN] er line", LogKindKey(s), 0)) =
    right after, so the two checks share one read of the town's gates, its residents list and its record tally; the refill's start
    (TownFillStart) reads both answers. looked = 0: no look at this check-up (off, off the main thread, an unreadable id, or inside
    the 30 s). */
-struct ErFacts
+struct ErFacts   /* key = id.key, the town's key in the repair's tables; id.shown = the name the notes use */
 {
-    int looked; std::string key; int mine; int zoneLive; int flagsOk; int active; int dead; int sx, sy; DWORD heldMs;
+    int looked; townrefill::TownId id; std::string key; int mine; int zoneLive; int flagsOk; int active; int dead; int sx, sy; DWORD heldMs;
     townrefill::RefillIn in; int listRead; int listTotal; int tallyRead; int decide;
     ErFacts() : looked(0), mine(0), zoneLive(0), flagsOk(0), active(0), dead(0), sx(0), sy(0), heldMs(0), listRead(0), listTotal(0), tallyRead(0), decide(-1) {}
 };
 static unsigned char g_erHands[kT2Nodes][kT2HandBytes];   /* MAIN THREAD only: the residents list's hands, read once per look for both checks */
-std::map<std::string, std::string> g_etSaid;          /* MAIN THREAD, by town stringID: the answers of the town's last [EMPTYTOWN] line ("" or absent = armed); cleared per world */
+std::map<std::string, std::string> g_etSaid;          /* MAIN THREAD, by town key: the answers of the town's last [EMPTYTOWN] line ("" or absent = armed); cleared per world */
 long long g_etLines = 0;                              /* MAIN THREAD: [EMPTYTOWN] lines in this world (emptytown::kLineCap) */
 long long g_etChecks = 0, g_etSilent = 0, g_etSettling = 0, g_etInFlight = 0, g_etNotEmpty = 0, g_etAccounted = 0, g_etSaidN = 0, g_etDropped = 0;
+/* THE TOWN AS THE REPAIR'S TABLES KNOW IT, read live: its placed key (TownPlacedRead) and the name the engine reads for it now. A town
+   whose place does not read goes by that name alone, which the tables' rules read as every town of the name (townrefill::TownIs).
+   1 = known, 0 = no usable id. MAIN THREAD */
+static int ErTownId(void* town, townrefill::TownId* id)
+{
+    char s[128];
+    if (town == 0 || TownSidPod(town, s, 128) == 0) return 0;
+    id->shown = s;
+    std::string repl, fac; float x = 0.0f, y = 0.0f, z = 0.0f;
+    if (!TownPlacedRead(town, &id->key, &repl, &fac, &x, &y, &z)) id->key.clear();
+    if (!townrefill::SidOk(id->key)) id->key = id->shown;
+    return townrefill::SidOk(id->key) ? 1 : 0;
+}
+/* WHAT THE WORLD SERVER'S ROWS SAY OF THE TOWN. The town list is read only when a row of the same name lies at another place, to tell a
+   listed town's row from one whose town has moved (townrefill::RowOfListed). MAIN THREAD */
+static townrefill::Row ErRowOf(const townrefill::TownId& id)
+{
+    std::vector<townrefill::PlacedTown> towns;
+    const int read = (townrefill::RowsElsewhere(g_erLoss, id) != 0 && TownPlacedList(&towns)) ? 1 : 0;
+    return townrefill::RowOfListed(g_erLoss, id, read, towns);
+}
 /* 1 = read: *player = the town's owner faction is this game's player faction, another player's, or a stand-in */
 static int ErTownPlayerPod(void* town, int* player)
 {
@@ -5420,13 +5604,13 @@ static void TownRefillTeardown()
 {
     if (!g_tfRun.empty()) ErLine("[TOWNFILL] world closed with " + N((long long)g_tfRun.size()) + " town refill(s) unfinished - dropped (nothing is kept between worlds)");
     g_tfRun.clear(); g_tfCursor.clear();
-    ErSendUnsent();   /* a town refilled here whose REFILLED is not sent yet is KEPT (by town id, with its world's stamp) and sent once the link is up again - TownLossResetImpl keeps it over the next world server push when that push is for the same world */
+    ErSendUnsent();   /* a town refilled here whose REFILLED is not sent yet is KEPT (by town key, with its world's stamp) and sent once the link is up again - TownLossResetImpl keeps it over the next world server push when that push is for the same world */
     g_erSeen.clear(); g_erLossLogged.clear();
     g_etSaid.clear(); g_etLines = 0;   /* the next world's towns are named once again, under a fresh cap */
 }
 /* AT A WELCOME (store.cpp's drain, after the WELCOME's world is decided): the rows are emptied for the push. A town refilled here whose
    REFILLED is not sent yet stays refilled when it was refilled in the world this WELCOME is for (townrefill::SameWorld); one refilled
-   in another world is dropped (town ids recur across worlds), counted unsentOtherWorld, the first drop logged. */
+   in another world is dropped (town keys recur across worlds), counted unsentOtherWorld, the first drop logged. */
 static void TownLossResetImpl()
 {
     g_erLoss.clear();
@@ -5451,13 +5635,17 @@ static void TownLossNoteRowsImpl(const std::vector<char>& payload)
         ++g_erRowsIn;
         townrefill::Merge(&g_erLoss, in[i].sid, in[i].row);
         if (in[i].row.refilled != 0) g_erUnsent.erase(in[i].sid);   /* the world server has it */
-        const townrefill::Table::const_iterator m = g_erLoss.find(in[i].sid);
-        const std::map<std::string, TfTown>::iterator r = g_tfRun.find(in[i].sid);
-        if (r != g_tfRun.end() && m != g_erLoss.end() && (m->second.losses != 0 || m->second.refilled != 0))
-        {   /* the town's row shows a loss, or another game's refill: this game's refill of it ends here, nothing is sent */
+        for (std::map<std::string, TfTown>::iterator n = g_tfRun.begin(); n != g_tfRun.end(); )
+        {   /* a row of the name of a town this game is refilling: its own, one by its name alone, or one of a place no town has */
+            const std::map<std::string, TfTown>::iterator r = n++;
+            if (townrefill::TownNamed(r->second.id, townrefill::KeyName(in[i].sid)) == 0) continue;
+            const townrefill::Row m = ErRowOf(r->second.id);
+            r->second.row = m;
+            if (m.losses == 0 && m.refilled == 0) continue;
+            /* the town's row shows a loss, or another game's refill: this game's refill of it ends here, nothing is sent */
             ++g_tfStopped;
-            TfEndTown(r, m->second.losses != 0 ? "stopped: the world server's row now shows a loss (losses=" + N((long long)m->second.losses) + ")"
-                                               : std::string("stopped: the world server's row now shows it refilled"));
+            TfEndTown(r, m.losses != 0 ? "stopped: the world server's row now shows a loss (losses=" + N((long long)m.losses) + ")"
+                                       : std::string("stopped: the world server's row now shows it refilled"));
         }
     }
 }
@@ -5494,9 +5682,9 @@ static void TownRefillCheck(void* town, ErFacts* F)
 {
     if (town == 0 || !g_on || RoleIsSingle()) return;
     if (::GetCurrentThreadId() != g_mainThread) return;
-    char sid[128];
-    if (TownSidPod(town, sid, 128) == 0 || !townrefill::SidOk(sid)) return;
-    const std::string key(sid);
+    townrefill::TownId id;
+    if (ErTownId(town, &id) == 0) return;
+    const std::string& key = id.key;
     const DWORD nowMs = ::GetTickCount();
     townrefill::RefillIn in;
     ErGate G;
@@ -5520,11 +5708,10 @@ static void TownRefillCheck(void* town, ErFacts* F)
         const int r = T2NodesPod(town, 1, g_erHands, kT2Nodes, &total, &budget);   /* 1 = the residents' list, read live - its hands kept for the empty-town detector */
         in.residents = (r == 1) ? total : -1;
         F->listRead = r; F->listTotal = total;
-        if (in.residents == 0) { StoreTownRecordTally(key, &in.tally); in.goneHere = StoreTownGoneThisLaunch(key) + StoreTownGoneUnsent(key); F->tallyRead = 1; }   /* this game's own death-road deletes of the town, which the tally cannot see */
+        if (in.residents == 0) { StoreTownRecordTally(id, &in.tally); in.goneHere = StoreTownGoneThisLaunch(id) + StoreTownGoneUnsent(id); F->tallyRead = 1; }   /* this game's own death-road deletes of the town, which the tally cannot see */
     }
-    const townrefill::Table::const_iterator lr = g_erLoss.find(key);
-    if (lr != g_erLoss.end()) { in.losses = lr->second.losses; in.refilled = lr->second.refilled; }
-    F->looked = 1; F->key = key; F->mine = mine; F->zoneLive = zoneLive ? 1 : 0; F->flagsOk = flagsOk; F->active = active; F->dead = dead;   /* this look, for EmptyTownCheck */
+    { const townrefill::Row lr = ErRowOf(id); in.losses = lr.losses; in.refilled = lr.refilled; }
+    F->looked = 1; F->id = id; F->key = key; F->mine = mine; F->zoneLive = zoneLive ? 1 : 0; F->flagsOk = flagsOk; F->active = active; F->dead = dead;   /* this look, for EmptyTownCheck */
     { const Sector fs = SectorOf(tp[0], tp[2]); F->sx = fs.x; F->sy = fs.y; }
     F->heldMs = (in.held != 0) ? nowMs - S.first : 0;
     F->in = in;
@@ -5606,16 +5793,36 @@ static long long EtHomeWalk(void* town, int* homeLiving, int* copies)
     }
     return walked;
 }
-/* the owed rows naming the town (either kind, the world server's table) and this game's own set-aside work for it (building
-   residents set aside, its first bar roll set aside). Under g_tgLock, as those tables are kept. */
-static void EtOwedCounts(const std::string& sid, int* rows, int* aside)
+/* one owed row or one piece of set-aside work under a town's name: where it stands and the count it adds to */
+struct EtOwedAt { std::string sid; float x, z; int* count; };
+static void EtOwedAdd(std::vector<EtOwedAt>* at, const townrefill::TownId& id, const std::string& sid, float x, float z, int* count)
+{
+    if (townrefill::TownNamed(id, sid) == 0) return;
+    EtOwedAt a; a.sid = sid; a.x = x; a.z = z; a.count = count;
+    at->push_back(a);
+}
+/* the owed rows of the town (either kind, the world server's table) and this game's own set-aside work for it (building residents set
+   aside, its first bar roll set aside): those under its name whose own position is this town's (townrefill::SpotIsTown). The tables are
+   read under g_tgLock, the town list after it. MAIN THREAD */
+static void EtOwedCounts(const townrefill::TownId& id, int* rows, int* aside)
 {
     *rows = 0; *aside = 0;
+    std::vector<EtOwedAt> at;
     TgLockInit(); ::EnterCriticalSection(&g_tgLock);
-    for (owedpop::Table::const_iterator it = g_owed.begin(); it != g_owed.end(); ++it) if (it->second.sid == sid) ++*rows;
-    for (std::map<std::string, T392ResPend>::const_iterator it = g_t392Res.begin(); it != g_t392Res.end(); ++it) if (it->second.sid == sid) ++*aside;
-    if (g_owedBars.find(sid) != g_owedBars.end()) ++*aside;
+    for (owedpop::Table::const_iterator it = g_owed.begin(); it != g_owed.end(); ++it) EtOwedAdd(&at, id, it->second.sid, it->second.x, it->second.z, rows);
+    for (std::map<std::string, T392ResPend>::const_iterator it = g_t392Res.begin(); it != g_t392Res.end(); ++it) EtOwedAdd(&at, id, it->second.sid, it->second.x, it->second.z, aside);
+    for (std::map<std::string, OwedBarLocal>::const_iterator it = g_owedBars.begin(); it != g_owedBars.end(); ++it) EtOwedAdd(&at, id, it->first, it->second.x, it->second.z, aside);
     ::LeaveCriticalSection(&g_tgLock);
+    if (at.empty()) return;
+    std::vector<townrefill::PlacedTown> towns;
+    (void)TownPlacedList(&towns);   /* not read: every row goes by the name */
+    std::map<std::string, townrefill::NamedTowns> named;
+    for (size_t i = 0; i < at.size(); ++i)
+    {
+        std::map<std::string, townrefill::NamedTowns>::iterator n = named.find(at[i].sid);
+        if (n == named.end()) { n = named.insert(std::make_pair(at[i].sid, townrefill::NamedTowns())).first; townrefill::TownsNamed(towns, at[i].sid, &n->second); }
+        if (townrefill::SpotIsTown(towns, n->second, id, at[i].sid, at[i].x, at[i].z) != 0) ++*at[i].count;
+    }
 }
 /* the town's groups queued, or watched, for the engine's group rebuild (towns2 keeps them by the town's printed name). MAIN THREAD */
 static int EtRebuildQueued(const std::string& tn)
@@ -5659,13 +5866,13 @@ static int EmptyTownCheck(void* town, const ErFacts& F)
     if (ok == 0) { const int u = emptytown::Decide(f); EtCount(u); return u; }
     f.townDead = F.dead;
     townrefill::Tally t = F.in.tally;
-    if (F.tallyRead == 0) StoreTownRecordTally(F.key, &t);   /* the refill check reads it only for a town with an empty residents list */
+    if (F.tallyRead == 0 && f.listLiving == 0 && f.homeLiving == 0) StoreTownRecordTally(F.id, &t);   /* the refill check reads it only for a town with an empty residents list; a town with living people is not empty whatever its records say */
     f.recLiving = t.living; f.recPlacedHere = t.placedHere; f.recWaitingHere = t.waitingHere; f.recElsewhere = t.elsewhere;
     f.recUnplaceable = t.unplaceable; f.recCreateFailed = t.createFailed; f.recDeleted = t.deleted;
-    f.goneThisLaunch = StoreTownGoneThisLaunch(F.key);
-    EtOwedCounts(F.key, &f.owedRows, &f.aside);
+    f.goneThisLaunch = StoreTownGoneThisLaunch(F.id);
+    EtOwedCounts(F.id, &f.owedRows, &f.aside);
     f.barPend = BarPendHas(town) ? 1 : 0;
-    f.noteHeld = (StoreTownPeoplePending(F.key.c_str(), F.sx, F.sy, 0, 0) == townpending::kTownHeld) ? 1 : 0;
+    f.noteHeld = (StoreTownPeoplePending(F.id.shown.c_str(), F.sx, F.sy, 0, 0) == townpending::kTownHeld) ? 1 : 0;
     char nm[96]; if (RcTownNamePod(town, nm, 96) == 0) std::strcpy(nm, "?");
     f.rebuildQueued = EtRebuildQueued(RfStr(nm));
     f.loss = (F.in.losses > 0) ? 1 : 0;
@@ -5704,11 +5911,11 @@ static void TownFillStart(void* town, const ErFacts& F, int verdict)
     if (force == 0 && townrefill::FillStart(F.decide, verdict == emptytown::kUnexplained ? 1 : 0, g_tfRun.count(F.key) != 0 ? 1 : 0) == 0) return;
     ErSeen& S = g_erSeen[F.key];
     if (force == 0 && S.nothing != 0) return;   /* this hold already found nothing to fill */
-    static void* list[4096];   /* MAIN THREAD only */
+    static BuildingList list;   /* MAIN THREAD only */
     int trunc = 0;
-    const int n = LoadedBuildings(list, 4096, 0, &trunc);
-    if (trunc != 0 || n >= 4096) { ++g_tfListFull; return; }
-    TfTown T; T.sx = F.sx; T.sy = F.sy; T.force = force;
+    const int n = LoadedBuildings(&list, 0, &trunc);
+    if (trunc != 0) { ++g_tfListFull; return; }
+    TfTown T; T.id = F.id; T.row.losses = F.in.losses; T.row.refilled = F.in.refilled; T.sx = F.sx; T.sy = F.sy; T.force = force;
     { char nm[96]; if (RcTownNamePod(town, nm, 96) == 0) std::strcpy(nm, "?"); T.name = RfStr(nm); }
     for (int i = 0; i < n; ++i)
     {
@@ -5781,18 +5988,20 @@ static void T392RepairEmpty(void* town, const std::string& sid)
 {
     if (town == 0 || sid.empty() || ::GetCurrentThreadId() != g_mainThread || EngineWritesBlocked()) return;
     const DWORD nowMs = ::GetTickCount();
+    townrefill::TownId id;
+    if (ErTownId(town, &id) == 0) return;
     ErGate G;
-    ErTownGate(town, sid, nowMs, &G);   /* the town refill's own gate */
+    ErTownGate(town, id.key, nowMs, &G);   /* the town refill's own gate */
     if (townrefill::TownGateOpen(G.held, G.settled, G.ready) == 0) { ++g_t392RepairGateShut; return; }
-    ErSeen& S = g_erSeen[sid];
+    ErSeen& S = g_erSeen[id.key];
     if (S.repairLook != 0 && (int)(nowMs - S.repairLook) < 0) return;   /* one repair look per town per kErLookMs; the live state is read again then */
     S.repairLook = nowMs + kErLookMs;
     const Sector ts = SectorOf(G.tp[0], G.tp[2]);
-    static void* list[4096];   /* MAIN THREAD only */
+    static BuildingList list;   /* MAIN THREAD only */
     int trunc = 0;
-    const int n = LoadedBuildings(list, 4096, 0, &trunc);   /* every loaded zone: a town can reach across a sector border; only this town's buildings are kept below */
+    const int n = LoadedBuildings(&list, 0, &trunc);   /* every loaded zone: a town can reach across a sector border; only this town's buildings are kept below */
     if (n < 0) return;   /* the zone list could not be read: the next look reads it again */
-    if (trunc != 0 || n >= 4096) { ++g_t392RepairListFull; return; }
+    if (trunc != 0) { ++g_t392RepairListFull; return; }
     std::map<std::string, void*> mine;
     for (int i = 0; i < n; ++i)
     {
@@ -5808,18 +6017,17 @@ static void T392RepairEmpty(void* town, const std::string& sid)
     TgLockInit(); ::EnterCriticalSection(&g_tgLock);
     {
         std::string after;
-        { const std::map<std::string, std::string>::const_iterator c = g_t392RepairCursor.find(sid); if (c != g_t392RepairCursor.end()) after = c->second; }
+        { const std::map<std::string, std::string>::const_iterator c = g_t392RepairCursor.find(id.key); if (c != g_t392RepairCursor.end()) after = c->second; }
         const std::map<std::string, void*>::const_iterator start = after.empty() ? mine.begin() : mine.upper_bound(after);
         for (std::map<std::string, void*>::const_iterator it = start; it != mine.end() && (int)keys.size() < kT392RepairPerCheckup; ++it) { keys.push_back(it->first); blds.push_back(it->second); }
         for (std::map<std::string, void*>::const_iterator it = mine.begin(); it != start && (int)keys.size() < kT392RepairPerCheckup; ++it) { keys.push_back(it->first); blds.push_back(it->second); }
-        if (!keys.empty()) g_t392RepairCursor[sid] = keys.back();
+        if (!keys.empty()) g_t392RepairCursor[id.key] = keys.back();
         asideBefore = g_t392AsideTowns.count(sid) != 0 ? 1 : 0;   /* set aside by this game this session, or an owed row of the town in the world server's table */
         for (owedpop::Table::const_iterator o = g_owed.begin(); o != g_owed.end() && asideBefore == 0; ++o) if (o->second.sid == sid) asideBefore = 1;
     }
     ::LeaveCriticalSection(&g_tgLock);
-    int townLoss = 0;
-    { const townrefill::Table::const_iterator lr = g_erLoss.find(sid); if (lr != g_erLoss.end() && lr->second.losses > 0) townLoss = 1; }
-    if (StoreTownGoneThisLaunch(sid) + StoreTownGoneUnsent(sid) > 0) townLoss = 1;
+    int townLoss = ErRowOf(id).losses > 0 ? 1 : 0;
+    if (StoreTownGoneThisLaunch(id) + StoreTownGoneUnsent(id) > 0) townLoss = 1;
     for (size_t i = 0; i < keys.size(); ++i)
     {
         void* const b = blds[i];
@@ -5845,8 +6053,8 @@ static void T392RepairEmpty(void* town, const std::string& sid)
         if (owedpop::T392MayRepairEmpty(heldLive, populatable, has, owedRow, entry, recordsHome, noteHolds, townLoss, repairedBefore, asideBefore) == 0)
         {
             ++g_t392RepairRefused;
-            if (has != 1 && g_t392RepairRefusedLogged.insert(sid).second)   /* a building with residents is the normal case: not said */
-                DebugLog("[TOWN] repair kind=residents town=" + sid + " building=" + keys[i] + " result=not-repaired (first of this town this session)"
+            if (has != 1 && g_t392RepairRefusedLogged.insert(id.key).second)   /* a building with residents is the normal case: not said */
+                DebugLog("[TOWN] repair kind=residents town=" + sid + " building=" + keys[i] + " result=not-repaired (first of this town this session) placed=" + id.key
                          + " heldLive=" + N((long long)heldLive) + " populatable=" + N((long long)populatable) + " has=" + N((long long)has)
                          + " owedRow=" + N((long long)owedRow) + " entry=" + N((long long)entry) + " recordsHome=" + N((long long)recordsHome)
                          + " noteHolds=" + N((long long)noteHolds) + " townLoss=" + N((long long)townLoss) + " repairedBefore=" + N((long long)repairedBefore)
@@ -5866,12 +6074,12 @@ static void T392RepairEmpty(void* town, const std::string& sid)
         }
         T392ResRecord(keys[i].c_str(), sid.c_str(), bp[0], bp[2]);
         TgLockInit(); ::EnterCriticalSection(&g_tgLock);
-        { const std::map<std::string, T392ResPend>::iterator e = g_t392Res.find(keys[i]); if (e != g_t392Res.end()) { e->second.stateAtLoad = 1; e->second.reopen = 1; } }   /* its row goes up as REOPEN */
+        { const std::map<std::string, T392ResPend>::iterator e = g_t392Res.find(keys[i]); if (e != g_t392Res.end()) { e->second.stateAtLoad = 1; e->second.reopen = 1; e->second.town = id.key; } }   /* its row goes up as REOPEN */
         g_t392Repaired.insert(keys[i]);
         ::LeaveCriticalSection(&g_tgLock);
         ++g_t392RepairSetAside;
         if (const int sw_qd = (++g_t392RepairLines, QuietLogDecide(&s_rlT392RepairLines, "[TOWN] repair kind", LogKeyOf(sid), LogKeyText(sid))))
-            RateLogOut(sw_qd, "[TOWN] repair kind=residents town=" + sid + " building=" + keys[i] + " result=set-aside why=empty-nothing-owed"
+            RateLogOut(sw_qd, "[TOWN] repair kind=residents town=" + sid + " building=" + keys[i] + " result=set-aside why=empty-nothing-owed placed=" + id.key
                      + " repairOldWorlds=" + N((long long)owedpop::kT392RepairOldWorlds)
                      + " (its REOPEN goes now - the world server judges it live and may lift a filled mark - and a later check-up offers it; first 40, residentsRepaired[...] counts all)");
     }
@@ -5883,10 +6091,10 @@ static void TfEndTown(const std::map<std::string, TfTown>::iterator& it, const s
     g_tfRun.erase(it);
 }
 /* the town is refilled here: marked in this game's copy of its row, and REFILLED waits to go (ErSendUnsent) with this world's stamp */
-static void TfMarkRefilled(const std::string& sid)
+static void TfMarkRefilled(const std::string& key)
 {
-    townrefill::MarkRefilled(&g_erLoss, sid);
-    g_erUnsent[sid] = StoreWorldStamp();
+    townrefill::MarkRefilled(&g_erLoss, key);
+    g_erUnsent[key] = StoreWorldStamp();
 }
 /* the town's refill stops on verdict v (townrefill::FillStops). A stop because this game no longer holds the area, after a building
    was filled, marks the town refilled and sends REFILLED (townrefill::FillStopDone): those buildings' people exist. */
@@ -5926,12 +6134,12 @@ static void TownFillTick()
     std::map<std::string, TfTown>::iterator it = g_tfRun.upper_bound(g_tfCursor);
     if (it == g_tfRun.end()) it = g_tfRun.begin();
     g_tfCursor = it->first;
-    const std::string sid = it->first;
+    const std::string sid = it->first;   /* the town's key */
     TfTown& T = it->second;
     townrefill::FillIn base;
     base.held = TfAreaHeld(T.sx, T.sy);
-    { const townrefill::Table::const_iterator lr = g_erLoss.find(sid); if (lr != g_erLoss.end()) { base.losses = lr->second.losses; base.refilled = lr->second.refilled; } }
-    base.goneHere = StoreTownGoneThisLaunch(sid) + StoreTownGoneUnsent(sid);
+    base.losses = T.row.losses; base.refilled = T.row.refilled;
+    base.goneHere = StoreTownGoneThisLaunch(T.id) + StoreTownGoneUnsent(T.id);
     {
         const int v0 = townrefill::FillBuilding(base);   /* the town's own facts first: a stop needs no building */
         if (townrefill::FillStops(v0)) { ++g_tfVerdict[v0]; TfStopTown(it, v0); return; }
@@ -5956,8 +6164,10 @@ static void TownFillTick()
         void* const town = TownOfBuilding(b);
         townrefill::FillIn in = base;
         int active = 0, dead = 0;
-        char tsid[128];
-        if (town == 0 || TownSidPod(town, tsid, 128) == 0 || sid != tsid) { ++g_tfGone; T.left.erase(T.left.begin() + T.cursor); continue; }   /* the key now names no town's building, or another town's */
+        townrefill::TownId cur;
+        if (ErTownId(town, &cur) == 0 || cur.key != sid) { ++g_tfGone; T.left.erase(T.left.begin() + T.cursor); continue; }   /* the key now names no town's building, or another town's */
+        if (cur.shown != T.id.shown) { T.row = ErRowOf(cur); in.losses = T.row.losses; in.refilled = T.row.refilled; }   /* the rows under its new name count from this building on */
+        T.id = cur;   /* the name it shows now: the town may have changed to another version since the refill began */
         if (T2TownFlagsPod(town, &active, &dead) == 0 || active == 0) in.held = 0;   /* the town is out of loaded range here */
         if (TfBuildingPod(b, town, &in.owner, &in.populatable) == 0) in.populatable = -1;
         float bp[3] = { 0, 0, 0 };
@@ -6149,7 +6359,8 @@ static void RefillReport()
              + " squadsAsked=" + N(g_rfSquadsAsked) + " full=" + N(g_rfFull) + " owed=" + N(g_rfOwed) + " owedDeferred=" + N(g_rfOwedDeferred) + " armedNoPend=" + N(g_rfArmedNoPend) + " settling=" + N(g_rfSettling) + " liveEmpty=" + N(g_rfLiveEmpty)
              + " noList=" + N(g_rfNoList) + " noClock=" + N(g_rfNoClock) + " offThread=" + N(g_rfOffThread) + " rows=" + N((long long)g_rfTable.size())
              + " rowsIn=" + N(g_rfRowsIn) + " rowsBad=" + N(g_rfRowsBad) + " unsent=" + N((long long)g_rfUnsent.size()) + " resent=" + N(g_rfResent)
-             + " forcedPending=" + N((long long)g_rfForced.size()) + " hook=" + N(g_rfHooked ? 1 : 0) + " linesDropped=" + N(g_rfLinesDropped));
+             + " forcedPending=" + N((long long)g_rfForced.size()) + " hook=" + N(g_rfHooked ? 1 : 0) + " linesDropped=" + N(g_rfLinesDropped)
+             + " lastFillAhead=" + N(g_rfAhead));
     /* refill3 (T382: forcedPending=1 for 400 s and nothing said why): every pending `refill now` target, with the last reason */
     int shown = 0;
     for (std::set<std::string>::const_iterator f = g_rfForced.begin(); f != g_rfForced.end() && shown < 8; ++f, ++shown)
@@ -6168,6 +6379,7 @@ static void RefillReport()
 static void RefillTeardown()
 {
     g_rfSeen.clear();   /* a hold belongs to the world that loaded the town */
+    g_rfAheadSaid.clear(); g_rfPlant.clear();
     g_rfForcedWhy.clear();   /* refill3: the reasons belong to that world too (the targets stay, as before) */
     TgLockInit(); ::EnterCriticalSection(&g_tgLock); g_rfFresh.clear(); g_rfListLen.clear(); ::LeaveCriticalSection(&g_tgLock);
 }
@@ -6184,6 +6396,7 @@ int TownGenTownPopId(void* town, std::string* tid)
     return 1;
 }
 
+int TownGenTownLives(void* town) { int active = 0, dead = 0; return (town != 0 && T2TownFlagsPod(town, &active, &dead) == 1 && dead == 0) ? 1 : 0; }   /* towngen.h */
 void RaidRollInstall(uintptr_t base);   /* T-1122 roller: below, at the end of this namespace */
 void InstallTownGen()
 {
@@ -6236,8 +6449,35 @@ static std::string PerTownCounts()
     ::LeaveCriticalSection(&g_tgLock);
     return s;
 }
+/* PROBE-START: P385 */
+#ifdef SW_DEV_BUILD
+void P385StateSay(const std::string& tag, int all)   /* towngen.h */
+{
+    if (::GetCurrentThreadId() != g_mainThread) return;
+    std::vector<void*> camps;
+    CampTownsHere(&camps);
+    long long written = 0, notLoaded = 0, unread = 0;
+    for (size_t i = 0; i < camps.size(); ++i)
+    {
+        swlair::Facts f; std::string names;
+        if (P385Read(camps[i], &f, &names, 0) == 0) { ++unread; continue; }
+        if (all == 0 && f.squads == 0 && ZoneLoadedSectorTri(f.sx, f.sy) != 1) { ++notLoaded; continue; }
+        DebugLog(swlair::StateLine(tag, P385Text(camps[i], f, names)));
+        ++written;
+    }
+    DebugLog("[LAIR] state " + tag + " end camps=" + N((long long)camps.size()) + " written=" + N(written) + " notLoaded=" + N(notLoaded) + " unread=" + N(unread)
+             + " asks[seen,made,written,unread]=" + N(g_p385Asked) + "," + N(g_p385Made) + "," + N(g_p385Written) + "," + N(g_p385Unread));
+}
+#endif
+/* PROBE-END: P385 */
 void ReportTownGen()
 {
+    /* PROBE-START: P385 */
+#ifdef SW_DEV_BUILD
+    P385StateSay("report", 0);
+#endif
+    /* PROBE-END: P385 */
+    DebugLog(StoreSquadHoldReport());   /* T-1657: [STORE] REPORT squadHold */
     RecruitReport();   /* recruit3: [RECRUIT] REPORT */
     RefillReport();   /* refill1: [REFILL] REPORT */
     Towns2Report();   /* towns2: [TOWNS2] REPORT */
@@ -6280,7 +6520,7 @@ void ReportTownGen()
              + " residentsGroupFaultGivenUp=" + N(g_t798GroupFaultGivenUp) + " cached[linked]=" + N((long long)g_linkedCached)
              + " mainThread=" + N((long long)g_mainThread) + (g_mainThreadFromTick ? "(tick)" : "(preload)") + " barFlies[seen=leverOff+noTown+readFault+allowed+refused+refusedUnlinked; off; drainFault; drainOddCount; budgetEntriesDropped(each 0..N squads)]=" + N(g_barFliesSeen) + "=" + N(g_barFliesLeverOff) + "+" + N(g_barFliesNoTown) + "+" + N(g_barFliesReadFault) + "+" + N(g_barFliesAllowed) + "+" + N(g_barFliesRefused) + "+" + N(g_barFliesRefusedUnlinked) + " deferredNotDrained=" + N(g_barFliesDeferred) + ";" + N(g_barFliesOff) + ";" + N(g_barFliesDrainFault) + ";" + N(g_barFliesDrainOdd) + ";" + N(g_barFliesDropped) + PerTownCounts()
              + " repairReopen[sent,stored,refused,full]=" + N(g_repairReopenSent) + "," + N(g_repairReopenAccepted) + "," + N(g_repairReopenRefused) + "," + N(g_repairReopenFull)
-             + "  |  seen = leverOff + noTown + refusedUnlinked + unlinkedAllowed + readFault + noLease + refusedNoLease + allowed + refused + t392 squadsSetAside; offThread spans ALL buckets, off[] only the six lease ones; sum(refused[...]) = refused + refusedNoLease + refusedUnlinked + barFlies refused + barFlies refusedUnlinked (creations and bar passes mixed; keys reset per world, totals never)."
+             + "  |  seen = leverOff + refusedUnlinked + unlinkedAllowed + readFault + noLease + refusedNoLease + allowed + refused + t392 squadsSetAside + pending[refused] + the wandering groups refused (noTown is not in it: those are counted again where they end); offThread spans ALL buckets, off[] only the six lease ones; sum(refused[...]) = refused + refusedNoLease + refusedUnlinked + barFlies refused + barFlies refusedUnlinked + pending[refused] + pending[barFliesDeferred] (creations and bar passes mixed; keys reset per world, totals never)."
                "  THE RULE: the three towngen* numbers are the whole rule, and THEIR UNIT IS CREATION DECISIONS,"
                " NOT PEOPLE - a town-squad creation and one whole bar-resident pass each count 1, and the two gates are"
                " mixed in all three, exactly as sum(refused[...]) below already mixes them. towngenHolderGenerated is every"
@@ -7173,6 +7413,22 @@ static const raidcamprec::RaidCampRec* RcViewOf(const std::string& id)
     std::map<std::string, RcRow>::const_iterator it = g_rcRec.find(id);
     return it != g_rcRec.end() ? raidcamprec::RcView(it->second.k) : 0;
 }
+/* T-1724: a target key with its outpost resolved (onebase.h): a raid on an outpost that stands in for another one is a raid on that base */
+static std::string RcKeyNow(const std::string& key)
+{
+    const unsigned int id = raidcamprec::RcOutpostOfKey(key);
+    return id != 0 ? raidcamprec::RcOutpostKey(coop::TlResolve(id)) : key;
+}
+/* 1 = a raid under way or waiting (any raiders, any game's record) is aimed at outpost id itself */
+static int RcOutpostTargeted(unsigned int id)
+{
+    for (std::map<std::string, RcRow>::const_iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
+    {
+        const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
+        if (v != 0 && raidcamprec::RcBusy(*v) != 0 && id != 0 && raidcamprec::RcOutpostOfKey(v->targetKey) == id) return 1;
+    }
+    return 0;
+}
 /* THE BUSY TESTS (step 4): a live or WAITING record (T-1555 queued campaigns: RcBusy) of these raiders holds this target town - record name tsid, key tkey, owner slot towner
    (raidcamprec.h RcSameTarget, the world server's claim asks the same) - not `except` / this owner's base */
 /* promotingMe (T-1555 queued campaigns review fold M1): this game's slot when the start is the promotion of its own queued entry - the
@@ -7183,8 +7439,12 @@ static int RcHeldLive(const std::string& fsid, const std::string& tsid, const st
     {
         const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
         if (it->first != except && v != 0 && raidcamprec::RcBusy(*v) != 0
-            && raidcamprec::RcSameTarget(v->faction, v->target, v->targetKey, v->targetOwner, fsid, tsid, tkey, towner) != 0
-            && raidcamprec::RcHoldsStart(*v, fsid, tsid, tkey, towner, promotingMe) != 0) return 1;
+            && raidcamprec::RcSameTarget(v->faction, v->target, RcKeyNow(v->targetKey), v->targetOwner, fsid, tsid, RcKeyNow(tkey), towner) != 0)
+        {
+            raidcamprec::RaidCampRec now(*v);
+            now.targetKey = RcKeyNow(v->targetKey);
+            if (raidcamprec::RcHoldsStart(now, fsid, tsid, RcKeyNow(tkey), towner, promotingMe) != 0) return 1;
+        }
     }
     return 0;
 }
@@ -7486,11 +7746,12 @@ static void* RqTownOfKey(const std::string& key, const std::string& sid, float t
     std::vector<void*> towns(4096);
     const int n = BdEveryTownPod(&towns[0], (int)towns.size());
     void* best = 0; float bestD = 200.0f * 200.0f;
+    const std::string nowKey = RcKeyNow(key);   /* T-1724: the outpost its target stands in for, when the target's own town is gone */
     for (int i = 0; i < n; ++i)
     {
         std::string ts, tk; int to = -1; float x = 0.0f, z = 0.0f;
         if (RqTownKeyOf(towns[i], &ts, &tk, &to, &x, &z) == 0) continue;
-        if (!key.empty()) { if (tk == key) return towns[i]; continue; }
+        if (!key.empty()) { if (tk == key) return towns[i]; if (best == 0 && tk == nowKey) best = towns[i]; continue; }
         const float d = (x - tx) * (x - tx) + (z - tz) * (z - tz);
         if (ts == sid && d <= bestD) { best = towns[i]; bestD = d; }
     }
@@ -7599,7 +7860,7 @@ static void RqTake(void* wm, const RqEnt& e, const char* road)
         const int same = raidcamprec::RcSameQueue(*v, f.fsid, f.kind, f.tsid, f.tkey, f.towner);
         if (same != 0 && raidcamprec::RcQueueEntryMatches(*v, qserial, e.due) != 0 && exact.empty()) { exact = it->first; exPh = v->phase; exMe = v->writerSlot == me ? 1 : 0; continue; }   /* review fold M3: the serial, and the id's due <= the entry's due <= the record's (push-backs move it later) */
         if (raidcamprec::RcPromoteMatch(*v, me, f.fsid, f.kind, f.tsid, f.tkey, f.towner) != 0 && mine.empty()) { mine = it->first; continue; }
-        if (raidcamprec::RcBusy(*v) != 0 && v->writerSlot != me && raidcamprec::RcSameTarget(v->faction, v->target, v->targetKey, v->targetOwner, f.fsid, f.tsid, f.tkey, f.towner) != 0) heldOther = 1;
+        if (raidcamprec::RcBusy(*v) != 0 && v->writerSlot != me && raidcamprec::RcSameTarget(v->faction, v->target, RcKeyNow(v->targetKey), v->targetOwner, f.fsid, f.tsid, RcKeyNow(f.tkey), f.towner) != 0) heldOther = 1;
     }
     const int d = raidcamprec::RcWaitLocalDecide(exact.empty() ? 0 : 1, exPh, exMe, mine.empty() ? 0 : 1, heldOther);
     if (d == raidcamprec::kWlDrop)
@@ -9039,11 +9300,11 @@ namespace coop {
 void* TownGenResidentBuildingOf(void* town)
 {   /* T-1590 H-T1590-obsolete TEST-ONLY read: see towngen.h */
     if (town == 0) return 0;
-    static void* list[4096];   /* MAIN THREAD only */
+    static BuildingList list;   /* MAIN THREAD only */
     int trunc = 0;
-    const int n = LoadedBuildings(list, 4096, 0, &trunc);
+    const int n = LoadedBuildings(&list, 0, &trunc);
     void* busy = 0; int fit = 0;
-    for (int i = 0; i < n && i < 4096; ++i)
+    for (int i = 0; i < n; ++i)
     {
         if (TownOfBuilding(list[i]) != town) continue;
         int ow = 1, pp = 0;
@@ -9069,6 +9330,7 @@ namespace coop { int TownGenPlayerHouseSkip(void* building, int rerun) { return 
 namespace coop { int TownGenBuyHeld(void* building) { return T805BuyHeld(building); } }   /* see towngen.h */
 namespace coop { int TownGenBuyHeldGroups(void** out, int cap) { return T805BuyHeldGroups(out, cap); } }   /* see towngen.h */
 namespace coop { void TownGenResidentsDone(int ran) { T392ResidentsDone(ran); } }
+namespace coop { int TownGenRaidOnOutpost(unsigned int id) { return RcOutpostTargeted(id); } }   /* T-1724: see towngen.h */
 namespace coop { std::string TownFillLever(const std::string& arg) { return TownFillLeverImpl(arg); } }   /* see towngen.h */
 namespace coop { std::string TownPopLever(const std::string& arg) { return TownPopLeverImpl(arg); } }   /* see towngen.h */
 namespace coop { void TownLossReset() { TownLossResetImpl(); } void TownLossNoteRows(const std::vector<char>& payload) { TownLossNoteRowsImpl(payload); } }   /* see towngen.h */
@@ -9137,7 +9399,16 @@ std::string RefillCommand(const std::string& args)
     if (a.empty())
         return "ok refill checks=" + N(g_rfChecks) + " toppedUp=" + N(g_rfToppedUp) + " addedPeople=" + N(g_rfAddedPeople) + " usualRecorded=" + N(g_rfUsualRecorded)
                + " rows=" + N((long long)g_rfTable.size()) + " forcedPending=" + N((long long)g_rfForced.size()) + " hook=" + N(g_rfHooked ? 1 : 0);
-    if (a.compare(0, 3, "now") != 0 || (a.size() > 3 && a[3] != ' ' && a[3] != '\t')) return "error refill: refill [now <town stringID or name>]";
+    if (a.compare(0, 6, "ahead ") == 0)   /* TEST: a last fill stamped ahead of the clock, as a game on a faster clock left it */
+    {
+        char* end = 0;
+        const double h = std::strtod(a.c_str() + 6, &end);
+        while (*end == ' ' || *end == '\t') ++end;
+        if (!(h > 0.0 && h <= 10000.0) || *end == 0) return "error refill: refill ahead <hours, up to 10000> <town stringID or name>";
+        g_rfPlant[RfLower(std::string(end))] = h;
+        return "ok refill ahead '" + std::string(end) + "' - its last fill is stamped at its next check-up on the game that holds it";
+    }
+    if (a.compare(0, 3, "now") != 0 || (a.size() > 3 && a[3] != ' ' && a[3] != '\t')) return "error refill: refill [now <town stringID or name> | ahead <hours> <town>]";
     std::string town = a.substr(3);
     while (!town.empty() && (town[0] == ' ' || town[0] == '\t')) town.erase(0, 1);
     if (town.size() >= 2 && (town[0] == '\'' || town[0] == '"') && town[town.size() - 1] == town[0]) town = town.substr(1, town.size() - 2);

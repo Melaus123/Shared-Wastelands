@@ -107,6 +107,15 @@ inline int HireDoneToEveryGame(int taken, int joined)
     return (taken != 0 || joined != 0) ? 1 : 0;
 }
 
+/* WHOSE SQUAD A RECRUIT'S COPY JOINS. The squad of the hirer's own copy, only while that copy is in the faction the recruit's copy is
+   put in; 0 = no squad named, the engine makes one of that faction. The hirer named can be a fellow recruit whose own DONE is still on
+   its way: his copy stands in his old faction's squad, and a person in a squad of another faction crashes the engine when his cage's
+   area unloads (it takes the sleeping squad off the person's faction's list, not off its own). */
+inline int HireJoinsHirerSquad(int hirerCopyHere, int hirerCopyInTargetFaction)
+{
+    return (hirerCopyHere != 0 && hirerCopyInTargetFaction != 0) ? 1 : 0;
+}
+
 /* Nothing is written on a refusal. */
 inline int DecodeHire(const char* p, size_t size, HireMsg* out)
 {

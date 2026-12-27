@@ -557,7 +557,7 @@ void SoakTick()
     // measurement and wrong about what it meant, which is why the fix belongs here rather than in
     // the threshold. F333 introduced exactly the gate this needed and did not apply it.
     // F337 - and the gate is "running now", not "has ever run" - see the note at the top.
-    if (g_gameplayRunning)
+    if (GameplayRunning())
     {
         long long act = WorldActivityTotal();
         if (act != g_lastActivity)
@@ -703,7 +703,7 @@ void SoakTick()
         // replicated character, so the detection is free - only the send is new. A knockout that
         // lasts 9 ms is carried by this and by nothing else we have.
         if ((prone != w->lastProne || dead != w->lastDead) && net::IsUidMine(uid))
-            StatePushReliable(uid);   // T-540 fold 1 R1: an edge (a wake, a play dead) must reach the copy - its knockout hold waits on it
+            StatePush(uid);   // T-540 fold 1 R1: an edge (a wake, a play dead) must reach the copy - its knockout hold waits on it
 
         if (prone != w->lastProne)
         {
@@ -835,7 +835,10 @@ void SoakRefreshRunning()
     g_gameplayRunning = (f != g_lastFramesSeen);
     g_lastFramesSeen  = f;
 }
-bool GameplayRunning() { return g_gameplayRunning; }
+int StoreAtReturnTitle();   /* store.h */
+/* at the title another mod's return to the main menu shows, the emptied world's frames go on: no world is running there. Asked here and
+   not kept in the flag, so it holds from the moment the leave is made, for the rest of that frame too */
+bool GameplayRunning() { return g_gameplayRunning && StoreAtReturnTitle() == 0; }
 /* T-251 (H-OVL-COLD) - see soak.h. */
 int SimulationStopped() { return (g_lastPaused >= 0 && g_stopSampleFrame == g_frame) ? g_lastPaused : -1; }
 

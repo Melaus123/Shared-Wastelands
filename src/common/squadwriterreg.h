@@ -33,6 +33,13 @@
                         for the area. Both carry the generation the game last learned (0 = none); it is not judged - a game learns a
                         generation only from answers to its own messages, so it is out of date after every hand-over, and the live rule
                         above decides every take.
+     the ask          - a take that asks 'am I still the registered writer?': yes to the registered writer, refused to any other game.
+     about to run     - a KEEP take or an ask can carry the mark kWillRun: the sender has the squad awake with people it runs as soon as
+                        it is told yes. It is judged as the plain take is, but a yes counts the sender as running the squad from that
+                        moment, as its RUNS take does: another game's later take is refused and every game is told. It ends as a running
+                        writer's does: a release, its delete, its link closing. A game runs a squad's people only under such a yes or a RUNS
+                        take's; a person listed in ANOTHER squad's record (caged, or split off at a wake) still takes his number under
+                        a plain yes, for no copy of that squad stands here to let it go again.
      another game's full write or delete - taken over when the writer is away or is only a keeper (the roads that send them ask the
                         game's own rules first: they write a squad whose people that game runs).
      position notes   - the off-screen authority's sleeping-position notes are taken only while nobody holds the area of the squad's
@@ -44,7 +51,7 @@
                         refusal and answers with a take when it runs or keeps the squad (its later writes are judged here).
 
    THE WIRE, on the world-server link, protocol 122 (store_main.cpp's enum; store.cpp kStoreMsgSquad*):
-     84 SQUAD_TAKE    up   {u32 len, id bytes, u32 seenGen, u8 basis} - basis 1 RUNS, 2 KEEP.
+     84 SQUAD_TAKE    up   {u32 len, id bytes, u32 seenGen, u8 basis} - basis 1 RUNS, 2 KEEP, 3 the ask; 2 and 3 also with bit 16 (kWillRun).
      85 SQUAD_WRITER  down {u32 len, id bytes, u8 verdict, u8 kind, i32 writerSlot, u32 gen, u64 seq} - the answer to a TAKE (taken or refused),
                       to every refused RECORD / RECORD_GONE / DELETED_BITS number of a squad record, and ASK_AGAIN (verdict 20, kind
                       RELEASE) to each game refused since the writer released the squad or left. After a refusal of a write the world
@@ -65,7 +72,7 @@
 
 namespace sqwreg {
 
-const unsigned kProtocol = 227u;          /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries SQUAD_TAKE, SQUAD_WRITER (its answers and its writer notes) and SQUAD_RELEASE (146: its id "*" is the re-claim batch's end mark, T-1269) */
+const unsigned kProtocol = 231u;          /* 231: T-1724 (one base, one outpost for a faction) - an outpost row of the SHOW carries the outpost it stands in for (baseshow.h ShowRow into). 230 (unreleased): WORLD_SAVE (118, worldsave.h) and the WELCOME's word that the world went back (storelink.h kWelcomeWentBack). 229 (0.5.2; 228 = a copy of 0.5.2 taken back before its release, refused): the shell of a squad's set may carry the home camp's own list key (ownrec.h kRecHomeCampKey) - a world server or game of 227 refuses such a shell. 227 (0.5.0): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries SQUAD_TAKE, SQUAD_WRITER (its answers and its writer notes) and SQUAD_RELEASE (146: its id "*" is the re-claim batch's end mark, T-1269) */
 
 
 
@@ -79,6 +86,14 @@ const size_t kIdMax = 256;                /* a world id longer than this is not 
 enum { kKindFull = 0, kKindPosition = 1, kKindDelete = 2, kKindDiscard = 3, kKindTake = 4, kKindRelease = 5 };
 /* a take's reason */
 enum { kBasisNone = 0, kBasisRuns = 1, kBasisKeep = 2, kBasisAsk = 3 };   /* kBasisAsk: 'am I still the registered writer?' - answered, never a take-over (Judge) */
+/* the mark a KEEP take or an ask carries when its sender has the squad awake with people it runs as soon as it is told yes */
+const int kWillRun = 0x10;
+/* the rule a take is judged by: its basis without the mark */
+inline int BasisRule(int basis) { return basis & ~kWillRun; }
+/* 1 = a yes to this take makes its sender the game running the squad: a RUNS take, or a KEEP take or an ask with the mark */
+inline int BasisRuns(int basis) { return (basis == kBasisRuns || basis == (kBasisKeep | kWillRun) || basis == (kBasisAsk | kWillRun)) ? 1 : 0; }
+/* the basis as sent: the mark goes on a KEEP take or an ask of a game about to run the squad's people (willRun: WillRun) */
+inline int TakeBasisWire(int basis, int willRun) { return (willRun != 0 && (basis == kBasisKeep || basis == kBasisAsk)) ? (basis | kWillRun) : basis; }
 /* the verdicts: 1-4 take the write, 10-12 refuse it; 20 is the ask-again note (neither) */
 enum { kSwTaken = 1, kSwWriter = 2, kSwTakeover = 3, kSwNoHolderPos = 4,
        kSwRefuseNotWriter = 10, kSwRefuseOldGen = 11, kSwRefusePos = 12, kSwHoldDelete = 13, kSwAskAgain = 20 };   /* 11: no longer judged, the value kept on the wire; 13: kept by the world server, never sent */
@@ -243,12 +258,13 @@ inline int Judge(const JudgeIn& in)
     }
     if (in.kind == kKindTake)
     {
-        if (in.basis == kBasisAsk) return (in.sender >= 0 && in.registered != 0 && in.sender == in.writer) ? kSwWriter : kSwRefuseNotWriter;   /* the ask: the registered writer is told it still is (no mark moves); any other game is refused - never a take-over, never a keeper */
-        if (in.sender < 0 || (in.basis != kBasisRuns && in.basis != kBasisKeep)) return kSwRefuseNotWriter;
+        const int rule = BasisRule(in.basis);   /* about to run its people or not, a take is judged alike; what a yes does to the marks differs (BasisRuns) */
+        if (rule == kBasisAsk) return (in.sender >= 0 && in.registered != 0 && in.sender == in.writer) ? kSwWriter : kSwRefuseNotWriter;   /* the ask: the registered writer is told it still is; any other game is refused - never a take-over, never a keeper */
+        if (in.sender < 0 || (rule != kBasisRuns && rule != kBasisKeep)) return kSwRefuseNotWriter;
         if (in.registered != 0 && in.sender == in.writer) return kSwWriter;
-        if (in.basis == kBasisKeep && SenderMayKeep(in) == 0) return kSwRefuseNotWriter;
+        if (rule == kBasisKeep && SenderMayKeep(in) == 0) return kSwRefuseNotWriter;
         if (in.registered == 0) return kSwTakeover;
-        if ((in.basis == kBasisRuns ? WriterRunsNone(in) : WriterAway(in)) == 0) return kSwRefuseNotWriter;
+        if ((rule == kBasisRuns ? WriterRunsNone(in) : WriterAway(in)) == 0) return kSwRefuseNotWriter;
         return kSwTakeover;   /* the take's generation (seenGen) is not judged: the live rule above decides */
     }
     /* a full write, a plain delete (the wipe-out delete is one) or a discard delete */
@@ -271,13 +287,14 @@ inline WriterRow Apply(const WriterRow& was, int verdict, int kind, int sender)
     if ((verdict == kSwTaken && kind == kKindFull) || verdict == kSwTakeover) { r.slot = sender; r.gen = was.gen + 1u; }
     return r;
 }
-/* the keeper mark after a verdict that took the write: a KEEP take or the holder's note that registers -> 1; a registration by a full
-   write, a delete or a RUNS take, or the writer's own full write or RUNS take -> 0; anything else leaves it */
+/* the keeper mark after a verdict that took the write: a plain KEEP take or the holder's note that registers -> 1; a registration by a
+   full write, a delete or a take that runs the squad (BasisRuns), or the writer's own full write or such a take -> 0; anything else
+   leaves it */
 inline int KeeperAfter(int verdict, int kind, int basis, int wasKeeper)
 {
     if (verdict == kSwTakeover) return (kind == kKindPosition || (kind == kKindTake && basis == kBasisKeep)) ? 1 : 0;
     if (verdict == kSwTaken && kind == kKindFull) return 0;
-    if (verdict == kSwWriter && (kind == kKindFull || (kind == kKindTake && basis == kBasisRuns))) return 0;
+    if (verdict == kSwWriter && (kind == kKindFull || (kind == kKindTake && BasisRuns(basis) != 0))) return 0;
     return wasKeeper;
 }
 /* a plain or discard delete taken from the game that is (or by it becomes) the registered writer is that writer's release: its own game
@@ -287,13 +304,13 @@ inline int DeleteReleases(int verdict, int kind)
     return ((verdict == kSwWriter || verdict == kSwTakeover) && (kind == kKindDelete || kind == kKindDiscard)) ? 1 : 0;
 }
 /* the released mark after a verdict that took the write: the writer's own delete sets it (DeleteReleases); a new registration clears it;
-   so does the writer's own full write or RUNS take (it runs the squad again). Its position note does not (the off-screen travel of a
-   sleeping squad). */
+   so does the writer's own full write or a take of its that runs the squad (BasisRuns: it runs the squad again, or is about to). Its
+   position note does not (the off-screen travel of a sleeping squad), nor a plain ask or KEEP take. */
 inline int ReleasedAfter(int verdict, int kind, int basis, int wasReleased)
 {
     if (DeleteReleases(verdict, kind) != 0) return 1;
     if (verdict == kSwTakeover || (verdict == kSwTaken && kind == kKindFull)) return 0;
-    if (verdict == kSwWriter && (kind == kKindFull || (kind == kKindTake && basis == kBasisRuns))) return 0;
+    if (verdict == kSwWriter && (kind == kKindFull || (kind == kKindTake && BasisRuns(basis) != 0))) return 0;
     return wasReleased;
 }
 /* SQUAD_RELEASE: taken only from the registered writer */
@@ -375,7 +392,7 @@ inline int DecodeTake(const std::vector<char>& b, std::string* id, unsigned* see
     size_t at = 0;
     if (!GetId(b, &at, id) || !GetU32(b, at, seenGen) || at + 5 != b.size()) return 0;
     *basis = (unsigned char)b[at + 4];
-    return (*basis == kBasisRuns || *basis == kBasisKeep || *basis == kBasisAsk) ? 1 : 0;
+    return (*basis == kBasisKeep || *basis == kBasisAsk || BasisRuns(*basis) != 0) ? 1 : 0;
 }
 inline std::vector<char> EncodeRelease(const std::string& id) { std::vector<char> b; PutId(&b, id); return b; }
 inline int DecodeRelease(const std::vector<char>& b, std::string* id) { size_t at = 0; return (GetId(b, &at, id) && at == b.size()) ? 1 : 0; }
@@ -477,6 +494,39 @@ inline int AskTakeDue(int squadRec, int npcFaction, int writerUnknown, int other
 {
     return (squadRec != 0 && npcFaction != 0 && writerUnknown != 0 && otherRunner == 0 && listHeld == 0 && takeOut == 0 && askedThisWake == 0 && linkUp != 0) ? 1 : 0;
 }
+/* what goes where the ask is due (askDue: AskTakeDue) for a squad whose record names a person waiting here with no uid (store.cpp
+   StoreSquadWriterAskId): the take this game has a basis for (basis: TakeBasis) once the record is written (written 1) - the ask is granted
+   only to the registered writer, so a squad its writer let go stays without one for it; else the ask. kBasisNone: nothing is due */
+inline int AskPlaceBasis(int askDue, int written, int basis)
+{
+    if (askDue == 0) return kBasisNone;
+    return (written != 0 && (basis == kBasisRuns || basis == kBasisKeep)) ? basis : kBasisAsk;
+}
+/* IS THIS GAME ABOUT TO RUN SQUAD PEOPLE (store.cpp SwWillRun, read live at the send of a KEEP take or an ask): a world NPC squad
+   (npcFaction), no other game listed as running it (otherRuns), awake here with at least one living person who has no uid yet and whom
+   its record lists under a free uid (listedFree, spawn.cpp SquadListedCounts) - the world sweep gives him that uid as soon as this game
+   may, and then this game runs him. A sleeping squad, one another game's people fill, and a record that only lists somebody who waits
+   here in another squad are none */
+inline int WillRun(int npcFaction, int otherRuns, int listedFree) { return (npcFaction != 0 && otherRuns == 0 && listedFree > 0) ? 1 : 0; }
+/* a person may take his listed uid under this game's yes (store.cpp SwGrantForRun): kGfRun = now; kGfWait = he waits for the take out;
+   kGfAsk = the ask goes with the mark and he waits for its answer. idle: that yes answered a take that runs nobody (a KEEP take of a
+   squad then asleep, an ask at a wake before its people were made) - the world server still gives the squad to another game's RUNS
+   take. takeOut: a take is out; willRun: WillRun now. No link, or nobody about to be run: the yes stands as it is */
+enum { kGfRun = 0, kGfWait = 1, kGfAsk = 2 };
+inline int GrantForRun(int idle, int takeOut, int linkUp, int willRun)
+{
+    if (idle == 0 || linkUp == 0) return kGfRun;
+    if (takeOut != 0) return kGfWait;
+    return willRun != 0 ? kGfAsk : kGfRun;
+}
+/* A COPY THIS GAME WAS ABOUT TO RUN IS DESTROYED while its record stays. 1 = the squad is released as at a put-away: this game holds its
+   yes or has a take out (claimed), nobody of the copy was ever this game's own (lived 0: a squad it ran ends by its own roads) and no
+   other copy of the squad stands here (otherCopy 0) */
+inline int UnrunCopyRelease(int claimed, int lived, int otherCopy) { return (claimed != 0 && lived == 0 && otherCopy == 0) ? 1 : 0; }
+/* 1 = a refused take is read as a refused ask (AskRefusalOnly: only the writer verdict reads it, this game's writes still go): the ask
+   itself, or a KEEP take that went in its place (askPlace 1): it can be refused for the area alone, the writer gone already, and then
+   no ASK_AGAIN would end a standing refusal. A refused RUNS take stands: the writer is live, and ASK_AGAIN comes when he goes */
+inline int RefusedAsAsk(int wasAsk, int basisSent, int askPlace) { return (wasAsk != 0 || (askPlace != 0 && BasisRule(basisSent) == kBasisKeep)) ? 1 : 0; }
 /* the SQUAD_RELEASE at the engine's put-away of a squad in this game: a world NPC squad's group id this game is not refused for (the
    world server takes it only from the registered writer) */
 inline int PutAwayRelease(int squadRec, int npcFaction, int refusedHere) { return (squadRec != 0 && npcFaction != 0 && refusedHere == 0) ? 1 : 0; }
@@ -598,6 +648,17 @@ enum { kKindNote = 6 };
 enum { kSwNoteRuns = 21, kSwNoteStopped = 22, kSwNoteSlotGone = 23, kSwNoteListEnd = 24 };
 const char* const kNoteAllId = "*";   /* the id of a SLOT GONE and a LIST END: they name no squad */
 inline int IsNote(int v) { return (v >= kSwNoteRuns && v <= kSwNoteListEnd) ? 1 : 0; }
+/* THE END OF A GAME'S OPENING READ. Behind its WELCOME the world server sends a game its opening tables (store_main.cpp OnHello): the
+   squad list's LIST END is the last of them, always sent, in put order behind every table. Nothing else ends the read: other messages
+   reach the game between two tables - the area map and the player list stand in front of the tables, later maps and lists, live
+   messages, area answers and their records go ahead of what still waits (sendbound.h), and another game's news is sent at any moment.
+   type / payload: one message of the world-server link. 1 = the opening tables are all in. */
+inline int OpeningReadEnds(unsigned type, const std::vector<char>& payload)
+{
+    if (type != kMsgSquadWriter) return 0;
+    WriterReply r;
+    return (DecodeReply(payload, &r) != 0 && r.verdict == kSwNoteListEnd) ? 1 : 0;
+}
 /* the world server's side: the writer runs the squad now */
 inline int NoteRuns(int registered, int writerLive, int released, int keeper, int gone)
 {
@@ -637,17 +698,17 @@ inline int NoteMapStep(int verdict, int noteSlot, int mySlot, int have, int have
     if (verdict == kSwNoteStopped) return (have != 0 && haveSlot == noteSlot) ? kNmErase : kNmNone;
     return kNmNone;
 }
-/* the note-only 'runs' mark [t1084i-f1-reg]: the writer runs the squad's people - set by a RUNS take (its own or a take-over) and by a
-   full write that registers or moves the writer (a game writes a squad it took over because it runs it); cleared by a KEEP take or a
+/* the note-only 'runs' mark [t1084i-f1-reg]: the writer runs the squad's people - set by a take that runs the squad (BasisRuns: its own or
+   a take-over) and by a full write that registers or moves the writer (a game writes a squad it took over because it runs it); cleared by a plain KEEP take or a
    position note that moves the writer, and by the writer's own delete. The writer's own full write leaves it: the sleep write at its
    put-away (and a re-pushed record) is a write of a squad that game no longer runs, and it must not announce RUNS. The release and the
    link close clear 'released' as before; the world server announces RUNS only while released is 0 and runs is 1. */
 inline int RunsAfter(int verdict, int kind, int basis, int wasRuns)
 {
     if (DeleteReleases(verdict, kind) != 0) return 0;
-    if (verdict == kSwTakeover) return (kind == kKindFull || (kind == kKindTake && basis == kBasisRuns)) ? 1 : 0;
+    if (verdict == kSwTakeover) return (kind == kKindFull || (kind == kKindTake && BasisRuns(basis) != 0)) ? 1 : 0;
     if (verdict == kSwTaken && kind == kKindFull) return 1;
-    if (verdict == kSwWriter && kind == kKindTake && basis == kBasisRuns) return 1;
+    if (verdict == kSwWriter && kind == kKindTake && BasisRuns(basis) != 0) return 1;
     return wasRuns;
 }
 /* SLOT GONE waits the player-gone grace: a closed link starts a hold unless the same game (its permanent slot) is already live again on
@@ -695,11 +756,53 @@ inline int CreateFirstStep(int gone, int deleted, int otherRuns)
 }
 /* 1 = the build's result puts the id on the failed-creation registry (never tried again in this world); a refusal for another runner does not */
 inline int CreateMarksFailed(int result) { return (result == kCreateFailed || result == kCreateSkipped || result == kCreateHeld) ? 1 : 0; }
+/* 1 = a squad that waited (waitAsk) and whose build is held for now goes on waiting and is not marked: nobody runs it, so no new record would lift the mark */
+inline int HeldWaitsOn(int result, int waitAsk) { return (result == kCreateHeld && waitAsk != 0) ? 1 : 0; }
 /* 1 = an applied area map changed who holds an area: this game's 'I hold it' or its 'another game holds it' answer moved */
 inline int AreaHeldChanged(int mineBefore, int mineAfter, int otherBefore, int otherAfter) { return (mineBefore != mineAfter || otherBefore != otherAfter) ? 1 : 0; }
 /* 1 = a waiting id is asked again at an applied area map: no other game runs it now and its area's holder changed (areaChanged), or the
    map came after a no-map refusal (the caller passes 1 for every area then) */
 inline int WaitReaskAtMap(int waiting, int otherRuns, int areaChanged) { return (waiting != 0 && otherRuns == 0 && areaChanged != 0) ? 1 : 0; }
+/* THE LOADED WAIT: a squad not built at its record's arrival because its position was loaded here already waits for its release like one another
+   game runs, and is looked at once a second, as no event need follow: its area may be this game's already and its runner gone. A copy of a squad
+   here is the leaver's when it is on its removal road, or was made for another player's people and neither this game nor another runs the squad:
+   it goes, or is taken over */
+/* asleep: a copy asleep here is no body of the leaver's that is still to go - it stays, and it is the squad */
+inline int LeaverCopy(int doomed, int context, int granted, int otherRuns, int asleep) { return (doomed != 0 || (context != 0 && granted == 0 && otherRuns == 0 && asleep == 0)) ? 1 : 0; }
+/* 1 = the copy is queued for removal, for whatever reason: a refused second wake, or another player's copy that fell asleep or was not woken.
+   drops: the removal queue, by copy */
+template<class Drops> int CopyGoing(const Drops& drops, void* copy) { return drops.find(copy) != drops.end() ? 1 : 0; }
+/* THE COPY THE ENGINE DESTROYED WHILE ITS RECORD STAYS (store.cpp, both destroy roads). 1 = the squad waits to be built again, because nobody has
+   it: no other game runs it (otherRuns) and neither does this one. This game runs it when the world server granted it (granted) and its people lived here, or when the copy
+   had living people of this game's own (lived) and the world server did not refuse this game's write of it (refused).
+   Never for people who are somewhere else or dead: died - it died out here; living - its living members at the end (0: only dead ones; -2: nobody
+   left in it, which for a copy this game lived in means they went on into other squads here, unless the engine's unload took them -
+   unloadEmptied); elsewhere - somebody its record lists stands here in a squad that stays, or a second copy of the squad does.
+   before: the times it was put on the wait from here already - a record whose copies always end empty is not built without end */
+enum { kDestroyedWaitMost = 3 };
+inline int DestroyedCopyWaits(int otherRuns, int granted, int refused, int lived, int living, int unloadEmptied, int died, int elsewhere, int before)
+{
+    if (otherRuns != 0 || (granted != 0 && lived != 0) || died != 0 || living == 0 || elsewhere != 0 || before >= kDestroyedWaitMost) return 0;
+    if (lived != 0 && (refused == 0 || (living == -2 && unloadEmptied == 0))) return 0;
+    return 1;
+}
+/* 1 = another game's record of a squad that stands awake here is not applied, and the squad waits: the copy here is not this game's own to run,
+   so it can go a moment later with nobody left to ask for the squad. The record of a squad this game runs is ignored and nothing waits */
+inline int IgnoredRecordWaits(int mineWrote, int otherRuns, int doomed, int context, int granted) { return (mineWrote == 0 && (otherRuns != 0 || LeaverCopy(doomed, context, granted, 0, 0) != 0)) ? 1 : 0; }
+enum { kLwWait = 0, kLwAsk = 1, kLwLeave = 2, kLwDrop = 3 };
+/* one look at a squad of the wait. usable: its record is here and can be built from; waiting: no road has decided it since; ownCopy: a copy here
+   that is not the leaver's; otherRuns: another game runs it; held: something else decides it first (a hand-over, a set still to be laid, a record
+   not confirmed yet); leaver: the leaver's copy of it, or a body of its people in one, stands here; gate: the area rule builds it here; loaded: its
+   position is loaded here; mine: this game holds its area.
+   kLwDrop: nothing to build any more. kLwLeave: off this look - a copy is here, a road decided it, or another game runs it (then it waits for that
+   game to let it go, as any squad does). kLwAsk: put on the release road now. In a loaded area only its holder builds */
+inline int LoadedWaitStep(int usable, int waiting, int ownCopy, int otherRuns, int held, int leaver, int gate, int loaded, int mine)
+{
+    if (usable == 0) return kLwDrop;
+    if (waiting == 0 || ownCopy != 0 || otherRuns != 0) return kLwLeave;
+    if (held != 0 || leaver != 0 || gate == 0 || (loaded != 0 && mine == 0)) return kLwWait;
+    return kLwAsk;
+}
 /* ---- THE LIST HOLD [t1269a-A] (T-1269) ----
    From a link's WELCOME until that link's LIST END the game's list of the squads other games run is not whole: a squad missing from it
    may be one another game runs. While the list is held no road builds or wakes a copy of a squad that HAS a record here and that no other
@@ -756,8 +859,8 @@ inline double SlotGoneStartAt(double startSec, double startGrace, double grace) 
 /* the end mark: a SQUAD_RELEASE naming "*" */
 inline int IsReclaimEnd(const std::string& id) { return id == kNoteAllId ? 1 : 0; }
 inline std::vector<char> EncodeReclaimEnd() { return EncodeRelease(std::string(kNoteAllId)); }
-/* 1 = a take counts toward its sender's re-claim: a RUNS take from a game not back yet */
-inline int ReclaimNoted(int senderNotBack, int basis) { return (senderNotBack != 0 && basis == kBasisRuns) ? 1 : 0; }
+/* 1 = a take counts toward its sender's re-claim: one that runs the squad (BasisRuns), from a game not back yet */
+inline int ReclaimNoted(int senderNotBack, int basis) { return (senderNotBack != 0 && BasisRuns(basis) != 0) ? 1 : 0; }
 /* at the end mark, one squad: kReUnchanged - not that game's, or it has marks (a take of it already landed); kReRuns - re-claimed (it runs);
    kReRelease - not re-claimed (released, as at a link close) */
 enum { kReUnchanged = 0, kReRuns = 1, kReRelease = 2 };

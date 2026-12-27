@@ -54,7 +54,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCAN = [os.path.join(ROOT, 'src', 'coop-plugin'), os.path.join(ROOT, 'src', 'common')]
-SKIP = [os.path.join(ROOT, 'src', 'coop-plugin', 'third_party'), os.path.join(ROOT, 'src', 'coop-plugin', 'addresses')]
+SKIP = [os.path.join(ROOT, 'src', 'coop-plugin', 'third_party'), os.path.join(ROOT, 'src', 'coop-plugin', 'addresses'),
+        os.path.join(ROOT, 'src', 'coop-plugin', 'obj')]   # obj: what a build made, the parts of the split sources included
 ADDR_DIR = os.path.join(ROOT, 'src', 'coop-plugin', 'addresses')
 ALLOW = os.path.join(HERE, 'scan_hardcoded_rva.allow')
 EXTS = ('.cpp', '.h', '.inl', '.c')

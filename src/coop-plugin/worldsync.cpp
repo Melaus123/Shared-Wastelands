@@ -190,6 +190,8 @@ Adopted g_adoptedRows[kMaxAdopted] = {0};
 // notebook's delivery set, and a game that newly has the area is re-sent the character by the catch-up - cooplive::AnnounceDecide),
 // and to the session peer only while the notebook road is down.
 std::map<unsigned int, int> g_announced;
+std::set<unsigned int> g_placeOwed;   // rows a catch-up / resend refused for their spot: the announce pass re-sends each once its spot reads
+long long g_placeOwedSent = 0;
 long long g_withheld = 0, g_unloadsSent = 0, g_reannouncedOnReload = 0, g_announceTicks = 0, g_announceMapRuns = 0, g_announceStale = 0, g_announceSkippedHandover = 0, g_streamGateWithheld = 0;
 /* announceHeldForHandover = announce passes that held a uid's withdrawal for its hand-over (cooplive::kAnnHoldForHandover, per
    uid per pass); g_annHeld = the uids held now (each logged once when held and once when the hold ends, the first 60 lines) */
@@ -709,6 +711,7 @@ static void UnloadSentNote(unsigned int uid, int why)
 {
     static const char* const kWhy[kUnloadWhyCount] = { "put-away", "reloaded", "held-settled", "retire", "announce" };
     if (why < 0 || why >= kUnloadWhyCount) why = kUnloadWhyPutAway;
+    g_placeOwed.erase(uid);   /* this game's body of it is gone, or is announced anew */
     if (const int sw_qd = (g_unloadSentWhy[why]++, QuietLogDecide(&s_rlUnloadSentWhy, "[LIFE] -", (unsigned long long)(uid), SW_UIDKEY))) RateLogOut(sw_qd, "[LIFE] -> UNLOAD uid=" + S(uid) + " why=" + kWhy[why] + "");
 }
 
@@ -729,6 +732,7 @@ static void RetireWithdrawDrain()
         {
             it->second = cooprw::RetireWithdrawStep(it->second, cooprw::kEvNotMine, &count);
             RetireWithdrawCount(count);
+            g_placeOwed.erase(uid);
             if (a != g_announced.end()) g_announced.erase(a);   /* T-650 fold 1 (review L4): ERASED, not written 0 - a 0 is T-556's "not announced: send its SPAWN once another game holds the area". The announce passes skip a uid this game does not run (net::IsUidMine) and a take back writes 1 (NoteAnnouncedOnTake), so absent (read as announced) is the honest state */
             ++resolved;
             continue;
@@ -791,12 +795,16 @@ static long long g_carryStatePushed = 0;   /* of those: sent because the charact
 static void PushStateIfDown(unsigned int uid, ::Character* c)
 {
     if (c == 0) return;
+    FightSaySoon(uid);   /* a game that gets it in the middle of its fight is told whom it fights right behind its SPAWN */
+    ReplicateReportSoon(uid);   /* and where it stands, on the next send pass */
     const bool down = (int)c->poseState() != 0
                    || (SpawnOwnerFlags(c) & (coopspawn::kSpawnFlagKo | coopspawn::kSpawnFlagDead)) != 0;
     /* a carrier's STATE names the body it carries, and the other game re-applies a carry only from a STATE: a copy remade while
        its owner still carries would otherwise lie on the ground until the carrier's turn in the periodic refresh, which can come
        after the copy is withdrawn again */
     const bool carrying = !down && CarryingUidOf(uid) != 0;
+    /* reliable: it is held until the SPAWN has gone, so the copy exists when it lands; sent unreliably it could come first or be lost,
+       and a knocked-out copy stood until the next refresh, up to 5 s (F2881) */
     if ((down || carrying) && StatePush(uid)) { ++g_downStatePushed; if (carrying) ++g_carryStatePushed; }
 }
 
@@ -1344,6 +1352,7 @@ static void AnnHeldBackLines()
                  + "; line " + S(g_hbLines) + " - once, then at most once a minute per slot)");
     }
 }
+static bool CatchupSendState(unsigned int uid, ::Character* c, GameData* gd, Faction* f, const Ogre::Vector3& pos);
 static void AnnouncePass()
 {
     ++g_announceTicks;
@@ -1367,7 +1376,7 @@ static void AnnouncePass()
     for (int i = 0; i < g_adoptedCount; ++i)
     {
         const unsigned int uid = g_adoptedRows[i].uid;
-        if (!net::IsUidMine(uid)) { AnnHoldEnds(uid, "no longer this game's (handed over)"); continue; }   /* handed off: not ours to announce */
+        if (!net::IsUidMine(uid)) { g_placeOwed.erase(uid); AnnHoldEnds(uid, "no longer this game's (handed over)"); continue; }   /* handed off: not ours to announce */
         /* M4 fold 2 (re-check L-C): a hand-over of this uid is in flight (XFER sent, no ACK yet). The receiver may already have
            taken it, so a SPAWN (or UNLOAD) now would reach a game that runs it - its own-uid SPAWN refusal (session.cpp) is the
            backstop, not the rule. Skipped and counted; the next pass after the ACK or the abandon decides. */
@@ -1375,6 +1384,7 @@ static void AnnouncePass()
         ::Character* c = FindSpawned(uid);
         if (!PlausibleObject(c) || !PlausibleObject(*(void**)((char*)c + 0x448))) continue;
         Ogre::Vector3 pos = c->worldPosition();
+        FallenPlaceNow(c, &pos);   /* a fallen character: where its body lies */
         /* a non-player character is judged with its whole squad (AnnounceHeldByOther: the squad's spot or any member's own spot in an
            area another game holds), so its whole squad is withdrawn or announced together; a player-faction character keeps its own.
            Loaded here and the hand-over read the squad's spot dp (the engine sleeps and wakes the squad whole by it). pos stays the
@@ -1459,7 +1469,13 @@ static void AnnouncePass()
             GameData* gd = c->getRecordDirect(); Faction* f = c->getOwnerFactionDirect();
             if (!PlausibleObject(gd) || !PlausibleObject(f)) continue;
             SendContextFor(uid, c);
-            if (net::SendSpawn(uid, gd->name, pos.x, pos.y, pos.z, WireFactionName(f, true), false, c)) { WatchLocalRoll(uid); g_announced[uid] = 1; ++g_reannouncedOnReload; PushStateIfDown(uid, c); }
+            if (net::SendSpawn(uid, gd->name, pos.x, pos.y, pos.z, WireFactionName(f, true), false, c)) { WatchLocalRoll(uid); g_announced[uid] = 1; g_placeOwed.erase(uid); ++g_reannouncedOnReload; PushStateIfDown(uid, c); HandResendOwned(uid); }
+        }
+        else if (ann == cooplive::kAnnKeep && cooplive::PlaceOwedResend(g_placeOwed.count(uid) != 0 ? 1 : 0, state == 1 ? 1 : 0, held ? 1 : 0, cooplive::AnnounceSpotAtOrigin(pos.x, pos.y, pos.z)) != 0)
+        {   /* a catch-up refused it while its spot did not read: its full state goes to the area now, the mark stands */
+            GameData* gd = c->getRecordDirect(); Faction* f = c->getOwnerFactionDirect();
+            if (!PlausibleObject(gd) || !PlausibleObject(f)) continue;
+            if (CatchupSendState(uid, c, gd, f, pos)) { g_placeOwed.erase(uid); ++g_placeOwedSent; }
         }
     }
     if (ownHeldBack != 0) AnnHeldBackLines();   /* T-1576 (F2445): log only */
@@ -1548,6 +1564,7 @@ void WorldSyncTick()
             if (!PlausibleObject(gd) || !PlausibleObject(f)) continue;
             if (!PlausibleObject(*(void**)((char*)c + 0x448))) continue;
             Ogre::Vector3 pos = c->worldPosition();
+            FallenPlaceNow(c, &pos);   /* a fallen character: where its body lies */
         // keepContainer = FALSE for world population, and the reason is a user-visible defect.
         //
         // `CreateAt` resolves the container as the WATCHED PLAYER'S PLATOON (`ref->getSquad()`),
@@ -1582,6 +1599,8 @@ void WorldSyncTick()
             {
                 WatchLocalRoll(row.uid);
                 ++g_reannounced; g_announced[row.uid] = 1;
+                FightSaySoon(row.uid);
+                ReplicateReportSoon(row.uid);
             }
         }
         if (g_reannounceAt >= g_adoptedCount)
@@ -2069,6 +2088,7 @@ void WorldSyncTick()
 
         if (!PlausibleObject(*(void**)((char*)best + 0x448))) { ++g_unreadable; continue; }
         Ogre::Vector3 pos = best->worldPosition();
+        FallenPlaceNow(best, &pos);
 
         bool tablesFull = false, noUid = false;
         unsigned int uid = AdoptExisting(best, &tablesFull, &noUid);
@@ -2664,6 +2684,7 @@ void WorldsyncWorldTeardown()
 
     const size_t announced = g_announced.size();
     g_announced.clear();
+    g_placeOwed.clear();
     /* P8m: the rows these entries name are gone and uids are never reused, so nothing is owed to anyone.
        Cleared rather than drained - a teardown is not a withdrawal, and counting it as one would put a
        number that means "we told the peer" on an event where we told it nothing. */
@@ -2694,7 +2715,12 @@ static const long long kCatchupOriginLinesMax = 20;
 static long long g_rsAskUids = 0, g_rsSent = 0, g_rsHeld = 0, g_rsRefused = 0, g_rsFailed = 0;   /* WorldsyncResendAsk's uids asked, sent, held, refused, failed */
 static int CharAreaPosPod(::Character* c, Ogre::Vector3* out)   /* 1 read, 0 refused (no body), -1 faulted */
 {
-    __try { return SafeReadPosition(c, out) ? 1 : 0; }
+    __try
+    {
+        if (!SafeReadPosition(c, out)) return 0;
+        FallenPlaceNow(c, out);   /* a fallen character: where its body lies */
+        return 1;
+    }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 int CharAreaKeyNow(unsigned int uid)
@@ -2736,6 +2762,7 @@ std::string WorldsyncCatchupCounts()
         + "," + S(g_cuRevQueued) + "," + S(g_cuRevBudgetHit) + "," + S(g_cuRevDropped) + "," + S(g_cuWireReadFailed)   /* [m7a2f-ws2] */
         + " areaKey[noBody,fault]=" + S(g_areaKeyNoBody) + "," + S(g_areaKeyFault)   /* CharAreaKeyNow's refused reads */
         + " areaKeyOrigin=" + S(g_areaKeyOrigin)   /* T-1178 fold 2 (M1): CharAreaKeyNow answered no area for an own spot at the world origin */
+        + " placeOwed[now,sent]=" + S((long long)g_placeOwed.size()) + "," + S(g_placeOwedSent)   /* refused rows still to re-send / re-sent */
         + " catchupOriginHeld=" + S(g_catchupOriginHeld)   /* T-1178 fold 2b: catch-up / resend rows refused - own spot at the world origin */
         + " resendAsk[uids,sent,held,refused,failed]=" + S(g_rsAskUids) + "," + S(g_rsSent) + "," + S(g_rsHeld) + "," + S(g_rsRefused) + "," + S(g_rsFailed);   /* a RESEND ask answered here */
 }
@@ -2753,6 +2780,7 @@ static bool CatchupCharReads(unsigned int uid, ::Character** c, Ogre::Vector3* p
     if (cooplive::CatchupSpotUsable(1, atOrigin) == 0)
     {
         ++g_catchupOriginHeld;
+        g_placeOwed.insert(uid);   /* the announce pass re-sends it once its spot reads a place */
         if (const int sw_qd = QuietLogDecide(&s_rlCatchupOriginLines, "[ADOPT] catch-up own spot", (unsigned long long)(uid), SW_UIDKEY))
         {
             ++g_catchupOriginLines;
@@ -2777,6 +2805,8 @@ static bool CatchupSendState(unsigned int uid, ::Character* c, GameData* gd, Fac
 {
     SendContextFor(uid, c);
     if (!net::SendSpawn(uid, gd->name, pos.x, pos.y, pos.z, WireFactionName(f, true), false, c)) return false;
+    ReplicateReportSoon(uid);   /* SPAWN has no facing: the next send pass says it, also of somebody who stands */
+    g_placeOwed.erase(uid);   /* sent with a place: nothing is owed for it any more */
     if (AppearanceResendOwned(uid)) ++g_cuLooks;
     if (StatePush(uid)) ++g_cuState;
     if (CombatModeResendOwned(uid)) ++g_cuCombat;

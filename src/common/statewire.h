@@ -31,6 +31,9 @@
  *                                             single 0 byte stands in the limb block's place first (after the hunger
  *                                             block or its own 0 byte), so the tool's position never depends on them;
  *                                             absent, cut or over kPoseStrMax = no tool)
+ *     | aimMark u8 (1) | target u32 | shown f32 | goal f32   (RANGED AIM, session 266 - optional: written while the ranged
+ *                                             mode is on. Without a tool a single 0 byte stands in the tool's place first,
+ *                                             as above; absent or cut = nobody is aimed at)
  *
  * The ACTPOSE block (POSE, read-poses 2026-09-23, user T262) is the owner's IN-PLACE pose: kind 0 none, 1 an action the
  * engine replays every tick (sleep on floor, a seat, machine / crafting work - AnimationClass +0x210 name), 2 bed mode
@@ -205,6 +208,21 @@ inline bool SeatReleaseDue(bool held, unsigned char nextKind, bool sameObject)
     return held && (nextKind != kPoseUsing || !sameObject);
 }
 
+/* RANGED AIM: whom the owner's character aims its crossbow at while its ranged mode is on, and what its game shows the characters
+   around of that attack - the two numbers the engine copies from the running action's record (character +0x1A0 -> +0xA0) and from the
+   goal's (+0xAC). target 0 = nobody the other games know (nobody at all, a building). */
+const unsigned char kRangedAimMark  = 1;
+const size_t        kRangedAimBytes = 13;
+struct RangedAim
+{
+    unsigned int target;
+    float        shown;
+    float        goal;
+};
+inline void RangedAimClear(RangedAim* a) { a->target = 0u; a->shown = 0.0f; a->goal = 0.0f; }
+/* the engine's records hold -1 to 1: a number far outside, or none at all (NaN fails both compares), shows nothing */
+inline float RangedAimSane(float v) { return (v >= -10.0f && v <= 10.0f) ? v : 0.0f; }
+
 struct StateMsg
 {
     unsigned int uid;
@@ -226,12 +244,16 @@ struct StateMsg
     float        fed;           /* MedicalSystem::fed +0x64 */
     unsigned char limbsHas;     /* LIMBS (133): 1 = limbs below are the owner's; 0 = not carried (absent or malformed) */
     cooplimb::LimbsWire limbs;  /* the owner's four limbs: state, and the fitted robotic limb's sid, quality and level */
+    unsigned char aimHas;       /* RANGED AIM (266): 1 = aim below is the owner's; 0 = not carried */
+    RangedAim    aim;
 };
 
+/* parts: partCount x partFloats, one part after another in wire order (partorder.h) - the message names no part */
 inline void EncodeState(std::vector<char>* b, unsigned int uid, const float* parts, unsigned int partCount,
                         unsigned int partFloats, float blood, int prone, int dead, unsigned int latchBits,
                         float nextKnockoutAt, float koTimer, unsigned int carryingUid, const float* rest = 0,
-                        const PoseWire* pose = 0, const float* hunger = 0, const cooplimb::LimbsWire* limbs = 0)
+                        const PoseWire* pose = 0, const float* hunger = 0, const cooplimb::LimbsWire* limbs = 0,
+                        const RangedAim* aim = 0)
 {
     if (b == 0) return;
     const unsigned int nf = partCount * partFloats;
@@ -284,9 +306,10 @@ inline void EncodeState(std::vector<char>* b, unsigned int uid, const float* par
         cooplimb::EncodeLimbs(b, *limbs);
     }
     /* T-890 WORK TOOL (190): the pose's work tool after the limb block; without limbs one 0 byte stands in the limb block's
-       place first (and, without hunger too, the hunger block's 0 byte before it). An empty tool writes nothing. */
+       place first (and, without hunger too, the hunger block's 0 byte before it). An empty tool writes nothing, or its 0
+       length when the ranged aim follows. */
     const size_t tl = PoseStrLen(pw->tool);
-    if (tl > 0)
+    if (tl > 0 || aim != 0)
     {
         if (limbs == 0)
         {
@@ -295,6 +318,16 @@ inline void EncodeState(std::vector<char>* b, unsigned int uid, const float* par
         }
         b->push_back((char)(unsigned char)tl);
         b->insert(b->end(), pw->tool, pw->tool + tl);
+    }
+    /* RANGED AIM (266): after the tool; a null `aim` writes nothing. */
+    if (aim != 0)
+    {
+        const size_t e = b->size();
+        b->resize(e + kRangedAimBytes);
+        (*b)[e] = (char)kRangedAimMark;
+        std::memcpy(&(*b)[e + 1], &aim->target, 4);
+        std::memcpy(&(*b)[e + 5], &aim->shown, 4);
+        std::memcpy(&(*b)[e + 9], &aim->goal, 4);
     }
 }
 
@@ -352,6 +385,7 @@ inline int DecodeState(const char* p, size_t size, unsigned int maxParts, unsign
     PoseClear(&m->pose);
     m->hungerHas = 0; m->hunger = 0.0f; m->fed = 0.0f;   /* par5 (79) */
     m->limbsHas = 0; cooplimb::LimbsClear(&m->limbs);   /* LIMBS (133) */
+    m->aimHas = 0; RangedAimClear(&m->aim);   /* RANGED AIM (266) */
     if (size - at >= 44)
     {
         const size_t q = at + 41;
@@ -404,6 +438,20 @@ inline int DecodeState(const char* p, size_t size, unsigned int maxParts, unsign
                             {
                                 std::memcpy(m->pose.tool, p + t + 1, tl);
                                 m->pose.tool[tl] = 0;
+                            }
+                            /* RANGED AIM (266): after the tool, or after its 0 length; a cut block reads as not carried. */
+                            if (tl <= kPoseStrMax && size - t - 1 >= tl)
+                            {
+                                const size_t a = t + 1 + tl;
+                                if (size - a >= kRangedAimBytes && (unsigned char)p[a] == kRangedAimMark)
+                                {
+                                    m->aimHas = 1;
+                                    std::memcpy(&m->aim.target, p + a + 1, 4);
+                                    std::memcpy(&m->aim.shown, p + a + 5, 4);
+                                    std::memcpy(&m->aim.goal, p + a + 9, 4);
+                                    m->aim.shown = RangedAimSane(m->aim.shown);
+                                    m->aim.goal = RangedAimSane(m->aim.goal);
+                                }
                             }
                         }
                     }

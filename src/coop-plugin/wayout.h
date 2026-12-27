@@ -1,9 +1,10 @@
 #pragma once
 #include <string>
 #include "../common/wayout.h"
-/* wayout.h - whether a character is trapped by the game's own walking map, and the nearest open ground it can be put on (wayout.cpp; the
-   choices and the search are common/wayout.h), and /unstuck. One search runs at a time, a part of it every frame. It moves nothing: the
-   caller does, in `done`, when the search says ready, or later when it looks at the character and the map again. */
+/* wayout.h - whether a character is trapped by the game's own walking map or locked in behind doors this player may not open, and the
+   nearest open ground it can be put on (wayout.cpp; the choices and the search are common/wayout.h), and /unstuck. One search runs at a
+   time, a part of it every frame. It moves nothing: the caller does, in `done`, when the search says ready, or later when it looks at the
+   character and the map again. */
 
 namespace coop {
 /* MAIN THREAD, once, in the frame the search ends for any reason (wayout::Search::end). character = 0 unless end is kEndDone: only then
@@ -19,7 +20,8 @@ int WayOutStart(void* character, bool use, WayOutDone done);
    of the search; nothing when none runs. */
 void WayOutTick();
 /* MAIN THREAD (admin.cpp, the chat line /unstuck) for one of this game's own player characters: moves it to the nearest open ground with a
-   way out when the walking map shows none where it is. One line (wayout::SayLine with `name`) goes to `say`, now or when the search and the
+   way out when the walking map shows none where it is, or only ways through another player's locked doors
+   (base access Owner only). One line (wayout::SayLine with `name`) goes to `say`, now or when the search and the
    move are over; none when the world is left first, or for a second call about the same character while one runs. */
 typedef void (*WayOutSay)(const std::string& line);
 void WayOutUnstuck(void* character, const std::string& name, WayOutSay say);

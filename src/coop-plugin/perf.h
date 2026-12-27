@@ -10,4 +10,8 @@ void PerfFrameStart();               /* top of the in-world frame hook: the fram
 void PerfLap(int part);              /* the time since the last lap goes to `part` (swperf::Part); dropped outside a frame */
 void PerfFrameEnd(int lastPart);     /* the last lap of the frame, then the frame's part times are folded in */
 std::string PerfReportText();        /* report.txt's lines: the latest [PERF] line and the 10-minute summary (CRLF-ended) */
+#ifdef SW_DEV_BUILD
+std::string PerfSlowFramesCommand(long ms, long secs);   /* TEST-ONLY `slowframes <ms per frame> <seconds>`: the command's answer */
+void PerfSlowFramesTick();                               /* TEST-ONLY: the wait at the top of a frame while the lever is on */
+#endif
 }

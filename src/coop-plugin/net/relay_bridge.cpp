@@ -235,7 +235,9 @@ bool OpenBridge(const std::string& storeAddr, unsigned short storePort, unsigned
 {
     SteamListener* l = NewSteamListener();
     if (l == 0) return false;
-    l->SetLinkTimeoutMs(coopgl::kGameLinkTimeoutMaximumMs);   /* a joiner's Steam link outlasts a world load here as the game link does */
+    /* a joiner's Steam link outlasts a world load here as the game link does; over the TEST-ONLY plain-IP road (ipPort) it is held twice as
+       long, since a bench game needs about a minute to be back at the door */
+    l->SetLinkTimeoutMs(ipPort != 0 ? 2 * coopgl::kGameLinkTimeoutMaximumMs : coopgl::kGameLinkTimeoutMaximumMs);
     l->SetCap(ConfigRelayCap());   /* 0 (absent) = steamlisten::kLinkCap */
     l->SetHoldArrivals(true);      /* an arrival is accepted only once its own world-server connection is up */
     l->SetBridgeLinks(true);       /* T-1118 (b) stage 2: live first toward the joiner; the world server's pieces handed on unjoined */

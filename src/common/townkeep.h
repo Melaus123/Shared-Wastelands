@@ -26,8 +26,8 @@
      loaded there and links the piece to it, whatever town the engine gave it (a bought or handed-back house is on no outpost's key
      list); a piece standing inside a building keeps its host's town. A SAY with
      no outposts, while that slot has rows on file, is taken only as the kEmptyWholeToClear-th SAY in a row on one link with no
-     outposts and its town list read whole (EmptyWholeRun, EmptySayIgnored); the game marks no SAY whole before its player has been
-     in the world it loaded for a while.
+     outposts and its town list read whole (EmptyWholeRun, EmptySayIgnored); a game says its outposts only once its load has
+     finished, and marks the SAY whole when that list was read without a cut and every town on it was read (TownListWhole).
    WIRE (little-endian, as every world-server message): u32 op (SAY 1 up, LIST 2 down, SHOW KEYS 3 down - protocol 101, HEARD 4 down -
    protocol 137), u32 flags,
    u32 count 0..kMaxTownsMsg, count x TOWN
@@ -49,27 +49,30 @@
            icon the map draws), i32 open to public (T-1580 F2548 c, world-server protocol 210: Town+0x380, the outpost panel's
            checkbox 0x721E50 - 0 or 1 as the owner's game reads it; -1 = not said), f32 radius (T-1440, world-server protocol 223: the
            outpost's radius as its owner's game reads it with the town's own getter vt+0x2A0 - 0 < r <= kRadiusMax; -1 = not said; every
-           other game's keep-away for wandering groups measures its copy of the outpost with it, baseshow.h KeepAwayRadius)
+           other game's keep-away for wandering groups measures its copy of the outpost with it, baseshow.h KeepAwayRadius); a LIST
+           row ends with u32 outpost id (T-1724, world-server protocol 231: 0 = none), so a game holds a row to the marks of the SHOW
+           (onebase.h ListRowStands)
      str = u32 length, the bytes.
    FILES (player-towns.txt, kept-towns.txt): TAB-separated, LF line ends (a CR before it is read as nothing); line 1 "<header><TAB>4"
-   (player-towns / kept-towns; the header's format is 7), then per outpost
+   (player-towns / kept-towns; the header's format is 8), then per outpost
      T <owner slot> <type> <container> <container stamp> <index> <serial> <x> <y> <z> <name> <cut 0 or 1> <size level 0..3> <outpost id>
-       <anchor x> <anchor z> <open to public -1, 0 or 1> <radius>   (format 5, T-940: the outpost's fixed anchor - THE FIXED ANCHOR below;
+       <anchor x> <anchor z> <open to public -1, 0 or 1> <radius> <stands in for>   (format 5, T-940: the outpost's fixed anchor - THE FIXED ANCHOR below;
        format 6, T-1580: open to public as its owner's game last said it, -1 = not said; format 7, T-1440: the radius as its owner's
-       game last said it, a float, -1 = not said)
+       game last said it, a float, -1 = not said; format 8, T-1724: the id of the outpost this one stands in for - onebase.h, 0 = none)
      K <key>     (after its outpost's T line: one key of that outpost - a said piece in player-towns, a kept piece in kept-towns)
      N <next id> (format 4, at most once, before the outposts: the next new outpost id - T-1047 step 5 fold 1, so an id is never
                  minted twice, even after its outpost was removed and the world server started again; absent = one past the
                  highest id on file)
    Formats 1 (no cut field), 2 (no size level: read as 0), 3 (no outpost id: read as 0, given one at load - GiveMissingIds), 4 (no
    anchor: the row's centre at that read becomes its anchor), 5 (no open-to-public field: read as -1, not said - no game lays
-   anything for it until the owner's game says it) and 6 (no radius field: read as -1, not said) are still read.
+   anything for it until the owner's game says it), 6 (no radius field: read as -1, not said) and 7 (no stands-in-for field: read as
+   0, none) are still read.
    THE OUTPOST ID (T-1047 step 5, owner 1043 / 1102 a): the world server's own stable number for one player outpost, 1..kOutpostIdMax
    (0 = none yet). Never a town handle (they differ between games) nor a centre (it drifts). Minted in ReplaceSlotTowns: a said row
    that inherits a row on file (T-1391 B1: its own town handle, else a shared key, else - a row with no handle - its centre within kTownSameRadius) keeps that row's id; one that inherits none takes
    the id of an outpost a reset carried for its owner by the same rule (kept-towns.txt), else a new id (NextOutpostId: one past the
    highest on file, or the file's N line when higher - NextIdAtLoad - and never lower afterwards). Sent to every game with the outposts (baseshow.h SHOW); a piece's record names its outpost by it (piecerec.h).
-   The TOWNS wire does not carry it.
+   On the TOWNS wire only a LIST row carries it.
    THE FIXED ANCHOR (T-940, owner 1107 b, 2026-10-25): each outpost row's zone centre - the spot it was first said at (its founding
    spot), set once when the row is new and never moved by the centre's later drift (the engine moves a player town's centre toward its
    buildings, 0x547E60). A said row that inherits a row on file (or a carried outpost, by the id rule above) keeps that row's anchor
@@ -91,14 +94,15 @@ const unsigned kMsgTowns = 70;
 const unsigned kOpSay = 1, kOpList = 2, kOpShowKeys = 3;   /* SHOW KEYS (3): world-server protocol 101 */
 const unsigned kOpHeard = 4;   /* T-1158 step 6 (world-server protocol 137): HEARD down - the world server took a SAY (no rows; flags: its kSayWhole) */
 const size_t kMaxTownsMsg = 32;        /* outposts in one TOWNS */
-const size_t kMaxTownsPerSlot = 32;    /* outposts one player's SAY is kept with */
+const size_t kMaxTownsHeld = 64;       /* outposts of one player a whole SAY names and the file holds at most, with those their game no longer says while live pieces name them (KeepLostRows); a marked row (into) is not counted */
 const size_t kMaxTownKeys = 512;       /* kept pieces one outpost row names */
 const int kOwnerMax = (int)keptwire::kClaimMax - 1;   /* an owner slot: a claim field is slot + 1 */
 const char* const kPlayerTownsFile = "player-towns.txt";
 const char* const kPlayerTownsHeader = "player-towns";
 const char* const kKeptTownsFile = "kept-towns.txt";
 const char* const kKeptTownsHeader = "kept-towns";
-const int kTownsFormat = 7;   /* the outpost list files' format this build writes (7: with the radius, T-1440) */
+const int kTownsFormat = 8;   /* the outpost list files' format this build writes (8: with the outpost a row stands in for, T-1724) */
+const int kTownsFormatRadius = 7;   /* the format before it (with the radius, T-1440; no stands-in-for field: read as 0) */
 const int kTownsFormatPublic = 6;   /* the format before it (with the open-to-public mark, T-1580; no radius field: read as -1) */
 const float kRadiusMax = 20000.0f;   /* T-1440: a said radius is 0 < r <= this; -1 = not said */
 const int kTownsFormatAnchor = 5;   /* the format before it (with the fixed anchor, T-940; no open-to-public field: read as -1) */
@@ -110,7 +114,7 @@ const int kLevelMax = 3;   /* an outpost's size level (Town+0x388 'plevel', set 
 const int kTownsFormatKeyless = 1;   /* the format before it (no cut field): still read */
 const unsigned kSayFirst = 1, kSayMore = 2, kSayWhole = 4;   /* a SAY's flags word */
 const unsigned kKeysCut = 0x80000000u;   /* on a TOWN's key count: the outpost has pieces its list does not name */
-const size_t kTownsMsgBytes = 60000;   /* one TOWNS message at most: under the world-server road's 64 KiB (liveenvelope.h kLiveInnerMax) with room for its headers */
+const size_t kTownsMsgBytes = 60000;   /* one TOWNS message at most: small enough that live messages do not wait behind it */
 const float kTownSameRadius = 50.0f;    /* Guess: a town of the owner's faction whose centre is this close (x, z) to a kept outpost's centre is that outpost */
 const float kOutpostTakeRadius = 1000.0f;   /* Guess: a kept piece no key names this close (x, z) to an outpost's centre is of that outpost (NearOutpostsTake, OutpostsFromPieces) */
 
@@ -123,13 +127,18 @@ struct TownRow
     std::vector<std::string> keys;   /* SAY and player-towns.txt: the pieces linked to the outpost; LIST and kept-towns.txt: its kept pieces */
     int cut;                         /* 1 = the outpost has pieces keys does not name (its game's list was cut, or not every piece could be read) */
     int level;                       /* T-811: the outpost's size level 0..kLevelMax as its owner's game reads it (0 in a LIST and kept-towns.txt) */
-    unsigned id;                     /* T-1047 step 5: the world server's outpost id (0 = none yet; never on the TOWNS wire) */
+    unsigned id;                     /* T-1047 step 5: the world server's outpost id (0 = none yet; on the TOWNS wire only in a LIST row) */
     float anchor[2];                 /* T-940: the fixed anchor x, z (valid when anchored is 1; never on the TOWNS wire) */
     int anchored;                    /* T-940: 1 = anchor is set (a row on file or inherited); 0 = not yet (a said row before ReplaceSlotTowns) */
     int pub;                         /* T-1580 (F2548 c): open to public (Town+0x380) as its owner's game reads it: 0 / 1; -1 = not said */
     float radius;                    /* T-1440: the outpost's radius (its town's getter vt+0x2A0) as its owner's game reads it: 0 < r <= kRadiusMax; -1 = not said */
-    TownRow() : owner(-1), cut(0), level(0), id(0), anchored(0), pub(-1), radius(-1.0f) { for (int i = 0; i < 5; ++i) hand[i] = 0; pos[0] = pos[1] = pos[2] = 0.0f; anchor[0] = anchor[1] = 0.0f; }
+    unsigned into;                   /* T-1724 (onebase.h): the id of the outpost this row stands in for - always the final one, never a chain; 0 = none (never on the TOWNS wire) */
+    TownRow() : owner(-1), cut(0), level(0), id(0), anchored(0), pub(-1), radius(-1.0f), into(0) { for (int i = 0; i < 5; ++i) hand[i] = 0; pos[0] = pos[1] = pos[2] = 0.0f; anchor[0] = anchor[1] = 0.0f; }
 };
+/* T-1724 (onebase.h): the radius an outpost counts with when two are measured against each other: the said one, else this (the radius
+   the engine gives a new outpost) */
+const float kOneBaseUnsaid = 1250.0f;
+inline float OneBaseRadius(float said) { return (said > 0.0f && said <= kRadiusMax) ? said : kOneBaseUnsaid; }
 /* T-940: the row's fixed anchor (x, z): its anchor when set, else its centre */
 inline void AnchorOf(const TownRow& t, float* ax, float* az)
 {
@@ -159,7 +168,7 @@ inline bool RowOk(const TownRow& t, unsigned op)
     if (op == kOpSay) { if (t.owner != -1) return false; }
     else if (op == kOpList || op == kOpShowKeys) { if (t.owner < 0 || t.owner > kOwnerMax) return false; }
     else return false;   /* HEARD carries no rows */
-    if (t.keys.size() > kMaxTownKeys || (t.cut != 0 && t.cut != 1) || t.level < 0 || t.level > kLevelMax || t.id > kOutpostIdMax) return false;
+    if (t.keys.size() > kMaxTownKeys || (t.cut != 0 && t.cut != 1) || t.level < 0 || t.level > kLevelMax || t.id > kOutpostIdMax || t.into > kOutpostIdMax) return false;
     if (t.pub < -1 || t.pub > 1) return false;   /* T-1580 */
     if (!RadiusOk(t.radius)) return false;   /* T-1440 */
     for (int j = 0; j < 3; ++j) if (!keptwire::FloatOk(t.pos[j])) return false;
@@ -218,6 +227,7 @@ inline bool EncodeTowns(std::vector<char>* out, unsigned op, int first, const st
         keptwire::PutU32(out, (unsigned)t.level);
         keptwire::PutI32(out, t.pub);   /* T-1580 */
         keptwire::PutF32(out, t.radius);   /* T-1440 */
+        if (op == kOpList) keptwire::PutU32(out, t.id);   /* T-1724 */
     }
     return true;
 }
@@ -244,6 +254,7 @@ inline int DecodeTowns(const char* p, size_t n, unsigned* op, int* first, std::v
         t.level = lv > (unsigned)kLevelMax ? -1 : (int)lv;   /* -1: refused by RowOk */
         t.pub = r.I32();   /* T-1580: past -1..1 refused by RowOk */
         t.radius = r.F32();   /* T-1440: anything but -1 or 0 < r <= kRadiusMax refused by RowOk */
+        if (o == kOpList) t.id = r.U32();   /* T-1724: past kOutpostIdMax refused by RowOk */
         if (r.bad || !RowOk(t, o)) return 0;
         v.push_back(t);
     }
@@ -251,11 +262,12 @@ inline int DecodeTowns(const char* p, size_t n, unsigned* op, int* first, std::v
     *op = o; *first = (int)f; rows->swap(v);
     return 1;
 }
-/* one row's bytes on the wire */
-inline size_t TownBytes(const TownRow& t)
+/* one row's bytes on the wire (op: a LIST row has its outpost id too) */
+inline size_t TownBytes(const TownRow& t, unsigned op = kOpSay)
 {
     size_t b = 4 + 20 + 12 + 4 + t.name.size() + 4 + 4 + 4 + 4;   /* ... the key count, the size level, open to public (T-1580) and the radius (T-1440) */
     for (size_t k = 0; k < t.keys.size(); ++k) b += 4 + t.keys[k].size();
+    if (op == kOpList) b += 4;
     return b;
 }
 /* A SAY AS MESSAGES: the rows in order, a message closed before a row that would take it past kTownsMsgBytes or kMaxTownsMsg rows;
@@ -321,7 +333,7 @@ inline std::vector<std::vector<TownRow> > ListParts(const std::vector<TownRow>& 
     size_t bytes = 12;
     for (size_t i = 0; i < rows.size(); ++i)
     {
-        const size_t b = TownBytes(rows[i]);
+        const size_t b = TownBytes(rows[i], kOpList);
         if (12 + b > kTownsMsgBytes) { if (tooBig) ++*tooBig; continue; }
         if (!parts.back().empty() && (parts.back().size() >= kMaxTownsMsg || bytes + b > kTownsMsgBytes)) { parts.push_back(std::vector<TownRow>()); bytes = 12; }
         parts.back().push_back(rows[i]);
@@ -330,7 +342,7 @@ inline std::vector<std::vector<TownRow> > ListParts(const std::vector<TownRow>& 
     return parts;
 }
 /* THE WORLD SERVER'S SIDE OF A SPLIT SAY, one per link: kSayFirst starts it again, each message's rows are added (at most
-   kMaxTownsPerSlot; past it the SAY is taken as not read whole), and the message without kSayMore ends it */
+   kMaxTownsHeld; past it the SAY is taken as not read whole), and the message without kSayMore ends it */
 struct SayAssembly
 {
     std::vector<TownRow> rows;
@@ -344,7 +356,7 @@ inline int SayTake(SayAssembly* a, unsigned flags, const std::vector<TownRow>& r
 {
     if ((flags & kSayFirst) != 0) { a->rows.clear(); a->open = 1; a->over = 0; }
     else if (a->open == 0) return kSayOrphan;
-    for (size_t i = 0; i < rows.size(); ++i) { if (a->rows.size() < kMaxTownsPerSlot) a->rows.push_back(rows[i]); else a->over = 1; }
+    for (size_t i = 0; i < rows.size(); ++i) { if (a->rows.size() < kMaxTownsHeld) a->rows.push_back(rows[i]); else a->over = 1; }
     if ((flags & kSayMore) != 0) return kSayPart;
     done->swap(a->rows);
     a->rows.clear();
@@ -389,7 +401,7 @@ inline std::string EncodeTownsFile(const char* header, const std::vector<TownRow
         float ax = 0.0f, az = 0.0f;
         AnchorOf(t, &ax, &az);   /* T-940: a row with no anchor yet is written with its centre - fixed from then on */
         o += "\t" + zonekeep::Esc(t.name) + "\t" + zonekeep::ZkNum(t.cut) + "\t" + zonekeep::ZkNum(t.level) + "\t" + zonekeep::ZkNum((long long)t.id)
-             + "\t" + zonekeep::FloatHex(ax) + "\t" + zonekeep::FloatHex(az) + "\t" + zonekeep::ZkNum(t.pub) + "\t" + zonekeep::FloatHex(t.radius) + "\n";   /* T-1580: format 6; T-1440: format 7 */
+             + "\t" + zonekeep::FloatHex(ax) + "\t" + zonekeep::FloatHex(az) + "\t" + zonekeep::ZkNum(t.pub) + "\t" + zonekeep::FloatHex(t.radius) + "\t" + zonekeep::ZkNum((long long)t.into) + "\n";   /* T-1580: format 6; T-1440: format 7; T-1724: format 8 */
         if (withKeys) for (size_t k = 0; k < t.keys.size(); ++k) o += "K\t" + zonekeep::Esc(t.keys[k]) + "\n";
     }
     return o;
@@ -421,8 +433,8 @@ inline bool DecodeTownsFile(const std::string& text, const char* header, bool wi
         if (lineNo == 1)
         {
             int v = 0;
-            if (f.size() != 2 || f[0] != header || !zonekeep::DecInt(f[1], &v) || (v != kTownsFormat && v != kTownsFormatPublic && v != kTownsFormatAnchor && v != kTownsFormatId && v != kTownsFormatLevel && v != kTownsFormatCut && v != kTownsFormatKeyless))
-            { *why = where + "not a " + header + " list of format " + zonekeep::ZkNum(kTownsFormatKeyless) + ", " + zonekeep::ZkNum(kTownsFormatCut) + ", " + zonekeep::ZkNum(kTownsFormatLevel) + ", " + zonekeep::ZkNum(kTownsFormatId) + ", " + zonekeep::ZkNum(kTownsFormatAnchor) + ", " + zonekeep::ZkNum(kTownsFormatPublic) + " or " + zonekeep::ZkNum(kTownsFormat); return false; }
+            if (f.size() != 2 || f[0] != header || !zonekeep::DecInt(f[1], &v) || (v != kTownsFormat && v != kTownsFormatRadius && v != kTownsFormatPublic && v != kTownsFormatAnchor && v != kTownsFormatId && v != kTownsFormatLevel && v != kTownsFormatCut && v != kTownsFormatKeyless))
+            { *why = where + "not a " + header + " list of format " + zonekeep::ZkNum(kTownsFormatKeyless) + ", " + zonekeep::ZkNum(kTownsFormatCut) + ", " + zonekeep::ZkNum(kTownsFormatLevel) + ", " + zonekeep::ZkNum(kTownsFormatId) + ", " + zonekeep::ZkNum(kTownsFormatAnchor) + ", " + zonekeep::ZkNum(kTownsFormatPublic) + ", " + zonekeep::ZkNum(kTownsFormatRadius) + " or " + zonekeep::ZkNum(kTownsFormat); return false; }
             fmt = v;
             continue;
         }
@@ -430,16 +442,17 @@ inline bool DecodeTownsFile(const std::string& text, const char* header, bool wi
         if (f[0] == "T")
         {
             TownRow t;
-            bool ok = f.size() == (fmt == kTownsFormatKeyless ? 11u : fmt == kTownsFormatCut ? 12u : fmt == kTownsFormatLevel ? 13u : fmt == kTownsFormatId ? 14u : fmt == kTownsFormatAnchor ? 16u : fmt == kTownsFormatPublic ? 17u : 18u) && zonekeep::DecInt(f[1], &t.owner);
+            bool ok = f.size() == (fmt == kTownsFormatKeyless ? 11u : fmt == kTownsFormatCut ? 12u : fmt == kTownsFormatLevel ? 13u : fmt == kTownsFormatId ? 14u : fmt == kTownsFormatAnchor ? 16u : fmt == kTownsFormatPublic ? 17u : fmt == kTownsFormatRadius ? 18u : 19u) && zonekeep::DecInt(f[1], &t.owner);
             for (int j = 0; ok && j < 5; ++j) ok = zonekeep::DecInt(f[(size_t)(2 + j)], &t.hand[j]);
             for (int j = 0; ok && j < 3; ++j) ok = zonekeep::HexFloat(f[(size_t)(7 + j)], &t.pos[j]);
             if (ok && fmt != kTownsFormatKeyless) ok = zonekeep::DecInt(f[11], &t.cut);
-            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId || fmt == kTownsFormatLevel)) ok = zonekeep::DecInt(f[12], &t.level);
-            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId)) { int id = -1; ok = zonekeep::DecInt(f[13], &id) && id >= 0; t.id = ok ? (unsigned)id : 0u; }   /* T-1047 step 5 */
-            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor)) { float ax = 0.0f, az = 0.0f; ok = zonekeep::HexFloat(f[14], &ax) && zonekeep::HexFloat(f[15], &az); if (ok) SetAnchor(&t, ax, az); }   /* T-940 */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatRadius || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId || fmt == kTownsFormatLevel)) ok = zonekeep::DecInt(f[12], &t.level);
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatRadius || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId)) { int id = -1; ok = zonekeep::DecInt(f[13], &id) && id >= 0; t.id = ok ? (unsigned)id : 0u; }   /* T-1047 step 5 */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatRadius || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor)) { float ax = 0.0f, az = 0.0f; ok = zonekeep::HexFloat(f[14], &ax) && zonekeep::HexFloat(f[15], &az); if (ok) SetAnchor(&t, ax, az); }   /* T-940 */
             else if (ok) SetAnchor(&t, t.pos[0], t.pos[2]);   /* T-940: an older file - the centre at this read is the anchor */
-            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic)) ok = zonekeep::DecInt(f[16], &t.pub);   /* T-1580: format 6; older: -1 (not said); RowOk refuses past -1..1 */
-            if (ok && fmt == kTownsFormat) ok = zonekeep::HexFloat(f[17], &t.radius);   /* T-1440: format 7; older: -1 (not said); RowOk refuses anything but -1 or 0 < r <= kRadiusMax */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatRadius || fmt == kTownsFormatPublic)) ok = zonekeep::DecInt(f[16], &t.pub);   /* T-1580: format 6; older: -1 (not said); RowOk refuses past -1..1 */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatRadius)) ok = zonekeep::HexFloat(f[17], &t.radius);   /* T-1440: format 7; older: -1 (not said); RowOk refuses anything but -1 or 0 < r <= kRadiusMax */
+            if (ok && fmt == kTownsFormat) { int in = -1; ok = zonekeep::DecInt(f[18], &in) && in >= 0; t.into = ok ? (unsigned)in : 0u; }   /* T-1724: format 8; older: 0 (none) */
             ok = ok && zonekeep::Unesc(f[10], &t.name) && RowOk(t, kOpList);
             if (!ok) { *why = where + "an outpost line this build cannot read"; return false; }
             rows.push_back(t);
@@ -454,7 +467,7 @@ inline bool DecodeTownsFile(const std::string& text, const char* header, bool wi
         else if (f[0] == "N")
         {   /* T-1047 step 5 fold 1: the next new outpost id */
             int v = 0;
-            const bool ok = (fmt == kTownsFormat || fmt == kTownsFormatAnchor || fmt == kTownsFormatId) && nSeen == 0 && f.size() == 2 && zonekeep::DecInt(f[1], &v) && v >= 1;
+            const bool ok = (fmt == kTownsFormat || fmt == kTownsFormatRadius || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId) && nSeen == 0 && f.size() == 2 && zonekeep::DecInt(f[1], &v) && v >= 1;
             if (!ok) { *why = where + "a next-id line this build cannot read (or a second one)"; return false; }
             nSeen = 1; nNext = (unsigned)v;
         }
@@ -540,9 +553,9 @@ private:
 /* a town standing at (livePos) is the kept outpost t (its faction is checked by the caller) */
 inline int TownStands(const float* livePos, const TownRow& t) { return keptwire::NearXZ(livePos[0], livePos[2], t.pos[0], t.pos[2], kTownSameRadius); }
 /* A SAY from `slot` (whole: its game read its whole town list): that slot's rows become the said ones (owner set to the slot, at most
-   kMaxTownsPerSlot). A said row is the slot's row on file whose centre it stands at (TownStands) or that names one of its pieces
+   kMaxTownsHeld). A said row is the slot's row on file whose centre it stands at (TownStands) or that names one of its pieces
    (TownKeysSame); a said row whose list is cut takes that row's keys it does not name (up to kMaxTownKeys), so keys the game could
-   not say are not dropped. A SAY not read whole keeps the slot's rows it does not name. Every other slot's rows stay as they are, in
+   not say are not dropped. A SAY not read whole keeps the slot's rows it does not name (up to kMaxTownsHeld with the said ones). Every other slot's rows stay as they are, in
    their order. */
 /* ---- T-1047 step 5: THE OUTPOST ID ---- */
 /* one past the highest id in a and b (1 when none): the next new id */
@@ -593,25 +606,49 @@ inline int GiveMissingIds(std::vector<TownRow>* rows, unsigned* next, std::set<u
    the old rule and are never matched by a handle: they hold the old world's handles, and a game reuses handle words after a reset
    (05-findings.md T-924 notes) - as the reset's own match never uses a handle (KeptTownsOf). */
 const int kInheritNone = 0, kInheritHand = 1, kInheritKey = 2, kInheritCentre = 3;
+/* T-1724: 1 = a row that stands in for another outpost and whose town the player's loaded world has lost (gone: its outpost id is
+   in the set, onebase.h SayMarkStep) */
+inline int MarkedRowGone(const TownRow& onFile, const std::set<unsigned>* gone) { return (onFile.into != 0 && gone != 0 && gone->count(onFile.id) != 0) ? 1 : 0; }
+/* T-1724: 1 = a row that stands in for another outpost may be taken over by a said row at this centre - only within its own radius, so
+   a reused handle or a piece moved into an outpost elsewhere never gives that one the mark (a row with no mark: always 1). gone (when
+   not 0): the outposts whose town the player's loaded world has lost already (onebase.h SayMarkStep): only another world load brings
+   such a town back (an older save), so in this one a said row is never it, whatever handle or piece it names */
+inline int MarkedRowNear(const TownRow& t, const TownRow& onFile, const std::set<unsigned>* gone = 0)
+{
+    if (MarkedRowGone(onFile, gone) != 0) return 0;
+    return (onFile.into == 0 || keptwire::NearXZ(t.pos[0], t.pos[2], onFile.pos[0], onFile.pos[2], OneBaseRadius(onFile.radius)) != 0) ? 1 : 0;
+}
 /* the row of `slot` (used[j] 0) whose handle on file is the said row's own; -1 none (or the said row has no handle) */
-inline int HandRow(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used)
+inline int HandRow(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used, const std::set<unsigned>* gone = 0)
 {
     if (!HandKnown(t.hand)) return -1;
     for (size_t j = 0; j < rows.size(); ++j)
-        if (rows[j].owner == slot && used[j] == 0 && HandKnown(rows[j].hand) && HandSame(rows[j].hand, t.hand)) return (int)j;
+        if (rows[j].owner == slot && used[j] == 0 && HandKnown(rows[j].hand) && HandSame(rows[j].hand, t.hand) && MarkedRowNear(t, rows[j], gone) != 0) return (int)j;
     return -1;
 }
 /* the row of `slot` (used[j] 0) with NO handle on file whose centre the said row stands at (TownStands); -1 none */
-inline int CentreRowNoHand(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used)
+inline int CentreRowNoHand(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used, const std::set<unsigned>* gone = 0)
 {
     for (size_t j = 0; j < rows.size(); ++j)
-        if (rows[j].owner == slot && used[j] == 0 && !HandKnown(rows[j].hand) && TownStands(t.pos, rows[j]) != 0) return (int)j;
+        if (rows[j].owner == slot && used[j] == 0 && !HandKnown(rows[j].hand) && MarkedRowGone(rows[j], gone) == 0 && TownStands(t.pos, rows[j]) != 0) return (int)j;
+    return -1;
+}
+/* T-1724: the row of `slot` (used[j] 0) the world server sent back to this game (sentBack: the outpost ids of this link's last LIST,
+   until a whole SAY holds them) whose centre the said row stands at, whatever handle and keys either names; -1 none. The game founds a
+   sent row's town at the row's own centre, under a new handle and often before any piece is linked to it, and a town of its player that
+   stands there already is taken for the row (TownLayStep, kStepStanding): there the said town is that outpost. A row that
+   stands in for another one is never sent back */
+inline int SentBackRow(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used, const std::set<unsigned>* sentBack)
+{
+    if (sentBack == 0 || sentBack->empty()) return -1;
+    for (size_t j = 0; j < rows.size(); ++j)
+        if (rows[j].owner == slot && used[j] == 0 && rows[j].into == 0 && rows[j].id != 0 && sentBack->count(rows[j].id) != 0 && TownStands(t.pos, rows[j]) != 0) return (int)j;
     return -1;
 }
 /* the old rule's centre step: the row of `slot` (used[j] 0), handled or not, whose centre the said row stands at; -1 none */
-inline int CentreRowAny(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used)
+inline int CentreRowAny(const TownRow& t, int slot, const std::vector<TownRow>& rows, const std::vector<int>& used, const std::set<unsigned>* gone = 0)
 {
-    for (size_t j = 0; j < rows.size(); ++j) if (rows[j].owner == slot && used[j] == 0 && TownStands(t.pos, rows[j]) != 0) return (int)j;
+    for (size_t j = 0; j < rows.size(); ++j) if (rows[j].owner == slot && used[j] == 0 && MarkedRowGone(rows[j], gone) == 0 && TownStands(t.pos, rows[j]) != 0) return (int)j;
     return -1;
 }
 /* the outpost a said row of `slot` inherits among rows (only rows of that owner whose used[j] is 0): the same handle (HandRow), else
@@ -647,9 +684,9 @@ inline int InheritRow(const TownRow& t, int slot, const std::vector<TownRow>& ro
 struct HandMove
 {
     std::string name;
-    unsigned id;
+    unsigned id, into;   /* into: the outpost it stands in for (0 = none) */
     float oldX, oldZ, newX, newZ;
-    HandMove() : id(0), oldX(0.0f), oldZ(0.0f), newX(0.0f), newZ(0.0f) {}
+    HandMove() : id(0), into(0), oldX(0.0f), oldZ(0.0f), newX(0.0f), newZ(0.0f) {}
 };
 /* T-1047 step 5: the id a said row takes - the row on file it inherits (at >= 0, its id when it has one), else an outpost a reset
    carried for its owner (carried: kept-towns.txt) by the same rule whose id no row of the slot holds, else a new one (MintOutpostId) */
@@ -684,9 +721,15 @@ inline unsigned SaidRowId(const TownRow& t, int slot, int at, const std::vector<
    slot a said row took over (at its centre or, failing that, by one of its keys); a row a said row only names a key of while taking
    over another is not taken. T-1391 B1: a said row takes over the row of its own handle first (every said row's handle before any
    key or centre, so a key a said row names cannot take another said town's row), else by a key, else a handle-less row at its
-   centre (InheritRow's order; a said row with no handle: its centre at any row, else a key); moved (when not 0) gets each row taken by its handle whose centre moved past kTownSameRadius */
+   centre (InheritRow's order; a said row with no handle: its centre at any row, else a key). T-1724: the row that takes a row over
+   takes its stands-in-for mark (into) with it, and a marked row keeps the keys on file its SAY no longer names (its pieces stand in
+   the other outpost now); a marked row is taken over by a handle or a key only when the said centre lies within the marked
+   row's radius and its town is not one the player's loaded world has lost already (gone; MarkedRowNear); a row sent back to this game
+   (sentBack) is taken over by the said town at its centre after the handles and before any key (SentBackRow). moved (when not 0) gets each
+   row taken by its handle whose centre moved past kTownSameRadius */
 inline void ReplaceSlotTowns(std::vector<TownRow>* all, int slot, const std::vector<TownRow>& said, int whole = 1, unsigned* nextId = 0,
-                             const std::vector<TownRow>* carried = 0, std::vector<int>* took = 0, std::vector<HandMove>* moved = 0)
+                             const std::vector<TownRow>* carried = 0, std::vector<int>* took = 0, std::vector<HandMove>* moved = 0,
+                             const std::set<unsigned>* gone = 0, const std::set<unsigned>* sentBack = 0)
 {
     std::vector<TownRow> o, old;
     std::vector<size_t> oldAt;   /* old[j]'s place in *all */
@@ -697,21 +740,32 @@ inline void ReplaceSlotTowns(std::vector<TownRow>* all, int slot, const std::vec
     std::set<unsigned> holds;   /* T-1047 step 5: the ids the slot's rows hold now (a carried outpost's id is never taken twice) */
     for (size_t j = 0; j < old.size(); ++j) if (old[j].id != 0) holds.insert(old[j].id);
     if (moved != 0) moved->clear();
-    const size_t nSaid = said.size() < kMaxTownsPerSlot ? said.size() : kMaxTownsPerSlot;
+    const size_t nSaid = said.size() < kMaxTownsHeld ? said.size() : kMaxTownsHeld;
     std::vector<int> atOf(nSaid, -1), byHand(nSaid, 0);
     for (size_t i = 0; i < nSaid; ++i)
     {   /* T-1391 B1, pass 1: the owner game's own town handle */
-        const int j = HandRow(said[i], slot, old, used);
+        const int j = HandRow(said[i], slot, old, used, gone);
         if (j >= 0) { atOf[i] = j; byHand[i] = 1; used[(size_t)j] = 1; }
+    }
+    for (size_t i = 0; i < nSaid; ++i)
+    {   /* T-1724: then the outposts sent back to this game, before any said town takes one of their rows by a key */
+        const int j = atOf[i] < 0 ? SentBackRow(said[i], slot, old, used, sentBack) : -1;
+        if (j >= 0) { atOf[i] = j; used[(size_t)j] = 1; }
     }
     for (size_t i = 0; i < nSaid; ++i)
     {   /* pass 2: a shared key, else a row with no handle on file at its centre; a said row with no handle: the old rule (its centre at
            any row, else a shared key) */
         if (atOf[i] >= 0) continue;
         const int noHand = HandKnown(said[i].hand) ? 0 : 1;
-        int at = noHand != 0 ? CentreRowAny(said[i], slot, old, used) : -1;
-        for (size_t k = 0; k < said[i].keys.size() && at < 0; ++k) { size_t j = 0; if (oldKeys.Find(slot, said[i].keys[k], &j) != 0 && used[j] == 0) at = (int)j; }
-        if (at < 0 && noHand == 0) at = CentreRowNoHand(said[i], slot, old, used);
+        int at = noHand != 0 ? CentreRowAny(said[i], slot, old, used, gone) : -1;
+        for (size_t k = 0; k < said[i].keys.size() && at < 0; ++k)
+        {
+            size_t j = 0;
+            if (oldKeys.Find(slot, said[i].keys[k], &j) == 0 || used[j] != 0) continue;
+            if (MarkedRowNear(said[i], old[j], gone) == 0) continue;   /* T-1724 */
+            at = (int)j;
+        }
+        if (at < 0 && noHand == 0) at = CentreRowNoHand(said[i], slot, old, used, gone);
         if (at >= 0) { atOf[i] = at; used[(size_t)at] = 1; }
     }
     size_t mine = 0;
@@ -725,7 +779,7 @@ inline void ReplaceSlotTowns(std::vector<TownRow>* all, int slot, const std::vec
         if (at >= 0 && byHand[i] != 0 && moved != 0 && TownStands(t.pos, old[(size_t)at]) == 0)
         {
             HandMove m;
-            m.name = t.name; m.id = old[(size_t)at].id;
+            m.name = t.name; m.id = old[(size_t)at].id; m.into = old[(size_t)at].into;
             m.oldX = old[(size_t)at].pos[0]; m.oldZ = old[(size_t)at].pos[2]; m.newX = t.pos[0]; m.newZ = t.pos[2];
             moved->push_back(m);
         }
@@ -736,7 +790,8 @@ inline void ReplaceSlotTowns(std::vector<TownRow>* all, int slot, const std::vec
         if (at >= 0)
         {
             used[(size_t)at] = 1;
-            if (t.cut != 0)
+            t.into = old[(size_t)at].into;   /* T-1724 */
+            if (t.cut != 0 || t.into != 0)
             {
                 TownKeyFinder now;
                 for (size_t k = 0; k < t.keys.size(); ++k) now.Add(slot, t.keys[k], k);
@@ -749,7 +804,12 @@ inline void ReplaceSlotTowns(std::vector<TownRow>* all, int slot, const std::vec
         ++mine;
     }
     if (whole == 0)
-        for (size_t j = 0; j < old.size() && mine < kMaxTownsPerSlot; ++j) if (used[j] == 0) { o.push_back(old[j]); ++mine; }
+        for (size_t j = 0; j < old.size(); ++j)
+        {   /* T-1724: a marked row takes none of the slot's places */
+            if (used[j] != 0 || (old[j].into == 0 && mine >= kMaxTownsHeld)) continue;
+            o.push_back(old[j]);
+            if (old[j].into == 0) ++mine;
+        }
     if (took != 0)
     {
         took->assign(all->size(), 0);
@@ -835,6 +895,13 @@ inline int KeptTownTeamGate(int owner, int mySlot, int ownFaction, int tableKnow
     return sameTeam != 0 ? kTeamGateTown : kTeamGateNotMate;
 }
 
+/* THE GAME'S SIDE (build.cpp BdTownsSayTick, run only with the load finished): 1 = the walk of its town list was not cut - the engine
+   fills that list inside the load, so no time has to pass; a walk that reached its cap may have left towns out */
+inline int TownListWhole(int listed, int cap) { return (listed >= 0 && listed < cap) ? 1 : 0; }
+/* THE GAME'S SIDE (build.cpp BdTownsLoadedTick): 1 = a look that found no piece at a kept outpost's key counts against that key - its
+   area's buildings are loaded here (areaLoaded 1; 0 not, -1 not askable), that area's building records were laid on this load and link
+   (recordsLaid) and no make of the key's piece still waits (makeWaits); else the piece may still come and the key stays open */
+inline int KeyLookCounts(int areaLoaded, int recordsLaid, int makeWaits) { return (areaLoaded == 1 && recordsLaid != 0 && makeWaits == 0) ? 1 : 0; }
 const int kEmptyWholeToClear = 3;   /* SAYs in a row on one link, each with no outposts and read whole, before a player's outposts on file are cleared */
 /* the run of SAYs in a row with no outposts and the town list read whole, after one more SAY: any other SAY ends it (0); the world
    server keeps it per link and starts a new link at 0 */
@@ -853,7 +920,7 @@ inline int EmptySayIgnored(const std::vector<TownRow>& all, int slot, size_t sai
     return 0;
 }
 /* THE SAID OUTPOSTS A RESET MATCHES AGAINST: player-towns.txt's rows, then for each owner with no row there, that owner's outposts the
-   world's own earlier reset carried (oldKept, its kept-towns.txt), with their keys (at most kMaxTownsPerSlot an owner).
+   world's own earlier reset carried (oldKept, its kept-towns.txt), with their keys (at most kMaxTownsHeld an owner).
    *added = the rows taken from oldKept. */
 inline std::vector<TownRow> SaidWithCarried(const std::vector<TownRow>& said, const std::vector<TownRow>& oldKept, int* added)
 {
@@ -865,7 +932,7 @@ inline std::vector<TownRow> SaidWithCarried(const std::vector<TownRow>& said, co
     for (size_t i = 0; i < oldKept.size(); ++i)
     {
         const TownRow& t = oldKept[i];
-        if (t.owner < 0 || saidOwners.count(t.owner) != 0 || per[t.owner] >= kMaxTownsPerSlot) continue;
+        if (t.owner < 0 || saidOwners.count(t.owner) != 0 || per[t.owner] >= kMaxTownsHeld) continue;
         TownRow c(t);
         if (!RowOk(c, kOpList)) continue;
         o.push_back(c);
@@ -951,19 +1018,20 @@ inline std::map<std::string, size_t> PieceIndex(const std::vector<zonekeep::Kept
     for (size_t i = 0; i < pieces.size(); ++i) m.insert(std::make_pair(pieces[i].key, i));
     return m;
 }
-/* 1 = a kept piece stands in a world town (worldTowns, WorldTownsOf): its area record names that town, or it is furniture whose
+/* 1 = a kept piece stands in a world town: its row says so itself (inTown, a row made from a piece record), or its area record names one
+   of worldTowns (WorldTownsOf), or it is furniture whose
    building (a kept piece, found through byKey) names it - a bought house and the furniture in it. Furniture takes its host's town
    only: the engine copies the host's handle words into furniture as it is made, so after the host is linked to an outpost the
    furniture's own words can still name the old town. */
 inline int InWorldTown(const zonekeep::KeptPiece& k, const std::vector<zonekeep::KeptPiece>& pieces, const std::map<std::string, size_t>& byKey,
                        const std::set<std::string>& worldTowns)
 {
-    if (worldTowns.empty()) return 0;
+    if (k.hostKey.empty() && k.inTown != 0) return 1;
     if (k.hostKey.empty()) return (k.hasTown != 0 && worldTowns.count(zonekeep::TownHandText(k.townHand)) != 0) ? 1 : 0;
     const std::map<std::string, size_t>::const_iterator h = byKey.find(k.hostKey);
     if (h == byKey.end()) return 0;
     const zonekeep::KeptPiece& b = pieces[h->second];
-    return (b.hasTown != 0 && worldTowns.count(zonekeep::TownHandText(b.townHand)) != 0) ? 1 : 0;
+    return (b.inTown != 0 || (b.hasTown != 0 && worldTowns.count(zonekeep::TownHandText(b.townHand)) != 0)) ? 1 : 0;
 }
 /* kept pieces' places in pieces, ordered by their keys */
 struct PieceKeyLess
@@ -1437,6 +1505,13 @@ public:
         std::map<std::pair<int, unsigned>, int>::const_iterator c = count_.find(std::make_pair(owner, outpost));
         return c == count_.end() ? 0 : c->second;
     }
+    /* T-1724: the live pieces of every owner whose records name outpost id `outpost` */
+    int CountAll(unsigned outpost) const
+    {
+        int n = 0;
+        for (std::map<std::pair<int, unsigned>, int>::const_iterator c = count_.begin(); c != count_.end(); ++c) if (c->first.second == outpost) n += c->second;
+        return n;
+    }
     /* T-1158 step 6 (D2): the keys of those pieces, in key order, at most cap */
     std::vector<std::string> KeysOf(int owner, unsigned outpost, size_t cap) const
     {
@@ -1473,7 +1548,15 @@ inline size_t RowsUnheld(const std::vector<TownRow>& all, int slot, const std::v
 /* THE ROWS KEPT FOR THE SLOT: its rows on file the whole SAY does not hold while their outpost id still has live pieces of the slot
    (live.Count), in their order (owner = slot); *counts (when not 0) gets each kept row's live piece count beside it. A row with no id
    (none minted yet) is never kept. Empty = the SAY is taken as it always was. took (when not 0, T-1158 step 6 Lost Post): the rows of
-   `all` a said row took over (ReplaceSlotTowns) - only they are held by the SAY, a said row naming a row's key holds nothing */
+   `all` a said row took over (ReplaceSlotTowns) - only they are held by the SAY, a said row naming a row's key holds nothing.
+   T-1724: a row that stands in for another outpost, and a row another one stands in for, counts the live pieces of every owner (a
+   joined base's pieces are several players'; JoinedRow) */
+inline int JoinedRow(const std::vector<TownRow>& all, const TownRow& t)
+{
+    if (t.into != 0) return 1;
+    for (size_t i = 0; i < all.size(); ++i) if (t.id != 0 && all[i].into == t.id) return 1;
+    return 0;
+}
 inline std::vector<TownRow> LostWhileLinked(const std::vector<TownRow>& all, int slot, const std::vector<TownRow>& said, const OutpostPieces& live,
                                             std::vector<int>* counts, const std::vector<int>* took = 0)
 {
@@ -1483,7 +1566,7 @@ inline std::vector<TownRow> LostWhileLinked(const std::vector<TownRow>& all, int
     {
         if (all[i].owner != slot || all[i].id == 0) continue;
         if (took != 0 ? (i < took->size() && (*took)[i] != 0) : SaidHolds(said, all[i]) != 0) continue;
-        const int n = live.Count(slot, all[i].id);
+        const int n = JoinedRow(all, all[i]) != 0 ? live.CountAll(all[i].id) : live.Count(slot, all[i].id);
         if (n <= 0) continue;
         o.push_back(all[i]);
         if (counts != 0) counts->push_back(n);
@@ -1491,24 +1574,33 @@ inline std::vector<TownRow> LostWhileLinked(const std::vector<TownRow>& all, int
     return o;
 }
 /* after ReplaceSlotTowns took the SAY: the kept rows back on file (their ids with them), behind the said ones, while the slot has
-   fewer than kMaxTownsPerSlot; a kept row the slot's rows already hold (its id or its centre - a SAY not read whole keeps the rows it
-   does not name) is not put on file twice. A said row that only names one of its pieces does not hold it (T-1158 step 6, Lost Post:
-   a piece moved into another outpost; the kept row stays while live pieces name its id) */
+   fewer than kMaxTownsHeld (live pieces still name each of them, and with its row gone no game
+   could found their outpost again); a kept row whose id is on file already is not put on file twice. One another outpost stands at the
+   centre of is kept as well: its pieces' records name its id, so an id never loses its row to a neighbour. A said row that only names one of its pieces does not hold it (T-1158 step 6, Lost Post:
+   a piece moved into another outpost; the kept row stays while live pieces name its id). T-1724: a marked row (into) takes none of
+   the slot's places. It keeps its handle words though its owner's game holds no town for
+   it: an older save of that player still holds the town, and only the handle tells it from a new outpost (its centre has moved
+   since, its pieces are in the other outpost before the first SAY). Not when a said outpost carries that handle now: it is that
+   one's */
 inline void KeepLostRows(std::vector<TownRow>* all, int slot, const std::vector<TownRow>& lost)
 {
     size_t mine = 0;
-    for (size_t i = 0; i < all->size(); ++i) if ((*all)[i].owner == slot) ++mine;
-    for (size_t i = 0; i < lost.size() && mine < kMaxTownsPerSlot; ++i)
+    for (size_t i = 0; i < all->size(); ++i) if ((*all)[i].owner == slot && (*all)[i].into == 0) ++mine;
+    for (size_t i = 0; i < lost.size(); ++i)
     {
+        const int marked = lost[i].into != 0 ? 1 : 0;
+        if (marked == 0 && mine >= kMaxTownsHeld) continue;
         int same = 0;
         for (size_t j = 0; j < all->size() && same == 0; ++j)
         {
-            if ((*all)[j].owner != slot) continue;
-            if ((lost[i].id != 0 && (*all)[j].id == lost[i].id) || TownStands((*all)[j].pos, lost[i]) != 0) same = 1;
+            if ((*all)[j].owner == slot && lost[i].id != 0 && (*all)[j].id == lost[i].id) same = 1;
         }
         if (same != 0) continue;
         TownRow t = lost[i]; t.owner = slot;
-        all->push_back(t); ++mine;
+        for (size_t j = 0; j < all->size() && marked != 0; ++j)
+            if ((*all)[j].owner == slot && HandSame((*all)[j].hand, t.hand)) for (int h = 0; h < 5; ++h) t.hand[h] = 0;
+        all->push_back(t);
+        if (marked == 0) ++mine;
     }
 }
 /* THE LIST A GAME IS SENT: the reset's kept outposts, then the kept rows of its own player (owner = its slot, size level 0 as a LIST
@@ -1536,7 +1628,7 @@ inline std::vector<TownRow> ListWithOwn(const std::vector<TownRow>& kept, const 
    slot's rows the whole SAY does not hold while live pieces name their ids (LostWhileLinked; heldN their counts); unheld: the slot's
    rows the whole SAY does not hold and nothing keeps (let go). ignored = 1: an empty SAY not taken (EmptySayIgnored) - the file
    stays as it is, the held rows on it. Else next = the file after ReplaceSlotTowns and KeepLostRows. back: the held rows the file keeps after
-   this SAY (by id - KeepLostRows stops at kMaxTownsPerSlot; capped counts the held rows it left out), the only rows sent back;
+   this SAY (by id - KeepLostRows stops at kMaxTownsHeld; capped counts the held rows it left out), the only rows sent back;
    send = 1 when their ids differ from lastSent (a list that reads the same is not sent again); forget = 1: a whole SAY that leaves
    nothing to send back - the link's sent record is cleared, so a later loss is sent again */
 struct SayKeep
@@ -1549,14 +1641,31 @@ struct SayKeep
     size_t capped;
     SayKeep() : ignored(0), send(0), forget(0), capped(0) {}
 };
-inline void SayKeepStep(SayKeep* o, const std::vector<TownRow>& said, int slot, const std::vector<TownRow>& rows, int whole, int emptyRun,
-                        const OutpostPieces& live, const std::set<unsigned>& lastSent, unsigned* nextId, const std::vector<TownRow>* carried)
+/* what goes back to the slot's game after the SAY: the held rows `next` keeps (back, backIds), send, forget and capped as said above.
+   T-1724: a held row whose row in `next` stands in for another outpost is never sent back (and is not counted as left out) */
+inline void SayBackStep(SayKeep* o, int slot, int whole, const std::set<unsigned>& lastSent)
 {
+    o->back.clear(); o->backIds.clear(); o->capped = 0;
+    for (size_t i = 0; i < o->held.size(); ++i)
+    {
+        int on = 0, marked = 0;
+        for (size_t j = 0; j < o->next.size() && on == 0; ++j) if (o->next[j].owner == slot && o->next[j].id == o->held[i].id) { on = 1; marked = o->next[j].into != 0 ? 1 : 0; }
+        if (marked != 0) continue;
+        if (on != 0) { o->back.push_back(o->held[i]); o->backIds.insert(o->held[i].id); }
+        else ++o->capped;
+    }
+    o->send = (!o->backIds.empty() && o->backIds != lastSent) ? 1 : 0;
+    o->forget = (whole != 0 && o->backIds.empty()) ? 1 : 0;
+}
+inline void SayKeepStep(SayKeep* o, const std::vector<TownRow>& said, int slot, const std::vector<TownRow>& rows, int whole, int emptyRun,
+                        const OutpostPieces& live, const std::set<unsigned>& lastSent, unsigned* nextId, const std::vector<TownRow>* carried,
+                        const std::set<unsigned>* gone = 0)
+{   /* T-1724: gone: MarkedRowNear; lastSent: also SentBackRow */
     *o = SayKeep();
     std::vector<TownRow> after(said);
     std::vector<int> took;
     unsigned mint = nextId != 0 ? *nextId : 0;   /* the ids minted count only when the SAY is taken */
-    ReplaceSlotTowns(&after, slot, rows, whole, nextId != 0 ? &mint : 0, carried, &took, &o->handMoved);   /* T-1391 B1: handMoved */
+    ReplaceSlotTowns(&after, slot, rows, whole, nextId != 0 ? &mint : 0, carried, &took, &o->handMoved, gone, &lastSent);   /* T-1391 B1: handMoved */
     if (whole != 0)
     {
         o->held = LostWhileLinked(said, slot, rows, live, &o->heldN, &took);
@@ -1578,15 +1687,7 @@ inline void SayKeepStep(SayKeep* o, const std::vector<TownRow>& said, int slot, 
         if (nextId != 0) *nextId = mint;
         if (!o->held.empty()) KeepLostRows(&o->next, slot, o->held);
     }
-    for (size_t i = 0; i < o->held.size(); ++i)
-    {
-        int on = 0;
-        for (size_t j = 0; j < o->next.size() && on == 0; ++j) if (o->next[j].owner == slot && o->next[j].id == o->held[i].id) on = 1;
-        if (on != 0) { o->back.push_back(o->held[i]); o->backIds.insert(o->held[i].id); }
-        else ++o->capped;
-    }
-    o->send = (!o->backIds.empty() && o->backIds != lastSent) ? 1 : 0;
-    o->forget = (whole != 0 && o->backIds.empty()) ? 1 : 0;
+    SayBackStep(o, slot, whole, lastSent);
 }
 /* T-1158 step 6 (D2, run T1823): A KEPT ROW SENT BACK WITH ITS LIVE PIECES' KEYS. A row the world server keeps for a game that died
    can name no keys (the outpost was founded and built in before the game's next SAY): the game's kept-outpost look then has nothing to

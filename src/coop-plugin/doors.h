@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 #include <set>
+namespace wayout { struct Spot; struct Door; struct Doors; }   /* ../common/wayout.h */
 namespace coop {
 
 // PRELOAD, MAIN THREAD: the five detours (the funnel, openDoor, closeDoor, lockDoor, lockButton), each PROLOGUE-CHECKED
@@ -76,8 +77,8 @@ void DoorsRecLinkReset();
 void DoorsRecAreaRebuilt(int c);
 /* MAIN THREAD. The events a door record's waiting lay is tried again on (never a clock): store.cpp's applied area map
    (KeptRecordSweepTick; newly = the areas this game newly holds, where a door shown as its own with no record is seeded) and the area
-   picture leaving loading (newly 0). Rows waiting for the holder answer are laid again, a rebuilt town's area laid since is swept, the
-   queued removals are tried. */
+   picture leaving loading (newly 0). Rows waiting for the holder answer are laid again, a door change nobody could store is judged against
+   the holder named now (doorrec::DoorRecMarkDecide), a rebuilt town's area laid since is swept, the queued removals are tried. */
 void DoorsRecMapEvent(const std::set<int>* newly);
 // ANY THREAD (build.cpp's door hit and repair step): the door's broken flag flipped (a break or a mend) - DoorsTick writes the record of
 // a laid door of a building no player owns (a player's piece's door is skipped there); before the door's lay the flip is engine work
@@ -94,6 +95,7 @@ int DoorsRecNoteChanged(void* door);
 // one was refused.
 void DoorRecordArrive(const std::string& id, const std::vector<char>& bytes);
 void DoorRecordGone(const std::string& id);
+void DoorRecGoneLost(const std::string& id);   /* MAIN THREAD: this game's removal of it was lost with its link: queued again */
 void DoorRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);
 // store.cpp's RECORD_SEQ: the world server took this game's door record write sent with that stamp (its pending write is confirmed).
 void DoorRecordEcho(const std::string& id, int hasStamp, long long stamp);
@@ -144,6 +146,15 @@ unsigned long long DoorsOpenDoorRva();   /* P18 fold 1: DoorStuff::openDoor (1.0
 // MAIN THREAD, TEST-ONLY (T-1199 fold 2, items.cpp `dooruse`): the door `nearest` / `last` / a door key names, as doortest finds it;
 // remembered as doortest's `last`. 0 = none (*err says why).
 void* DoorsLeverDoor(const std::string& target, std::string* key, double* dist, std::string* err);
+// 1 = this door is locked now, by the engine's own test (cooptake1::DoorLockShuts); a door or lock that cannot be read counts as locked.
+// ANY THREAD (guarded plain reads).
+int DoorsLockShuts(void* door);
+// MAIN THREAD (wayout.cpp, /unstuck): the shut doors and gates this game's player may not open now (PolicyDoorOpenRefused, asked as the
+// open asks it) of one of the nine areas round `at` (0..8), within wayout::kWide, added to the list. 0 = no door can be refused now.
+int DoorsLockedIn(const wayout::Spot& at, int area, wayout::Doors* list);
+// MAIN THREAD: 1 = every one of these listed doors still stands, is shut and is refused to this game's player now. A door is read only
+// after the engine's own list of loaded buildings still names its house and the house still lists the door.
+int DoorsStillHold(const wayout::Door* doors, int count);
 // T-1199 fold 2: the Owner only door counters (openAct[mine,other], ownOnlyOpenRefused, ownOnlyMaxPerDoor). ANY THREAD.
 void DoorsOwnOnlyCounts(long long* actMine, long long* actOther, long long* refused, long long* maxPerDoor);
 // MAIN THREAD, from OnDoorState: the message's trailing origin byte was neither 0 nor 1, so the

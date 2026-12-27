@@ -512,32 +512,98 @@ inline int PowerStockRose(float now, float sent) { return (now - sent > kPowerLe
    last change that step makes - sent at once, as a count change, not held for the level gap */
 inline int PowerStockEmptied(float now, float sent) { return (now <= kPowerLevelEps && sent > kPowerLevelEps) ? 1 : 0; }
 
-/* the look queue (build.cpp PwMark): an engine step that runs off the main thread marks its piece for a look on the main thread.
-   A piece's address picks a window of kPowerMarkProbe neighbouring slots in a gap table; each slot keeps the piece that holds
-   it and that slot's last mark time. kind[i]: 1 = the slot holds this piece, 0 = empty, 2 = another piece; age[i] = ms since
-   that slot's last mark. The slot to stamp (a look is queued), or -1 = not due:
-   - the piece's own slot: due once its age reaches kPowerMarkGapMs;
-   - else the first empty slot: due;
-   - else the oldest slot another piece holds: taken once its age reaches half of kPowerMarkGapMs (a piece the engine steps
-     stamps its own slot every gap, so the pieces of a full window take turns instead of one waiting for ever).
-   force (a write the mod made) passes the gap. Without force every slot is stamped at most once per half gap (an empty one
-   once), so pieces whose windows share slots never mark on every step. */
-const unsigned int kPowerMarkGapMs = 250;   /* well under build.cpp kPwStaleMs (2000): a piece the engine steps keeps its row */
-const int kPowerMarkProbe = 4;
-inline int PowerMarkPick(const int* kind, const unsigned int* age, int n, int force)
+/* THE LOOKS (build.cpp PwPaceRun): every row is looked at once per round, a part of them each frame, in the order of their addresses.
+   PowerPaceDue: how many of `count` are looked at now, `step` ms after the last call, in a round of `roundMs`. The time that went by is
+   added to what is owed (*owed, looks x roundMs), and one part in `spread` of the looks owed is made: frames of one length make the same
+   number each and keep the round, and a long frame's share is spread over the frames after it instead of being made in one. Never owed
+   more than every row once, so one frame makes at most count / spread (rounded up); frames so long that this is less than their share
+   stretch the round to spread x kPowerStepMaxMs at most, which with a start from nothing owed stays under kPowerRowStaleMs.
+   PowerPaceNext: the one after `after` in an ordered table, from the start again past the last - a row added or dropped in between
+   moves nothing. */
+const unsigned int kPowerRoundMs = 1000;    /* a row's look */
+const unsigned int kPowerMarkGapMs = 250;   /* a crafting bench's look; also the least time between two reads of a battery's town grid flag */
+const unsigned int kPowerStepMaxMs = 250;   /* the looks' clock moves on by at most this in one frame: a long frame or a pause ages no row */
+const unsigned int kPowerRowSpread = 8;     /* one frame makes at most an eighth of the rows' looks */
+const unsigned int kPowerBenchSpread = 2;   /* and at most half of the crafting benches': few of them, with a short round */
+inline int PowerPaceDue(int count, unsigned int step, unsigned int roundMs, unsigned int spread, unsigned long long* owed)
 {
-    for (int i = 0; i < n; ++i)
-        if (kind[i] == 1) return (force != 0 || age[i] >= kPowerMarkGapMs) ? i : -1;
-    for (int i = 0; i < n; ++i)
-        if (kind[i] == 0) return i;
-    int o = -1;
-    for (int i = 0; i < n; ++i)
-        if (o < 0 || age[i] > age[o]) o = i;
-    if (o < 0) return -1;
-    return (force != 0 || age[o] >= kPowerMarkGapMs / 2) ? o : -1;
+    if (count <= 0 || roundMs == 0 || spread == 0) { *owed = 0; return 0; }
+    const unsigned long long all = (unsigned long long)count * roundMs;
+    *owed += (unsigned long long)count * step;
+    if (*owed > all) *owed = all;
+    const unsigned long long whole = *owed / roundMs;
+    const unsigned long long n = (whole + spread - 1) / spread;
+    *owed -= n * roundMs;
+    return (int)n;
 }
-/* what one due off-main mark (PowerMarkPick >= 0) becomes in build.cpp PwMark. blocked = EngineWritesBlocked() (a pause, a load,
-   a teardown: the K2 drain is skipped then, so nothing is queued - the slot is stamped and the piece comes again after the gap);
+template <class M, class K> typename M::iterator PowerPaceNext(M& m, const K& after)
+{
+    typename M::iterator it = m.upper_bound(after);
+    return (it != m.end()) ? it : m.begin();
+}
+/* what the main thread published about a piece (build.cpp PwPub) and how long it stands, in ms of the looks' clock:
+   kPowerPubRow - it has a row and is looked at by the round; kPowerPubQuiet - it needs none (PowerRowQuiet); kPowerPubMissing - its key
+   found no piece here; kPowerPubAsk - ask again now. A piece whose answer stands is not queued for a look by its engine steps. */
+const int kPowerPubAsk = 0, kPowerPubRow = 1, kPowerPubQuiet = 2, kPowerPubMissing = 3;
+const unsigned int kPowerRowStaleMs = 3000;    /* three rounds */
+const unsigned int kPowerQuietMs = 30000;
+const unsigned int kPowerMissingMs = 5000;
+inline int PowerPubStands(int kind, unsigned int age)
+{
+    if (kind == kPowerPubRow) return (age <= kPowerRowStaleMs) ? 1 : 0;
+    if (kind == kPowerPubQuiet) return (age <= kPowerQuietMs) ? 1 : 0;
+    if (kind == kPowerPubMissing) return (age <= kPowerMissingMs) ? 1 : 0;
+    return 0;
+}
+/* 1 = a piece needs no row: off the power network for certain (onNet: 1 on, 0 off, below 0 not read), no production, and for certain
+   nobody's (ownerNone; a shared, unknown or unread owner keeps its row). No game sends or writes anything for such a piece. */
+inline int PowerRowQuiet(int onNet, int prod, int ownerNone) { return (onNet == 0 && prod == 0 && ownerNone != 0) ? 1 : 0; }
+/* one number for the piece at an address and what a player sets on it: the object's own handle (index and serial), the switch, whether it is
+   on the power network and its "use battery" setting. Another number than the published one = a setting moved, or another object stands at
+   the address: looked at now. Never 0. */
+inline unsigned long long PowerPieceMark(unsigned int index, unsigned int serial, int on, int onNet, int gets)
+{
+    const unsigned long long h = (((unsigned long long)index << 32) | serial) * 0x9E3779B97F4A7C15ull;
+    return (h & ~15ull) | (on != 0 ? 1ull : 0ull) | (onNet != 0 ? 2ull : 0ull) | 4ull | (gets != 0 ? 8ull : 0ull);
+}
+/* one number for the values that move by themselves: the battery level, the input stocks, the production bar and the work state. The low 16
+   bits say which stocks are empty (kPowerMaxStocks of them); never 0 (0 = not read, nothing to compare). */
+inline unsigned long long PowerValuesMix(unsigned long long h, const void* four)
+{
+    unsigned int w = 0;
+    std::memcpy(&w, four, sizeof w);
+    h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 29);
+}
+inline unsigned long long PowerValuesMark(float battery, const float* stock, int n, int hasBar, float bar, int state)
+{
+    unsigned long long h = PowerValuesMix(1ull, &battery), empty = 0;
+    if (n > (int)kPowerMaxStocks) n = (int)kPowerMaxStocks;
+    for (int i = 0; i < n; ++i)
+    {
+        h = PowerValuesMix(h, &stock[i]);
+        if (stock[i] <= kPowerLevelEps) empty |= 1ull << i;
+    }
+    if (hasBar != 0) { h = PowerValuesMix(h, &bar); h = PowerValuesMix(h, &state); }
+    return (h & ~0x1FFFFull) | 0x10000ull | empty;
+}
+/* an engine step finds the values at `now`, the main thread's last look published `pub`, `age` ms ago: 2 = a stock ran out since (looked at
+   now), 1 = a value moved and the last look is kPowerMarkGapMs old (looked at now), 0 = nothing to do. A piece whose values move is so looked
+   at every kPowerMarkGapMs, one at rest once per kPowerRoundMs. */
+inline int PowerValuesDue(unsigned long long pub, unsigned long long now, unsigned int age)
+{
+    if (pub == 0 || now == 0 || pub == now) return 0;
+    if ((now & ~pub & 0xFFFFull) != 0) return 2;
+    return (age >= kPowerMarkGapMs) ? 1 : 0;
+}
+/* a POWER_STATE lands on a piece whose switch a player here has moved since the writer's last one (held, live and writerOn: PowerAskDue's
+   inputs) before a look saw it: the player's switch stays (and is asked of the writer), else the message's is written */
+inline int PowerSwitchToWrite(int held, int liveOn, int writerOn, int msgOn)
+{
+    return (held != 0 && (liveOn != 0) != (writerOn != 0)) ? (liveOn != 0 ? 1 : 0) : (msgOn != 0 ? 1 : 0);
+}
+/* what one due off-main mark becomes in build.cpp PwMark. blocked = EngineWritesBlocked() (a pause, a load,
+   a teardown: the K2 drain is skipped then, so nothing is queued - the piece comes again at a later step);
    hasKey = the piece's position key read; room = the queue has a free record. Each outcome has its own counter, so a full queue
    (kPowerMarkFull) is a real overflow, never a skipped drain */
 const int kPowerMarkQueued = 0, kPowerMarkBlocked = 1, kPowerMarkNoKey = 2, kPowerMarkFull = 3;

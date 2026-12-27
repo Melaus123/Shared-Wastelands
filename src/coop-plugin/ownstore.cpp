@@ -15,11 +15,13 @@
 // A failure at 1-3 is writeFail, at 4 verifyFail, at 5 indexFail; in every case the old index line still names the
 // last good version (also in .rec.prev after step 2), which is what mmo2's loader must read.
 #include "ownstore.h"
+#include <sstream>
 #include "../common/ownrec.h"
 #include "../common/storemeta.h"
 #include "../common/fileprobe.h"   /* T-1280: ProbeFile - a file another program holds is never read as empty and written back */
 #include "../common/diskformat.h"   /* owner 429: the records store's format number */
 #include "../common/restoreguard.h"   /* restore1b1: the checkpoint tag rule and the prune selection */
+#include "../common/filequeue.h"   /* the plain files written behind the game, a failed one again */
 #include "../common/ownrecwire.h"   /* T-885 piece 1: which text files travel */
 
 #define WIN32_LEAN_AND_MEAN
@@ -56,6 +58,15 @@ std::string      g_ownDir;                                  /* under g_ownCs */
 std::map<std::string, coopown::IndexLine> g_ownIndex;       /* WRITER THREAD ONLY after open (open fills it with the thread idle) */
 unsigned long long g_ownBusySeq = 0;   /* mmo4 fold: the seq of the job being written, under g_ownCs (valid while g_ownBusy) */
 volatile long    g_ownBusy = 0;
+std::string      g_ownHandKey;         /* under g_ownCs: the key of the job the writer has in hand ("" = none), until it is committed or has failed */
+coopown::HandedRec g_ownHand;          /* under g_ownCs: that job's length, CRC and seq */
+filequeue::Queue g_ownFileQ;                             /* under g_ownCs: plain files to write (OwnFileQueue), after every record and checkpoint; the failed ones again, paced */
+filequeue::Ahead g_ownAhead;                             /* under g_ownCs: plain files to read ahead (OwnFilesAhead), after everything there is to write */
+#ifdef SW_DEV_BUILD
+volatile DWORD   g_osSlowMs = 0, g_osSlowUntil = 0;      /* TEST-ONLY setwriteslow: the pause before each plain file, and until when */
+#endif
+volatile long    g_ownFileBusy = 0;                      /* one of them is being written: apart from g_ownBusy, as no record and no index is touched */
+volatile LONG64  g_osFilesWritten = 0, g_osFilesFailed = 0, g_osFilesLastErr = 0;
 /* restore1b1 fold (review item 4): checkpoint jobs for THIS thread, run between two records; their results for the main thread. */
 struct OwnCpJob { std::string tag, world; unsigned int cap; OwnCpJob() : cap(0) {} };
 std::vector<OwnCpJob>    g_ownCpJobs;    /* under g_ownCs */
@@ -270,6 +281,83 @@ void CommitOne(const std::string& dir, const std::string& key, const OwnJob& j)
     MaxInto(&g_osDiskUsMax, us);
 }
 
+/* WRITER THREAD. One plain file: a temp file, then renamed over the old one; not flushed to the disk (as the main thread's WriteFileBytes
+   does). A file another program holds for a moment is tried three times. */
+bool FileWritePlain(const std::string& path, const std::vector<char>& b)
+{
+    char sfx[40]; _snprintf(sfx, 39, ".%lu.q.tmp", (unsigned long)::GetCurrentProcessId()); sfx[39] = 0;
+    const std::string tmp = path + sfx;
+    for (int t = 0; t < 3; ++t)
+    {
+        if (t != 0) ::Sleep(50);
+        HANDLE h = U8CreateFile(tmp.c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+        if (h == INVALID_HANDLE_VALUE) { ::InterlockedExchange64(&g_osFilesLastErr, (LONG64)::GetLastError()); continue; }
+        DWORD w = 0;
+        bool ok = b.empty() || (::WriteFile(h, &b[0], (DWORD)b.size(), &w, 0) != 0 && w == (DWORD)b.size());
+        if (!ok) ::InterlockedExchange64(&g_osFilesLastErr, (LONG64)::GetLastError());
+        ::CloseHandle(h);
+        if (ok && U8MoveFileEx(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0) return true;
+        if (ok) ::InterlockedExchange64(&g_osFilesLastErr, (LONG64)::GetLastError());
+        U8DeleteFile(tmp.c_str());
+    }
+    return false;
+}
+
+/* WRITER THREAD. The stamp of the file at path; 0 = none */
+unsigned long long FileStampAt(const std::string& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!U8GetFileAttributesEx(path.c_str(), GetFileExInfoStandard, &fa)) return 0ULL;
+    return filequeue::FileStamp(fa.ftLastWriteTime.dwHighDateTime, fa.ftLastWriteTime.dwLowDateTime, fa.nFileSizeLow);
+}
+/* WRITER THREAD. The names in folder dir that begin with head and end with tail. false = the folder does not list, or not to its end: only a
+   folder that was read and has none counts as empty */
+bool AheadList(const std::string& dir, const std::string& head, const std::string& tail, std::vector<std::string>* names)
+{
+    U8FindData fd;
+    HANDLE h = U8FindFirstFile(Join(dir, head + "*" + tail).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return ::GetLastError() == ERROR_FILE_NOT_FOUND;
+    DWORD end = 0;
+    do
+    {
+        const std::string n = fd.cFileName;
+        if (n.size() > head.size() + tail.size() && n.compare(0, head.size(), head) == 0 && n.compare(n.size() - tail.size(), tail.size(), tail) == 0) names->push_back(n);
+        if (!U8FindNextFile(h, &fd)) end = ::GetLastError();
+    } while (end == 0);
+    ::FindClose(h);
+    return end == ERROR_NO_MORE_FILES;
+}
+/* WRITER THREAD, with none of its own files being written: the temporary files an ended process left in folder dir go. The folder is this game's
+   alone (MirrorKeepClaim, or it is named after this process) */
+void WriterTempsOut(const std::string& dir)
+{
+    std::vector<std::string> old;
+    U8FindData fd;
+    HANDLE h = U8FindFirstFile(Join(dir, "*.q.tmp").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do { if (filequeue::IsWriterTemp(fd.cFileName) != 0) old.push_back(fd.cFileName); } while (U8FindNextFile(h, &fd));
+    ::FindClose(h);
+    for (size_t i = 0; i < old.size(); ++i) U8DeleteFile(Join(dir, old[i]).c_str());
+}
+/* WRITER THREAD. One file read ahead: the bytes that still wait to be written to it, else the file, opened so that the main thread may replace
+   it meanwhile. No bytes = it does not read */
+void AheadRead(const std::string& path, std::vector<char>* out)
+{
+    out->clear();
+    ::EnterCriticalSection(&g_ownCs);
+    const bool waits = g_ownFileQ.Peek(path, out);
+    ::LeaveCriticalSection(&g_ownCs);
+    if (waits) return;
+    HANDLE h = U8CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz; sz.QuadPart = 0;
+    DWORD r = 0;
+    bool ok = ::GetFileSizeEx(h, &sz) != 0 && sz.QuadPart > 0 && sz.QuadPart < (64LL << 20);
+    if (ok) { out->resize((size_t)sz.QuadPart); ok = ::ReadFile(h, &(*out)[0], (DWORD)sz.QuadPart, &r, 0) != 0 && (LONG64)r == sz.QuadPart; }
+    ::CloseHandle(h);
+    if (!ok) out->clear();
+}
+
 DWORD WINAPI OwnWriterMain(LPVOID)
 {
     const HRESULT coHr = ::CoInitializeEx(0, COINIT_APARTMENTTHREADED);   /* restore1b1 fold: SHFileOperationA (the checkpoint prune) runs on THIS thread */
@@ -279,7 +367,13 @@ DWORD WINAPI OwnWriterMain(LPVOID)
         for (;;)
         {
             std::string key, dir; OwnJob job; bool have = false;
+            std::string file; std::vector<char> fileBytes; bool haveFile = false;
+            unsigned long long tell = 0;
+            std::string listDir, listHead, listTail, aheadFile; bool haveList = false, haveAhead = false;
             OwnCpJob cp; bool haveCp = false;   /* restore1b1 fold (review item 4): a checkpoint runs HERE, between two records */
+#ifdef SW_DEV_BUILD
+            if (g_osSlowMs != 0 && (LONG)(g_osSlowUntil - ::GetTickCount()) > 0 && OwnFilesWaiting() != 0) ::Sleep(g_osSlowMs);   /* TEST-ONLY setwriteslow */
+#endif
             ::EnterCriticalSection(&g_ownCs);
             if (!g_ownCpJobs.empty())
             {
@@ -292,17 +386,67 @@ DWORD WINAPI OwnWriterMain(LPVOID)
                 std::map<std::string, OwnJob>::iterator it = g_ownQ.begin();
                 key = it->first; job = it->second; dir = g_ownDir; g_ownQ.erase(it); have = true;
                 g_ownBusySeq = job.seq;   /* mmo4 fold */
+                g_ownHandKey = key; g_ownHand = coopown::HandedRec((long long)job.bytes.size(), job.crc, job.seq);
                 ::InterlockedExchange(&g_ownBusy, 1);
             }
+            else if (g_ownFileQ.Take(::GetTickCount(), &file, &fileBytes, &tell))
+            {
+                haveFile = true;
+                ::InterlockedExchange(&g_ownFileBusy, 1);
+            }
+            else if (g_ownAhead.ListDue(&listDir, &listHead, &listTail, ::GetTickCount())) haveList = true;
+            else if (g_ownAhead.Next(&aheadFile)) haveAhead = true;
             ::LeaveCriticalSection(&g_ownCs);
             if (haveCp) { CheckpointRunOnWriter(dir, cp); ::InterlockedExchange(&g_ownBusy, 0); continue; }   /* restore1b1 fold */
+            if (haveFile)
+            {
+                const bool wrote = FileWritePlain(file, fileBytes);
+                ::InterlockedIncrement64(wrote ? &g_osFilesWritten : &g_osFilesFailed);
+                const unsigned long long fileStamp = wrote && tell != 0 ? FileStampAt(file) : 0ULL;
+                ::EnterCriticalSection(&g_ownCs);
+                g_ownFileQ.Done(file, wrote, &fileBytes, ::GetTickCount(), fileStamp);
+                ::InterlockedExchange(&g_ownFileBusy, 0);
+                ::LeaveCriticalSection(&g_ownCs);
+                continue;
+            }
+            if (haveList)
+            {
+                std::vector<std::string> names;
+                WriterTempsOut(listDir);
+                const bool listed = AheadList(listDir, listHead, listTail, &names);
+                ::EnterCriticalSection(&g_ownCs);
+                if (listed) g_ownAhead.Listed(listDir, names); else g_ownAhead.ListFailed(listDir, ::GetTickCount());
+                ::LeaveCriticalSection(&g_ownCs);
+                continue;
+            }
+            if (haveAhead)
+            {
+                std::vector<char> b;
+                AheadRead(aheadFile, &b);
+                ::EnterCriticalSection(&g_ownCs);
+                g_ownAhead.Got(aheadFile, &b);
+                ::LeaveCriticalSection(&g_ownCs);
+                continue;
+            }
             if (!have) break;
             CommitOne(dir, key, job);
+            ::EnterCriticalSection(&g_ownCs);
+            g_ownHandKey.clear();   /* committed: the last committed record is this one; failed: the one before still stands */
+            ::LeaveCriticalSection(&g_ownCs);
             ::InterlockedExchange(&g_ownBusy, 0);
         }
     }
     if (SUCCEEDED(coHr)) ::CoUninitialize();   /* restore1b1 fold: the matching end (the loop above never leaves; kept for the pairing) */
     return 0;
+}
+
+/* MAIN THREAD: the one writer thread runs (made at its first use: the records store's opening, or the first plain file) */
+bool OwnThreadStart()
+{
+    if (g_ownThread != 0) return true;
+    DWORD tid = 0;
+    g_ownThread = ::CreateThread(0, 0, OwnWriterMain, 0, 0, &tid);
+    return g_ownThread != 0;
 }
 
 bool MakeDirs(const std::string& dir)
@@ -423,13 +567,141 @@ bool OwnStoreOpen(const std::string& dir, unsigned long long* maxSeq, int* badLi
                           + " - it is recorded at the next record write");
         }
     }
-    if (g_ownThread == 0)
-    {
-        DWORD tid = 0;
-        g_ownThread = ::CreateThread(0, 0, OwnWriterMain, 0, 0, &tid);
-        if (g_ownThread == 0) return false;
-    }
+    return OwnThreadStart();
+}
+
+bool OwnFileQueue(const std::string& path, const std::vector<char>& bytes, unsigned long long tell, const std::vector<std::string>* needs)
+{
+    OwnCsInit();
+    if (path.empty() || !OwnThreadStart()) return false;
+    ::EnterCriticalSection(&g_ownCs);
+    g_ownFileQ.Add(path, bytes, tell, needs);
+    ::LeaveCriticalSection(&g_ownCs);
+    if (g_ownEvent) ::SetEvent(g_ownEvent);
     return true;
+}
+int OwnFileLanded(const std::string& path, unsigned long long tell, unsigned long long* fileStamp)
+{
+    OwnCsInit();
+    ::EnterCriticalSection(&g_ownCs);
+    const int r = g_ownFileQ.Landed(path, tell, fileStamp);
+    ::LeaveCriticalSection(&g_ownCs);
+    return r;
+}
+static double g_ownStopMs = 0;   /* MAIN THREAD, as its one writer below */
+namespace {
+struct OwnStopTimed
+{
+    LARGE_INTEGER t0;
+    OwnStopTimed() { ::QueryPerformanceCounter(&t0); }
+    ~OwnStopTimed() { LARGE_INTEGER f, t1; ::QueryPerformanceCounter(&t1); ::QueryPerformanceFrequency(&f); if (f.QuadPart != 0) g_ownStopMs += (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart; }
+};
+}
+double OwnFileStopMs() { return g_ownStopMs; }
+int OwnFileStop(const std::string& path, unsigned long long tell, unsigned long long* fileStamp)
+{
+    OwnStopTimed timed;
+    OwnCsInit();
+    for (unsigned int w = 0; w < 5000; ++w)   /* the write under way ends by itself: three tries at most (FileWritePlain) */
+    {
+        ::EnterCriticalSection(&g_ownCs);
+        const int busy = g_ownFileQ.Stop(path);
+        const int landed = busy == 0 ? g_ownFileQ.Landed(path, tell, fileStamp) : 0;
+        ::LeaveCriticalSection(&g_ownCs);
+        if (busy == 0) return landed;
+        ::Sleep(1);
+    }
+    return -1;
+}
+int OwnFilesStillWaiting(std::vector<std::string>* paths)
+{
+    OwnCsInit();
+    size_t left = 0;
+    ::EnterCriticalSection(&g_ownCs);
+    for (size_t i = 0; i < paths->size(); ++i) if (g_ownFileQ.Waits((*paths)[i]) != 0) { if (left != i) (*paths)[left].swap((*paths)[i]); ++left; }
+    ::LeaveCriticalSection(&g_ownCs);
+    paths->resize(left);
+    return (int)left;
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever `setwriteslow <ms 0-2000> <seconds 1-600>`: the writer thread pauses that long before each plain file, so that a game can be
+   ended while files wait. The pause lies between two writes: whoever stops a file does not wait for it */
+std::string OwnFilesSlowCommand(long ms, long secs)
+{
+    if (ms < 0 || ms > 2000 || secs < 1 || secs > 600) return "error setwriteslow: usage setwriteslow <ms 0-2000> <seconds 1-600>";
+    g_osSlowUntil = ::GetTickCount() + (DWORD)secs * 1000u;
+    g_osSlowMs = (DWORD)ms;
+    std::ostringstream o; o << "ok setwriteslow " << ms << " ms before each file for " << secs << " s, waiting now " << OwnFilesWaiting();
+    return o.str();
+}
+#endif
+bool OwnFilePeek(const std::string& path, std::vector<char>* bytes)
+{
+    OwnCsInit();
+    ::EnterCriticalSection(&g_ownCs);
+    const bool r = g_ownFileQ.Peek(path, bytes);
+    ::LeaveCriticalSection(&g_ownCs);
+    return r;
+}
+void OwnFilesAhead(const std::string& dir, const std::string& head, const std::string& tail)
+{
+    OwnCsInit();
+    if (!dir.empty() && !OwnThreadStart()) return;
+    ::EnterCriticalSection(&g_ownCs);
+    g_ownAhead.Start(dir, head, tail);
+    ::LeaveCriticalSection(&g_ownCs);
+    if (g_ownEvent) ::SetEvent(g_ownEvent);
+}
+bool OwnFileAheadAsk(const std::string& path)
+{
+    OwnCsInit();
+    if (!OwnThreadStart()) return false;
+    ::EnterCriticalSection(&g_ownCs);
+    const bool runs = g_ownAhead.state != 0;
+    if (runs) g_ownAhead.Ask(path);
+    ::LeaveCriticalSection(&g_ownCs);
+    if (runs && g_ownEvent) ::SetEvent(g_ownEvent);
+    return runs;
+}
+int OwnFilesAheadNames(std::vector<std::string>* names)
+{
+    OwnCsInit();
+    ::EnterCriticalSection(&g_ownCs);
+    const int r = g_ownAhead.TakeNames(names);
+    ::LeaveCriticalSection(&g_ownCs);
+    return r;
+}
+void OwnFilesAheadTake(size_t most, std::vector<std::pair<std::string, std::vector<char> > >* files)
+{
+    OwnCsInit();
+    ::EnterCriticalSection(&g_ownCs);
+    g_ownAhead.Take(most, files);
+    ::LeaveCriticalSection(&g_ownCs);
+    if (!files->empty() && g_ownEvent) ::SetEvent(g_ownEvent);   /* it stops while much waits to be taken */
+}
+int OwnFilesWaiting()
+{
+    OwnCsInit();
+    ::EnterCriticalSection(&g_ownCs);
+    const int n = (int)g_ownFileQ.Waiting() + (::InterlockedCompareExchange(&g_ownFileBusy, 0, 0) != 0 ? 1 : 0);
+    ::LeaveCriticalSection(&g_ownCs);
+    return n;
+}
+bool OwnFilesDrain(unsigned int ms)
+{
+    OwnCsInit();
+    ::EnterCriticalSection(&g_ownCs);
+    g_ownFileQ.RetryNow();
+    ::LeaveCriticalSection(&g_ownCs);
+    if (g_ownEvent) ::SetEvent(g_ownEvent);
+    for (unsigned int w = 0; OwnFilesWaiting() != 0; w += 5) { if (w >= ms) return false; ::Sleep(5); }
+    return true;
+}
+void OwnFilesStat(long long* written, long long* failed, long long* lastErr)
+{
+    *written = ::InterlockedCompareExchange64(&g_osFilesWritten, 0, 0);
+    *failed = ::InterlockedCompareExchange64(&g_osFilesFailed, 0, 0);
+    *lastErr = ::InterlockedCompareExchange64(&g_osFilesLastErr, 0, 0);
 }
 
 int OwnStoreFormatCheck(const std::string& dir, unsigned int* found, std::string* why)
@@ -450,9 +722,13 @@ bool ConvertRecordsFolder(const std::string& dir, unsigned int from)
     return WriteAllFlushed(tmp, t.data(), t.size()) && MoveReplace(tmp, p);
 }
 
+static int g_osFilingWorld = 0;   /* MAIN THREAD: >0 = the world server's own copies are being filed */
+OwnFilingWorldCopy::OwnFilingWorldCopy() { ++g_osFilingWorld; }
+OwnFilingWorldCopy::~OwnFilingWorldCopy() { --g_osFilingWorld; }
 void OwnStoreEnqueue(const std::string& key, const std::vector<char>& bytes, unsigned int crc, unsigned long long seq,
                      long long writtenAt, int chars)
 {
+    if (g_osFilingWorld == 0 && WentBackEnqueueHeld(key) != 0) return;   /* the world went back: this game's own records wait for the check of its people */
     OwnCsInit();
     ::EnterCriticalSection(&g_ownCs);
     OwnJob& j = g_ownQ[key];
@@ -499,54 +775,35 @@ unsigned long long OwnStoreOldestPendingSeq()
 
 bool OwnStoreLastFor(const std::string& key, long long* len, unsigned int* crc)
 {
-    OwnCsInit();
-    bool have = false;
-    ::EnterCriticalSection(&g_ownCs);
-    std::map<std::string, OwnJob>::const_iterator q = g_ownQ.find(key);
-    if (q != g_ownQ.end()) { *len = (long long)q->second.bytes.size(); *crc = q->second.crc; have = true; }
-    else
-    {
-        std::map<std::string, std::pair<long long, unsigned int> >::const_iterator k = g_ownCommitted.find(key);
-        if (k != g_ownCommitted.end()) { *len = k->second.first; *crc = k->second.second; have = true; }
-    }
-    ::LeaveCriticalSection(&g_ownCs);
-    return have;
+    unsigned long long seq = 0;
+    return OwnStoreLastWithSeq(key, len, crc, &seq);
 }
 
-/* T-889 fold 5. MAIN THREAD. The seq of the record OwnStoreLastFor compares against: the job still queued for this key, else the last
-   COMMITTED record. false = neither. */
+/* T-889 fold 5. MAIN THREAD. The seq of the record OwnStoreLastFor compares against. false = none. */
 bool OwnStoreLastSeqFor(const std::string& key, unsigned long long* seq)
 {
-    OwnCsInit();
-    bool have = false;
-    ::EnterCriticalSection(&g_ownCs);
-    std::map<std::string, OwnJob>::const_iterator q = g_ownQ.find(key);
-    if (q != g_ownQ.end()) { *seq = q->second.seq; have = true; }
-    else
-    {
-        std::map<std::string, unsigned long long>::const_iterator k = g_ownCommittedSeq.find(key);
-        if (k != g_ownCommittedSeq.end()) { *seq = k->second; have = true; }
-    }
-    ::LeaveCriticalSection(&g_ownCs);
-    return have;
+    long long len = 0; unsigned int crc = 0;
+    return OwnStoreLastWithSeq(key, &len, &crc, seq);
 }
 
-/* T-1303 fold 2: OwnStoreLastFor and its record's seq in ONE locked read (the writer cannot take the job off the queue in between). */
+/* T-1303 fold 2: OwnStoreLastFor and its record's seq in ONE locked read (the writer cannot take the job off the queue, or commit the one
+   in its hand, in between). */
 bool OwnStoreLastWithSeq(const std::string& key, long long* len, unsigned int* crc, unsigned long long* seq)
 {
     OwnCsInit();
-    bool have = false;
+    coopown::HandedRec queued, inHand, committed;
     ::EnterCriticalSection(&g_ownCs);
     std::map<std::string, OwnJob>::const_iterator q = g_ownQ.find(key);
-    if (q != g_ownQ.end()) { *len = (long long)q->second.bytes.size(); *crc = q->second.crc; *seq = q->second.seq; have = true; }
-    else
-    {
-        std::map<std::string, std::pair<long long, unsigned int> >::const_iterator k = g_ownCommitted.find(key);
-        std::map<std::string, unsigned long long>::const_iterator ks = g_ownCommittedSeq.find(key);
-        if (k != g_ownCommitted.end()) { *len = k->second.first; *crc = k->second.second; *seq = ks != g_ownCommittedSeq.end() ? ks->second : 0ULL; have = true; }
-    }
+    if (q != g_ownQ.end()) queued = coopown::HandedRec((long long)q->second.bytes.size(), q->second.crc, q->second.seq);
+    if (!key.empty() && key == g_ownHandKey) inHand = g_ownHand;
+    std::map<std::string, std::pair<long long, unsigned int> >::const_iterator k = g_ownCommitted.find(key);
+    std::map<std::string, unsigned long long>::const_iterator ks = g_ownCommittedSeq.find(key);
+    if (k != g_ownCommitted.end()) committed = coopown::HandedRec(k->second.first, k->second.second, ks != g_ownCommittedSeq.end() ? ks->second : 0ULL);
     ::LeaveCriticalSection(&g_ownCs);
-    return have;
+    const coopown::HandedRec last = coopown::LastHanded(queued, inHand, committed);
+    if (last.have == 0) return false;
+    *len = last.len; *crc = last.crc; *seq = last.seq;
+    return true;
 }
 /* T-1303 fold 2: the seq of key's last COMMITTED record only (not a queued job). false = none committed. MAIN THREAD. */
 bool OwnStoreCommittedSeqFor(const std::string& key, unsigned long long* seq)
@@ -955,12 +1212,13 @@ void OwnStoreCheckpointResults(std::vector<OwnCpResult>* out)
     ::LeaveCriticalSection(&g_ownCs);
 }
 
-/* THE WRITER IS IDLE: no record or checkpoint job waiting and nothing in hand (the quit path waits for it). */
+/* THE WRITER IS IDLE: no record, checkpoint job or plain file waiting and nothing in hand (the quit path waits for it). */
 bool OwnStoreIdleNow()
 {
     OwnCsInit();
     ::EnterCriticalSection(&g_ownCs);
-    const bool idle = g_ownQ.empty() && g_ownCpJobs.empty() && ::InterlockedCompareExchange(&g_ownBusy, 0, 0) == 0;
+    const bool idle = g_ownQ.empty() && g_ownCpJobs.empty() && ::InterlockedCompareExchange(&g_ownBusy, 0, 0) == 0
+                      && g_ownFileQ.Waiting() == 0 && ::InterlockedCompareExchange(&g_ownFileBusy, 0, 0) == 0;
     ::LeaveCriticalSection(&g_ownCs);
     return idle;
 }

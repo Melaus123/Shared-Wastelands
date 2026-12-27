@@ -211,8 +211,9 @@ inline std::string AliveClause(int alive)
 }
 const int kPriceLines = 2;   /* the price, and who is counted */
 struct PriceLines { int shown; std::string line[kPriceLines]; PriceLines() : shown(0) {} };
-/* `names` = the brought-back characters alive now (their count is A). Hidden while the host has resurrection off. */
-inline PriceLines PriceLinesFor(int on, long long amount, int growth, const std::vector<std::string>& names)
+/* `names` = the brought-back characters alive now (their count is A). waived: the price is not asked (PriceWaived). Hidden while the
+   host has resurrection off. */
+inline PriceLines PriceLinesFor(int on, long long amount, int growth, const std::vector<std::string>& names, int waived)
 {
     PriceLines out;
     if (!on) return out;
@@ -220,6 +221,7 @@ inline PriceLines PriceLinesFor(int on, long long amount, int growth, const std:
     const swfee::Price p = swfee::PriceFor(amount, growth, (int)names.size());
     if (p.amount == 0) { out.line[0] = "PRICE: free"; out.line[1] = "The host has made bringing back free."; return out; }
     if (p.alive == 0) { out.line[0] = "PRICE: free"; out.line[1] = "None of the characters you brought back is alive."; return out; }
+    if (waived) { out.line[0] = "PRICE: free"; out.line[1] = "You can't pay, and all your characters are captive."; return out; }
     out.line[0] = "PRICE " + Money(p.price) + " (the host's " + swfee::GrowthName(p.growth) + " rule: " + RuleSum(p) + ")";
     out.line[1] = AliveClause(p.alive) + ": " + AliveNames(names) + ".";
     return out;
@@ -313,7 +315,7 @@ inline std::string RefusalWords(int code, const std::string& name, const std::st
 {
     switch (code)
     {
-    case kRefOff:          return "The host has turned off resurrection in this world.";
+    case kRefOff:          return "Resurrection is off in this world.";
     case kRefShort:        return "You need " + Money(price) + " to bring back " + name + ". You have " + Money(money) + ".";
     case kRefNoMate:       return "You need a living character for " + name + " to come back beside.";
     case kRefEnemy:        return "Enemies are near " + mate + ".";
@@ -349,14 +351,75 @@ inline std::vector<int> AdminMateOrder(const std::vector<int>& selected)
 /* a refusal that is about the squadmate (enemies near it, it can no longer be picked): /revive tries the next one */
 inline int NextMateAfter(int refusal) { return (refusal == kRefEnemy || refusal == kRefMateGone) ? 1 : 0; }
 
-/* ---- the camera road: a player with no living character comes back where the camera is looking ----
-   Offered only while this player has no living character at all (the people and animals of the player's faction this game
-   drives); with one alive the tab is the squadmate road, as before. The window then shows no drop-down: BRING BACK makes the
-   character in a new squad of the player's faction at a safe spot at the ground point the camera is looking at. The camera is
-   the player's to move: this road never moves it. */
-inline int CameraRoadOffered(int aliveOwn) { return aliveOwn == 0 ? 1 : 0; }
+/* ---- the camera road: a player with no free living character comes back where the camera is looking ----
+   Offered while none of this player's characters (the people and animals of the player's faction this game drives) is free to
+   come back beside: none is alive, or every living one is a slave, caged, chained, knocked out or carried. With one free the
+   tab is the squadmate road. The window then shows no drop-down: BRING BACK makes the character in a new squad of the player's
+   faction at a safe spot at the ground point the camera is looking at. The camera is the player's to move: this road never
+   moves it. The tab's offer, the bring-back itself and /revive all ask this one rule, each with the characters' states read
+   at that moment. */
+/* One character by the drop-down's own verdict (fallenwire.h BesideVerdict): free there is free here. Captive (a slave, an
+   escaping one included, caged or chained) holds whether or not it is also knocked out or carried; down is knocked out or
+   carried and not captive. Unread: a state did not read, or it is not known to be this player's. */
+const int kOwnDead = 0, kOwnFree = 1, kOwnCaptive = 2, kOwnDown = 3, kOwnUnread = 4;
+inline int OwnKindOf(const swfallen::MateState& m)
+{
+    switch (swfallen::BesideVerdict(m))
+    {
+    case swfallen::kBesideOk:       return kOwnFree;
+    case swfallen::kBesideDead:     return kOwnDead;
+    case swfallen::kBesideCaged:
+    case swfallen::kBesideChained:
+    case swfallen::kBesideEnslaved: return kOwnCaptive;
+    case swfallen::kBesideKnockedOut:
+    case swfallen::kBesideCarried:
+        return (m.inSomething == 2 || m.chained == 1 || m.slaveState == 1 || m.slaveState == 2) ? kOwnCaptive : kOwnDown;
+    default:                        return kOwnUnread;
+    }
+}
+/* how many of this player's living characters are of each kind */
+struct OwnTally { int free, captive, down, unread; OwnTally() : free(0), captive(0), down(0), unread(0) {} };
+inline void TallyAdd(OwnTally* t, int kind)
+{
+    if (kind == kOwnFree) ++t->free;
+    else if (kind == kOwnCaptive) ++t->captive;
+    else if (kind == kOwnDown) ++t->down;
+    else if (kind == kOwnUnread) ++t->unread;
+}
+const int kCamNo = 0;           /* the squadmate road: one is free, or a state did not read (it may be free) */
+const int kCamNobodyAlive = 1;
+const int kCamNobodyFree = 2;
+inline int CameraRoadOffered(const OwnTally& t)
+{
+    if (t.free > 0 || t.unread > 0) return kCamNo;
+    return (t.captive > 0 || t.down > 0) ? kCamNobodyFree : kCamNobodyAlive;
+}
+/* The price on the camera road (road: CameraRoadOffered's answer; price: the rule's). Nothing when every living character is
+   captive and this player's money, read, is short of it: none of them can earn it. Otherwise the rule's: a player who can pay
+   pays, a character only knocked out or carried gets up again, and money that does not read is not known to be short. */
+inline int PriceWaived(long long price, int road, const OwnTally& t, int moneyRead, long long money)
+{
+    return (road == kCamNobodyFree && t.captive > 0 && t.free == 0 && t.down == 0 && t.unread == 0 && moneyRead == 1 && money < price) ? 1 : 0;
+}
+/* The money as PriceWaived may judge it (moneyRead): 1 = the purse read and it is this player's present balance. While the load's money
+   record is not laid yet (held: 1) the purse shows the save's older balance: not known to be short, so nothing is waived. */
+inline int MoneyKnown(int purseRead, int held) { return (purseRead == 1 && held == 0) ? 1 : 0; }
+/* the host's amount the confirm box is made with: a waived price reads as the box of a world whose amount is 0 */
+inline long long BoxAmount(long long amount, int waived) { return waived ? 0 : amount; }
+inline const char* CameraRoadWhy(int road)   /* log lines */
+{
+    return road == kCamNobodyAlive ? "this player has no living character" : road == kCamNobodyFree ? "none of this player's living characters is free"
+         : "this player has a free living character, or one whose state does not read";
+}
+inline std::string TallyWords(const OwnTally& t)   /* log lines */
+{
+    return "own living free/captive/down/unread=" + Num(t.free) + "/" + Num(t.captive) + "/" + Num(t.down) + "/" + Num(t.unread);
+}
 inline std::string BackLabel(const std::string& name) { return "BRING " + Upper(name) + " BACK"; }
-inline std::string CameraRoadLine(const std::string& name) { return "None of your characters is alive. " + name + " comes back where your camera is looking."; }
+inline std::string CameraRoadLine(const std::string& name, int road)
+{
+    return std::string(road == kCamNobodyFree ? "None of your characters is free. " : "None of your characters is alive. ") + name + " comes back where your camera is looking.";
+}
 
 /* ---- where the camera is looking ----
    The candidates: the camera's point itself first, then kSpotBearings spots on each ring round it, the nearest ring first. A
@@ -487,7 +550,7 @@ struct ViewIn
     long long price, money;
     int moneyRead;
     int boxUp;                                    /* the confirm box is open */
-    int cameraRoad;                               /* no living character of this player: the camera road (CameraRoadOffered) */
+    int cameraRoad;                               /* no free living character of this player: the camera road (CameraRoadOffered) */
     int atLimit;                                  /* 1: the faction is at the game's character limit (AtCharacterLimit) */
     int removing;                                 /* T-1492: a REMOVE sent, not yet answered */
     int removeNote;                               /* T-1492: the caption its answer left (kRemNone / kRemDone / kRemFailed) */

@@ -190,4 +190,16 @@ void* GetCharacterAI(::Character* c);
 // store's world-teardown hook.
 void AiSpikeWorldTeardown();
 
+// What a copy that attacks at range shows the characters around it. The engine fills two numbers of a character's shown state at each
+// AI update from its running action and goal; a copy runs neither, so right after its update these two are put there instead.
+// brain = the character's AI object; shown = its shown state (character +0x1A0), compared before anything is written.
+struct AiShowRow { const void* brain; const void* shown; float attack; float goal; };
+const int kAiShowCap = 256;
+// The whole list, replacing the last one; n 0 = nobody. MAIN THREAD at the K2 safe point (the AI worker paused) or in the teardown.
+void AiShowSet(const AiShowRow* rows, int n);
+// One AI object leaves the list at once; the others stay. MAIN THREAD, also while the AI worker runs.
+void AiShowDrop(const void* brain);
+// Updates written, updates whose AI object no longer named the shown state (nothing written), faults. Any thread.
+void AiShowCounts(long long* writes, long long* other, long long* faults);
+
 } // namespace coop

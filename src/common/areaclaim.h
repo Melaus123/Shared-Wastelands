@@ -93,6 +93,36 @@ inline int DuplicateIdDecide(double oldPeerSilentSec, double liveSec)
     return kDupIdEvictOld;
 }
 
+/* THE SAME, WITH WHAT THE GREETING SAYS ABOUT LAUNCHES (joinstage.h HelloTail, launchmark.h). An acknowledgement does not prove that the
+   player's game runs: for a joiner through the host's Steam bridge the host's own game holds the connection and acknowledges on it until
+   Steam ends the joiner's link, up to a minute after a crash. Two facts decide before the silence does:
+     - the old connection's launch is among those the newcomer proves ended: no game is behind it, whatever still answers;
+     - the old connection's launch IS the newcomer's, and the newcomer's connection was made later: the same running game dialled again.
+       A game has one connection to the world server at a time and closes it before it dials the next. "Made later" keeps a greeting of the
+       connection it has left, arriving late, from putting out the one it now plays on.
+   Neither holds (another launch that is not proven ended, another computer, a hung game, a game that names no launch): the silence decides. */
+enum DuplicateGameWhy
+{
+    kDupGameLive        = 0,   /* the newcomer is refused: another running game of this person is connected */
+    kDupGameSilent      = 1,   /* the old connection is dropped: silent past the bound */
+    kDupGameLaunchEnded = 2,   /* the old connection is dropped: its launch has ended */
+    kDupGameSameLaunch  = 3    /* the old connection is dropped: the same launch dialled again */
+};
+inline int DuplicateGameDecide(const std::string& oldLaunch, const std::string& newLaunch, const std::vector<std::string>& newEnded,
+                               bool newConnMadeLater, double oldPeerSilentSec, double liveSec)
+{
+    if (!oldLaunch.empty())
+    {
+        if (oldLaunch == newLaunch) { if (newConnMadeLater) return kDupGameSameLaunch; }
+        else for (size_t i = 0; i < newEnded.size(); ++i) if (newEnded[i] == oldLaunch) return kDupGameLaunchEnded;
+    }
+    return DuplicateIdDecide(oldPeerSilentSec, liveSec) == kDupIdRefuse ? kDupGameLive : kDupGameSilent;
+}
+inline const char* DuplicateGameWord(int why)
+{
+    return why == kDupGameLaunchEnded ? "launch ended" : why == kDupGameSameLaunch ? "same launch" : why == kDupGameSilent ? "silent" : "live";
+}
+
 /* ================= THE SLOT NUMBER, KEYED ON THE ID =================
    A known id gets its old number back - even when a new id dialled first and would have taken it under
    AssignSlot's smallest-free rule. A new id gets the smallest number NO KNOWN ID holds, which is not the
@@ -270,6 +300,31 @@ inline int AreaChargeDecide(int holder, int holderGone, int nListers, const int*
     if (why != 0) *why = holder < 0 ? kChargeNone : (holderGone != 0 ? kChargeRelease : kChargeReleaseDropped);
     return -1;
 }
+/* T-1665: A GAME AT ITS NEW-GAME CHARACTER SCREEN RUNS NO AREA. Its world is paused behind the screen and a paused world wakes no
+   sleeping squad, so a town it held would stay empty. screenNow = slot -> 1 while the slot's latest report carries
+   coopdrop::kAreasFlagNewGameScreen. The sweep takes such a slot out of the listers before AreaSweepDecide: it is given nothing, and an
+   area it holds goes to a game that lists it and is playing, or to nobody. A PLAYING holder that leaves an area only such a game lists
+   is still asked for its hand-over write (AreaHandOverDecide's screenListers): that game may be given the area next. Its listing itself (AreaListedNow, the area map's loaded
+   bits) is not touched, so its first report without the bit gets an area nobody holds. since / loading run beside listers. Returns how
+   many were taken out. */
+inline int AreaAtNewGameScreen(const std::map<int, int>& screenNow, int slot)
+{
+    const std::map<int, int>::const_iterator s = screenNow.find(slot);
+    return (s != screenNow.end() && s->second != 0) ? 1 : 0;
+}
+inline int AreaDropScreenListers(std::vector<int>* listers, std::vector<double>* since, std::vector<int>* loading, const std::map<int, int>& screenNow)
+{
+    size_t kept = 0;
+    const size_t n = listers->size();
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (AreaAtNewGameScreen(screenNow, (*listers)[i]) != 0) continue;
+        (*listers)[kept] = (*listers)[i]; (*since)[kept] = (*since)[i]; (*loading)[kept] = (*loading)[i];
+        ++kept;
+    }
+    listers->resize(kept); since->resize(kept); loading->resize(kept);
+    return (int)(n - kept);
+}
 /* fold 2 (review L5): THE SWEEP'S ANSWER FOR ONE AREA (store_main.cpp AreaChargeSweep), pure so the offline suite walks marked and
    unmarked reports through the restored-holder branch.
      held / holder       - the area has a holder (its row names a player) / that player's slot (-1 a player slots.txt does not know).
@@ -290,21 +345,26 @@ inline int AreaSweepDecide(int held, int holder, int goneEvent, int restoredUnre
     if (held != 0) gone = (goneEvent != 0 || restoredUnreported != 0 || holder < 0 || heard == 0) ? 1 : 0;
     return AreaChargeDecide(holder, gone, nListers, listers, since, why, loading);
 }
-/* T-1363 (design C, owner 1666): THE HAND-OVER WAIT. When the sweep's answer is kChargePassDropped (the holder's latest report no
-   longer lists the area and another game lists it) and the holder is heard and live, the holder keeps the area while it writes it: the
+/* T-1363 (design C, owner 1666): THE HAND-OVER WAIT. When the holder's latest report no longer lists the area and another game lists it
+   - the sweep's answer is kChargePassDropped, or it is kChargeReleaseDropped and AreaDropScreenListers took a lister out (T-1665: a game
+   at its new-game character screen, which may be playing and named before the holder's own later save lands) - and the holder is heard and live, the holder keeps the area while it writes it: the
    world server sends it an AREA_FRESH WRITE (the existing round, flagged as a hand-over) and passes charge on at the FIRST of
      - its record stored (the round answered FRESH)            -> kHandOverStored
      - a CANT of the round, any reason                          -> kHandOverCant
      - kChargeHandOverMs since the wait began                    -> kHandOverTimeout
      - the holder gone (link closed, the silence rule, its connection no longer live) -> kHandOverGone
    While waiting, the holder listing the area again ends the wait and it keeps it (kHandOverBack); nobody else listing it any more ends
-   the wait and the area goes to nobody, as before (kHandOverNobody - release to nobody is unchanged). Never held forever: the wait has
+   the wait and the area goes to nobody (kHandOverNobody); an area no game but its holder listed is released at once, with no wait. A
+   listing game going to its new-game character screen, or finishing it, during the wait changes nothing: the wait runs on, and at its
+   end the area goes where the sweep's answer of that moment says - that game, or nobody. Never held forever: the wait has
    its own clock and every other end is an event the sweep sees.
      chargeWhy   - AreaSweepDecide's *why for the area now.
      waiting     - 1 a hand-over of this area is in progress (its WRITE out).
-     holderLive  - 1 the holder's game is connected on the connection the wait began with and may be written to.
+     holderLive  - 1 the holder's game is connected on the connection the wait began with, may be written to and is not itself at its
+                   new-game character screen (its world is paused there: it changed nothing).
      answer      - kHandOverAnswerNone / Stored / Cant: what the round has said since the wait began.
      waitedMs    - how long the wait has run.
+     screenListers - how many listers AreaDropScreenListers took out for this answer.
    The action: kHandOverApply (apply chargeWhy as before; *end says how a wait in progress ended, kHandOverNoEnd when none was),
    kHandOverStart (keep the holder, send the WRITE, start the clock), kHandOverWait (keep the holder, still waiting). */
 const double kChargeHandOverMs = 8000.0;
@@ -324,16 +384,17 @@ inline const char* HandOverEndName(int end)
     default: return "none";
     }
 }
-inline int AreaHandOverDecide(int chargeWhy, int waiting, int holderLive, int answer, double waitedMs, int* end)
+inline int AreaHandOverDecide(int chargeWhy, int waiting, int holderLive, int answer, double waitedMs, int* end, int screenListers = 0)
 {
     if (end != 0) *end = kHandOverNoEnd;
-    if (waiting == 0) return (chargeWhy == kChargePassDropped && holderLive != 0) ? kHandOverStart : kHandOverApply;
+    const int handsOver = (chargeWhy == kChargePassDropped || (chargeWhy == kChargeReleaseDropped && screenListers > 0)) ? 1 : 0;
+    if (waiting == 0) return (handsOver != 0 && holderLive != 0) ? kHandOverStart : kHandOverApply;
     int e = kHandOverNoEnd;
     if (chargeWhy == kChargeKeep) e = kHandOverBack;
     else if (answer == kHandOverAnswerStored) e = kHandOverStored;
     else if (answer == kHandOverAnswerCant) e = kHandOverCant;
-    else if (chargeWhy == kChargeReleaseDropped) e = kHandOverNobody;
-    else if (chargeWhy != kChargePassDropped || holderLive == 0) e = kHandOverGone;
+    else if (chargeWhy == kChargeReleaseDropped && handsOver == 0) e = kHandOverNobody;
+    else if (handsOver == 0 || holderLive == 0) e = kHandOverGone;
     else if (waitedMs >= kChargeHandOverMs) e = kHandOverTimeout;
     if (e == kHandOverNoEnd) return kHandOverWait;
     if (end != 0) *end = e;

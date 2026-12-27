@@ -211,6 +211,26 @@ int OwedHomeGiveAct(int giveResult)
     if (giveResult == kGiveHomePlayerHouse) return kOwedGiveDrop;
     return (giveResult == 1 || giveResult == 2) ? kOwedGiveDone : kOwedGiveKeep;
 }
+int OwedHomeInArea(int keyRead, int keySx, int keySy, int sx, int sy)
+{
+    return (keyRead != 0 && keySx == sx && keySy == sy) ? 1 : 0;
+}
+int OwedHomeLook(int stillBound, int recordState, int liveRead, int sameKey, int buildingLoaded)
+{
+    if (stillBound == 0) return kOwedLookGone;
+    if (recordState == kRecHomeNone) return kOwedLookNoHome;
+    if (liveRead == 1) return sameKey != 0 ? kOwedLookHas : kOwedLookOther;
+    return (liveRead == 0 && buildingLoaded != 0) ? kOwedLookGive : kOwedLookWait;
+}
+int RunnerHomeOwed(int isRunner, int recordState, int handRead, int blankedHere)
+{
+    return (isRunner != 0 && recordState == kRecHomeKey && handRead == 0 && blankedHere == 0) ? 1 : 0;
+}
+int OwedHomeLiveRead(int takenOver, int liveRead, int handRead)
+{
+    if (takenOver == 0 || liveRead != 0 || handRead == 0) return liveRead;
+    return handRead < 0 ? -1 : 1;
+}
 /* see storemeta.h [t755-copyhome-decide] */
 int CopyHomeOwe(int buildingSent, int buildingResolved, int bound)
 {

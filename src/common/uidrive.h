@@ -78,6 +78,14 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         { "resetworld",    kDriveButton, "SWResetWorldBtn",       0 },
         { "renameworld",   kDriveButton, "SWRenameWorldBtn",      0 },   /* T-1505: HOST GAME's RENAME WORLD */
         { "renameok",      kDriveButton, "CoopDlgOkBtn",          0, "RENAME" },   /* T-1505: RENAME WORLD's RENAME, pressed only while it reads that */
+        /* HOST GAME's SAVES, the list window's LOAD and DELETE, and the two questions' LOAD and DELETE - each question's button pressed only
+           while it reads that (CANCEL is `cancel`, BACK is `back`) */
+        { "saves",         kDriveButton, "SWSavesBtn",            0 },
+        { "saveload",      kDriveButton, "SWSaveLoadBtn",         0 },
+        { "savedelete",    kDriveButton, "SWSaveDeleteBtn",       0 },
+        { "loadsaveok",    kDriveButton, "CoopDlgOkBtn",          0, "LOAD" },
+        { "deletesaveok",  kDriveButton, "CoopDlgOkBtn",          0, "DELETE" },
+        { "savegame",      kDriveButton, "SWSaveGamePauseButton", 0 },   /* SAVE GAME on the host's pause menu (pausemenu::kSaveButtonName) */
         /* the RESET WORLD? dialog's CANCEL and RESET WORLD - each pressed only while it reads that - and its keep-buildings tick box */
         { "resetcancel",   kDriveButton, "CoopDlgCancelBtn",      0, "CANCEL" },
         { "resetok",       kDriveButton, "CoopDlgOkBtn",          0, "RESET" },   /* T-1383 fold: the approved page v3's confirm word */
@@ -107,7 +115,7 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         { "modsorder",     kDriveButton, "SWOptModsOrder",        0 },            /* T-1375: GAME OPTIONS' MODS tab's PUT MY MODS IN THE WORLD'S ORDER */
         { "modsyes",       kDriveButton, "SWOptModsYes",          0 },            /* the MODS tab's question box's YES (WORLD'S MODS / MOD ORDER) */
         { "modsno",        kDriveButton, "SWOptModsNo",           0 },            /* ... its NO (OK on the after-YES MOD ORDER box) */
-        { "modsaskno",     kDriveButton, "SWModsAskNo",           0 },            /* T-1634: the mods question in the world - NO, YES, its tick box */
+        { "modsaskno",     kDriveButton, "SWModsAskNo",           0 },            /* the mods question, on HOST GAME or in the world - NO, YES, its tick box */
         { "modsaskyes",    kDriveButton, "SWModsAskYes",          0 },
         { "modsasktick",   kDriveButton, "SWModsAskTick",         0 },
         /* T-290: PASSWORD REQUIRED's own JOIN and CANCEL (a JOIN refused for its password) */
@@ -125,6 +133,10 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         /* T-1462: in a multiplayer world, the Level Editor window's 'Regenerate sector' and 'Close' */
         { "edregen",       kDriveButton, "SWLevelEditorRegen",    0 },
         { "edclose",       kDriveButton, "SWLevelEditorClose",    0 },
+        /* ... an admin's 'Delete building', and its question's 'Cancel' and 'Delete' */
+        { "eddelete",      kDriveButton, "SWLevelEditorDelete",   0 },
+        { "edaskno",       kDriveButton, "SWLevelEditorAskNo",    0 },
+        { "edaskyes",      kDriveButton, "SWLevelEditorAskYes",   0 },
         /* T-220: GAME OPTIONS - its three tabs (a DIFFICULTY, b WORLD, c CO-OP) and each shown row's < / > (rows a..i = slots 0..8
            of the tab on screen, top to bottom) */
         { "opttaba",       kDriveButton, "CoopOptTab0",           0 },
@@ -176,6 +188,7 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         /* the two lists */
         { "worlds",        kDriveList,   "CoopWorldList",         0 },
         { "profiles",      kDriveList,   "CoopProfList",          0 },
+        { "savelist",      kDriveList,   "SWSaveList",            0 },   /* SAVES OF <WORLD>: a row by its MADE text */
         { "friends",       kDriveList,   "SWFriendList",          0 },   /* JOIN GAME's friends list: a row by the friend's name */
         { "invitelist",    kDriveList,   "SWInviteList",          0 },   /* INVITE FRIENDS' list: a row by the friend's name */
         /* the typed boxes (New world and New profile share the one dialog box) */
@@ -205,6 +218,44 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         { "bugback",       kDriveButton, "BugReportFailBack",     0 },
         { "bugretry",      kDriveButton, "BugReportFailRetry",    0 },
         { "bugtext",       kDriveEdit,   "BugReportText",         0 },
+        /* T-1395 (owner 1732 a): the controls no run had pressed - GAME OPTIONS' USE MY MODS FOR THIS WORLD; the PLAYERS tab's MESSAGE,
+           GIVE <characters>, GIVE MONEY and MAKE / REMOVE ADMIN, the boxes they open and the offer box (each button pressed only while it
+           reads its word); the chat's typing line, and chatsend, the Enter in it (chatlogin = the same box for a typed /login, its text never logged); the MULTIPLAYER
+           window's ADMIN PASSWORD box and SHOW; the in-world boxes' OK; the save list of IMPORT FROM SINGLE PLAYER */
+        { "optusemods", kDriveButton, "SWOptModsUse", 0 },
+        { "playermsg", kDriveButton, "SWPlayersMessageBtn", 0 },
+        { "givechars", kDriveButton, "SWPlayersGiveCharsBtn", 0 },
+        { "giveok", kDriveButton, "SWFactionBoxLeftBtn", 0, "GIVE" },
+        { "giveaccept", kDriveButton, "SWFactionBoxLeftBtn", 0, "ACCEPT" },
+        { "giverefuse", kDriveButton, "SWFactionBoxRightBtn", 0, "REFUSE" },
+        { "givemoney", kDriveButton, "SWPlayersGiveMoneyBtn", 0 },
+        { "moneysend", kDriveButton, "SWFactionBoxRightBtn", 0, "SEND" },
+        { "makeadmin", kDriveButton, "SWPlayersAdminBtn", 0 },
+        /* an admin's KICK and BAN in the PLAYERS tab, and the right button of the box each opens, only while it reads that word */
+        { "kick", kDriveButton, "SWPlayersKickBtn", 0 },
+        { "ban", kDriveButton, "SWPlayersBanBtn", 0 },
+        { "kickok", kDriveButton, "SWFactionBoxRightBtn", 0, "KICK" },
+        { "banok", kDriveButton, "SWFactionBoxRightBtn", 0, "BAN" },
+        { "chatsend", kDriveButton, "SWChatEdit", 0 },   /* no button: its Enter (UiDriveSendsLine) */
+        { "adminpwshow", kDriveButton, "SWMultiplayerAdminPwShow", 0 },
+        { "joinrefuseok", kDriveButton, "SWJoinRefuseOk", 0 },
+        { "resetboxok", kDriveButton, "SWResetBoxOk", 0 },
+        { "wentbackok", kDriveButton, "SWWentBackOk", 0 },   /* the line a player sees after the world was set back to a save: its OK */
+        { "modswarnok", kDriveButton, "CoopModsWarnOk", 0 },
+        /* the FALLEN tab's list, BRING BACK and REMOVE with the box they open, and the trade window's ACCEPT and CANCEL */
+        { "fallentab", kDriveTab, "SWFallenList", 0 },
+        { "fallen", kDriveList, "SWFallenList", 0 },
+        { "fallenbring", kDriveButton, "SWFallenBringBtn", 0 },
+        { "fallenremove", kDriveButton, "SWFallenRemoveBtn", 0 },
+        { "fallenok", kDriveButton, "SWFallenBringOkBtn", 0 },
+        { "fallencancel", kDriveButton, "SWFallenCancelBtn", 0 },
+        { "tradeaccept", kDriveButton, "SWTradeAcceptBtn", 0 },
+        { "tradecancel", kDriveButton, "SWTradeCancelBtn", 0 },
+        { "imports", kDriveList, "SWImpList", 0 },
+        { "chat", kDriveEdit, "SWChatEdit", 0 },
+        { "chatlogin", kDriveEdit, "SWChatEdit", 0 },
+        { "moneyamount", kDriveEdit, "SWGiveMoneyAmount", 0 },
+        { "adminpassword", kDriveEdit, "SWMultiplayerAdminPwEdit", 0 },
     };
     if (count != 0) *count = sizeof(t) / sizeof(t[0]);
     return t;
@@ -217,6 +268,9 @@ inline int UiDriveSendsReport(const std::string& name)
 {
     return (name == "bugsend" || name == "bugretry") ? 1 : 0;
 }
+
+/* 1 for a "button" that is the Enter in a typing line: the driver raises the line's own accept event, not a click. */
+inline int UiDriveSendsLine(const std::string& name) { return name == "chatsend" ? 1 : 0; }
 
 /* The row for `name` of `kind`, or 0. Exact, case-sensitive: the harness writes lower case. */
 inline const UiDriveName* UiDriveFind(const std::string& name, int kind)
@@ -373,7 +427,7 @@ inline std::string UiDriveFillText(int n)
 
 /* The four driver verbs. They are NOT counted as harness verbs (player-path-plan section 0 item 6: g_cmdVerbsRun). */
 /* T-290: a box whose typed text is a password - `uitype`'s log line names the box and shows <hidden> in place of the text. */
-inline int UiDriveTypedHidden(const std::string& field) { return (field == "password" || field == "hostpassword") ? 1 : 0; }
+inline int UiDriveTypedHidden(const std::string& field) { return (field == "password" || field == "hostpassword" || field == "adminpassword" || field == "chatlogin") ? 1 : 0; }
 inline int UiDriveIsVerb(const std::string& verb)
 {
     return (verb == "uiclick" || verb == "uipick" || verb == "uitype" || verb == "uistate") ? 1 : 0;

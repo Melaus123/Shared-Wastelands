@@ -8,7 +8,7 @@
 // stacked above one another so none overlaps (tagstack::Plan).  Each part - the player's name, the character's name, the
 // faction or team name - can be switched off (TagPartsSet): a part switched off is left out, and with all three off the tag
 // is not shown.  Both lines are coloured by how this
-// game's player faction and that player's faction stand - the worse of the two directions: green friendly, yellow neutral,
+// game's player faction and that player's faction stand - the stance in effect: green friendly, yellow neutral,
 // red hostile.  A player who shares this game's player's faction (a team on the world server's table, team.cpp) is team
 // blue instead, and line 2 of every player in a team names the team - its founder's faction name (decisions 478 / 479).
 // Each line has a black outline all round, so it reads on bright ground as well as dark.  This game's own
@@ -22,7 +22,7 @@
 // engine's own projection (UtilityT::projectToScreen, the call the game's floating labels use) and moved there.
 // A label is hidden when its character is behind the camera or off screen, beyond the engine's own name-tag
 // distance, while the game's interface is hidden, while the world is loading, and while the player has turned the
-// labels off (the Insert key, or the `tags on|off` verb).  Nothing is persisted: ON at every start.
+// labels off (the Name tags key of Kenshi's Controls page, Insert until changed, or the `tags on|off` verb).  Nothing is persisted: ON at every start.
 //
 // WHEN THE WORDS AND COLOUR CHANGE.  Every label rebuilds its lines and colour on the frame after TagsCaptionsDirty: a new
 // PLAYERS roster (store.cpp), a standing between this game's player faction and a stand-in changing either way
@@ -57,6 +57,7 @@
 #include "team.h"           // TeamTagFor - a teammate's team blue, and the team's name on line 2 (T-546 step 4)
 #include "addresses.h"
 #include "ui.h"             // UiPlayerTyping - the typing guard (T-1393)
+#include "modkeyread.h"     // the Name tags key, as the player has bound it
 #include "../common/nametag.h"   // the two lines and the colour - pure, swept by the offline suite
 #include "../common/teameffect.h"   // TagColourClass - team blue or the standing's colour (T-546 step 4)
 #include "../common/tagstack.h"     // line 2 with the character's own name; one player's tags standing together
@@ -112,10 +113,6 @@ namespace {
 const float kMaxDist2 = 1.2e8f;
 /* Height above the feet when the watched player's own engine tag cannot be read (Guess - `tags lift <n>` moves it). */
 const float kLiftFallback = 20.0f;
-/* The toggle key.  Insert is bound to nothing in Kenshi's controls.cfg (it binds F1-F9, Shift+F12, Ctrl+Shift+F11,
-   Home/End, PgUp/PgDn, Delete...), is not a Windows system key (F10 is: it enters menu mode) and is not Steam's
-   screenshot key (F12). */
-const int kToggleVk = VK_INSERT;
 const char* const kLayer = "Dialog";                         // the layer the engine's own screen labels use (Read)
 const char* const kSkinName    = "Kenshi_TextboxStandardText_Large";   // line 1: the engine's own name tag skin (Exo2 SemiBold 24)
 const char* const kSkinFaction = "Kenshi_TextboxStandardText_Large";   // line 2: the same skin and size as line 1
@@ -153,7 +150,7 @@ bool  g_on        = true;
 bool  g_partPlayer  = true;   // TagPartsSet: the tag shows the player's name
 bool  g_partChar    = true;   // TagPartsSet: the tag shows the character's own name
 bool  g_partFaction = true;   // TagPartsSet: the tag shows the faction or team name
-bool  g_keyWasDown = false;
+ModKeyRead g_key(modkeys::kTags);   // the toggle key: Kenshi's Controls page, row "Name tags", Insert until the player changes it
 bool  g_dead      = false;    // a memory fault turned the labels off for the process
 float g_liftSet   = 0.0f;     // `tags lift` override; 0 = automatic
 float g_liftAuto  = 0.0f;     // learned from the watched player's own engine tag; 0 = not yet
@@ -536,18 +533,14 @@ void ProcessDropAll()
 
 void PollKey()
 {
-    const bool down = (::GetAsyncKeyState(kToggleVk) & 0x8000) != 0;
-    const bool edge = down && !g_keyWasDown;
-    g_keyWasDown = down;
-    if (!edge) return;
-    /* Our window only - Insert pressed in another program is not for us. */
-    HWND fg = ::GetForegroundWindow();
-    DWORD pid = 0;
-    if (fg == 0 || (::GetWindowThreadProcessId(fg, &pid), pid) != ::GetCurrentProcessId()) return;
+    const unsigned key = g_key.Pressed();
+    if (key == 0) return;
+    if (!ModKeyOwnWindow()) return;
     /* Not while the player is typing into a text box (F707's guard, made exact by T-1393): a writable text box holds the key
        focus - not merely any widget, such as the world map after a click. */
     if (UiPlayerTyping()) return;
     ++g_keyToggles;
+    DebugLog("[TAGS] the Name tags key was pressed: " + ModKeyShown(key));
     TagsSetOn(!g_on);
 }
 
@@ -826,7 +819,7 @@ void TagPartsSet(bool player, bool character, bool faction)
 
 std::string TagsReportLine()
 {
-    return "[TAGS] REPORT on=" + N(g_on ? 1 : 0) + " key=Insert registered=" + N((long long)g_labels.size())
+    return "[TAGS] REPORT on=" + N(g_on ? 1 : 0) + " key=" + ModActionKeyNames(modkeys::kTags) + " registered=" + N((long long)g_labels.size())
          + " created=" + N(g_created) + " destroyed=" + N(g_destroyed) + " visible=" + N(g_visibleNow)
          + " hiddenOffscreen=" + N(g_hiddenOffscreen) + " hiddenRange=" + N(g_hiddenRange) + " hiddenUi=" + N(g_hiddenUi)
          + " toggledOff=" + N(g_toggledOff) + " posReadFail=" + N(g_posReadFail) + " viewReadFail=" + N(g_viewReadFail) + " originReadFail=" + N(g_originReadFail)

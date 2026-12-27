@@ -8,6 +8,7 @@
      worlds\      - the world server's data (one folder per world) - OUT of Kenshi's save folder, so LOAD GAME never lists it.
      players\     - the records stores: each multiplayer world + profile's own (T-251, mp-*) and TEST ones (ownsave <name>).
      backups\     - reserved (PP9); nothing creates it yet.
+     launches\    - one small file per start of the game, held open until that start's process ends (launchmark.h).
    The DLL-side shared_wastelands.cfg is now TEST-ONLY: the harness's keys (role, host, ..., saveroot, storedir, datadir) are read
    from it AFTER session.cfg, so a key it names wins; the plugin never writes it. Its playerid/playername are a one-time
    MIGRATION source only (IdentityDecide). */

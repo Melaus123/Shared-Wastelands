@@ -215,7 +215,8 @@ inline std::string WallLine(unsigned int uid, const std::string& piece, int buil
                      stops moving (it moved between two passes, then did not)
    far SNAP tail     replicate.cpp's [PUPPET] far SNAP line: the holding game's report gap on its own clock (every MOVE carries
                      the holder's clock stamp) and this game's smoothed arrival gap. The holder's frame time is NOT on the wire;
-                     at normal speed one report is every 12 of the holder's frames (replicate.cpp kSendEveryTicks). */
+                     at normal speed one report is every 12 of the holder's frames (replicate.cpp kSendEveryTicks); for
+                     a moving character of the holder's player at the latest 0.2 s after its last (followplay::SendPassStep). */
 
 /* ---- 7. STUCK: A PLAYER'S CHARACTER BELOW THE GROUND OR INSIDE A BUILDING'S BOX ---- */
 const float kStuckBelowMargin = 10.0f;            /* feet more than this (1 m) under the terrain height = below the ground */
@@ -325,7 +326,7 @@ inline void HolderGapStep(HolderGap* g, unsigned int stampMs)
 inline std::string HolderTail(const HolderGap& g, double arrivalSec)
 {
     return " holderReportGap[lastMs,avgMs]=" + (g.avgMs > 0.0 ? Dec((long long)g.lastGapMs) + "," + Tenths(g.avgMs) : std::string("none,none"))
-           + " (holder's clock; 12 of its frames a report at normal speed) arrivalGapAvgMs="
+           + " (holder's clock; 12 of its frames a report at normal speed, a player's own at most 0.2 s, one who stands 1 s) arrivalGapAvgMs="
            + (arrivalSec > 0.0 ? Tenths(arrivalSec * 1000.0) : std::string("none"));
 }
 

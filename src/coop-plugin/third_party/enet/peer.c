@@ -1,6 +1,7 @@
 /** 
  @file  peer.c
  @brief ENet peer management functions
+ ALTERED FROM THE ORIGINAL ENET 1.3.18 by this project: every change is marked with the word OURS.
 */
 #include <string.h>
 #define ENET_BUILDING_LIB 1
@@ -401,6 +402,11 @@ enet_peer_reset (ENetPeer * peer)
     peer -> packetLossEpoch = 0;
     peer -> packetsSent = 0;
     peer -> packetsLost = 0;
+    peer -> reliableSent = 0;   /* OURS */
+    peer -> reliableLost = 0;   /* OURS */
+    peer -> reliableLate = 0;   /* OURS */
+    peer -> resendMost = 0;     /* OURS */
+    peer -> resendOldest = 0;   /* OURS */
     peer -> packetLoss = 0;
     peer -> packetLossVariance = 0;
     peer -> packetThrottle = ENET_PEER_DEFAULT_PACKET_THROTTLE;
@@ -677,6 +683,7 @@ enet_peer_setup_outgoing_command (ENetPeer * peer, ENetOutgoingCommand * outgoin
 
     outgoingCommand -> sendAttempts = 0;
     outgoingCommand -> sentTime = 0;
+    outgoingCommand -> firstSentTime = 0;   /* OURS */
     outgoingCommand -> roundTripTimeout = 0;
     outgoingCommand -> command.header.reliableSequenceNumber = ENET_HOST_TO_NET_16 (outgoingCommand -> reliableSequenceNumber);
     outgoingCommand -> queueTime = ++ peer -> host -> totalQueued;

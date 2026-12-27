@@ -8,7 +8,8 @@
  * a network, so the offline suite (src/coop-test/test_main.cpp) can pin it:
  *   - the approved words of every screen (build/pages/bug-report-mockup.html) and the description rule (370, 371);
  *   - the IP scrub (365): IPv4 and IPv6 addresses become a tag; loopback / unspecified addresses, ports and names stay; in the
- *     same pass a player's 32-character identity code is cut to its first 8 characters;
+ *     same pass a player's 32-character identity code is cut to its first 8 characters; before it, the user's Windows name in every
+ *     folder path and the folders a program names (ScrubPaths, ScrubWords);
  *   - the compressor: raw DEFLATE (RFC 1951) in independent segments of about kSegRaw raw bytes, each ending byte-aligned,
  *     so the oldest segments of a log can be dropped after compression without compressing again;
  *   - CRC-32 combination, so a log cut at a segment boundary still gets its exact zip CRC;
@@ -573,6 +574,181 @@ inline size_t ScrubIps(const std::string& in, std::string* out, size_t* idsCut =
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------
+   FOLDER PATHS IN A LOG. A Windows folder path holds the user's Windows name, often his real one: every log loses it before it is
+   packed, on the same pass as the addresses (ScrubLog).
+     - the folder after "Users" becomes [user]: C:\Users\Name With Spaces\.., C:/Users/.., any drive letter, \\server\share\Users\..,
+       /c/Users/.., doubled separators, and a line that ends at the name. With no separator after the name the whole rest up to a
+       character no folder name may hold (or the line's end) goes, as nothing tells where a name with spaces ends;
+     - so does the folder before "AppData\Local", "AppData\LocalLow" and "AppData\Roaming", wherever the profile lies;
+     - each folder the caller names (ScrubWords) becomes its own tag, whatever its letter case and its separators.
+   Kept: Public and Default (nobody's name), an environment variable's own text (%USERPROFILE%), and "/users/" with neither a drive nor
+   a server before it (a web address, a list of words). A replacement is at most a few times as long as the shortest text it can
+   replace, so a text grows by a fixed factor at most; every character is looked at a fixed number of times.
+   ------------------------------------------------------------------------------------------------------------------ */
+const char* const kUserTag = "[user]";
+const char* const kUserFolderTag = "[user folder]";
+const char* const kWorldFolderTag = "[world folder]";
+const size_t kPathBackMax = 260;   /* how far back a folder or a server name is looked for */
+inline bool IsSepC(char c) { return c == '\\' || c == '/'; }
+inline char LowC(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+inline bool IsLetterC(char c) { const char l = LowC(c); return l >= 'a' && l <= 'z'; }
+/* a character no file name may hold (a separator is asked for apart) */
+inline bool IsNameStopC(char c)
+{
+    return (unsigned char)c < 0x20 || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' || c == ':';
+}
+/* the first character past the separators that start at i (i itself when there is none) */
+inline size_t SepRun(const std::string& s, size_t i) { while (i < s.size() && IsSepC(s[i])) ++i; return i; }
+/* `low` (lower case) stands at i, in any letter case */
+inline bool TextAtCi(const std::string& s, size_t i, const char* low)
+{
+    size_t k = 0;
+    for (; low[k] != 0; ++k) if (i + k >= s.size() || LowC(s[i + k]) != low[k]) return false;
+    return true;
+}
+/* Folder `f` (no separator at its end) stands at i, any run of separators matching any other, and ends there: its length, or 0. */
+inline size_t FolderAt(const std::string& s, size_t i, const std::string& f)
+{
+    size_t j = i, k = 0;
+    while (k < f.size())
+    {
+        if (IsSepC(f[k]))
+        {
+            if (j >= s.size() || !IsSepC(s[j])) return 0;
+            j = SepRun(s, j);
+            k = SepRun(f, k);
+            continue;
+        }
+        if (j >= s.size() || LowC(s[j]) != LowC(f[k])) return 0;
+        ++j; ++k;
+    }
+    if (j < s.size() && (IsWordC(s[j]) || s[j] == '-' || (unsigned char)s[j] >= 0x80)) return 0;   /* a longer name */
+    if (j + 1 < s.size() && s[j] == '.' && IsWordC(s[j + 1])) return 0;
+    return j - i;
+}
+/* The separators at i belong to a folder path: a backslash always does, a slash only behind a drive ("C:", "/c") or a server
+   ("//server/share", "//server"). */
+inline bool FolderPathAt(const std::string& s, size_t i)
+{
+    if (s[i] == '\\') return true;
+    if (i >= 2 && s[i - 1] == ':' && IsLetterC(s[i - 2]) && (i < 3 || !IsWordC(s[i - 3]))) return true;
+    if (i >= 2 && IsLetterC(s[i - 1]) && IsSepC(s[i - 2]) && (i < 3 || (!IsWordC(s[i - 3]) && !IsSepC(s[i - 3])))) return true;
+    size_t j = i;
+    for (int part = 0; part < 2; ++part)
+    {
+        const size_t end = j;
+        while (j > 0 && end - j < kPathBackMax && !IsSepC(s[j - 1]) && !IsNameStopC(s[j - 1])) --j;
+        if (j == end || j == 0 || !IsSepC(s[j - 1])) return false;
+        if (j >= 2 && IsSepC(s[j - 2])) return j < 3 || s[j - 3] != ':';   /* "//server": not a web address's "://" */
+        --j;
+    }
+    return false;
+}
+/* Where the user's folder name that starts at i ends. */
+inline size_t UserNameEnd(const std::string& s, size_t i)
+{
+    size_t j = i;
+    while (j < s.size() && !IsSepC(s[j]) && !IsNameStopC(s[j])) ++j;
+    if (j < s.size() && IsSepC(s[j])) return j;
+    while (j > i && std::strchr(" '),.;]", s[j - 1]) != 0) --j;   /* what closes the sentence, not the name */
+    return j;
+}
+inline bool NobodysProfile(const std::string& s, size_t i, size_t end)
+{
+    const size_t n = end - i;
+    return (n == 6 && TextAtCi(s, i, "public")) || (n == 7 && TextAtCi(s, i, "default"));
+}
+/* The folder just before "AppData" (the text copied so far ends with it and its separators) is a profile: it becomes the tag. */
+inline bool TagBeforeAppData(std::string* out)
+{
+    size_t end = out->size();
+    if (end == 0) return false;
+    size_t j = end;
+    while (j > 0 && end - j < kPathBackMax && !IsSepC((*out)[j - 1]) && !IsNameStopC((*out)[j - 1])) --j;
+    if (j == 0 || !IsSepC((*out)[j - 1]))   /* a path with no folder before the name: the name's last word */
+    {
+        size_t w = end;
+        while (w > j && (*out)[w - 1] != ' ') --w;
+        j = w;
+    }
+    if (j == end) return false;
+    const char c = (*out)[j];
+    if (c == '%' || c == '[' || c == '.') return false;   /* a variable, a tag, ".." */
+    if (NobodysProfile(*out, j, end)) return false;
+    out->resize(j);
+    *out += kUserTag;
+    return true;
+}
+/* The folders a program knows it must not tell: each one's text (no separator at its end) and the tag that stands for it, the longest
+   first, so a folder inside another one is found by its own tag. */
+struct ScrubWords
+{
+    std::vector<std::pair<std::string, std::string> > folders;
+    /* false = not a folder under a drive or on a server (a bare drive, a relative name, "") - nothing is added */
+    bool Add(const std::string& folder, const char* tag)
+    {
+        std::string f = folder;
+        while (!f.empty() && IsSepC(f[f.size() - 1])) f.erase(f.size() - 1);
+        const bool drive = f.size() >= 4 && IsLetterC(f[0]) && f[1] == ':' && IsSepC(f[2]);
+        const bool server = f.size() >= 5 && IsSepC(f[0]) && IsSepC(f[1]);
+        if (!drive && !server) return false;
+        size_t at = 0;
+        for (; at < folders.size() && folders[at].first.size() >= f.size(); ++at) if (folders[at].first == f) return true;
+        folders.insert(folders.begin() + (long)at, std::make_pair(f, std::string(tag)));
+        return true;
+    }
+    /* a profile folder (%USERPROFILE%, %LOCALAPPDATA%): named only when its own text does not already show it to ScrubPaths */
+    void AddProfile(const std::string& folder);
+};
+/* `in` with every such folder replaced; how many were. */
+inline size_t ScrubPaths(const std::string& in, const ScrubWords* words, std::string* out)
+{
+    out->clear();
+    out->reserve(in.size() + in.size() / 32 + 64);
+    const size_t named = words != 0 ? words->folders.size() : 0;
+    size_t count = 0, i = 0;
+    while (i < in.size())
+    {
+        if (named != 0 && (i == 0 || !IsWordC(in[i - 1])))
+        {
+            size_t n = 0, k = 0;
+            for (; k < named && n == 0; ++k) n = FolderAt(in, i, words->folders[k].first);
+            if (n != 0) { *out += words->folders[k - 1].second; i += n; ++count; continue; }
+        }
+        if (!IsSepC(in[i])) { *out += in[i]; ++i; continue; }
+        const size_t a = SepRun(in, i);
+        if (TextAtCi(in, a, "users") && a + 5 < in.size() && IsSepC(in[a + 5]) && FolderPathAt(in, i))
+        {
+            const size_t name = SepRun(in, a + 5), end = UserNameEnd(in, name);
+            out->append(in, i, name - i);
+            i = name;
+            if (end > name && !NobodysProfile(in, name, end) && !TextAtCi(in, name, kUserTag)) { *out += kUserTag; i = end; ++count; }
+            continue;
+        }
+        if (TextAtCi(in, a, "appdata") && a + 7 < in.size() && IsSepC(in[a + 7]))
+        {
+            const size_t b = SepRun(in, a + 7);
+            if ((TextAtCi(in, b, "local") || TextAtCi(in, b, "roaming")) && TagBeforeAppData(out)) ++count;
+        }
+        out->append(in, i, a - i);
+        i = a;
+    }
+    return count;
+}
+inline void ScrubWords::AddProfile(const std::string& folder)
+{
+    std::string clean;
+    if (ScrubPaths(folder, 0, &clean) == 0) Add(folder, kUserFolderTag);
+}
+/* THE SCRUB EVERY LOG GETS BEFORE IT IS PACKED: folder paths, then addresses and identity codes (ScrubIps, whose counts it gives). */
+inline size_t ScrubLog(const std::string& in, const ScrubWords* words, std::string* out, size_t* idsCut = 0)
+{
+    std::string noPaths;
+    ScrubPaths(in, words, &noPaths);
+    return ScrubIps(noPaths, out, idsCut);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------------
    CRC-32 OF A JOINED BUFFER (zlib's crc32_combine): the CRC of A followed by B from crc(A), crc(B) and B's length, so a log
    cut at a segment boundary gets its zip CRC from the kept segments' own CRCs.
    ------------------------------------------------------------------------------------------------------------------ */
@@ -748,6 +924,9 @@ inline size_t WindowStart(const char* p, size_t pn)
     return pn;
 }
 
+/* Where the read of a file of `size` bytes begins when only its newest `window` bytes are wanted. */
+inline unsigned long long TailStart(unsigned long long size, unsigned long long window) { return size > window ? size - window : 0; }
+
 /* ---------------------------------------------------------------------------------------------------------------------
    A LOG, COMPRESSED: its segments (oldest first) and what was left out before the first one.
    ------------------------------------------------------------------------------------------------------------------ */
@@ -766,9 +945,9 @@ struct LogPack
     LogPack() : rawTotal(0), rawDropped(0), ipsScrubbed(0) {}
 };
 /* A log's text as it was read, appended to pack->segs: cut into segments at line ends (SegmentEnds, kSegRaw), each one
-   scrubbed (ScrubIps - a segment ends at a line end, so no address is split) and compressed on its own. `stop` (may be 0) is
-   read before each segment: non-zero stops the work and returns false. */
-inline bool PackLog(const std::string& raw, LogPack* pack, const volatile long* stop)
+   scrubbed (ScrubLog - a segment ends at a line end, so no address and no path is split) and compressed on its own. `stop` (may
+   be 0) is read before each segment: non-zero stops the work and returns false. `words` (may be 0): the folders this program names. */
+inline bool PackLog(const std::string& raw, LogPack* pack, const volatile long* stop, const ScrubWords* words = 0)
 {
     if (raw.empty()) return true;
     const std::vector<size_t> ends = SegmentEnds(raw.data(), raw.size(), kSegRaw);
@@ -777,7 +956,7 @@ inline bool PackLog(const std::string& raw, LogPack* pack, const volatile long* 
     for (size_t k = 0; k < ends.size(); ++k)
     {
         if (stop != 0 && *stop != 0) return false;
-        pack->ipsScrubbed += (unsigned int)ScrubIps(raw.substr(start, ends[k] - start), &clean);
+        pack->ipsScrubbed += (unsigned int)ScrubLog(raw.substr(start, ends[k] - start), words, &clean);
         Seg s;
         s.rawLen = (unsigned int)clean.size();
         s.crc = coopstore::Crc32(clean.data(), clean.size());
@@ -789,31 +968,35 @@ inline bool PackLog(const std::string& raw, LogPack* pack, const volatile long* 
 }
 /* As PackLog, newest segment first and only as far back as fits in `cap` compressed bytes (with kFinalBlock); the older
    segments are never compressed, and their raw bytes count in rawDropped. A nearby game's answer uses it, so a long log costs no
-   more work than the part that is sent. */
-inline void PackLogNewest(const std::string& raw, LogPack* pack, unsigned long long cap)
+   more work than the part that is sent. `words` and `stop` as PackLog's; false = stopped, nothing added to the pack. */
+inline bool PackLogNewest(const std::string& raw, LogPack* pack, unsigned long long cap, const ScrubWords* words = 0, const volatile long* stop = 0)
 {
-    if (raw.empty()) return;
+    if (raw.empty()) return true;
     const std::vector<size_t> ends = SegmentEnds(raw.data(), raw.size(), kSegRaw);
     std::vector<Seg> newest;
     unsigned long long used = sizeof(kFinalBlock);
     std::string clean;
+    unsigned int ipsAll = 0;
     size_t k = ends.size();
     while (k > 0)
     {
+        if (stop != 0 && *stop != 0) return false;
         const size_t start = k >= 2 ? ends[k - 2] : 0;
-        const size_t ips = ScrubIps(raw.substr(start, ends[k - 1] - start), &clean);
+        const size_t ips = ScrubLog(raw.substr(start, ends[k - 1] - start), words, &clean);
         Seg s;
         s.rawLen = (unsigned int)clean.size();
         s.crc = coopstore::Crc32(clean.data(), clean.size());
         CompressSegment((const unsigned char*)clean.data(), clean.size(), &s.bytes);
         if (used + s.bytes.size() > cap) break;
         used += s.bytes.size();
-        pack->ipsScrubbed += (unsigned int)ips;
+        ipsAll += (unsigned int)ips;
         newest.push_back(s);
         --k;
     }
+    pack->ipsScrubbed += ipsAll;
     if (k > 0) pack->rawDropped += ends[k - 1];
     pack->segs.insert(pack->segs.end(), newest.rbegin(), newest.rend());
+    return true;
 }
 inline unsigned long long PackBytes(const LogPack& p, size_t firstKept)
 {

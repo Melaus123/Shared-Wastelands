@@ -1,6 +1,7 @@
 /** 
  @file  protocol.c
  @brief ENet protocol functions
+ ALTERED FROM THE ORIGINAL ENET 1.3.18 by this project: every change is marked with the word OURS.
 */
 #include <stdio.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 #include "enet/utility.h"
 #include "enet/time.h"
 #include "enet/enet.h"
+#include "../../../common/enetresend.h"   /* OURS: the wait before a resend, and when one packet ends the link */
 
 static const size_t commandSizes [ENET_PROTOCOL_COMMAND_COUNT] =
 {
@@ -217,8 +219,20 @@ enet_protocol_find_sent_reliable_command (ENetList * list, enet_uint16 reliableS
     return NULL;
 }
 
+/* OURS: the most sendings and the longest age of one guaranteed packet not answered so far (read and set back by the world server's REPORT line) */
+static void
+enet_protocol_note_resend (ENetPeer * peer, const ENetOutgoingCommand * outgoingCommand)
+{
+    const enet_uint32 age = ENET_TIME_DIFFERENCE (peer -> host -> serviceTime, outgoingCommand -> firstSentTime);
+
+    if (outgoingCommand -> sendAttempts > peer -> resendMost)
+      peer -> resendMost = outgoingCommand -> sendAttempts;
+    if (age > peer -> resendOldest)
+      peer -> resendOldest = age;
+}
+
 static ENetProtocolCommand
-enet_protocol_remove_sent_reliable_command (ENetPeer * peer, enet_uint16 reliableSequenceNumber, enet_uint8 channelID)
+enet_protocol_remove_sent_reliable_command (ENetPeer * peer, enet_uint16 reliableSequenceNumber, enet_uint8 channelID, int answered)   /* OURS: answered = the far end's answer removes it */
 {
     ENetOutgoingCommand * outgoingCommand = NULL;
     ENetListIterator currentCommand;
@@ -245,8 +259,13 @@ enet_protocol_remove_sent_reliable_command (ENetPeer * peer, enet_uint16 reliabl
        wasSent = 0;
     }
 
+    if (answered && enetresend::CountsLate (outgoingCommand != NULL, ! wasSent, peer -> reliableLost, peer -> reliableLate))   /* OURS */
+      ++ peer -> reliableLate;
+
     if (outgoingCommand == NULL)
       return ENET_PROTOCOL_COMMAND_NONE;
+
+    enet_protocol_note_resend (peer, outgoingCommand);   /* OURS */
 
     if (channelID < peer -> channelCount)
     {
@@ -915,7 +934,7 @@ enet_protocol_handle_acknowledge (ENetHost * host, ENetEvent * event, ENetPeer *
 
     receivedReliableSequenceNumber = ENET_NET_TO_HOST_16 (command -> acknowledge.receivedReliableSequenceNumber);
 
-    commandNumber = enet_protocol_remove_sent_reliable_command (peer, receivedReliableSequenceNumber, command -> header.channelID);
+    commandNumber = enet_protocol_remove_sent_reliable_command (peer, receivedReliableSequenceNumber, command -> header.channelID, 1);   /* OURS: the last argument */
 
     switch (peer -> state)
     {
@@ -969,7 +988,7 @@ enet_protocol_handle_verify_connect (ENetHost * host, ENetEvent * event, ENetPee
         return -1;
     }
 
-    enet_protocol_remove_sent_reliable_command (peer, 1, 0xFF);
+    enet_protocol_remove_sent_reliable_command (peer, 1, 0xFF, 0);   /* OURS: the last argument */
     
     if (channelCount < peer -> channelCount)
       peer -> channelCount = channelCount;
@@ -1373,8 +1392,10 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
 
        if (peer -> earliestTimeout != 0 &&
              (ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMaximum ||
-               ((1 << (outgoingCommand -> sendAttempts - 1)) >= peer -> timeoutLimit &&
-                 ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum)))
+               (enetresend::EnoughSends (outgoingCommand -> sendAttempts, peer -> timeoutLimit) &&   /* OURS: the original's 1 << (sendAttempts - 1), for any count */
+                 ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum) ||
+               enetresend::Hopeless (outgoingCommand -> sendAttempts, peer -> timeoutLimit,   /* OURS */
+                 ENET_TIME_DIFFERENCE (host -> serviceTime, outgoingCommand -> firstSentTime), peer -> timeoutMaximum)))
        {
           enet_protocol_notify_disconnect (host, peer, event);
 
@@ -1382,8 +1403,11 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
        }
 
        ++ peer -> packetsLost;
+       ++ peer -> reliableLost;   /* OURS */
+       enet_protocol_note_resend (peer, outgoingCommand);   /* OURS */
 
-       outgoingCommand -> roundTripTimeout *= 2;
+       outgoingCommand -> roundTripTimeout = enetresend::NextWait (outgoingCommand -> roundTripTimeout, peer -> roundTripTime, peer -> roundTripTimeVariance,   /* OURS: the original doubles without an end */
+                                                                   peer -> state == ENET_PEER_STATE_CONNECTED || peer -> state == ENET_PEER_STATE_DISCONNECT_LATER);
 
        if (outgoingCommand -> packet != NULL)
        {
@@ -1501,6 +1525,9 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
           }
 
           ++ outgoingCommand -> sendAttempts;
+          ++ peer -> reliableSent;   /* OURS */
+          if (outgoingCommand -> sendAttempts == 1)   /* OURS */
+            outgoingCommand -> firstSentTime = host -> serviceTime;
  
           if (outgoingCommand -> roundTripTimeout == 0)
             outgoingCommand -> roundTripTimeout = peer -> roundTripTime + 4 * peer -> roundTripTimeVariance;

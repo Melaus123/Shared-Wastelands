@@ -38,13 +38,36 @@ rem It compiles src\common\clockmath.cpp with this same cl.exe and runs the test
 rem non-zero and STOPS THIS BUILD BEFORE THE DLL IS LINKED, so a DLL carrying a failed assertion cannot
 rem reach tools\deploy.ps1. src\coop-store\build.bat runs the SAME step 0 itself (P7w, review-p7u M-1):
 rem it did NOT inherit the gate - its host.obj check only asks whether a plugin build ever happened.
+rem THE TESTS RUN BESIDE STEPS 1 TO 2: they need one core for minutes. tools\suite_run.py starts them in the background and keeps
+rem their output and exit code in obj\suite\. The link waits for that exit code, however long it takes: a failed or crashed run, or
+rem one that ended without an exit code, stops the build there. A step that fails first ends the run, so nothing stays behind.
 echo [STEP] offline suite %time%
-call "%~dp0..\coop-test\build.bat"
+call "%~dp0..\coop-test\build.bat" compile
 if errorlevel 1 (
     echo BUILD FAILED ^(offline tests - the DLL was NOT rebuilt^)
     exit /b 1
 )
+echo [STEP] offline suite run in the background %time%
+python -I "%~dp0..\..\tools\suite_run.py" start obj\suite "%~dp0..\coop-test\coop_test.exe"
+if errorlevel 1 (
+    echo BUILD FAILED ^(offline tests: the run could not be started - the DLL was NOT rebuilt^)
+    exit /b 1
+)
+call :beside_the_suite
+if errorlevel 1 (
+    python -I "%~dp0..\..\tools\suite_run.py" stop obj\suite
+    exit /b 1
+)
+echo [STEP] offline suite wait %time%
+python -I "%~dp0..\..\tools\suite_run.py" wait obj\suite
+if errorlevel 1 (
+    echo BUILD FAILED ^(offline tests - the DLL was NOT rebuilt^)
+    exit /b 1
+)
+goto :plugin_link
 
+rem Every step from here to :plugin_link runs while the tests do. An `exit /b` in it returns to the call above.
+:beside_the_suite
 rem --- Step 1: ENet (vendored, MIT licence) -------------------------------------------
 rem Compiled as C++ (/TP), NOT C: ENet 1.3.18 uses C99 for-loop declarations
 rem ("for (ENetPeer * p = ...)") which the VS2010 C compiler rejects (C89 only).
@@ -141,23 +164,51 @@ rem with /c added and the objects sent to obj\plugin\ (the same flags, /LD inclu
 rem the linker: /DLL (from /LD), /OUT (from /Fe), the objects in the order the sources are listed and then ENet's and
 rem MinHook's, and the same map, machine and libraries. A source
 rem added to PLUGIN_SRC is compiled and linked; nothing else lists it.
+rem THE SPLIT SOURCES. The compiler makes the code of one file on one core, so store.cpp and items.cpp alone would keep a build
+rem waiting for minutes. tools\split_big_sources.py writes six parts of each to obj\split\: each function's code is made in one of
+rem them (the small private ones in each part that calls them), every variable in part 1. store.cpp and items.cpp stay the only
+rem files to read and change; a message for store_3.cpp(4711) is store.cpp's line 4711. The tool checks its own parts (nothing
+rem lost, nothing twice, no private variable or name shared by mistake) and stops the build on any fault.
+rem A part 1 stands in PLUGIN_SRC at its source's place, so the start-up order of the mod's global objects is the sources' order;
+rem the other parts have no variables of their own. The COMPILE takes the sources in the order of obj\split\order.rsp, which the
+rem tool writes from the two lists: the longest compiles first (its table SECONDS, then size), so no core waits at the end for one
+rem long file.
 set PLUGIN_SRC=coop.cpp hooks.cpp coop_log.cpp config.cpp addresses.cpp command_channel.cpp ai_spike.cpp spawn.cpp replicate.cpp combat.cpp medical.cpp ^
-   identity.cpp soak.cpp appearance.cpp appearance_record.cpp clothing.cpp worldgen.cpp worldsync.cpp zones.cpp handoff.cpp hire.cpp store.cpp ownupload.cpp playerfaction.cpp relations.cpp peace.cpp towngen.cpp worldstate.cpp townver.cpp camp.cpp items.cpp policy.cpp ui.cpp doors.cpp speech.cpp stats.cpp crime.cpp build.cpp farm.cpp tags.cpp settings.cpp ownstore.cpp gamecalls.cpp effect.cpp bugreport.cpp titleart.cpp fontguard.cpp upnp.cpp team.cpp playerstab.cpp resurrect.cpp fallentab.cpp tradewin.cpp chat.cpp money.cpp admin.cpp kapi.cpp u8file.cpp teammap.cpp ping.cpp crashwatch.cpp navlist.cpp wayout.cpp dlglock.cpp dlgsaid.cpp perf.cpp ^
+   identity.cpp soak.cpp appearance.cpp appearance_record.cpp clothing.cpp worldgen.cpp worldsync.cpp zones.cpp handoff.cpp hire.cpp freshserial.cpp obj\split\store_1.cpp ownupload.cpp playerfaction.cpp relations.cpp peace.cpp towngen.cpp worldstate.cpp townver.cpp camp.cpp obj\split\items_1.cpp policy.cpp ui.cpp doors.cpp speech.cpp stats.cpp crime.cpp build.cpp farm.cpp tags.cpp settings.cpp ownstore.cpp gamecalls.cpp effect.cpp bugreport.cpp titleart.cpp fontguard.cpp upnp.cpp team.cpp playerstab.cpp resurrect.cpp fallentab.cpp tradewin.cpp chat.cpp money.cpp admin.cpp kapi.cpp u8file.cpp teammap.cpp ping.cpp crashwatch.cpp navlist.cpp wayout.cpp tips.cpp dlglock.cpp dlgsaid.cpp perf.cpp hostrun.cpp ^
    net\enet_transport.cpp net\session.cpp net\homeaddr.cpp net\routerask.cpp net\steam_probe.cpp net\steam_transport.cpp net\relay_test.cpp net\relay_bridge.cpp net\steam_friends.cpp ^
    ..\common\clockmath.cpp ..\common\storemeta.cpp ..\common\addrtable.cpp ..\common\sigtable.cpp ..\common\writerladder.cpp ..\common\cfgtext.cpp ..\common\steamprobe.cpp ^
    ..\common\fileprobe.cpp
+set PLUGIN_SPLIT=obj\split\store_2.cpp obj\split\store_3.cpp obj\split\store_4.cpp obj\split\store_5.cpp obj\split\store_6.cpp ^
+   obj\split\items_2.cpp obj\split\items_3.cpp obj\split\items_4.cpp obj\split\items_5.cpp obj\split\items_6.cpp
 if not exist obj\plugin mkdir obj\plugin
+echo [STEP] split sources %time%
+python -I "%~dp0..\..\tools\split_big_sources.py" store items --out obj\split --order obj\split\order.rsp --compile %PLUGIN_SPLIT% %PLUGIN_SRC%
+if errorlevel 1 (
+    echo BUILD FAILED ^(split sources - see FAULT or FAIL above^)
+    exit /b 1
+)
+del /q obj\plugin\store_*.obj obj\plugin\items_*.obj 2>nul
 echo [STEP] plugin compile %time%
 cl /nologo /MP8 /c /bigobj /LD /O2 /EHsc /MD /DNDEBUG /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /wd4482 %SWDEV% ^
    /DWINVER=0x0501 /D_WIN32_WINNT=0x0501 ^
    /I third_party\enet\include /I third_party\minhook\include ^
-   /Foobj\plugin\ %PLUGIN_SRC%
+   /Foobj\plugin\ @obj\split\order.rsp
 if errorlevel 1 (
     echo BUILD FAILED ^(plugin compile^)
     exit /b 1
 )
+rem Two parts that make the same private variable, or share one private name space for their lambdas, would link without a word.
+echo [STEP] split objects %time%
+python -I "%~dp0..\..\tools\split_big_sources.py" --objects obj\plugin
+if errorlevel 1 (
+    echo BUILD FAILED ^(split objects - see SPLIT OBJECTS above^)
+    exit /b 1
+)
+exit /b 0
+
+:plugin_link
 set PLUGIN_OBJ=
-for %%F in (%PLUGIN_SRC%) do call :plugin_obj %%~nF
+for %%F in (%PLUGIN_SPLIT% %PLUGIN_SRC%) do call :plugin_obj %%~nF
 echo [STEP] plugin link %time%
 link /nologo /DLL /OUT:SharedWastelands.dll /MAP:SharedWastelands.map /MACHINE:X64 %PLUGIN_OBJ% ^
    callbacks.obj compress.obj host.obj list.obj packet.obj peer.obj protocol.obj win32.obj ^
@@ -262,7 +313,7 @@ if errorlevel 1 (
 endlocal
 goto :eof
 
-rem PLUGIN_OBJ += obj\plugin\<name>.obj, one source at a time, in PLUGIN_SRC's order (the link order).
+rem PLUGIN_OBJ += obj\plugin\<name>.obj, one source at a time, in the order PLUGIN_SPLIT and PLUGIN_SRC list them (the link order).
 :plugin_obj
 set PLUGIN_OBJ=%PLUGIN_OBJ% obj\plugin\%1.obj
 goto :eof

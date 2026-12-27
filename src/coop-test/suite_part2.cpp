@@ -230,24 +230,24 @@ void t_bag23_kit_bags_block()
         if (coopbag::DecodeKitBags(&b[0], cut, dEnd, 4, &o5, &k5, 0) != coopbag::kKitBagBad || !o5.empty())
         { Fail("a cut packs block must be refused"); break; }
     }
-    /* 6: cap+1 - the encoder writes nothing; a block that says 257 is refused as over the cap; 256 goes */
+    /* 6: cap+1 - the encoder writes nothing; a block that says one row more is refused as over the cap; the cap goes */
     {
         std::vector<coopbag::KitBag> big(1);
         for (unsigned int i = 0; i < coopbag::kBagMaxRows + 1; ++i) big[0].rows.push_back(Bag23Row("11-gamedata.base", i % 4000u, 1));
         std::vector<char> c(3, 'y');
-        if (coopbag::EncodeKitBags(&c, big, 1) || c.size() != 3) Fail("a pack over the 256-row cap must write nothing");
+        if (coopbag::EncodeKitBags(&c, big, 1) || c.size() != 3) Fail("a pack over the row cap must write nothing");
         big[0].rows.pop_back();
         std::vector<coopbag::KitBag> o6;
         size_t k6 = 0;
         if (!coopbag::EncodeKitBags(&c, big, 1) || coopbag::DecodeKitBags(&c[0], c.size(), 3, 1, &o6, &k6, 0) != coopbag::kKitBagOk
             || o6.size() != 1 || o6[0].rows.size() != coopbag::kBagMaxRows)
-            Fail("a 256-row pack must round-trip");
+            Fail("a pack at the row cap must round-trip");
         std::vector<char> h;
         coopbag::BagPutU32(&h, coopbag::kKitBagMarker); coopbag::BagPutU32(&h, 1); coopbag::BagPutU32(&h, 0);
         coopbag::BagPutU32(&h, coopbag::kBagMarker); coopbag::BagPutU32(&h, coopbag::kBagMaxRows + 1);
         int w6 = -1;
         if (coopbag::DecodeKitBags(&h[0], h.size(), 0, 1, &o6, &k6, &w6) != coopbag::kKitBagBad || w6 != coopbag::kBagOverCap)
-            Fail("a pack block saying 257 rows must be refused as over the cap");
+            Fail("a pack block saying more rows than the cap must be refused as over the cap");
     }
     /* 7: the wrapper's limits - an index past the kit, indexes not rising, more packs than kit items, a wrong marker */
     {
@@ -291,20 +291,20 @@ void t_inv3a_bag_rows()
     /* Wrong marker: refused (a peer on protocol 70 sends nothing when it has nothing). */
     std::vector<char> m = b; m[7] = 'Z';
     if (coopbag::DecodeBagRows(&m[0], m.size(), 7, &o, &end) != coopbag::kBagBad) Fail("another marker must be refused");
-    /* The cap: 256 rows go, 257 are refused by the encoder (NOTHING written) and a count of 257 on the wire is refused. */
-    std::vector<coopbag::BagRow> big(256, rows[0]);
+    /* The cap: kBagMaxRows rows go, one more is refused by the encoder (NOTHING written) and by its count on the wire. */
+    std::vector<coopbag::BagRow> big(coopbag::kBagMaxRows, rows[0]);
     std::vector<char> bb;
-    if (!coopbag::EncodeBagRows(&bb, big)) Fail("256 rows must encode");
-    else if (coopbag::DecodeBagRows(&bb[0], bb.size(), 0, &o, &end) != coopbag::kBagOk || o.size() != 256) Fail("256 rows must decode");
+    if (!coopbag::EncodeBagRows(&bb, big)) Fail("rows at the cap must encode");
+    else if (coopbag::DecodeBagRows(&bb[0], bb.size(), 0, &o, &end) != coopbag::kBagOk || o.size() != coopbag::kBagMaxRows) Fail("rows at the cap must decode");
     big.push_back(rows[0]);
     std::vector<char> bc;
-    if (coopbag::EncodeBagRows(&bc, big) || !bc.empty()) Fail("257 rows must be refused whole, never truncated");
+    if (coopbag::EncodeBagRows(&bc, big) || !bc.empty()) Fail("rows over the cap must be refused whole, never truncated");
     if (!bb.empty())
     {
         std::vector<char> oc = bb;
-        const unsigned int n257 = 257;
-        std::memcpy(&oc[4], &n257, 4);
-        if (coopbag::DecodeBagRows(&oc[0], oc.size(), 0, &o, &end) != coopbag::kBagOverCap) Fail("a count of 257 must be refused as over the cap");
+        const unsigned int over = coopbag::kBagMaxRows + 1;
+        std::memcpy(&oc[4], &over, 4);
+        if (coopbag::DecodeBagRows(&oc[0], oc.size(), 0, &o, &end) != coopbag::kBagOverCap) Fail("a count over the cap must be refused as over the cap");
     }
     /* Rows out of range: the encoder refuses an empty base sid and a NaN quality; the decoder refuses quantity 0. */
     std::vector<coopbag::BagRow> bad(1, rows[0]);
@@ -1551,6 +1551,37 @@ void t_t1b1_announced_pair()
         if ((runA || runB) && sends != 1) Fail("the game not running the agreed leader does not send");
         if (!runA && !runB && (actA != coopsquad::kFollowByPosition || actB != coopsquad::kFollowByPosition)) Fail("a leader neither game runs: both use the position rule");
     }
+}
+
+/* a hand-over names only a leader of the world squad handed over (squadwriter.h LeaderOfSquad; handoff.cpp SquadPassOne) */
+void t_t1319_leader_of_squad()
+{
+    using coopsquad::LeaderOfSquad;
+    const std::string own = "Dust Bandits_65542", other = "Dust Bandits_4", none;
+    if (LeaderOfSquad(317, 0, own, own) != 317) Fail("t1319: a leader of the squad itself is left out");
+    if (LeaderOfSquad(317, 0, other, own) != 0) Fail("t1319: another world squad's leader is named");
+    if (LeaderOfSquad(317, 0, none, own) != 317 || LeaderOfSquad(317, 0, other, none) != 317 || LeaderOfSquad(317, 0, none, none) != 317) Fail("t1319: an unknown squad changes the leader named");
+    if (LeaderOfSquad(4194418, 1, other, own) != 4194418) Fail("t1319: a leader this game runs is left out");
+    if (LeaderOfSquad(0, 0, own, own) != 0 || LeaderOfSquad(0, 1, none, none) != 0) Fail("t1319: a leader made out of none");
+    /* a merged squad: the copied boss 317 is the lower id, the squad's own boss 4194418 is run here */
+    if (coopsquad::AgreedSquadLeader(4194418, 317) != 317) Fail("t1319: the premise - the lower id is agreed");
+    if (coopsquad::AgreedSquadLeader(LeaderOfSquad(4194418, 1, none, own), LeaderOfSquad(317, 0, other, own)) != 4194418) Fail("t1319: the merged squad does not keep its own boss");
+    if (coopsquad::AgreedSquadLeader(LeaderOfSquad(317, 0, other, own), LeaderOfSquad(317, 0, other, own)) != 0) Fail("t1319: with only a foreign leader named, the leader is not unknown");
+    /* wiring: asked before the leader is used, from the newest record listing him; the send line shows both squads */
+    std::string ho = T313ReadFile("../coop-plugin/handoff.cpp"), st = T313ReadFile("../coop-plugin/store.cpp");
+    ho.erase(std::remove(ho.begin(), ho.end(), '\r'), ho.end());
+    st.erase(std::remove(st.begin(), st.end(), '\r'), st.end());
+    if (ho.empty() || st.empty()) { Fail("t1319: a source file did not read"); return; }
+    const size_t ag = ho.find("        followUid = coopsquad::AgreedSquadLeader(myLead, peerLead);\n");
+    const size_t ck = ho.find("followUid = coopsquad::AgreedSquadLeader(LeadOfThisSquad(myLead, followSquad), LeadOfThisSquad(peerLead, followSquad));", ag);
+    const size_t us = ho.find("const bool followMine = followUid != 0", ag);
+    if (ag == std::string::npos || ck == std::string::npos || us == std::string::npos || ck > us) Fail("t1319 wiring: the leader is used before his squad is asked");
+    if (ho.find("\" squad='\" + followSquad + \"' leaderSquad='\" + StorePersonSquadHere(followUid, followSquad)", us) == std::string::npos) Fail("t1319 wiring: the send line does not show both squads");
+    const size_t ps = st.find("std::string StorePersonSquadHere(unsigned int uid, const std::string& squad)"), pe = st.find("\n}\n", ps);
+    if (ps == std::string::npos || pe == std::string::npos) { Fail("t1319 wiring: the person's squad is not read"); return; }
+    const std::string body = st.substr(ps, pe - ps);
+    if (body.find("UkIdxCatchUp();") == std::string::npos || body.find("if (rd < 0) return std::string();") == std::string::npos || body.find("personrec::OwnerOf(views, uid)") == std::string::npos) Fail("t1319 wiring: the person's squad is not his newest record's, or an unread list decides");
+    if (st.find("    g_ukLists.Clear();") == std::string::npos) Fail("t1319 wiring: the uid index outlives its world");
 }
 
 /* T-1 B1 restructure (point 4): crossing follow transfers - each game takes the incoming one only when the leader it runs is the lower
@@ -3451,7 +3482,7 @@ void t_t1285_area_charge()
         if (on == std::string::npos || lz == std::string::npos || el == std::string::npos || rep_ == std::string::npos || !(lz < el && el < rep_) || sw == std::string::npos || st == std::string::npos
             || sw > nx || st > nx || rep_ > nx)
             Fail("d1556 wiring: OnAreas marks a player reported, stamps the listing and decides the charge only on a report without the loading mark");
-        if (sm.find("const unsigned int kProtocol = 227;") == std::string::npos) Fail("d1556 wiring: the world server speaks protocol 211");
+        if (sm.find("const unsigned int kProtocol = 231;") == std::string::npos) Fail("d1556 wiring: the world server speaks protocol 211");
     }
     /* the game's own step-aside (fold 1, review M3) */
     if (loadedzones::LoadedHereGrants(1) != 0) Fail("t1285 fold 1: another player beside an unheld loaded area - not mine until the server names a holder");
@@ -5154,69 +5185,16 @@ void t_p15_destroyed_state()
         if (coopbuild::BuildHelpApplyVerdict(1, 0, 1, 1) != coopbuild::BuildHelpApplyVerdictFor(1, 0, 1, 1, coopbuild::kBuildHelpFriendHelps))
             Fail("T-903 re-check: BuildHelpApplyVerdict does not follow its switch");
     }
-    /* T-903 (F1026): dead handles on a host's interior list count as no piece only when every condition holds */
+    /* T-1343: a piece of the house that may be the copy-list row's own copy; the row's kind; then a shop home's memory of its dead entries */
     {
-        coopbuild::BuildDeadHandleIn ok;
-        ok.listed = 26; ok.n = 26; ok.cut = 0; ok.torn = 0;
-        ok.typed = 26; ok.good = 13; ok.hits = 0; ok.dead = 13; ok.other = 0;
-        ok.areaLoaded = 1; ok.setAge = coopbuild::kBuildDeadHandleWait; ok.regRow = 0; ok.copyListRow = 0; ok.removedMark = 0; ok.copyRowPlain = 0; ok.goodMayBeCopy = 0;
-        if (coopbuild::BuildDeadHandlesIgnore(ok) != 1) Fail("T-903 F1026: every condition held but the dead handles still held the copy");
-        coopbuild::BuildDeadHandleIn x;
-        x = ok; x.listed = -1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a): an unreadable list size was taken as read whole");
-        x = ok; x.n = 25; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a): fewer entries read than listed was taken as whole");
-        x = ok; x.cut = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a): a walk cut short was taken as whole");
-        x = ok; x.torn = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a): a torn walk was taken as whole");
-        x = ok; x.good = 12; x.hits = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a): a piece at or near the key was ignored");
-        x = ok; x.good = 12; x.other = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a/b): an unresolved handle that is not dead (faulted, ids differ, no key) was ignored");
-        x = ok; x.good = 12; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (a): counts that do not add up to typed were trusted");
-        x = ok; x.good = 26; x.dead = 0; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (b): no dead handle - not this rule's case");
-        x = ok; x.areaLoaded = 0; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (c): an area not fully loaded was trusted");
-        x = ok; x.setAge = -1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (d): a dead set seen for the first time was trusted");
-        x = ok; x.setAge = coopbuild::kBuildDeadHandleWait - 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (d): a dead set younger than the wait was trusted");
-        x = ok; x.setAge = 1000; if (coopbuild::BuildDeadHandlesIgnore(x) != 1) Fail("T-903 F1026 (d): an older unchanged dead set still held the copy");
-        x = ok; x.regRow = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (e): a key with a registry row here was made again");
-        x = ok; x.copyListRow = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (e): a key with a copy-list row that is not plain was made again");
-        x = ok; x.removedMark = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-903 F1026 (e): a key marked removed was made again");
-        /* T-1343 (F1065): a plain copy-list row is void once the world answers - the reporter's restart: the area served from the host's
-           record (LOAD-OVERRIDE), 15 pieces resolved, 12 handles dead, the same set long enough, 4 keys on the copy list */
-        {
-            coopbuild::BuildDeadHandleIn r = ok;
-            r.listed = 27; r.n = 27; r.typed = 27; r.good = 15; r.dead = 12; r.setAge = 300;
-            r.copyListRow = 1; r.copyRowPlain = coopbuild::BuildCopyRowPlain(1, 0, 0);
-            if (r.copyRowPlain != 1) Fail("T-1343: a listed copy row, not removed, not a hand-over, did not read as plain");
-            if (coopbuild::BuildDeadHandlesIgnore(r) != 1) Fail("T-1343: a plain copy-list row still held the copy when the area holds no piece at the key (stable dead set, area loaded)");
-            x = r; x.setAge = coopbuild::kBuildDeadHandleWait - 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 (d): a plain row's dead set younger than the wait was trusted");
-            x = r; x.setAge = -1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 (d): a plain row's changed dead set was trusted");
-            x = r; x.areaLoaded = 0; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 (c): a plain row voided before the area's saved pieces were all in");
-            x = r; x.good = 14; x.hits = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343: a real copy present at or near the key - a second one would be made");
-            x = r; x.good = 14; x.other = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343: a handle that answered an object (not dead) was ignored for a plain row");
-            x = r; x.copyRowPlain = coopbuild::BuildCopyRowPlain(1, 1, 0); if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343: a copy-list row marked removed here was voided (the copy would come back)");
-            x = r; x.copyRowPlain = coopbuild::BuildCopyRowPlain(1, 0, 1); if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343: a hand-over row this game made was voided");
-            x = r; x.regRow = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343: a key with a registry row here was made again beside a plain copy-list row");
-            x = r; x.removedMark = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343: a key marked removed was made again beside a plain copy-list row");
-            if (coopbuild::BuildCopyRowPlain(0, 0, 0) != 0) Fail("T-1343: no copy-list row read as a plain row");
-            /* review fold: a saved copy standing under another key reads 'good' - a good piece of the row's record keeps the hold */
-            x = r; x.goodMayBeCopy = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 review: a good piece of the row's record in the house - the copy may stand under another key - was made again");
-            x = r; x.goodMayBeCopy = 2; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 review: a good piece whose record id did not read was taken as not the row's");
-            x = r; x.goodMayBeCopy = 0; if (coopbuild::BuildDeadHandlesIgnore(x) != 1) Fail("T-1343 review: good pieces of other records only still held the copy");
-            x = ok; x.goodMayBeCopy = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 1) Fail("T-1343 review: the same-record test held a key with no copy-list row (a fresh copy, T-903 unchanged)");
-            /* re-check fold: the record id is per type - only a piece this game does not account for may be the row's copy */
-            if (coopbuild::BuildGoodMayBeCopy(1, 0, 1) != 0) Fail("T-1343 re-check: a second copied piece of the same type (its own copy-list row) was taken as this row's copy");
-            if (coopbuild::BuildGoodMayBeCopy(1, 1, 0) != 0) Fail("T-1343 re-check: a same-type piece with its own registry row was taken as this row's copy");
-            if (coopbuild::BuildGoodMayBeCopy(1, 0, 0) != 1) Fail("T-1343 re-check: an unmatched same-type piece was not taken as possibly this row's copy");
-            if (coopbuild::BuildGoodMayBeCopy(-1, 0, 0) != 1) Fail("T-1343 re-check: an unmatched piece whose record id did not read was not held");
-            if (coopbuild::BuildGoodMayBeCopy(0, 0, 0) != 0) Fail("T-1343 re-check: a piece of another type was taken as this row's copy");
-            {   /* two copies of one type: the first stands (its own copy-list row), the second is made */
-                x = r; x.goodMayBeCopy = coopbuild::BuildGoodMayBeCopy(1, 0, 1);
-                if (coopbuild::BuildDeadHandlesIgnore(x) != 1) Fail("T-1343 re-check: the second copied piece of a type was held by the first one's copy");
-                x = r; x.goodMayBeCopy = coopbuild::BuildGoodMayBeCopy(1, 0, 0);
-                if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 re-check: an unmatched same-type piece did not hold the row");
-            }
-            /* review fold: rules (a) and (b) for a plain row */
-            x = r; x.good = 27; x.dead = 0; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 (b): a plain row with no dead slot (an ordinary search) was voided");
-            x = r; x.cut = 1; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 (a): a plain row voided on a list walk cut short");
-            x = r; x.n = 26; if (coopbuild::BuildDeadHandlesIgnore(x) != 0) Fail("T-1343 (a): a plain row voided on a list read short of its size");
-        }
+        if (coopbuild::BuildCopyRowPlain(1, 0, 0) != 1) Fail("T-1343: a listed copy row, not removed, not a hand-over, did not read as plain");
+        if (coopbuild::BuildCopyRowPlain(1, 1, 0) != 0 || coopbuild::BuildCopyRowPlain(1, 0, 1) != 0 || coopbuild::BuildCopyRowPlain(0, 0, 0) != 0)
+            Fail("T-1343: a removed row, a hand-over row or no row read as plain");
+        if (coopbuild::BuildGoodMayBeCopy(1, 0, 1) != 0) Fail("T-1343 re-check: a second copied piece of the same type (its own copy-list row) was taken as this row's copy");
+        if (coopbuild::BuildGoodMayBeCopy(1, 1, 0) != 0) Fail("T-1343 re-check: a same-type piece with its own registry row was taken as this row's copy");
+        if (coopbuild::BuildGoodMayBeCopy(1, 0, 0) != 1) Fail("T-1343 re-check: an unmatched same-type piece was not taken as possibly this row's copy");
+        if (coopbuild::BuildGoodMayBeCopy(-1, 0, 0) != 1) Fail("T-1343 re-check: an unmatched piece whose record id did not read was not held");
+        if (coopbuild::BuildGoodMayBeCopy(0, 0, 0) != 0) Fail("T-1343 re-check: a piece of another type was taken as this row's copy");
         /* the set's signature: order-free, any change shows */
         std::vector<unsigned int> t1, t2, t3;
         t1.push_back(2069); t1.push_back(387); t1.push_back(11); t1.push_back(2069); t1.push_back(552); t1.push_back(12);
@@ -5551,8 +5529,15 @@ void t_build1e_furniture_wire()
         Fail("a furniture PLACE did not survive the round trip");
     for (size_t cut = 0; cut < b.size(); ++cut)
         if (coopbuild::DecodeBuild(&b[0], cut, &o) == coopbuild::kBuildDecodeOk) { Fail("a truncated furniture PLACE was accepted"); break; }
-    std::vector<char> f3(b); f3[want - 8] = 3;
-    if (coopbuild::DecodeBuild(&f3[0], f3.size(), &o) != coopbuild::kBuildDecodeBadValue) Fail("a PLACE with host form 3 was accepted");
+    /* form 3: the same key names a wall the piece is mounted on, not a house */
+    std::vector<char> f3(b), f3b; f3[want - 8] = 3;
+    if (coopbuild::DecodeBuild(&f3[0], f3.size(), &o) != coopbuild::kBuildDecodeOk || o.mountKey != m.hostKey || !o.hostKey.empty() || o.hostForm != 0
+        || !coopbuild::EncodeBuild(&f3b, o) || f3b != f3)
+        Fail("a PLACE with host form 3 (mounted on a wall) did not survive the round trip");
+    std::vector<char> f4(b); f4[want - 8] = 4;
+    if (coopbuild::DecodeBuild(&f4[0], f4.size(), &o) != coopbuild::kBuildDecodeBadValue) Fail("a PLACE with host form 4 was accepted");
+    coopbuild::BuildMsg u4 = m; u4.hostForm = 4; f3b.clear();
+    if (coopbuild::EncodeBuild(&f3b, u4) || !f3b.empty()) Fail("a PLACE with host form 4 was encoded");
     std::vector<char> o2(b); o2[want - 3] = 2;
     if (coopbuild::DecodeBuild(&o2[0], o2.size(), &o) != coopbuild::kBuildDecodeBadValue) Fail("a PLACE with outside=2 was accepted");
     std::vector<char> fl(b); { const int big = 5000; std::memcpy(&fl[want - 7], &big, 4); }
@@ -7280,8 +7265,14 @@ void t_build1d_remove_wire()
         Fail("a REMOVE with reason 2 (destroyed) did not survive the round trip");
     std::vector<char> z(b); z[want - 1] = 0;
     if (coopbuild::DecodeBuild(&z[0], z.size(), &o) != coopbuild::kBuildDecodeBadValue) Fail("a REMOVE with reason 0 was accepted");
-    std::vector<char> t(b); t[want - 1] = 3;
-    if (coopbuild::DecodeBuild(&t[0], t.size(), &o) != coopbuild::kBuildDecodeBadValue) Fail("a REMOVE with reason 3 was accepted");
+    coopbuild::BuildMsg rp = r; rp.reason = coopbuild::kBuildReasonReplaced; std::vector<char> rb;
+    if (!coopbuild::EncodeBuild(&rb, rp) || rb.size() != want || rb[want - 1] != 3 || coopbuild::DecodeBuild(&rb[0], rb.size(), &o) != coopbuild::kBuildDecodeOk
+        || o.reason != 3 || o.key != r.key)
+        Fail("a REMOVE with reason 3 (replaced) did not survive the round trip");
+    std::vector<char> t(b); t[want - 1] = 4;
+    if (coopbuild::DecodeBuild(&t[0], t.size(), &o) != coopbuild::kBuildDecodeBadValue) Fail("a REMOVE with reason 4 was accepted");
+    rp.reason = 4; rb.clear();
+    if (coopbuild::EncodeBuild(&rb, rp) || !rb.empty()) Fail("a REMOVE with reason 4 was encoded");
     std::vector<char> ek; ek.push_back(3); ek.push_back(0); ek.push_back(1);
     if (coopbuild::DecodeBuild(&ek[0], ek.size(), &o) != coopbuild::kBuildDecodeBadKey) Fail("a REMOVE with an empty key was accepted");
     std::vector<char> k64; k64.push_back(3); k64.push_back(64); k64.resize(2 + 64, 'k'); k64.push_back(1);
@@ -8156,11 +8147,11 @@ void t_p26s1_talkwire_round_trip_caps_and_refusals()
     std::vector<char> ob;
     if (EncodeTalk(&ob, odd)) Fail("reply ids and texts of different counts must be refused");
     TalkMsg bad;
-    bad.kind = 9;   /* P26 stage 5: 4 / 5 are ACT / ACT_RESULT; P25: 6 is REQUEST; T-737: 7 / 8 are CURSOR_ASK / CURSOR_ANSWER */
+    bad.kind = 10;   /* 4 / 5 are ACT / ACT_RESULT, 6 REQUEST, 7 / 8 CURSOR_ASK / CURSOR_ANSWER, 9 PART */
     std::vector<char> kb;
-    if (EncodeTalk(&kb, bad)) Fail("kind 9 must be refused");
+    if (EncodeTalk(&kb, bad)) Fail("kind 10 must be refused");
     std::vector<char> k2 = ab;
-    k2[0] = 9;
+    k2[0] = 10;
     TalkMsg qk;
     if (DecodeTalk(&k2[0], k2.size(), &qk) != kTalkDecodeBadKind) Fail("an unknown kind byte must decode as BadKind");
     TalkMsg none = p;
@@ -8294,9 +8285,9 @@ void t_p26s5_talkwire_act_round_trip_caps_and_side_table()
     TalkMsg qm;
     if (DecodeTalk(&tm[0], tm.size(), &qm) != kTalkDecodeTooMany) Fail("an action count of 33 must decode as TooMany");
     std::vector<char> k6 = rb;
-    k6[0] = 9;   /* P25: 6 is REQUEST; T-737: 7 / 8 are the cursor kinds */
+    k6[0] = 10;   /* 6 is REQUEST, 7 / 8 the cursor kinds, 9 the listener's part */
     TalkMsg q6;
-    if (DecodeTalk(&k6[0], k6.size(), &q6) != kTalkDecodeBadKind) Fail("kind 9 must decode as BadKind");
+    if (DecodeTalk(&k6[0], k6.size(), &q6) != kTalkDecodeBadKind) Fail("kind 10 must decode as BadKind");
     if (std::string(TalkKindName(kTalkAct)) != "ACT" || std::string(TalkKindName(kTalkActResult)) != "ACT_RESULT"
         || std::string(TalkActResultName(kTalkActNoMoney)) != "NO_MONEY" || std::string(TalkActResultName(kTalkActApplied)) != "APPLIED"
         || std::string(TalkActResultName(kTalkActHireNotAsked)) != "HIRE_NOT_ASKED" || std::string(TalkActResultName(kTalkActNoCarry)) != "NO_CARRY"
@@ -8539,9 +8530,9 @@ void t_t737_talk_cursor_decisions_wire_and_rate()
     }
     {
         std::vector<char> k9 = b;
-        k9[0] = 9;
+        k9[0] = 10;
         TalkMsg q9;
-        if (DecodeTalk(&k9[0], k9.size(), &q9) != kTalkDecodeBadKind) Fail("T-737: kind 9 must decode as BadKind");
+        if (DecodeTalk(&k9[0], k9.size(), &q9) != kTalkDecodeBadKind) Fail("T-737: kind 10 must decode as BadKind");
     }
     /* the preload rate: 4 per 500 ms */
     unsigned long ws = 0;
@@ -8613,9 +8604,9 @@ void t_p25_talkwire_request_and_new_fields()
     std::vector<char> bb;
     if (EncodeTalk(&bb, qb)) Fail("a REQUEST event over 255 must be refused");
     std::vector<char> k7 = b;
-    k7[0] = 9;
+    k7[0] = 10;
     TalkMsg q7;
-    if (DecodeTalk(&k7[0], k7.size(), &q7) != kTalkDecodeBadKind) Fail("kind 9 must decode as BadKind");
+    if (DecodeTalk(&k7[0], k7.size(), &q7) != kTalkDecodeBadKind) Fail("kind 10 must decode as BadKind");
     TalkMsg e;
     e.kind = kTalkEnd; e.convId = 0; e.npcUid = 1; e.targetUid = 2; e.reason = kTalkEndNotStarted; e.reqId = 77; e.why = kTalkWhyFar;
     std::vector<char> eb;
@@ -8725,6 +8716,83 @@ void t_t719_copy_own_end_action_every_branch()
         Fail("T-719: 30 s after its start an entry skipped for a bubble is dropped");
     if (CopyOwnBubbleKeep(0xFFFFF000u, 0x00001000u) != 1 || CopyOwnBubbleKeep(0xFFFFF000u, 0x00001000u + 30000u) != 0)
         Fail("T-719: the 30 s bubble wait is measured across the tick counter's wrap");
+}
+
+/* A line a copy starts by itself: nothing of it runs here but its two slave actions, once; every uncertain answer,
+   a speaker nobody reachable runs and an event raised here on purpose run it whole. The one ask in detour_doActions stands on both
+   threads' path, after every other road and before the leader order and the original. */
+void t_t1053_copy_line_refused_decision_and_order()
+{
+    using namespace coopsay;
+    if (CopyLineDecide(17590u, 0, 1, 1, 0x29, 1, 0, 0) != kCopyLineRefuse) Fail("t1053: a copy's own line (witness assault) is not refused");
+    if (CopyLineDecide(17590u, 1, 1, 1, 0x29, 1, 0, 0) != kCopyLineOwn) Fail("t1053: a line of a character this game runs is refused");
+    if (CopyLineDecide(17590u, 1, 0, 0, 0, 0, 1, 1) != kCopyLineOwn) Fail("t1053: 'ours' is proof by itself, whatever else is unknown");
+    if (CopyLineDecide(0u, 0, 1, 1, 0x29, 1, 0, 0) != kCopyLineNoUid) Fail("t1053: a character no game shares is refused its line");
+    if (CopyLineDecide(17590u, 0, 0, 1, 0x29, 1, 0, 0) != kCopyLineUnsure) Fail("t1053: 'not ours' from an inexact mirror is taken as proof");
+    if (CopyLineDecide(17590u, 0, 1, 0, 0x29, 1, 0, 0) != kCopyLineNoEvent) Fail("t1053: a conversation whose event did not read is refused");
+    if (CopyLineDecide(17590u, 0, 1, 1, 1, 1, 0, 0) != kCopyLinePlayerTalk) Fail("t1053: the player's own talk to a copy is refused");
+    if (CopyLineDecide(17590u, 0, 1, 1, 0x29, 0, 0, 0) != kCopyLineUnread) Fail("t1053: a line whose actions do not read is refused");
+    if (CopyLineDecide(17590u, 0, 1, 1, 0x29, 1, 1, 0) != kCopyLineNoRunner) Fail("t1053: a line of a copy nobody reachable runs is refused - nobody else runs it");
+    if (CopyLineDecide(17590u, 0, 1, 1, 8, 1, 0, 1) != kCopyLineLocal) Fail("t1053: the caught thief's event raised here on purpose does not act");
+    for (int ev = 0; ev < 128; ++ev)
+        if (ev != kEvPlayerTalkToMe && CopyLineDecide(5u, 0, 1, 1, ev, 1, 0, 0) != kCopyLineRefuse) Fail("t1053: a copy's own event " + I(ev) + " is not refused");
+    if (CopyEventLocalLive(8, 8, 1000, 1000) != 1 || CopyEventLocalLive(0x2F, 0x2F, 1000, 30999) != 1) Fail("t1053: the mark of an event raised here does not hold for 30 s");
+    if (CopyEventLocalLive(8, 0x29, 1000, 1000) != 0 || CopyEventLocalLive(8, 8, 1000, 31000) != 0) Fail("t1053: the mark holds for another event or after 30 s");
+    if (CopyEventLocalLive(8, 8, 0xFFFFF000u, 0x1000u) != 1 || CopyEventLocalLive(8, 8, 0xFFFFF000u, 0x1000u + 30000u) != 0) Fail("t1053: the mark's age is not measured across the tick counter's wrap");
+
+    /* t1053: the side table - only the slave hand-overs; the rest of what acts on the listener comes from the speaker's game */
+    for (int t = -1; t < 70; ++t)
+        if (cooptalk::TalkCopyLineKeeps(t) != ((t == 24 || t == 53) ? 1 : 0)) Fail("t1053: action " + I(t) + " of a copy's line is on the wrong side");
+
+    const std::string h = T313ReadFile("../coop-plugin/hire.cpp"), s = T313ReadFile("../coop-plugin/speech.cpp"), c = T313ReadFile("../coop-plugin/crime.cpp"),
+                      n = T313ReadFile("../coop-plugin/net/session.cpp");
+    if (h.empty() || s.empty() || c.empty() || n.empty()) { Fail("t1053: could not read hire.cpp / speech.cpp / crime.cpp / session.cpp"); return; }
+    const size_t no = std::string::npos;
+    const size_t det = h.find("void detour_doActions(void* dlg, void* line, void* a3, void* a4)");
+    if (det == no) { Fail("t1053: detour_doActions is not found"); return; }
+    const size_t mark = h.find("DlgSaidAtMarkRead(dlg, line);", det), skip = h.find("if (TalkSkipDoActions(dlg)) return;", det),
+                 router = h.find("if (TalkDeferTargetActs(dlg, line)) return;", det), hold = h.find("if (HoldLine(dlg, line)) return;", det),
+                 off = h.find("TalkNoteOffMainActs(dlg, line);", det), peaceOff = h.find("if (PeaceTalkAttackLine(dlg, line, 1)) return;", det),
+                 joinOff = h.find("if (JoinHandOffLine(dlg, line)) return;", peaceOff == no ? det : peaceOff),
+                 ask = h.find("\n    if (CopyLineHandled(dlg, line, a3, a4)) return;", det), s6 = h.find("TalkS6LeaderTarget(dlg, line);", det),
+                 orig = h.find("DoActionsWithLocks(dlg, line, a3, a4, 0);", det);
+    if (mark == no || skip == no || router == no || hold == no || off == no || peaceOff == no || joinOff == no || ask == no || s6 == no || orig == no)
+        Fail("t1053: detour_doActions lost a road or the copy's ask (at the function's own level, so both threads pass it)");
+    else if (!(mark < skip && skip < router && router < hold && hold < off && off < peaceOff && peaceOff < joinOff && joinOff < ask && ask < s6 && s6 < orig))
+        Fail("t1053: the copy's ask is not after every road of both threads and before the leader order and the original");
+    else if (h.find("}", joinOff) == no || h.find("}", joinOff) > ask) Fail("t1053: the copy's ask stands inside the off-main branch only");
+    const size_t han = h.find("bool CopyLineHandled(void* dlg, void* line, void* a3, void* a4)");
+    const std::string hb = (han != no && han < det) ? h.substr(han, det - han) : std::string();
+    const size_t hAsk = hb.find("if (!TalkCopyLineRefused(dlg, line, &part)) return false;"),
+                 hRun = hb.find("if (part.run != 0) DoActionsWithLocks(dlg, (void*)part.line, a3, a4, 0);"), hEnd = hb.find("return true;");
+    if (hAsk == no || hRun == no || hEnd == no || !(hAsk < hRun && hRun < hEnd)) Fail("t1053: the kept part of a refused line is not run once on its own copy of the line");
+    if (hb.find("DoActionsWithLocks(", hRun == no ? 0 : hRun + 40) != no) Fail("t1053: the kept part of a refused line runs twice");
+    if (h.find("TalkCopyLineRefused(", ask == no ? det : ask) != no) Fail("t1053: the copy's ask is made in a second place (a forwarded talk's view run must not ask)");
+    const size_t fn = s.find("bool TalkCopyLineRefused(void* dlg, void* line, TalkCopyPart* part)"), fe = s.find("static void CopyLineDrain()", fn == no ? 0 : fn);
+    const size_t dOff = s.find("    TalkOffDrain();   /*"), dRun = s.find("    CopyRunnerTick();   /*"), dLine = s.find("    CopyLineDrain();   /*"), dEnd = s.find("    CopyOwnEndDrain();   /* T-719");
+    if (fn == no || fe == no) { Fail("t1053: TalkCopyLineRefused or CopyLineDrain is not found"); return; }
+    const std::string body = s.substr(fn, fe - fn);
+    if (body.find("net::IsUidMineAnyThread(uid)") == no || body.find("net::OwnedMirrorExactAnyThread()") == no || body.find("DebugLog(") != no || body.find("net::IsUidMine(") != no
+        || body.find("net::UidRunnerReachable(") != no || body.find("g_copyNoRunnerSet") != no)
+        Fail("t1053: the ask does not use the any-thread reads only, or logs on the engine's thread");
+    if (body.find("net::IsUidMineAnyThread(tu)") == no || body.find("coopown::OwnedMirrorHas(&g_copyNoRunner, uid)") == no || body.find("CopyEventMarked(dlg, ev)") == no)
+        Fail("t1053: the ask does not look at who runs the listener, at the copies without a runner or at the events raised here");
+    if (dOff == no || dRun == no || dLine == no || dEnd == no || !(dOff < dRun && dRun < dLine && dLine < dEnd)) Fail("t1053: a refused line's conversation is not queued before the safe point ends the copies' own");
+    if (s.find("        CopyOwnQueueIfNew(dlg, me, uid, ev);", fe) == no || s.find("           + CopyLineCountsString()") == no)
+        Fail("t1053: a refused line's conversation is not handed to the end queue, or the count is not on the REPORT line");
+    const size_t pp = s.find("static int CopyLinePartPod(");
+    const std::string pb = (pp != no && pp < fn) ? s.substr(pp, fn - pp) : std::string();
+    const char* const emptied[] = { "(C + 0x288) = 0", "(C + 0x2A0) = 0", "(C + 0x2B8) = 0", "(C + 0x2C8) = 0", "(C + 0x310) = 0", "(C + 0x28) = 0",
+                                    "(C + kTkLineGameData) = (void*)g_copyLineNoAi", "if (!own) { *(unsigned int*)(C + 0xB0) = 0; *(unsigned long long*)(C + 0x2F0) = 0; }" };
+    for (int k = 0; k < 8; ++k) if (pb.find(emptied[k]) == no) Fail(std::string("t1053: a speaker-side part of the line is not emptied: ") + emptied[k]);
+    if (n.find("bool UidRunnerReachable(unsigned int uid) { return CaughtRouteOpen(uid) && UidRunsElsewhereAnyLink(uid); }") == no)
+        Fail("t1053: 'no runner' is not the caught roll's own road test together with who runs the character now");
+    /* the caught roll's three fallbacks mark the conversation before the copy's event is raised here */
+    const size_t c1 = c.find("TalkCopyEventRunsHere(dlg, (int)p.ev);"), c1r = c.find("CaughtCallAlertPod(orig_caughtAlert, dlg, t, (unsigned int)p.ev", c1 == no ? 0 : c1);
+    const size_t c2 = c.find("TalkCopyEventRunsHere(dlg, (int)ev);"), c2r = c.find("return orig_caughtAlert(dlg, who, ev, flag);", c2 == no ? 0 : c2);
+    const size_t c3 = c.find("TalkCopyEventRunsHere(dlg, (int)ev);", c2 == no ? 0 : c2 + 10), c3r = c.find("return orig_caughtAlert(dlg, who, ev, flag);", c3 == no ? 0 : c3);
+    if (c1 == no || c1r == no || c1r - c1 > 300 || c2 == no || c2r == no || c2r - c2 > 200 || c3 == no || c3r == no || c3r - c3 > 200)
+        Fail("t1053: a caught roll whose watcher's game cannot be told raises the copy's event without the mark, so its line would do nothing");
 }
 
 /* T-726: the talk-order line's throttle and outcome, and the per-kind 'first 5, then every 100th' throttle. */
@@ -9396,7 +9464,7 @@ void t_t478_sell()
             || t65.find("TradingWindowCurrent                           var  02131BE0 02131BE0 -") == std::string::npos
             || t68.find("TradingWindowCurrent                           var  02132C30 02132C30 -") == std::string::npos)
             Fail("T-478 sell: an address table lacks the selling confirm or the trading window row");
-        if (t65.find("!count 889") == std::string::npos || t68.find("!count 889") == std::string::npos) Fail("T-478 sell: both address tables declare 889 rows (T-1635: + TownAreaAtSpot, TownListWilderness, both hooked; T-1633: + GetFoodCheck (0x59B140 / 1.0.68 0x59BBD0, hooked - the [FOOD] line, optional:foodlog), FoodNeedHungerLimit (ro 0x16EECA0 / 1.0.68 0x16EFDD0, the hunger need's limit, optional:foodlog), 889; T-1617: + Inventory_dtor; T-1561: + Item_saveToRecord, Item_loadFromRecord (0x75FEA0 / 1.0.68 0x7609E0, 0x760A10 / 1.0.68 0x761550 - the item's own save and load, hooked: a ground item's id in its own saved record, optional:groundid), 881; the font rebuild's table headers: + ForgottenGui_changeFontSize (0x3E8060 / 1.0.68 0x3E81A0, hooked, optional:fontheaders), 878; T-1549 merge: + ItemStackCompat, GuiSplitNote, GuiSplitMap (0x75C930, 0x70E500, var 0x2131BC8 - the drop's match test and split note, optional:shopdrop), 877; T-1549 wear: + WearRulesGet (0x5935C0 / 1.0.68 by gen_table_1068 - the drop's wear test, optional:shopdrop), 874; T-1549 cover: + MouseTakeItem, LockIsLocked (0x712990 / 1.0.68 0x713560, 0x2AA550 / 1.0.68 0x2AA590 - the drop's swap and its lock test, optional:shopdrop), 873; T-1549: + ShopDropCellAt, ShopDropCellFit (0x70CB60 / 1.0.68 0x70D730, 0x74B380 / 1.0.68 0x74BEC0 - a buy's drop square, optional:shopdrop), 871; T-1552: + BlackboardSetPackage (0x2723F0 / 1.0.68 0x272430 - the split's prisoner package), 869; T-1535: + DoorSenseHandRead (0x33D6D5 / 1.0.68 0x33D735 - the door step's sensing-list guard, a patch site, optional:doorsense), 868; T-1568 probe P343 removed (cause proven, F2580): - NavPassFileStep, NavPassRetPass, 867; T-1568: + NavStitchJobMake, NavPartialJobMake (0x3C7080 / 1.0.68 0x3C71C0, 0x3C68E0 / 1.0.68 0x3C6A20 - the navtest stitchrace lever, optional:navlist), 869; T-1569 D3: + MedicalSystem_periodicUpdate (0x64CFE0 / 1.0.68 0x64DA70, hooked - the join re-base of the medical fed-check stamp), 867; T-1027 D2: + ActivePlatoon_saveToFile, ActivePlatoon_serialiseCharacterData (0x4FEB10 / 0x4FE980, hooked - an unread squad kept as loaded), 866; T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction; T-1122 cursorjoin: + PlacementPieceTown, PlacementRegionAdd, TownListNearestPlayer, PlacementGroupTownRange, TerrainHeightAt; decision 1556: + ZoneActivationDefaults (the fold reads it); T-1250: - the nine rows only its use-filter probe read (BuildingScorer and the eight MayUseRet* caller returns); T-1250 fix attempt 2: + TownUpdateOwnSearchRet, GetFoodTownGateTest; T-918 (main): + Character_setupAI; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1122: - the four rows only its assault-start probe read; T-1260: + RClickAutoTradeEnd; T-1150: + HaulStoreSearchOwnerTest, HaulCandidatesGather, OwnershipsMayUse, HaulSearchGatherRet; T-1242: + ResearchBenchList, ResearchCanPay, ResearchHasItems, ResearchPay; T-478 step 6: + the two buying confirms; T-1131 design A: + PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet; T-1131 fold 1: + TheftCaughtNotifyRet; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: + BuildingCreatePhysical; T-1294: + WalkMapDeferInterior (its box queue binds PlacementRegionAdd, the same function); T-1082: + UnlockDoorTaskStep; T-1309: + TaskObjectMineFactionTest; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce; T-1343: + BuildingAtPoint; T-1381 probe P294: + MayUseRetSpecialFinder; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal; T-1411 fold 2: + CharacterKeepUpdatedTest; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861; T-1555 queued campaigns: + WarCampaignQueue (0x9C8540 / 1.0.68 0x9C9410, the campaign queue, hooked), 864");
+        if (t65.find("!count 923") == std::string::npos || t68.find("!count 923") == std::string::npos) Fail("T-478 sell: both address tables declare 923 rows (the six TutorialEntry / TutorialPage / TutorialList rows, optional:tips, 923; PlacementMountOwnerTest, 917; TownListLoadStates, hooked, optional:loadtown, 916; BashDoorTaskStep, hooked, 915; AI_scoreTargetAggrRet and AI_findNeutralAggrRet, optional:peace-lever, 914; AnimationClass_takeLook, 912; MountNodeNearest, optional:mount-lever, 911; + SetMountedBuildingCallbackVt, 910; + SetMountedBuildingCallbackVt, 905; + PersonNextTurn, optional:koturn, 904; + MedicalSystem_starvationRoll, hooked, 903; + UseableTakeMoney, 902; + HandleAddSerialCall, SquadHandleSerialCall, ZoneHandleSerialCall, TownHandleSerialCall, call sites, optional:freshserial, 901; ActivePlatoon_intactTest, hooked, optional:squadhold, 895; RagdollRootPlace, RagdollPartByName, both only called, optional:fallenplace, 894; TaskSquadTownEmptyTest, a patch site, optional:squadtown, 892; T-1439: + Character_dontAggravate, SensoryData_holds, both only called, optional:ffshow, 891; T-1635: + TownAreaAtSpot, TownListWilderness, both hooked; T-1633: + GetFoodCheck (0x59B140 / 1.0.68 0x59BBD0, hooked - the [FOOD] line, optional:foodlog), FoodNeedHungerLimit (ro 0x16EECA0 / 1.0.68 0x16EFDD0, the hunger need's limit, optional:foodlog), 889; T-1617: + Inventory_dtor; T-1561: + Item_saveToRecord, Item_loadFromRecord (0x75FEA0 / 1.0.68 0x7609E0, 0x760A10 / 1.0.68 0x761550 - the item's own save and load, hooked: a ground item's id in its own saved record, optional:groundid), 881; the font rebuild's table headers: + ForgottenGui_changeFontSize (0x3E8060 / 1.0.68 0x3E81A0, hooked, optional:fontheaders), 878; T-1549 merge: + ItemStackCompat, GuiSplitNote, GuiSplitMap (0x75C930, 0x70E500, var 0x2131BC8 - the drop's match test and split note, optional:shopdrop), 877; T-1549 wear: + WearRulesGet (0x5935C0 / 1.0.68 by gen_table_1068 - the drop's wear test, optional:shopdrop), 874; T-1549 cover: + MouseTakeItem, LockIsLocked (0x712990 / 1.0.68 0x713560, 0x2AA550 / 1.0.68 0x2AA590 - the drop's swap and its lock test, optional:shopdrop), 873; T-1549: + ShopDropCellAt, ShopDropCellFit (0x70CB60 / 1.0.68 0x70D730, 0x74B380 / 1.0.68 0x74BEC0 - a buy's drop square, optional:shopdrop), 871; T-1552: + BlackboardSetPackage (0x2723F0 / 1.0.68 0x272430 - the split's prisoner package), 869; T-1535: + DoorSenseHandRead (0x33D6D5 / 1.0.68 0x33D735 - the door step's sensing-list guard, a patch site, optional:doorsense), 868; T-1568 probe P343 removed (cause proven, F2580): - NavPassFileStep, NavPassRetPass, 867; T-1568: + NavStitchJobMake, NavPartialJobMake (0x3C7080 / 1.0.68 0x3C71C0, 0x3C68E0 / 1.0.68 0x3C6A20 - the navtest stitchrace lever, optional:navlist), 869; T-1569 D3: + MedicalSystem_periodicUpdate (0x64CFE0 / 1.0.68 0x64DA70, hooked - the join re-base of the medical fed-check stamp), 867; T-1027 D2: + ActivePlatoon_saveToFile, ActivePlatoon_serialiseCharacterData (0x4FEB10 / 0x4FE980, hooked - an unread squad kept as loaded), 866; T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction; T-1122 cursorjoin: + PlacementPieceTown, PlacementRegionAdd, TownListNearestPlayer, PlacementGroupTownRange, TerrainHeightAt; decision 1556: + ZoneActivationDefaults (the fold reads it); T-1250: - the nine rows only its use-filter probe read (BuildingScorer and the eight MayUseRet* caller returns); T-1250 fix attempt 2: + TownUpdateOwnSearchRet, GetFoodTownGateTest; T-918 (main): + Character_setupAI; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1122: - the four rows only its assault-start probe read; T-1260: + RClickAutoTradeEnd; T-1150: + HaulStoreSearchOwnerTest, HaulCandidatesGather, OwnershipsMayUse, HaulSearchGatherRet; T-1242: + ResearchBenchList, ResearchCanPay, ResearchHasItems, ResearchPay; T-478 step 6: + the two buying confirms; T-1131 design A: + PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet; T-1131 fold 1: + TheftCaughtNotifyRet; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: + BuildingCreatePhysical; T-1294: + WalkMapDeferInterior (its box queue binds PlacementRegionAdd, the same function); T-1082: + UnlockDoorTaskStep; T-1309: + TaskObjectMineFactionTest; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce; T-1343: + BuildingAtPoint; T-1381 probe P294: + MayUseRetSpecialFinder; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal; T-1411 fold 2: + CharacterKeepUpdatedTest; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861; T-1555 queued campaigns: + WarCampaignQueue (0x9C8540 / 1.0.68 0x9C9410, the campaign queue, hooked), 864");
         if (sw.find("AddrReg kSellConfirmRva_reg(\"SlaveSellingConfirm\"") == std::string::npos || sw.find("AddrReg kTradingWindowRva_reg(\"TradingWindowCurrent\"") == std::string::npos)
             Fail("T-478 sell: spawn.cpp does not bind the two rows");
         const size_t tk = sw.find("void SellWindowTick()\n{"), tkEnd = (tk == std::string::npos) ? tk : sw.find("\n}\n", tk);
@@ -9456,7 +9524,7 @@ void t_t478_surrender()
     if (it.find("    if (vu == 0)\n    {   // ours: MSG_SLAVE carries it\n        g_capChainOrig(c, on, hand); CapInc(&g_chainPassOwned); SlaveMarkDirtyAny(uid);\n") == std::string::npos
         || it.find("if (on && g_chainCountTid != 0 && (DWORD)g_chainCountTid == ::GetCurrentThreadId())") == std::string::npos)
         Fail("T-478 step 4: the capture hook must run an own character's chaining and mark MSG_SLAVE (counted on the run's thread only)");
-    if (sw.find("const unsigned int ownerNow = CaptureOwnerUidOf(c);") == std::string::npos
+    if (sw.find("const unsigned int ownerNow = SlaveOwnerSaid(uid, c);") == std::string::npos
         || sw.find("if (CaptureApplyOwnerToCopy(uid, c, wantOwner) == 1) g_slaveOwnerApplied[uid] = wantOwner;") == std::string::npos)
         Fail("T-478 step 4: MSG_SLAVE must carry the owner and apply it on the copy");
     /* review folds (2026-11-04): each character the case left out is listed; every chain call on the run's thread is counted by
@@ -9569,7 +9637,7 @@ void t_t478_buy()
             Fail("T-478 buy: a REQ with join type 42 / 48 must round-trip");
     }
     /* the protocol */
-    if (hovrec::kGameProtocol != 265u) Fail("T-478 buy: the game-to-game protocol is not 265");
+    if (hovrec::kGameProtocol != 267u) Fail("T-478 buy: the game-to-game protocol is not 267");
     /* the address rows (1.0.68 from tools/gen_table_1068.py, forward and --reverse 'same'; signatures regenerated and proven) */
     {
         std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt");

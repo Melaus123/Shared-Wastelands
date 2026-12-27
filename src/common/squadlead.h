@@ -385,6 +385,82 @@ inline int AnnounceCarriesMoney(int potRead, int moneyKnown)
 {
     return (potRead != 0 && moneyKnown != 0) ? 1 : 0;
 }
+/* THE MONEY OF A SQUAD THIS GAME'S OWN ENGINE MADE. The engine gives a new squad its money while it makes the squad's people (each one's
+   pay SETS the pot); no load, restock or message tells this game of it, so the pot is not known. The announce pass of the game that runs
+   the squad's leader asks here for such a pot (handoff.cpp MoneyMadeHereLook). kMadeHereMark: the pot holds this engine's own figure -
+   it is marked as a save's money is (kMoneyEvEngineLoaded: known, and every stored figure still comes before it). Any other answer leaves
+   it not known, so no money goes out and every copy keeps its value:
+     kMadeHereDecided       a load or a record already decided this squad's money and left it not known (made from a record without the
+                            money it holds 0, which must never replace a good figure).
+     kMadeHereCopy          the squad was built here for another game's squad, or its state did not read: no engine gave its pot a figure.
+     kMadeHereSavedUnknown  the loaded save lists its money as not known, or that list was not read and the squad came from the save.
+     kMadeHereStored        a shop record carries its money, or that cannot be told yet: the shop pass puts the stored money in first
+                            (shoprec::HomeMoneyStep). Told before that, the holder of the home's area would write the new pay over it.
+     kMadeHereEmptyShop     a shop keeper's pot of 0: known, the empty-shop repair (KeeperRepairWhy) would refill a shop nobody judged. */
+const int kMadeHereMark = 0, kMadeHereDecided = 1, kMadeHereCopy = 2, kMadeHereSavedUnknown = 3, kMadeHereStored = 4, kMadeHereEmptyShop = 5;
+const int kMadeHereKinds = 6;
+inline int MoneyMadeHere(int decided, int copy, int savedUnknown, int stored, int shopKeeper, int money)
+{
+    if (decided != 0) return kMadeHereDecided;
+    if (copy != 0) return kMadeHereCopy;
+    if (savedUnknown != 0) return kMadeHereSavedUnknown;
+    if (stored != 0) return kMadeHereStored;
+    return (shopKeeper != 0 && money == 0) ? kMadeHereEmptyShop : kMadeHereMark;
+}
+/* THE MONEY OF A SQUAD WHOSE RECORD CARRIES NONE (no money field; a squad that spent all its money has the field with 0). Such a record was
+   written while no game knew the figure; the squad made from it holds 0 and every copy what its own engine gave it. The game that runs the
+   squad works out what the plain game would have given it, once, and the next record carries it.
+   WageFigure: the engine makes a squad's people list by list, in the order of WageListName, and each new person SETS the pot to his
+   template's "wages" (0 too), so the last one made decides. made = the squad template's entries in that order; here = a person of that
+   template is in the squad; count = how many the entry asks for. The pot stays when a person dies, so an entry of the lists after the
+   random picks that asks for 1 or more counts with nobody of it left: the engine always makes at least one. Not a unique person: the
+   engine makes none when he is already dead. 0 = not told: nobody of the squad matches, a person no list names (strangers), a unique
+   person who is not here would decide otherwise, or the last is one of several random picks whose wages differ (their order is not known). */
+const int kWageLists = 6, kWageListPicks = 1;
+inline const char* WageListName(int i)
+{
+    static const char* const n[kWageLists] = { "leader", "choosefrom list", "squad", "squad2", "animals", "animals2" };
+    return (i >= 0 && i < kWageLists) ? n[i] : "";
+}
+struct WageEntry { int list, wage, here, count, unique; };
+inline int WageRowMade(const WageEntry& e) { return (e.here != 0 || (e.list > kWageListPicks && e.count >= 1 && e.unique == 0)) ? 1 : 0; }
+inline int WageFigure(const std::vector<WageEntry>& made, int strangers, int* money)
+{
+    *money = 0;
+    int last = -1, here = 0;
+    for (size_t i = 0; i < made.size(); ++i)
+    {
+        if (made[i].here != 0) here = 1;
+        if (WageRowMade(made[i]) != 0) last = (int)i;
+    }
+    if (strangers != 0 || here == 0 || made[(size_t)last].wage < 0) return 0;
+    for (size_t i = (size_t)last + 1; i < made.size(); ++i)
+        if (made[i].unique != 0 && made[i].list > kWageListPicks && made[i].count >= 1 && made[i].wage != made[(size_t)last].wage) return 0;
+    if (made[(size_t)last].list == kWageListPicks)
+        for (size_t i = 0; i < made.size(); ++i)
+            if (made[i].here != 0 && made[i].list == kWageListPicks && made[i].wage != made[(size_t)last].wage) return 0;
+    *money = made[(size_t)last].wage;
+    return 1;
+}
+/* What the game that runs such a squad does with it. noted: 0 = its record carried money, or it is another game's; 1 = noted, but its
+   people were not counted the same kNoFigurePasses passes in a row or its area's records are not all in; 2 = ready. due: money another game sent
+   is not put in yet. shop: the shop record of its home carries its money, or that is not known yet; vendor: the engine's restock gives its money.
+   stored: the squad's newest record: 1 carries money after all, 2 and above cannot be told. A pot above 0 holds money it earned: kept. */
+const int kNoFigurePasses = 10;
+/* one pass that counted `now` people: 1 = the same count kNoFigurePasses passes in a row, this one included */
+inline int NoFigureHeld(int* people, int* passes, int now)
+{
+    if (*people != now) { *people = now; *passes = 0; }
+    return (++*passes >= kNoFigurePasses) ? 1 : 0;
+}
+const int kNoFigNone = 0, kNoFigWait = 1, kNoFigStored = 2, kNoFigPot = 3, kNoFigWage = 4;
+inline int MoneyNoFigure(int noted, int due, int shop, int vendor, int stored, int pot, int wageTold)
+{
+    if (noted == 0) return kNoFigNone;
+    if (noted != 2 || due != 0 || shop != 0 || vendor != 0 || stored >= 2 || pot < 0) return kNoFigWait;
+    if (stored == 1) return kNoFigStored;
+    return (pot > 0) ? kNoFigPot : (wageTold != 0) ? kNoFigWage : kNoFigWait;
+}
 /* D3, THE KEEPER REPAIR: which keeper gets the engine's own restock NOW (its refresh deadline moved to the past, so the engine's
    next update pass stocks the counters and sets the money). Only the game that runs the group (its formal leader) and holds the
    shop's area repairs (KeeperRepairGo), once per load per group, and never while a take-over adoption of the other game's value is

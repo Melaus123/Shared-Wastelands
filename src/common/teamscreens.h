@@ -51,7 +51,7 @@ inline int ActionOfWord(const std::string& w)
     return kActNone;
 }
 
-/* a teammate's YOU and THEM cells: that player's place in the faction */
+/* a teammate's two stance cells: that player's place in the faction */
 inline std::string RoleCell(bool founder) { return founder ? "Founder" : "Member"; }
 
 /* the selected teammate's line; "" when this game does not know the name */
@@ -80,7 +80,7 @@ struct Sel
     bool inTeam;           /* the selected player is in a faction of players that is not this player's */
     bool online;
     int you;               /* this player's own level towards them (nametag levels) */
-    int them;              /* T-1406 (F1214): their level towards this player (the THEM cell's; unread = neutral, as shown) */
+    int them;              /* T-1406 (F1214): their level towards this player (the THEIR STANCE cell's; unread = neutral, as shown) */
     std::string name;      /* the selected player's name as this game knows it ("" = not known) */
     std::string faction;   /* the selected player's faction as the table shows it */
     std::string founder;   /* this player's founder's name ("" = not known, or no faction) */
@@ -106,7 +106,7 @@ inline std::string NotInvitableNote(bool online, bool inTeam, const std::string&
     return std::string();
 }
 /* T-1406 (F1214, the owner 2026-11-18): THE invite stance rule - no INVITE TO FACTION between two players while EITHER has set the
-   other HOSTILE (this player's ticked button, or their THEM cell). Read by ViewFor below, so the PLAYERS tab's button, its press
+   other HOSTILE (this player's ticked button, or their THEIR STANCE cell). Read by ViewFor below, so the PLAYERS tab's button, its press
    (ActBody), the right-click menu's entry (policy.cpp InviteMenuOffer -> PlayersTabInvites) and that entry's click
    (PlayersTabInviteSend) all answer from it. No new words: the button is simply not there. */
 inline bool InviteStanceAllows(int you, int them) { return you != nametag::kHostile && them != nametag::kHostile; }
@@ -165,7 +165,7 @@ inline std::string BoxText(int k, const std::string& team, const std::string& na
     case kBoxHostile: return n.empty() ? std::string() : playerstab::BoxText(name);
     case kBoxInvite:
         if (n.empty() || t.empty()) return std::string();
-        return n + " invites you to join " + t + ". Members share research and faction standings and can enter each other's bases. Your characters and money stay yours.";
+        return n + " invites you to join " + t + ". Members share research and faction standings, see each other on the map and can enter each other's bases. Your characters and money stay yours.";
     case kBoxLeave:
         if (t.empty()) return std::string();
         return "Leave " + t + "? You keep your research. Your faction standings go back to before you joined.";

@@ -203,7 +203,7 @@ inline int OrphanCopyAction(int hasOwnerRecord, double orphanLinkUpSec, int writ
 }
 
 /* ---- 3.15 codecs ------------------------------------------------------------------------------------------------------------- */
-const unsigned int kEnvelopeCap = 65536;   /* liveenvelope.h kLiveInnerMax - every message below stays under it */
+const unsigned int kEnvelopeCap = 65536;   /* every message below stays under it */
 inline void PutU16(std::vector<char>* b, unsigned int v) { const unsigned short s = (unsigned short)v; const size_t at = b->size(); b->resize(at + 2); std::memcpy(&(*b)[at], &s, 2); }
 inline void PutU32(std::vector<char>* b, unsigned int v) { const size_t at = b->size(); b->resize(at + 4); std::memcpy(&(*b)[at], &v, 4); }
 inline void PutU64(std::vector<char>* b, u64 v) { const size_t at = b->size(); b->resize(at + 8); std::memcpy(&(*b)[at], &v, 8); }
@@ -793,15 +793,21 @@ inline int SleepRecordsKept(const std::vector<std::string>& records, const std::
     }
     return k;
 }
+/* 1 = a squad asleep here is judged by its own sleeping records (SleepRecordsKept). A copy of another game's squad (copy) only when its last
+   sleep here put away nobody but this game's people - slept: that sleep held one of them; chars / mine: its members, and those this game ran.
+   A copy with anybody else in it (another game's person, somebody with no number) is never offered from here. */
+inline int SleptCopyJudged(int copy, int slept, int chars, int mine) { return (copy == 0 || (slept != 0 && chars > 0 && mine == chars)) ? 1 : 0; }
 /* T-1318 a4 fold 2 (re-check LOW-A): the RELEASE with NO awake list and the squad's sleeping records NOT read, where the numbered people alone
    would be offered whole: HELD - the 1 Hz re-decide (RelHeldTick) reads the records again; never offered as whole on that road. sleeping -
    the squad's sleeping platoon found now (1) or not (0); tries - the re-decides of this hold that met the records unread before this one.
    What ends it: the records read (decided by them, as any release); the squad gone (no sleeping platoon and no awake list) on a re-decide
    from the second on (tries >= 2), or tries reaching cap: settled asleep here, whole - never offered (kRuKeptGone / kRuKeptCap); the world
-   teardown clears the hold (ReleaseForgetDrain). */
-const int kRuHold = 0, kRuKeptGone = 1, kRuKeptCap = 2, kRuTryCap = 30;
-inline int RecordsUnreadStep(int sleeping, int tries, int cap)
+   teardown clears the hold (ReleaseForgetDrain). fixed: 1 = the reason they are not read cannot change while the squad sleeps (a copy this
+   game did not run everybody of: its counts are written at its sleep) - never held, settled at once as at the cap (kRuKeptFixed). */
+const int kRuHold = 0, kRuKeptGone = 1, kRuKeptCap = 2, kRuKeptFixed = 3, kRuTryCap = 30;
+inline int RecordsUnreadStep(int sleeping, int tries, int cap, int fixed = 0)
 {
+    if (fixed != 0) return kRuKeptFixed;
     if (tries >= cap) return kRuKeptCap;
     if (sleeping == 0 && tries >= 2) return kRuKeptGone;
     return kRuHold;
@@ -1255,10 +1261,6 @@ inline int WireStandInDecide(int named, int worldUp, int legacy, int slotWire, i
    over). Any other case (stale map -1, another game's bit 1, no link, no slot - all of which can make k -1 or >= 1) runs the test.
    1 = skip (k = 0, nobody named). */
 inline int KeepReceiversKnownNone(int liveReady, int mySlot, int otherLoaded) { return (liveReady != 0 && mySlot >= 0 && otherLoaded == 0) ? 1 : 0; }
-/* T-1046 fix 2 fold 2 (T2305 leg N): A PERSON'S HAND as the sleeping squad's records carry it - Character::serialise writes the
-   character's own handle (Character +0x58) into its 0x24 record as int fields "handleS" / "handleTYPE" (decomp_627610:223-224);
-   ownrec.h GdcSpans forms the same text (HandId) from those fields. */
-inline std::string HandKey(unsigned int serial, unsigned int type) { char b[48]; std::sprintf(b, "S=%d;T=%d", (int)serial, (int)type); return std::string(b); }
 /* T-1046 leg-N fold 2: the hand an XFER ACK's given entry carries - read from the body when it is still whole at the ACK, else as read
    at the send (Pending::handOf); "" = neither read */
 inline std::string AckHand(const std::string& bodyHand, const std::string& sentHand) { return !bodyHand.empty() ? bodyHand : sentHand; }

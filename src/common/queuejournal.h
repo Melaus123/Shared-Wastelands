@@ -33,7 +33,10 @@
 #ifndef COOP_COMMON_QUEUEJOURNAL_H
 #define COOP_COMMON_QUEUEJOURNAL_H
 
+#include <algorithm>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace coopqueue {
@@ -57,10 +60,10 @@ inline int QueueFamilySupersedes(int family)
     return (family == kQueueFamilyDoor || family == kQueueFamilyZone) ? 1 : 0;
 }
 
-/* B12-c (review-b12 M-1). THE CAP. The journal is rewritten whole on every change and a zone payload is
-   hex-doubled inside it, so an unbounded list turns a long outage into a growing stall on the main thread.
-   256 entries and 4 MB are a session's refused writes with room to spare; past either, a write is REFUSED
-   and the player is told, because a silent drop is the one thing decision 52 exists to remove. */
+/* THE JOURNAL FILE'S LIMIT. It is rewritten whole on every change and a payload is hex-doubled inside it, so one file for a
+   long outage would be a growing stall on the main thread. The limit bounds that one file and nothing else: a write that does
+   not fit is OWED (QueuePut) - it waits in the same list, in its turn, and is kept in a file of its own. No write is refused
+   for want of room. */
 const int          kQueueMaxEntries = 256;
 const unsigned int kQueueMaxBytes   = 4u * 1024u * 1024u;
 
@@ -143,9 +146,14 @@ struct QueueEntry
                                               re-send's refusal whose stored copy has one of them is that send's accept; the last names this entry's send */
     std::vector<long long> sentInherited;  /* the send stamps of the saves this one superseded - a refusal naming one of them: the stored copy is
                                               this game's earlier save of the area, so this save is re-based on it and sent again */
-    QueueEntry() : family(-1), seqSeen(0), queuedAtUnix(0), ownAhead(0), base(0), hasBase(0) {}
+    long long          owed;         /* 0 = kept in the journal file; above 0 = the number of the entry's own file (QueueOwedFileName) */
+    int                owedDirty;    /* kOwedClean / kOwedNow / kOwedLater: what that file still lacks */
+    QueueEntry() : family(-1), seqSeen(0), queuedAtUnix(0), ownAhead(0), base(0), hasBase(0), owed(0), owedDirty(0) {}
 };
 
+const int kOwedClean = 0;   /* the own file holds the entry as it is */
+const int kOwedNow   = 1;   /* the write itself, or its ownAhead mark, is not in it: written at once */
+const int kOwedLater = 2;   /* only its send notes are not: without them a crash means one refused second sending, so they may wait some frames */
 const size_t kQueueSentMax = 16;   /* T-1391 fold 3: send stamps kept per list */
 inline void QueueSentNote(std::vector<long long>* v, long long stamp)
 {
@@ -215,6 +223,7 @@ inline int QueueLineFormat(const QueueEntry& e, std::string* out)
         if (c == '\t' || c == '\r' || c == '\n') return 0;
     }
     std::string s = "q1\t";
+    s.reserve(e.key.size() + e.payload.size() * 2 + 128);
     QueueAppendUnsigned(&s, (unsigned long long)e.family);
     s += '\t';
     s += e.key;
@@ -338,6 +347,201 @@ inline int QueueLineParse(const std::string& line, QueueEntry* out)
     return 1;
 }
 
+/* THE OWED WRITES. The owed entries are always the newest ones of the list, and their files' numbers rise in the order they were
+   made: read back, the journal's lines and then the own files by number give the list in the order it had. An owed entry never
+   moves into the journal file, so a crash between two files cannot give one box move twice. */
+inline std::string QueueOwedFileName(long long n)
+{
+    std::string s = "owed-write-";
+    QueueAppendUnsigned(&s, (unsigned long long)(n > 0 ? n : 0));
+    return s + ".txt";
+}
+/* the number in such a name; 0 = not one */
+inline long long QueueOwedNumberOf(const std::string& name)
+{
+    const std::string head = "owed-write-", tail = ".txt";
+    if (name.size() <= head.size() + tail.size() || name.size() > head.size() + tail.size() + 18) return 0;
+    if (name.compare(0, head.size(), head) != 0 || name.compare(name.size() - tail.size(), tail.size(), tail) != 0) return 0;
+    unsigned long long v = 0ULL;
+    if (QueueParseUnsigned(name.substr(head.size(), name.size() - head.size() - tail.size()), &v) == 0) return 0;
+    return QueueOwedFileName((long long)v) == name ? (long long)v : 0;
+}
+/* the own files among a folder's names, oldest first */
+inline std::vector<long long> QueueOwedNumbers(const std::vector<std::string>& names)
+{
+    std::vector<long long> out;
+    for (size_t i = 0; i < names.size(); ++i) { const long long n = QueueOwedNumberOf(names[i]); if (n > 0) out.push_back(n); }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+inline long long QueueOwedCount(const std::vector<QueueEntry>& list)
+{
+    long long n = 0;
+    for (size_t i = 0; i < list.size(); ++i) if (list[i].owed > 0) ++n;
+    return n;
+}
+/* an entry changed after it was put: its own file is written again - at once, or (send notes only) in one of the next frames */
+inline void QueueChanged(QueueEntry* e) { if (e->owed > 0) e->owedDirty = kOwedNow; }
+inline void QueueNoted(QueueEntry* e) { if (e->owed > 0 && e->owedDirty == kOwedClean) e->owedDirty = kOwedLater; }
+/* two entries change places; no content is copied */
+inline void QueueSwap(QueueEntry* a, QueueEntry* b)
+{
+    std::swap(a->family, b->family); a->key.swap(b->key); std::swap(a->seqSeen, b->seqSeen); std::swap(a->queuedAtUnix, b->queuedAtUnix);
+    a->payload.swap(b->payload); std::swap(a->ownAhead, b->ownAhead); std::swap(a->base, b->base); std::swap(a->hasBase, b->hasBase);
+    a->sentOwn.swap(b->sentOwn); a->sentInherited.swap(b->sentInherited); std::swap(a->owed, b->owed); std::swap(a->owedDirty, b->owedDirty);
+}
+/* the marked entries leave the list, the others keep their order; an entry past the marks (put while they were made) stays */
+inline void QueueDropMarked(std::vector<QueueEntry>* list, const std::vector<char>& gone)
+{
+    size_t to = 0;
+    for (size_t i = 0; i < list->size(); ++i)
+    {
+        if (i < gone.size() && gone[i] != 0) continue;
+        if (to != i) QueueSwap(&(*list)[to], &(*list)[i]);
+        ++to;
+    }
+    while (list->size() > to) list->pop_back();
+}
+/* the own files on the disk whose entry has left the list, oldest first */
+inline std::vector<long long> QueueOwedGone(const std::vector<QueueEntry>& list, const std::set<long long>& files)
+{
+    std::set<long long> held;
+    for (size_t i = 0; i < list.size(); ++i) if (list[i].owed > 0) held.insert(list[i].owed);
+    std::vector<long long> out;
+    for (std::set<long long>::const_iterator f = files.begin(); f != files.end(); ++f) if (held.count(*f) == 0) out.push_back(*f);
+    return out;
+}
+/* THE JOURNAL NAMES THEM in its first line until they are deleted, "w1<TAB>1-40<TAB>57-57": the journal is replaced in one step and the
+   files go some per frame, so a game that ends in between must not read a write that has gone out as one that waits. "" = none. */
+inline std::string QueueGivenFormat(const std::vector<long long>& numbers)
+{
+    std::string s;
+    for (size_t i = 0; i < numbers.size(); )
+    {
+        size_t z = i;
+        while (z + 1 < numbers.size() && numbers[z + 1] == numbers[z] + 1) ++z;
+        s += s.empty() ? "w1\t" : "\t";
+        QueueAppendUnsigned(&s, (unsigned long long)numbers[i]); s += '-'; QueueAppendUnsigned(&s, (unsigned long long)numbers[z]);
+        i = z + 1;
+    }
+    return s.empty() ? s : s + "\n";
+}
+inline int QueueGivenIs(const std::string& line) { return line.compare(0, 3, "w1\t") == 0 ? 1 : 0; }
+/* that line of a journal, with its end; "" = it has none */
+inline std::string QueueGivenLine(const std::vector<char>& journal)
+{
+    if (journal.size() < 3 || journal[0] != 'w' || journal[1] != '1' || journal[2] != '\t') return std::string();
+    const std::vector<char>::const_iterator nl = std::find(journal.begin(), journal.end(), '\n');
+    return nl == journal.end() ? std::string() : std::string(journal.begin(), nl + 1);
+}
+typedef std::vector<std::pair<long long, long long> > QueueGivenList;
+/* its ranges; a field that does not read ends them */
+inline QueueGivenList QueueGivenParse(const std::string& line)
+{
+    QueueGivenList out;
+    std::string::size_type at = 3;
+    while (QueueGivenIs(line) != 0 && at < line.size())
+    {
+        const std::string::size_type t = line.find_first_of("\t\r\n", at), end = t == std::string::npos ? line.size() : t;
+        const std::string f = line.substr(at, end - at);
+        const std::string::size_type d = f.find('-');
+        unsigned long long a = 0ULL, b = 0ULL;
+        if (d == std::string::npos || QueueParseUnsigned(f.substr(0, d), &a) == 0 || QueueParseUnsigned(f.substr(d + 1), &b) == 0 || a == 0ULL || b < a || b > 0x7FFFFFFFFFFFFFFFULL) break;
+        out.push_back(std::make_pair((long long)a, (long long)b));
+        if (t == std::string::npos || line[t] != '\t') break;
+        at = t + 1;
+    }
+    return out;
+}
+inline int QueueGivenHas(const QueueGivenList& g, long long n)
+{
+    for (size_t i = 0; i < g.size(); ++i) if (n >= g[i].first && n <= g[i].second) return 1;
+    return 0;
+}
+/* ONE FRAME'S SHARE of the work on the own files that can wait: send notes written again (whole files), files deleted. At most
+   kOwedFrameFiles files, and at most kOwedFrameBytes of writes unless one file alone is larger. more = 1: the next frame goes on. */
+const size_t kOwedFrameFiles = 32;
+const unsigned long long kOwedFrameBytes = 1024ULL * 1024ULL;
+struct QueueStep { std::vector<size_t> write; std::vector<long long> remove; int more; QueueStep() : more(0) {} };
+inline void QueueOwedStep(const std::vector<QueueEntry>& list, const std::vector<long long>& gone, QueueStep* s)
+{
+    size_t files = 0; unsigned long long bytes = 0ULL;
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (list[i].owed <= 0 || list[i].owedDirty != kOwedLater) continue;
+        if (files >= kOwedFrameFiles || (files > 0 && bytes + (unsigned long long)list[i].payload.size() > kOwedFrameBytes)) { s->more = 1; break; }
+        s->write.push_back(i); ++files; bytes += (unsigned long long)list[i].payload.size();
+    }
+    for (size_t i = 0; i < gone.size(); ++i)
+    {
+        if (files >= kOwedFrameFiles) { s->more = 1; break; }
+        s->remove.push_back(gone[i]); ++files;
+    }
+}
+/* THE TIME OF ONE RESEND: `frame` gathers the seconds spent on the list within a frame; a frame with none is not counted */
+struct QueueResend { long long entries, bytes, frames; double frame, longest, all; QueueResend() : entries(0), bytes(0), frames(0), frame(0.0), longest(0.0), all(0.0) {} };
+/* once a frame; busy = an answer, or work on the own files, is still to come. 1 = the resend is over and is to be said */
+inline int QueueResendFrame(QueueResend* r, int busy)
+{
+    if (r->entries != 0 && r->frame > 0.0) { ++r->frames; r->all += r->frame; if (r->frame > r->longest) r->longest = r->frame; }
+    r->frame = 0.0;
+    return (r->entries != 0 && busy == 0) ? 1 : 0;
+}
+/* where the entry stands that a new one of this family and key replaces; list.size() = none (a box move replaces nothing) */
+inline size_t QueueFindState(const std::vector<QueueEntry>& list, int family, const std::string& key)
+{
+    if (QueueFamilySupersedes(family) == 0) return list.size();
+    for (size_t i = 0; i < list.size(); ++i) if (list[i].family == family && list[i].key == key) return i;
+    return list.size();
+}
+/* ONE WRITE INTO THE LIST; returns where it stands. A newer state of a door or an area takes the place, the ownAhead mark and the
+   file of the one it replaces, and that one's send stamps (if the world server stored one of those sends, this save builds on it).
+   Anything else goes to the end: into the journal file while it fits there and nothing is owed yet, else owed under the next number. */
+inline size_t QueuePut(std::vector<QueueEntry>* list, const QueueEntry& e, int maxEntries, unsigned int maxBytes, long long* nextOwed, int* superseded)
+{
+    *superseded = 0;
+    const size_t at = QueueFindState(*list, e.family, e.key);
+    if (at < list->size())
+    {
+        QueueEntry& old = (*list)[at];
+        QueueEntry m = e;
+        if (old.ownAhead != 0) m.ownAhead = old.ownAhead;
+        m.sentInherited = old.sentInherited;
+        for (size_t k = 0; k < old.sentOwn.size(); ++k) QueueSentNote(&m.sentInherited, old.sentOwn[k]);
+        for (size_t k = 0; k < e.sentInherited.size(); ++k) if (QueueSentHas(m.sentInherited, e.sentInherited[k]) == 0) QueueSentNote(&m.sentInherited, e.sentInherited[k]);
+        m.owed = old.owed; m.owedDirty = old.owed > 0 ? kOwedNow : kOwedClean;
+        old = m;
+        *superseded = 1;
+        return at;
+    }
+    int entries = 0, owed = 0;
+    unsigned long long held = 0ULL;
+    for (size_t i = 0; i < list->size(); ++i)
+    {
+        if ((*list)[i].owed > 0) { owed = 1; break; }
+        ++entries; held += (unsigned long long)(*list)[i].payload.size();
+    }
+    if (owed == 0 && (entries >= maxEntries || held + (unsigned long long)e.payload.size() > (unsigned long long)maxBytes)) owed = 1;
+    list->push_back(e);
+    list->back().owed = owed != 0 ? (*nextOwed)++ : 0;
+    list->back().owedDirty = owed != 0 ? kOwedNow : kOwedClean;
+    return list->size() - 1;
+}
+/* AT THE LOAD: the entries of the own files (oldest first, their numbers set) behind the journal's. A state the journal also holds is
+   the same write, moved there by a merge that a crash cut short: the newer content stays, in the journal; returns how many of these. */
+inline long long QueueJoinOwed(std::vector<QueueEntry>* list, const std::vector<QueueEntry>& own)
+{
+    long long joined = 0, none = 0; int sup = 0;
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        const size_t at = QueueFindState(*list, own[i].family, own[i].key);
+        if (at == list->size()) { list->push_back(own[i]); continue; }
+        ++joined;
+        if (own[i].queuedAtUnix >= (*list)[at].queuedAtUnix) (void)QueuePut(list, own[i], 0, 0u, &none, &sup);
+    }
+    return joined;
+}
+
 /* T-490 J0: TWO JOURNALS OF ONE WORLD MADE ONE. The journal replays in file order, and QueueLoad lets a later entry of a superseding
    family (door, zone) replace the earlier one for its key in place. So the OLDER journal's entries come first and the newer journal's
    after them, a newer superseding entry replacing the older one for its key in place (keeping its ownAhead fact) - the same rule
@@ -356,6 +560,7 @@ inline std::vector<QueueEntry> QueueMergeOlderFirst(const std::vector<QueueEntry
                 if (out[k].family != newer[h].family || out[k].key != newer[h].key) continue;
                 QueueEntry m = newer[h];
                 if (out[k].ownAhead != 0) m.ownAhead = out[k].ownAhead;
+                m.owed = out[k].owed; m.owedDirty = out[k].owed > 0 ? kOwedNow : kOwedClean;   /* it is kept where the one it replaces was */
                 out[k] = m; ++sup; replaced = true;
                 break;
             }

@@ -330,6 +330,7 @@ bool FindGameFolder()
     return true;
 }
 
+#ifdef SW_DEV_BUILD
 /* ---- T-1447 TEST-ONLY: ANOTHER MOD'S JUMP ON THE GAME-DATA LOAD ------------------------------------------------------
    A player's other mod (with RE_Kenshi, F1474) hooks GameDataContainer::load (GdcLoad) before our plugin starts, and before
    T-1447 the address gate refused the whole mod for it. This lever reproduces that on a bench: ONLY when the environment
@@ -347,8 +348,7 @@ bool FindGameFolder()
    plugin's chained-GdcLoad line). Both reach the game's function through the test trampoline (the 5 copied bytes 48 8B C4
    55 56 - mov rax,rsp; push rbp; push rsi - then FF 25 back to GdcLoad + 5). The relay's first call appends one line to
    this loader's log. Never removed.
-   No test build form gates it: the loader has none (only the plugin has SW_DEV_BUILD, "build.bat dev"); the variable alone
-   switches it, as KENSHI_SW_TEST_PRELOAD_SLOW does in the release plugin, and nothing in the package sets it. */
+   In the TEST build only (SW_DEV_BUILD: the plugin's "build.bat dev" builds this loader in the same form). */
 wchar_t g_fhLog[kPath];
 char g_fhLine[600];
 int  g_fhLen = 0;
@@ -490,6 +490,7 @@ extern "C" __declspec(dllexport) long swTestForeignHookCalls(void)
 {
     return (long)g_fhCalls + (g_fhStubCalls != 0 ? (long)*g_fhStubCalls : 0L);
 }
+#endif
 
 /* THE DECISION - from the plugin object's initialise(), inside Ogre's Root::initialise, after the launcher's OK. */
 void Decide()
@@ -562,7 +563,9 @@ void Decide()
     LogA("]");
     if (g_mr.ignoredKeys > 0) { LogA(" ["); LogU((unsigned long)g_mr.ignoredKeys); LogA(" unknown key(s) ignored]"); }
 
+#ifdef SW_DEV_BUILD
     FhPlace();   /* T-1447 TEST-ONLY: another mod's jump on GdcLoad, before the plugin starts - nothing without its variable */
+#endif
 
     /* Load by full path. The mod's own folder is searched for ITS dependencies first, then the game folder and System32
        (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS). A system without those flags answers

@@ -26,6 +26,8 @@
 #include <sstream>
 #include <iomanip>
 #include <locale>
+#include <utility>
+#include <vector>
 #include <cstring>
 
 namespace swperf {
@@ -279,6 +281,48 @@ inline std::string TenMinuteText(const Meter& m)
       << (frames > 0 ? TicksMs(tot[wp], freq) / (double)frames : 0.0) << "ms/frame)";
     return o.str();
 }
+
+/* THE PIECES OF ONE FRAME'S WORK IN ONE PART: Start, Lap(name) after each piece (the time since the lap before goes to it), Items for each thing
+   the piece handled (a squad, a message), Add for work of one kind wherever it was done, inside a piece (its time and how often). Text names the
+   longest pieces, each with its time / the processor time of it / its items, and the kinds. Times in ms, the clocks are the caller's: cpu is the
+   thread's own processor time - a piece that waited (a disk, a lock) has much less of it than time. Names are string constants */
+struct PieceLaps
+{
+    enum { kTop = 4 };
+    struct Piece { const char* name; double ms, cpu; int items; Piece() : name(0), ms(0), cpu(0), items(0) {} };
+    int on; double from, at, cpuFrom, cpuAt; int items;
+    Piece top[kTop];
+    std::vector<std::pair<std::string, std::pair<double, int> > > kinds;
+    PieceLaps() : on(0), from(0), at(0), cpuFrom(0), cpuAt(0), items(0) {}
+    void Start(double now, double cpuNow) { *this = PieceLaps(); on = 1; from = at = now; cpuFrom = cpuAt = cpuNow; }
+    void Lap(const char* what, double now, double cpuNow)
+    {
+        if (on == 0) return;
+        Piece p; p.name = what; p.ms = now - at; p.cpu = cpuNow - cpuAt; p.items = items;
+        at = now; cpuAt = cpuNow; items = 0;
+        for (int i = 0; i < kTop; ++i) if (p.ms > top[i].ms) std::swap(p, top[i]);
+    }
+    void Items(int n) { if (on != 0) items += n; }
+    void Add(const std::string& kind, double took)
+    {
+        if (on == 0) return;
+        for (size_t i = 0; i < kinds.size(); ++i) if (kinds[i].first == kind) { kinds[i].second.first += took; ++kinds[i].second.second; return; }
+        kinds.push_back(std::make_pair(kind, std::make_pair(took, 1)));
+    }
+    double End(double now, double cpuNow) { Lap("rest", now, cpuNow); on = 0; return now - from; }
+    double Cpu() const { return cpuAt - cpuFrom; }   /* the processor time from the start to the last lap */
+    std::string Text() const
+    {
+        std::ostringstream o;
+        o.imbue(std::locale::classic());
+        o << std::fixed << std::setprecision(1) << "longest[ms/cpuMs/items: ";
+        for (int i = 0; i < kTop && top[i].name != 0; ++i) o << (i != 0 ? ", " : "") << top[i].name << '=' << top[i].ms << '/' << top[i].cpu << '/' << top[i].items;
+        o << "] inside[";
+        for (size_t i = 0; i < kinds.size(); ++i) o << (i != 0 ? ", " : "") << kinds[i].first << '=' << kinds[i].second.first << '/' << kinds[i].second.second;
+        o << ']';
+        return o.str();
+    }
+};
 
 }   /* namespace swperf */
 

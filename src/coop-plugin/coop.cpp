@@ -26,6 +26,7 @@
 #include "doors.h"
 #include "speech.h"   /* P3: Dialogue::say - NPC speech bubbles */
 #include "hire.h"     /* recruit1 */
+#include "freshserial.h"   /* a new handle's serial is never 0 */
 #include "crime.h"    /* pvp1: InstallCrime */
 #include "build.h"    /* build1-a: InstallBuild */
 #include "navlist.h"  /* T-1480: InstallNavList, the [NAVLIST] log lines */
@@ -43,6 +44,7 @@
 #include "fallentab.h"   /* T-556: the FALLEN tab */
 #include "tradewin.h"    /* T-1167: the TRADE window (taken down at the title) */
 #include "chat.h"        /* in-game text chat */
+#include "tips.h"
 #include "teammap.h"     /* T-930: teammates' characters on the world map */
 #include "ping.h"        /* T-1393: pings */
 #include "money.h"       /* T-810: money between players */
@@ -205,9 +207,15 @@ std::string TickWaitToken()
 }
 }
 
+static long long g_titleFrames = 0;       /* detour_titleUpdate's own count */
+static long long g_titleFramesSeen = 0;   /* that count at the last world frame */
 static void detour_mainLoop(GameWorld* thisptr, float time)
 {
     ++g_frames;
+    /* Back at the title through another mod, the title's pump and this one both run every frame. A step that is told which of the two it
+       runs in is then left to the title's: told both in turn, it would open and close its windows each frame. */
+    const bool titleRuns = coop::StoreAtReturnTitle() != 0 && g_titleFrames != g_titleFramesSeen;
+    g_titleFramesSeen = g_titleFrames;
 
     if (!g_firstFrameLogged)
     {
@@ -225,6 +233,9 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
 
     /* owner 2041: the frame-cost meter - the game's frame interval measured here, then one lap after each part below (perf.h) */
     coop::PerfFrameStart();
+#ifdef SW_DEV_BUILD
+    coop::PerfSlowFramesTick();   /* TEST-ONLY `slowframes`: a wait that touches nothing, booked with the engine's wait below */
+#endif
 
     /* tickwait: the engine's own AI-worker wait FIRST - nothing of ours below may overlap the previous AI pass */
     TickWaitAi(thisptr);
@@ -281,7 +292,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     orig_mainLoop(thisptr, time);
     coop::PerfLap(swperf::kEngine);
 
-    /* tags1: "Name (Faction)" labels over the other player's characters (and the Insert toggle).
+    /* tags1: "Name (Faction)" labels over the other player's characters (and the Name tags key).
        tags1 fold (2e): AFTER the engine loop - this hook IS 0x787E70, which copies the camera's view matrix into the
        UtilityT object the labels project with (build/decomp_787e70.txt:36), so running first used last frame's camera.
        Nothing in the tick has to precede the engine loop: it only reads positions and the camera and moves our own widgets. */
@@ -295,17 +306,23 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     coop::BdRegenSectorTick();   /* T-1462: a 'Regenerate sector' press waiting for the engine's own job for its area */
 #ifdef SW_DEV_BUILD
     coop::BdEditorKeyTick();     /* T-1414 TEST-ONLY: an armed `editorkey` press - the close above acts on it the frame after */
+    coop::BdBuildingClickTick(); /* TEST-ONLY: a `buildingclick` under way */
+    coop::HandClickTick();       /* T-1224 TEST-ONLY: a `handclick` under way */
     coop::BdNavKeyLeverTick();   /* T-1462 TEST-ONLY: an armed `editorkey rebuildnav` */
 #endif
-    coop::BugReportTick(0);   /* T-461: REPORT A BUG - its window over the pause menu, the nearby-log ask and answer */
+    if (!titleRuns) coop::BugReportTick(0);   /* T-461: REPORT A BUG - its window over the pause menu, the nearby-log ask and answer */
     coop::ChatTick();         /* in-game text chat - Enter, the window, the fading feed, join / leave lines */
     coop::PingTick();         /* T-1393: G pings the spot under the mouse; the pings' world markers, edge arrows and fades */
     coop::TeamMapTick();      /* T-930: this player's characters to teammates whose world map is open; the map's close when its frame stopped */
     coop::MoneyTick();        /* T-810: money between players - given back, added, acknowledged, sent once on disk */
     coop::TradeWinTick();     /* T-1167 piece 2: the player trade - the other player's ask, answers, offers, accepts and cancels acted on; the window's lists and money box read */
+    coop::TipsTick();         /* the mod's tips in Kenshi's tutorial list: laid in, a closed one kept */
     coop::AdminTick();        /* the admin login: an unused typed password wiped; a link that ended ends this game's admin standing */
-    coop::UiDriveEngineClickFlush(0);   /* pp1b: a queued `uiclick engine:` fires at the tail of the in-world pump; T-201 PP6': never the one-press load */
+    if (!titleRuns) coop::UiDriveEngineClickFlush(0);   /* pp1b: a queued `uiclick engine:` fires at the tail of the in-world pump; T-201 PP6': never the one-press load */
     coop::PerfFrameEnd(swperf::kUi);   /* owner 2041: the UI windows above are the frame's last part */
+#ifdef SW_DEV_BUILD
+    coop::StoreTitleReturnLever();   /* TEST-ONLY: an asked `titlereturn` resets the world here - the last step of the frame, nothing of ours left to run in it */
+#endif
 }
 
 static void installProbeP001()
@@ -422,7 +439,6 @@ static void installProbeP002()
 // the menu-side pump needed to start a game programmatically.
 // ---------------------------------------------------------------------------
 static void (*orig_titleUpdate)(TitleScreen*) = 0;
-static long long g_titleFrames = 0;
 static bool g_titleFirstLogged = false;
 
 /* T-910: the [TITLE] titleFrames line's pace. The DEV build writes it every 120 title frames, as before; the release build writes
@@ -509,6 +525,7 @@ static void detour_titleUpdate(TitleScreen* thisptr)
     coop::BugReportTick(1);  /* T-461: REPORT A BUG - the title screen's button and its window */
     coop::PlayersTabTitleTick();   /* T-545: a SET HOSTILE box left up from the world is taken down */
     coop::ChatTitleTick();         /* the chat of the world just left is taken down */
+    coop::TipsTitleTick();         /* the tips of the world just left are taken out of Kenshi's tutorial list */
     coop::AdminTick();             /* and at the title too */
     coop::FallenTabTitleTick();    /* T-556: a BRING BACK box left up from the world is taken down */
     coop::TradeWinTitleTick();     /* T-1167: a TRADE window left up from the world is taken down */
@@ -1012,9 +1029,11 @@ static void startPluginOn(const char* road)
     coop::InstallHomeWatch();  /* T-1084: Ownerships::setHomeBuilding - a world squad's new home marks its record due */
     coop::InstallPoseLayerStart();   /* T-307: the layer play 0x5B7030 - only a task's layer state is sent as a pose */
     /* PROBE P140 BEGIN */ coop::InstallP140();   /* T-806: who starts the cage-use task (0x357FE0), log only */ /* PROBE P140 END */
+    coop::InstallFreshSerial();   /* the four calls that draw a new handle's serial: a 0 is drawn again */
     coop::InstallHire();       /* recruit1 R0-a: Dialogue::_doActions 0x67FAD0, LOG ONLY */
     coop::InstallWorldGen();
     coop::InstallKapi();       /* per-race rules: the equip check and the two XP hooks, kenshi_api.cfg read */
+    coop::InstallTips();       /* the mod's tips in Kenshi's tutorial list: the list's removal of a row */
     coop::InstallTeamMap();    /* T-930: the world map window's frame 0x49AC50 - teammates' characters as dots on the map */
     logHookCounts();   /* mig1: every install above went through coop::AddHook (hooks.cpp, our own MinHook) */
     LARGE_INTEGER t1;

@@ -71,8 +71,66 @@ inline int PickBody(const int* namesHouse, const float* dist2, int n)
     return best;
 }
 
+/* the pieces of a house within a tenth of a row's place, in x and z, when none stands at its exact key: which is the row's own? A key's height
+   can change by any amount over a reload, so the height alone never refuses a player's piece. others[i]: the piece is known under its own
+   key as another one (it is never taken); players[i]: a player owns the live piece; dy10[i]: its height against the row's, in tenths. A
+   piece off the row's own height that no player owns is the house's own furniture: another one too. One left = it is the piece. Several
+   left (the same kind on two floors): the only one at the row's own height, else none is named. */
+const int kPnNone = -1, kPnUnsure = -2;
+const long kPnLevel10 = 15;   /* heights this near are one floor */
+inline int PickNear(const int* others, const int* players, const long* dy10, int n)
+{
+    int one = kPnNone, level = kPnNone, left = 0, levels = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const int atLevel = (dy10[i] <= kPnLevel10 && dy10[i] >= -kPnLevel10) ? 1 : 0;
+        if (others[i] != 0 || (atLevel == 0 && players[i] == 0)) continue;
+        ++left; one = i;
+        if (atLevel != 0) { ++levels; level = i; }
+    }
+    if (left <= 1) return one;
+    return levels == 1 ? level : kPnUnsure;
+}
+
+/* A TURRET ON A HOUSE'S GROUND FLOOR comes back from the save lower than it was built, and a piece's key holds its height: the key its body
+   gives after a load is another one than the name its records have. One body = one name.
+   At the scan of a loaded area, for a turret whose own key has no row: ownKnown = the world has this very key as a piece of this game (or
+   says it was taken down); bodies = the turrets of its record at its spot (x and z within a tenth) on that floor, itself among them;
+   names / gone = this game's other names there that stand, and those taken down whose removal is still kept. */
+const int kTsOwn    = 0;   /* it goes under its own key */
+const int kTsPlaced = 1;   /* it is the one piece named there: it goes under that name */
+const int kTsGone   = 2;   /* it is an older save's copy of the one taken down there */
+inline int TurretScanName(int ownKnown, int bodies, int names, int gone)
+{
+    if (ownKnown != 0 || bodies != 1) return kTsOwn;
+    if (names != 0) return names == 1 ? kTsPlaced : kTsOwn;
+    return gone == 1 ? kTsGone : kTsOwn;
+}
+/* At the restore of a name whose spot holds such a turret. sameKey: the body's own key is the restored name. holder: whose row holds the
+   body now. bodyKnown: the world has the body's own key as a piece of this game. placeThis / placeOther: the placement numbers of the
+   restored name and of the other one (0 = not known); two different numbers are two pieces. A name the world does not have yet gives
+   way to the placed one; of two names the world has, the body's own key stays, because by it the other games tell that the ended name's
+   removal is not the turret's. */
+const int kThNone = 0, kThThis = 1, kThBody = 2, kThOther = 3;   /* no row, the restored name's, the row at the body's own key, a third name's */
+const int kTwNone       = 0;   /* one name: the restore goes on */
+const int kTwDropBody   = 1;   /* the row at the body's own key goes, nothing of it was shared: the restore goes on and takes the body */
+const int kTwEndThis    = 2;   /* the restored name ends */
+const int kTwEndOther   = 3;   /* the name that holds the body ends: the restore goes on and takes the body */
+inline int TurretTwin(int bodies, int sameKey, int holder, int bodyKnown, unsigned int placeThis, unsigned int placeOther)
+{
+    if (bodies != 1 || (placeThis != 0u && placeOther != 0u && placeThis != placeOther)) return kTwNone;
+    if (sameKey != 0) return holder == kThOther ? kTwEndOther : kTwNone;
+    if (bodyKnown != 0 || holder == kThOther) return kTwEndThis;
+    return holder == kThBody ? kTwDropBody : kTwNone;
+}
+
 /* the 'outside' flag of a row: a set one is kept, and the live piece's sets it */
 inline int OutsideOf(int rowOutside, int liveOutside) { return (rowOutside != 0 || liveOutside != 0) ? 1 : 0; }
+
+/* the 'outside' flag a piece is made with when no placing of a player says it (a test lever, another player's kept piece): the house's own
+   answer, as the game's placing asks it - a ruin shows its furniture at once, because its inside is never opened. read 0 = the house could
+   not be asked: not outside */
+inline int MadeOutside(int read, int ruin) { return (read != 0 && ruin != 0) ? 1 : 0; }
 
 }   /* namespace houserow */
 #endif

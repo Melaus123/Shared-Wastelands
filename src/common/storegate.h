@@ -16,8 +16,9 @@
 // joined - HELLO (an admitted HELLO reads the whole folder for the opening push) and PROFILES (NEW and DELETE rewrite
 // profiles.txt). Generous: a full allowance of kHelloBurst / kProfilesBurst, refilled at kHelloPerSec / kProfilesPerSec.
 // HOW LONG: a record's files leave the folder by moving into <world>\recycle\ named
-// "<unix seconds>_<process id>_<n>_<file name>"; RecyclePrune keeps them kRecycleKeepSec and at most kRecycleKeepBytes, oldest
-// first out (the server prunes at start and once an hour).
+// "<unix seconds>_<process id>_<n>_<file name>", a deleted profile's records folder whole under a name of the same form; RecyclePrune
+// keeps them kRecycleKeepSec and at most kRecycleKeepBytes, oldest first out (the server prunes at start and once an hour,
+// recyclesweep.h).
 #include <string>
 #include <vector>
 #include <cstring>
@@ -103,7 +104,7 @@ inline std::string RecycleName(long long unixSec, unsigned long pid, unsigned lo
     char b[80]; sprintf(b, "%lld_%lu_%llu_", unixSec, pid, n);
     return std::string(b) + fileName;
 }
-// the moved-at seconds in a recycle file name; -1 = not a name RecycleName made
+// the moved-at seconds in a recycle file name; -1 = not a name RecycleName made (a folder's: recyclesweep.h FolderStampOf)
 inline long long RecycleStampOf(const std::string& name)
 {
     size_t i = 0; long long v = 0;

@@ -13,8 +13,10 @@
 //   DRAW   the engine's own kind and spot become this game's proposal: the spot picker hands the engine (0,0,0) so nothing is built,
 //          later regions are skipped (the kind picker hands out none), and the proposal goes out on the main thread (single player:
 //          answered here, accepted - there is no other game).
-//   BUILD  an accepted camp is built by the next pass: the kind picker hands out the camp's kind in the camp's region only (none in any
-//          other), the spot picker hands out the camp's spot, and the engine's own build, town-list entry and furniture step run. The
+//   BUILD  a camp of the list this game has not built waits (g_cpWaitCamps, campgame.h WaitList). The engine asks the kind picker only
+//          for a region with a loaded cell and room under its limit; for a region with a waiting camp the picker hands out that camp's
+//          kind (campgame.h CampWaitPick), the spot picker its spot, and the engine's own build, town-list entry and furniture step
+//          run. The pass returns after one camp, so a region's waiting camps are built one a pass; every other region draws as above. The
 //          build's answer is the engine's own: what 0x582970 returned (the outermost call on the pass's thread). Only the pass's own
 //          picker calls follow the rule (campgame.h CampKindAnswer): the build's own calls inside 0x582970 (the camp's material) are the
 //          engine's.
@@ -23,8 +25,10 @@
 //          count / +0x90 array - the list the engine's cell check 0x8F46E0 walks; each camp's region at Town+0x1A0, decomp_927ba0;
 //          its position by vt+0x40): for the SEED (owner 1376 - the world has no list: this game's camps become it; a single-player
 //          game's own list) or for the MATCH (owner 1376 - a camp not on the list is removed, a list camp this game lacks is built).
-// THE VIEW RULE ON EVERY GAME (part 7, campgame.h CampNearView): a BUILD whose spot is within the engine's own distance of THIS game's
-// view point withholds the spot and waits (CampTakeViewRetry) - every game applies the engine's rule to its own real view point.
+// THE VIEW RULE ON EVERY GAME (part 7, campgame.h CampNearView): a waiting camp whose spot is within the engine's own distance of THIS
+// game's view point is not handed out and goes on waiting - every game applies the engine's rule to its own real view point.
+// THE FILL OF A CAMP BUILT LATE (campgame.h CampFillHold): its groups may be here already; until the main thread gave them the camp as
+// their home, towngen.cpp's creation gate holds the camp's new people back (CampFillHeld).
 // REMOVAL (part 3): the engine's own road for a camp (its cell check 0x8F5100: Nest vt+0x208, then TownDestroy 0x92A4F0, which takes the
 // camp off its region's camp count and the town lists and frees nothing - decomp_92a4f0), on the main thread, only while no camp pass
 // runs (g_cpPassMx, tried - never waited on), only for a camp still the one the scan read (CampRemoveStill), and only while its area is
@@ -52,13 +56,13 @@
 #include <intrin.h>                /* _ReturnAddress: who called TownDestroy */
 #include "../common/campwire.h"
 #include "../common/campgame.h"
+#include "../common/townpop.h"    /* MakeTownPopId: a camp as a home town's id */
 #include "../common/camplaid.h"   /* T-1429 camp note design: the step's key and decision, the camp note, the camp pieces record */
 #include "../common/squadorigin.h"   /* kLoadAgeUnknown: the world has not run yet */
 #include <Windows.h>
 #include <stdint.h>
 #include <cmath>
 #include <cstring>
-#include <deque>
 #include <map>
 #include <set>
 #include <sstream>
@@ -68,9 +72,10 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+namespace coop { void CopyTownListChanged(); }   /* items.h */
 static swlogbudget::Gate s_rlCfLoadStarts;   /* [CAMP] load start area */
 
-namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); std::string CtxCampHomeToken(); }   /* spawn.cpp (spawn.h): the groups owed their home camp */
+namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); void CampHomeGone(const std::string& campKey); void CampHomesOffList(); void CampOwedKeysChanged(); std::string CtxCampHomeToken(); }   /* spawn.cpp (spawn.h): the groups owed their home camp */
 namespace coop { int ObjectPositionKey(void* obj, char* out, int cap, const char* suffix, int countIt, int podPos); }   /* items.cpp (items.h): the one position-key builder - a nest building's key (T-1429 design b) */
 namespace coop { std::string GroundAroundSay(float x, float z, float r, int sx, int sy, int maxKeys, int* n); }
 namespace coop { void GroundDiffDue(int sx, int sy, int reason); }   /* items.cpp (items.h): the holder's shared-ground compare asked for an area (any thread) */
@@ -136,6 +141,7 @@ struct ClKeep { int haveAcc; camplaid::CampLaidRec acc; int inflight; long long 
                 ClKeep() : haveAcc(0), inflight(0), stamp(0), floorGen(0), waitHolder(0), haveSent(0), hiSent(0) {} };   /* F1627 item 4: out = every write still out, by its generation (inflight = any); hiSent = the highest sent (never reused) */   /* F1617 item 4: waitHolder ends at the world server's HELD (no timer) */
 std::map<std::string, ClKeep> g_clMark;
 std::map<std::string, std::map<std::string, std::vector<camplaid::CampPiece> > > g_clToWrite;
+long long g_clLinkLost = 0;   /* writes out when their link went */
 std::set<std::string> g_clApplyDue;   /* T-1429 F1671: the SQUARES due an apply, each named by its camplaid id (a read of the square, a record with pieces in it arriving) */
 std::map<int, std::set<std::string> > g_clSqIdx;   /* T-1429 F1671: square (x * 64 + y) -> the camp pieces records with pieces in it (camplaid.h CampLaidIndexAdd; built as records arrive) */
 long long g_csApplied = 0, g_csMade = 0, g_csMadeAway = 0, g_csDup = 0, g_csFail = 0, g_csSkipNote = 0, g_csWaitOwn = 0, g_csNoted = 0;   /* T-1429 F1671: the per-square apply (campSquare token) */
@@ -169,7 +175,7 @@ std::map<std::string, long> g_cnReadGen;   /* T-1429 F1617 item 1: each area's f
    (town, template record, point as handed to the engine, building), its key, its area and the area read it belongs to - run later through
    the engine's own step at the event that makes this game the area's camp layer (the world server's HELD, a late answer naming this game),
    dropped when its key arrives (the note, the record), its town is destroyed or the area is read again. MAIN THREAD. */
-struct CkStep { void* town; void* rec; float pt[4]; unsigned long long hand; std::string key, zone, id; long readGen; long useq; int loose; DWORD askedAt; };   /* F1627 item 3: useq = the area's unload count when kept */
+struct CkStep { void* town; void* rec; float pt[4]; unsigned long long hand; std::string key, zone, id; long readGen; long useq; int loose; DWORD askedAt; int waitNames; };   /* F1627 item 3: useq = the area's unload count when kept; waitNames 1 = held until this game's camps are named (CpNameCamps) */
 std::map<std::string, std::vector<CkStep> > g_ckKept;   /* zone -> kept steps */
 /* CkStep.loose 1 = kept for its loose items only (camplaid.h CampLooseKeep): its key is in the area's camp pieces record, so its pieces come
    from there; askedAt = when CampLooseDecide last had to wait (0 = not yet). g_ckLooseMade: zone -> the keys whose loose items a step of this
@@ -183,7 +189,7 @@ struct CpUnsaved { std::string zone; void* gd; float p[3]; long useq; CpUnsaved(
 std::map<void*, CpUnsaved> g_cpUnsaved;
 long long g_ckDropUnload = 0, g_cfUnsavedStale = 0, g_cfUnsavedUnload = 0, g_cfReadNowLayer = 0, g_cfWritePiped = 0;   /* F1622 */
 long long g_ckKeptN = 0, g_ckRun = 0, g_ckDropKey = 0, g_ckDropGone = 0, g_ckDropRead = 0, g_ckHeldIn = 0, g_cfUnbuilt = 0, g_cfUnbuiltPieces = 0, g_cfDup = 0, g_cfWaitEnded = 0;
-void* g_cpDupBuf[4096];   /* F1617 item 6: the apply's duplicate walk (MAIN THREAD) */
+coop::BuildingList g_cpDupBuf;   /* F1617 item 6: the apply's duplicate walk (MAIN THREAD) */
 /* T-1429 re-check fold F1627 item 3: EVERY UNLOAD OF AN AREA is taken from the engine's own unload hook (items.cpp detour_zoneDeactivate)
    on every road - main thread or not, inside the area update or not: the area's unload count rises (any thread, interlocked, after the
    unload's own area save; one counter per area, so nothing is capped or dropped) and the main thread takes it (CuDrain): what belongs to
@@ -261,24 +267,26 @@ const size_t kCpGdType = 0x50;    /* GameData -> its type (13 = a town record, d
 const size_t kCpGdSid = 0x58;     /* GameData -> stringID (std::string, VS2010 layout) */
 const int kCpTownType = 13;
 
-struct CpBuild { campl::Camp rec; void* kindGd; CpBuild() : kindGd(0) {} };
-
 /* ---- shared by the main thread and the pass: under g_cpLock ---- */
 CRITICAL_SECTION g_cpLock;
 volatile LONG g_cpLockReady = 0;
-std::deque<CpBuild> g_cpBuildQ;            /* accepted camps waiting for a pass to build them */
+campg::WaitList g_cpWaitCamps;             /* camps of the list this game has not built: each waits for a pass that asks for its region */
+std::map<void*, std::string> g_cpFillTown; /* camps a pass built whose answer the main thread has not read yet, and their list keys (CampFillHeld) */
+volatile LONG g_cpFillN = 0;               /* ... how many (read without the lock: 0 = nothing to ask) */
+std::set<void*> g_cpGoingTown;             /* the camps on the removal queue (CpGoingSet): nobody is made at them */
+volatile LONG g_cpGoingN = 0;              /* ... how many (read without the lock: 0 = nothing to ask) */
+std::set<std::string> g_cpOwedKeys;        /* the list keys of the camps groups here are owed as their home (CampOwedKeysSet) */
 int g_cpWaiting = 0;                       /* this game's proposal waits for its answer */
 std::string g_cpWaitKey;                   /* ... its key */
 int g_cpWaitSent = 0; long g_cpWaitGen = 0;   /* ... it went out on this link generation (0 sent = not yet) */
 int g_cpHaveDrawn = 0; campl::Camp g_cpDrawn;   /* the pass drew this camp; the main thread sends it */
 std::set<std::string> g_cpRegionFull;      /* regions the world server answered "full" for since their last removal */
 int g_cpListComplete = 0; unsigned int g_cpListState = campl::kListNone;   /* the whole list arrived on this link, and its state */
-struct CpDone { campl::Camp rec; int outcome; void* town; int posOk; float x, y, z; std::string groundBefore; };   /* town / position: what the engine built (BUILT only); groundBefore: T-1429 s15, the ground around the spot as the pass began (empty: not read) */
+struct CpDone { campl::Camp rec; int outcome; unsigned int waitedMs; void* town; int posOk; float x, y, z; std::string groundBefore; };   /* waitedMs: from the start of its wait to the build; town / position: what the engine built (BUILT only); groundBefore: T-1429 s15, the ground around the spot as the pass began (empty: not read) */
 std::vector<CpDone> g_cpDoneQ;             /* forced builds' endings, for the main thread */
 long long g_cpPassesSkipped = 0, g_cpPassesAlone = 0, g_cpPassesDraw = 0, g_cpPassesBuild = 0, g_cpStaleDraws = 0;
 long g_cpLoadGen = 0;                      /* world loads begun (CampWorldLoadBegan): a pass that began before one keeps nothing it drew */
-std::deque<CpBuild> g_cpViewWait;          /* part 7: accepted camps whose spot was near this game's view point - tried again (CampTakeViewRetry) */
-int g_cpLastViewRetry = 0;                 /* the last pass retried one of them */
+int g_cpViewHeldNow = 0;                   /* part 7: waiting camps the view rule alone held back in the last pass */
 int g_cpScanDue = campg::kScanNone; long g_cpScanGen = 0;   /* parts 2 / 3: this game's camps are to be read (why, and the link the reason came on) */
 /* one camp read by a SCAN (the town, its kind's record, its kind / region sids, the region's limit, its position) */
 struct CpLive { void* town; void* kindGd; std::string kind, region; int limit; float x, y, z; CpLive() : town(0), kindGd(0), limit(0), x(0), y(0), z(0) {} };
@@ -295,10 +303,12 @@ CRITICAL_SECTION g_cpPassMx;              /* held through each hooked camp pass;
 
 /* ---- the pass's own (its thread only, while g_cpPassTid names it) ---- */
 volatile LONG g_cpPassTid = 0;
-int g_cpMode = campg::kPassSkip;
+int g_cpMayDraw = 0, g_cpStep = campg::kRegionNone;   /* this pass may draw; what the region asked for last gets (campgame.h CampRegionStep) */
 long g_cpPassLoadGen = 0;
-CpBuild g_cpForced;
-int g_cpKindGiven = 0, g_cpSpotGiven = 0, g_cpSpawnSeen = 0, g_cpSpawned = 0, g_cpSpawnDepth = 0, g_cpNearView = 0;
+campg::WaitList g_cpWaitSnap;              /* g_cpWaitCamps as the pass began */
+int g_cpViewOk = 0, g_cpViewHeld = 0; float g_cpViewAt[3] = { 0, 0, 0 }, g_cpViewDist = 0.0f;   /* this game's view point as the pass began */
+campg::WaitCamp g_cpForced; std::string g_cpGroundBefore;   /* the waiting camp handed out, and the ground around its spot just before */
+int g_cpKindGiven = 0, g_cpSpotGiven = 0, g_cpSpawnSeen = 0, g_cpSpawned = 0, g_cpSpawnDepth = 0;
 void* g_cpSpawnTown = 0; int g_cpSpawnPosOk = 0; float g_cpSpawnPos[3] = { 0, 0, 0 };   /* the forced build's camp and its position after the build */
 long long g_cpViewUnread = 0;
 std::set<std::string> g_cpFullSnap;        /* g_cpRegionFull as the pass began */
@@ -308,7 +318,12 @@ long long g_cpDrawUnreadable = 0;
 /* ---- main thread only ---- */
 std::map<std::string, campl::Camp> g_cpList;   /* the world server's list as this game holds it */
 int g_cpInList = 0; unsigned int g_cpBeginCount = 0;
-std::set<std::string> g_cpBuiltHere;       /* keys this game built or queued this world load */
+std::set<std::string> g_cpBuiltHere;       /* keys this game built this world load */
+int g_cpMatched = 0;                       /* this game's camps were matched to the list it holds (campgame.h CampStoredWaits) */
+int g_cpNamed = 0;                         /* this game's camps were named by the list it holds, ahead of that match (CpNameCamps) */
+long long g_cpWaitStarted = 0, g_cpWaitBuilt = 0, g_cpWaitDropped = 0;
+volatile LONG64 g_cpFillHeldN = 0;         /* any thread: creations held back by CampFillHeld for a camp built late */
+volatile LONG64 g_cpGoingHeldN = 0;        /* any thread: ... for a camp on the removal queue */
 long g_cpLinkGenSeen = -1;
 long long g_cpProposed = 0, g_cpAnsweredHere = 0, g_cpAccepted = 0, g_cpOthers = 0, g_cpKnown = 0, g_cpRefused = 0, g_cpRefusedStale = 0, g_cpWaitLost = 0;
 long long g_cpBuilt = 0, g_cpNotBuilt = 0, g_cpNoKind = 0, g_cpMalformed = 0, g_cpLists = 0, g_cpListsIncomplete = 0, g_cpRemoved = 0, g_cpNoLinkDrop = 0;
@@ -316,7 +331,7 @@ int g_cpLoadScanned = 0;                   /* single player: this world load's o
 long g_cpSeededGen = -1;                   /* the link generation this game sent its seed on (-1 = none this world load) */
 struct CpRemove { void* town; void* kindGd; std::string kind; float x, z; int held; };   /* held: its area was loaded here when last tried */
 std::vector<CpRemove> g_cpRemoveQ;         /* part 3: this game's camps the list does not hold, removed while no pass runs and their area is not loaded */
-std::vector<std::string> g_cpMatchBuilds;  /* part 3: list camps this game lacks, queued once the removals are done */
+std::vector<std::string> g_cpMatchBuilds;  /* part 3: list camps this game lacks; they start to wait once the removals are done */
 void* volatile g_cpOwnTown = 0;            /* the camp this game is removing itself (no GONE for it) */
 long long g_cpSeeds = 0, g_cpSeedRecs = 0, g_cpSeedFail = 0, g_cpSeeded = 0, g_cpScans = 0, g_cpRemovedHere = 0, g_cpRemoveChanged = 0, g_cpRemoveFault = 0;
 long long g_cpMatchQueued = 0, g_cpGoneSent = 0, g_cpGoneNoKey = 0, g_cpViewWaits = 0, g_cpRemoveHeld = 0, g_cpRetries = 0, g_cpRetryGaveUp = 0;
@@ -332,7 +347,7 @@ long long g_cpStepLinesCut = 0, g_cpGroundLinesCut = 0;
 const float kCpGroundR = 600.0f;   /* the ground read around a camp's list spot and a furniture step's point (F1369: the eggs lay within ~40 of their nest) */
 struct CpGroundLater { std::string key; float x, z; DWORD due; };   /* GetTickCount: this toolset has no GetTickCount64; compared by difference, so the wrap is safe */
 std::vector<CpGroundLater> g_cpGroundLater;   /* camps BUILT here, their ground read again 30 s after the build (at most 32 waiting) */
-void* g_cpBldBuf[4096];   /* the furniture step line's area walk (MAIN THREAD) */
+coop::BuildingList g_cpBldBuf;   /* the furniture step line's area walk (MAIN THREAD) */
 
 std::string CpN(long long v) { std::ostringstream o; o << v; return o.str(); }
 void CpLog(const std::string& s)
@@ -410,7 +425,7 @@ const size_t kCpTlAllArr = 0x60, kCpTlWild = 0x180F8, kCpTownState = 0xD8; const
 const size_t kCpVtPos = 0x40, kCpVtNestOff = 0x208;   /* RootObject position; Nest vt+0x208 (0x9263A0) - the cell check's call before TownDestroy */
 struct CpScanRow { void* town; void* kindGd; void* regionGd; int limit; float x, y, z; };
 const int kCpScanCap = (int)campl::kCampSeedMax;
-CpScanRow g_cpScanRows[kCpScanCap];        /* the pass's thread only */
+CpScanRow g_cpScanRows[kCpScanCap];        /* under g_cpPassMx: a pass's scan, or the main thread's naming (CpNameCamps) */
 void* CpTownListPod()
 {
     if (kCpTownListRva == 0) return 0;
@@ -506,6 +521,7 @@ int CpRemovePod(void* t, void* kindGd, float x, float z)
         ((CpNestOffFn)((*(void***)t)[kCpVtNestOff / 8]))(t);
         CpDestroyFn d = orig_cpDestroy != 0 ? orig_cpDestroy : (CpDestroyFn)(uintptr_t)coop::AddrAbs(kCpDestroyRva);
         d(tl, t);
+        coop::CopyTownListChanged();   /* the hook above is passed by: no copy keeps this town either */
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
@@ -597,7 +613,7 @@ const float kCpPieceWide = 2000.0f;
 int CpPiecesNear(float px, float pz, float* furthest, std::set<void*>* pieces)
 {
     int trunc = 0;
-    const int n = coop::LoadedBuildings(g_cpBldBuf, 4096, 0, &trunc);
+    const int n = coop::LoadedBuildings(&g_cpBldBuf, 0, &trunc);
     if (n < 0 || trunc != 0) return -1;
     int c = 0; float far2 = 0.0f;
     for (int i = 0; i < n; ++i)
@@ -658,6 +674,11 @@ void CpDrainDestroyed()
         CpLocked l;
         if (g_cpDestroyedQ.empty() && !g_cpDestroyedOver) return;
         d.swap(g_cpDestroyedQ); over = g_cpDestroyedOver; g_cpDestroyedOver = 0;
+        for (size_t i = 0; i < d.size(); ++i) g_cpFillTown.erase(d[i]);
+        ::InterlockedExchange(&g_cpFillN, (LONG)g_cpFillTown.size());
+        if (over) g_cpGoingTown.clear();
+        for (size_t i = 0; i < d.size(); ++i) g_cpGoingTown.erase(d[i]);
+        ::InterlockedExchange(&g_cpGoingN, (LONG)g_cpGoingTown.size());
     }
     if (over) { g_cpDestroyDropped += (long long)g_cpTownOfKey.size(); g_cpTownOfKey.clear(); g_cpKeyOfTown.clear(); }
     else for (size_t i = 0; i < d.size(); ++i) if (g_cpKeyOfTown.find(d[i]) != g_cpKeyOfTown.end()) { CpRegDropTown(d[i]); ++g_cpDestroyDropped; }
@@ -721,6 +742,49 @@ void CpRegAtStep(void* town)
     CpRegDropKey(key); CpRegDropTown(town);
     g_cpTownOfKey[key] = town; g_cpKeyOfTown[town] = key; ++g_cpRegStep;
     if (g_cpRegStep <= 40) DebugLog("[CAMP] camp '" + key + "' named at its furniture step, before this game's camps are matched to the list (regStep=" + CpN(g_cpRegStep) + ", first 40 logged)");
+}
+
+/* the squares waiting for a camp's town are tried again at the next tick: the camps have their list keys now */
+void CpNamesWake()
+{
+    if (g_clWaitTown.empty()) return;
+    g_clApplyDue.insert(g_clWaitTown.begin(), g_clWaitTown.end()); g_clWaitTown.clear();
+}
+/* This game's camps get their list keys as soon as the whole list is here (campgame.h CampNamesState): the engine keeps camps on its camp
+   array alone, so a camp is found by its list key or not at all, and the match (CpMatch) names them only after a later camp pass has read
+   them. The same rule as the match (CampMatchLive); what the list lacks gets no key, and nothing is removed or built here. The groups owed a
+   camp as their home get it at the match. The camp array is read only while no camp pass runs (tried, never waited on: the next lookup or
+   tick asks again). Returns kNames*: kNamesHere = named. MAIN THREAD */
+int CpNameCamps()
+{
+    if (!CpOnMain() || g_cpLockReady == 0) return campg::kNamesNever;
+    int complete = 0; unsigned int state = 0; { CpLocked l; complete = g_cpListComplete; state = g_cpListState; }
+    const int st = campg::CampNamesState(g_cpReady != 0 ? 1 : 0, coop::RoleIsSingle() ? 1 : 0, (g_cpNamed != 0 || g_cpMatched != 0) ? 1 : 0, g_cpInList, complete, state,
+                                         campg::CampScanWorldReady(coop::StoreWorldLoadAgeMs() != sqorigin::kLoadAgeUnknown ? 1 : 0, coop::EngineWritesBlocked() ? 1 : 0));
+    if (st != campg::kNamesNow) return st;
+    if (!::TryEnterCriticalSection(&g_cpPassMx)) return campg::kNamesWait;
+    CpDrainDestroyed();
+    long long noRegion = 0, notTown = 0;
+    std::vector<CpLive> live;
+    const int n = CpScanPod(g_cpScanRows, kCpScanCap, &noRegion);
+    if (n >= 0) CpRowsToLive(g_cpScanRows, n, &live, &notTown);
+    ::LeaveCriticalSection(&g_cpPassMx);
+    if (n == -1) return campg::kNamesWait;   /* the camp array did not read */
+    g_cpNamed = 1;                           /* more camps than a list may hold (-2): none is named, and no later read would differ */
+    std::vector<campg::LiveCamp> lc(live.size());
+    for (size_t i = 0; i < live.size(); ++i) { lc[i].kind = live[i].kind; lc[i].x = live[i].x; lc[i].z = live[i].z; }
+    std::vector<std::string> toBuild, liveKey; std::vector<size_t> toRemove;
+    campg::CampMatchLive(g_cpList, lc, &toBuild, &toRemove, &liveKey);
+    long long named = 0;
+    for (size_t i = 0; i < live.size(); ++i)
+    {
+        if (liveKey[i].empty()) continue;
+        CpRegDropKey(liveKey[i]); CpRegDropTown(live[i].town);
+        g_cpTownOfKey[liveKey[i]] = live[i].town; g_cpKeyOfTown[live[i].town] = liveKey[i]; ++named;
+    }
+    DebugLog("[CAMP] this game's camps named by the world's list ahead of their match: " + CpN(named) + " of " + CpN((long long)live.size()) + " (the list holds " + CpN((long long)g_cpList.size()) + "; not read: " + CpN(noRegion) + " without a region, " + CpN(notTown) + " no town)");
+    CpNamesWake();
+    return campg::kNamesHere;
 }
 
 /* ---- T-1429 design b (camplaid.h): the step's key, the spawn queue, the mark ---- */
@@ -927,10 +991,12 @@ void* CpTownOfPosKeyAll(const std::string& tp)
     return t;
 }
 /* the town a key's town part names here: a list camp by its CampKey, any other by its position key over the engine's every-town list; 0 = none.
-   T-1429 F1645 (3): the form is told by its real shape (camplaid.h CampTownKeyForm), not by an '@' (both forms hold one) */
+   T-1429 F1645 (3): the form is told by its real shape (camplaid.h CampTownKeyForm), not by an '@' (both forms hold one). Every road that
+   looks a camp up by a key comes here, so the camps are named here first when the list is whole (CpNameCamps). */
 void* CpTownOfKeyPart(const std::string& tp)
 {
     const int form = camplaid::CampTownKeyForm(tp);   /* F1645 (3): both forms hold '@' - told apart by their real shape */
+    if (form != camplaid::kTownKeyNone) CpNameCamps();
     if (form == camplaid::kTownKeyList) return coop::CampTownOfListKey(tp);
     if (form != camplaid::kTownKeyPosition) return 0;
     std::string lk;   /* a list camp keyed by its position (its step ran before the list was here): this game's camp of that list key */
@@ -949,7 +1015,7 @@ void* CpNestOfKeyPart(const std::string& bk, int sx, int sy)
         const int qx = sx + (d == 0 ? 0 : ((d - 1) % 3) - 1), qy = sy + (d == 0 ? 0 : ((d - 1) / 3) - 1);
         if (d == 5 || qx < 0 || qx > 63 || qy < 0 || qy > 63) continue;   /* d 5 is (0, 0) again */
         int trunc = 0;
-        const int n = coop::LoadedBuildingsInSector(qx, qy, g_cpBldBuf, 4096, &trunc);
+        const int n = coop::LoadedBuildingsInSector(qx, qy, &g_cpBldBuf, &trunc);
         for (int i = 0; i < n; ++i)
         {
             char k[200]; k[0] = 0;
@@ -964,7 +1030,7 @@ void CpLoadedOfSector(int sx, int sy, std::vector<CpLoadedB>* out)
 {
     out->clear();
     int trunc = 0;
-    const int n = coop::LoadedBuildingsInSector(sx, sy, g_cpDupBuf, 4096, &trunc);
+    const int n = coop::LoadedBuildingsInSector(sx, sy, &g_cpDupBuf, &trunc);
     for (int i = 0; i < n; ++i)
     {
         void* gd = 0; char sid[camplaid::kClSidMax + 1]; CpLoadedB b;
@@ -1055,7 +1121,7 @@ int CpLoadedObjOfSector(int sx, int sy, std::vector<CpLoadedO>* out)   /* 1 = th
 {
     out->clear();
     int trunc = 0;
-    const int n = coop::LoadedBuildingsInSector(sx, sy, g_cpDupBuf, 4096, &trunc);
+    const int n = coop::LoadedBuildingsInSector(sx, sy, &g_cpDupBuf, &trunc);
     const int cut = (n < 0 || trunc != 0) ? 1 : 0;
     for (int i = 0; i < n; ++i)
     {
@@ -1432,7 +1498,7 @@ std::string CkKeep(void* town, void* rec, const float* xyz, const float* pt, uns
     std::vector<CkStep>& v = g_ckKept[zone];
     if (loose != 0) for (size_t i = 0; i < v.size(); ++i) if (camplaid::CampLaidKeySame(v[i].key, key)) v[i].loose = 1;
     for (size_t i = 0; i < v.size(); ++i) if (camplaid::CampLaidKeySame(v[i].key, key)) return " - KEPT already (its key once)";
-    CkStep s; s.town = town; s.rec = rec; s.pt[0] = xyz[0]; s.pt[1] = xyz[1]; s.pt[2] = xyz[2]; CpPt4Pod(pt, &s.pt[3]); s.hand = hand; s.key = key; s.zone = zone; s.id = id; s.readGen = CnReadGenOf(zone); s.loose = loose; s.askedAt = 0;
+    CkStep s; s.town = town; s.rec = rec; s.pt[0] = xyz[0]; s.pt[1] = xyz[1]; s.pt[2] = xyz[2]; CpPt4Pod(pt, &s.pt[3]); s.hand = hand; s.key = key; s.zone = zone; s.id = id; s.readGen = CnReadGenOf(zone); s.loose = loose; s.askedAt = 0; s.waitNames = 0;
     { int kx = -1, ky = -1; s.useq = CpZoneXY(zone, &kx, &ky) ? CuSeqOf(kx, ky) : 0; }   /* F1627 item 3: ends at the area's next unload */
     v.push_back(s); ++g_ckKeptN;
     if (loose != 0) { ++g_ckLooseKept; return " - KEPT for its loose items only: made when this game is the area's holder and knows of none there (looseKept=" + CpN(g_ckLooseKept) + ")"; }
@@ -1497,19 +1563,28 @@ void CpLooseNote(void* town, const float* at, int firstLoad)
     if (n > 0) ++g_cfLooseNoted;
     for (int k = 0; k < n; ++k) coop::GroundCampLaid(areas[k] / 64, areas[k] % 64, tw, areas[k] == ts.x * 64 + ts.y ? 1 : 0);
 }
-/* 1 = a kept step of `zone` is to be decided at this tick: one that lays, or a loose-only one not asked in the last second */
+/* 1 = a kept step of `zone` is to be decided at this tick: one that lays (one held for the camps' names: once they are named), or a
+   loose-only one not asked in the last second */
 int CkDue(const std::string& zone)
 {
+    const int names = CpNameCamps();   /* first: it may end kept steps of destroyed towns */
     const std::map<std::string, std::vector<CkStep> >::const_iterator z = g_ckKept.find(zone);
     const DWORD now = ::GetTickCount();
-    if (z != g_ckKept.end()) for (size_t i = 0; i < z->second.size(); ++i) if (z->second[i].loose == 0 || z->second[i].askedAt == 0 || now - z->second[i].askedAt >= 1000) return 1;
+    if (z != g_ckKept.end()) for (size_t i = 0; i < z->second.size(); ++i)
+    {
+        const CkStep& s = z->second[i];
+        if (s.loose == 0) { if (s.waitNames == 0 || names != campg::kNamesWait) return 1; }
+        else if (s.askedAt == 0 || now - s.askedAt >= 1000) return 1;
+    }
     return 0;
 }
 /* F1617 item 1: the event that makes this game the area's camp layer - every kept step of `zone` is decided (camplaid.h CampKeptDecide) and
    run through the engine's own step with its kept arguments when its key is neither in the note nor in the record and its town and
-   building are the same live objects (each found on the engine's lists by its position key, the very pointer kept). MAIN THREAD. */
+   building are the same live objects (each found on the engine's lists by its position key, the very pointer kept). A step whose town is not
+   found while this game's camps have no list keys yet stays kept until they have (CpNameCamps). MAIN THREAD. */
 void CkRunArea(const std::string& zone, const char* why, int needHold)
 {
+    CpDrainDestroyed();   /* first: a kept step whose town the engine destroyed ends here */
     std::map<std::string, std::vector<CkStep> >::iterator z = g_ckKept.find(zone);
     if (z == g_ckKept.end() || orig_cpDebris == 0) return;
     if (needHold != 0 && !coop::RoleIsSingle() && coop::StoreCampLinkUp())
@@ -1524,21 +1599,27 @@ void CkRunArea(const std::string& zone, const char* why, int needHold)
         }
     }
     std::vector<CkStep> v; v.swap(z->second); g_ckKept.erase(z);
-    std::vector<CkStep> waits;   /* loose-only steps that stay kept */
+    std::vector<CkStep> waits;   /* the steps that stay kept: loose-only ones, and those held for the camps' names */
     std::set<std::string> note;
     if (g_cnLockReady != 0) { CnLocked l; const std::map<std::string, std::set<std::string> >::const_iterator nt = g_cnNote.find(zone); if (nt != g_cnNote.end()) note = nt->second; }
     const int single = coop::RoleIsSingle() ? 1 : 0, link = coop::StoreCampLinkUp() ? 1 : 0;
+    const int names = CpNameCamps();   /* read before the lookups: camps named only during a lookup are found at the next tick */
     for (size_t i = 0; i < v.size(); ++i)
     {
-        const CkStep& s = v[i];
+        CkStep& s = v[i];
+        void* const townNow = CpTownOfKeyPart(camplaid::CampLaidKeyTown(s.key));
+        const int townSame = townNow == s.town ? 1 : 0;
+        if (townSame != 0)
+        {   /* a camp named since its step was held: the step has the camp's list key from here on */
+            const std::map<void*, std::string>::const_iterator lk = g_cpKeyOfTown.find(s.town);
+            if (lk != g_cpKeyOfTown.end() && CpRegStill(s.town, lk->second)) s.key = camplaid::CampLaidKeyListed(s.key, lk->second);
+        }
         const std::map<std::string, ClKeep>::const_iterator m = g_clMark.find(s.id);
         const int inRec = (m != g_clMark.end() && m->second.haveAcc && camplaid::CampLaidFind(m->second.acc, s.key) >= 0) ? 1 : 0;
         int sx = -1, sy = -1; camplaid::CampLaidIdParse(s.id, &sx, &sy);
-        void* const townNow = CpTownOfKeyPart(camplaid::CampLaidKeyTown(s.key));
-        const int townSame = townNow == s.town ? 1 : 0;
         const std::string bk = camplaid::CampLaidKeyBuilding(s.key);
         const int bldSame = (s.hand == 0 && bk.empty()) ? 1 : (s.hand != 0 && !bk.empty() && CpNestOfKeyPart(bk, sx, sy) == (void*)(uintptr_t)s.hand) ? 1 : 0;
-        const int d = camplaid::CampKeptDecide(camplaid::CampNoteHas(note, s.key), inRec, townSame, bldSame);
+        const int d = camplaid::CampKeptDecide(camplaid::CampNoteHas(note, s.key), inRec, townSame, bldSame, (townNow == 0 && names == campg::kNamesWait) ? 1 : 0);
         unsigned char* firstAt = 0; int firstLoad = -1;   /* read only: a kept step runs on the area's real first-load byte */
         if (townSame == 0 || CpFirstLoadPod(s.town, &firstAt, &firstLoad) == 0) firstLoad = -1;
         const int loose = (s.loose != 0 || d == camplaid::kKeptDropKeyHere) ? 1 : 0;   /* the key is here: only its loose items are left to decide */
@@ -1559,6 +1640,13 @@ void CkRunArea(const std::string& zone, const char* why, int needHold)
                 CpKeepSay("kept step key=" + s.key + " area " + zone + " (loose items only) at " + why + ": " + camplaid::CampLooseName(ld) + " (looseEnded=" + CpN(g_ckLooseEnded) + ")");
                 continue;
             }
+        }
+        else if (d == camplaid::kKeptWaitNames)
+        {
+            if (s.waitNames == 0) CpKeepSay("kept step key=" + s.key + " area " + zone + " at " + why + ": " + camplaid::CampKeptName(d) + " - decided once they are, or ended with the area's unload");
+            s.waitNames = 1;
+            waits.push_back(s);
+            continue;
         }
         else if (d != camplaid::kKeptRun)
         {
@@ -1641,40 +1729,39 @@ void CuDrain()
 
 /* ---- the hooks ---- */
 /* The kind picker. Every call but the pass's own (campgame.h CampKindAnswer: another thread, a call inside the camp's build - its
-   material - or another record type): the engine's own. In a BUILD pass: the forced camp's kind in its region only, none anywhere else
-   (the engine skips a region with no kind). In a DRAW pass: none once a camp was drawn, none in a region the world server answered
-   "full" for, else the engine's own pick, remembered with its region's key. */
+   material - or another record type): the engine's own. The engine asks it only for a region with a loaded cell and room under its
+   limit. A region with a waiting camp gets that camp's kind; else, where this pass may draw, the engine's own pick, remembered with its
+   region's key - none once a camp was drawn or built, none in a region the world server answered "full" for. */
 void* detour_cpKind(void* factory, void* gd, void* listName, unsigned long long type, unsigned long long p5)
 {
     if (campg::CampKindAnswer(CpInPass() ? 1 : 0, g_cpSpawnDepth, (int)(unsigned int)(type & 0xFFFFFFFFull), kCpTownType) == campg::kKindEngine) return orig_cpKind(factory, gd, listName, type, p5);
     char rsid[campl::kCampStrMax + 1];
-    if (g_cpMode == campg::kPassBuild)
+    g_cpStep = campg::kRegionNone;
+    if (g_cpKindGiven) return 0;
+    if (!CpSidPod(gd, rsid, (int)sizeof rsid)) { if (g_cpMayDraw && !g_cpDrawDone) ++g_cpDrawUnreadable; return 0; }
+    int held = 0;
+    const std::string pick = campg::CampWaitPick(g_cpWaitSnap, rsid, g_cpViewOk, g_cpViewAt, g_cpViewDist, &held);
+    g_cpViewHeld += held;
+    g_cpStep = campg::CampRegionStep(g_cpKindGiven, pick.empty() ? 0 : 1, g_cpMayDraw, g_cpDrawDone, g_cpFullSnap.find(rsid) != g_cpFullSnap.end() ? 1 : 0);
+    if (g_cpStep == campg::kRegionBuild)
     {
-        if (g_cpKindGiven || !CpSidPod(gd, rsid, (int)sizeof rsid) || g_cpForced.rec.region != rsid) return 0;
-        g_cpKindGiven = 1;
+        g_cpForced = g_cpWaitSnap[pick]; g_cpKindGiven = 1;
+        g_cpGroundBefore = CpOnMain() ? coop::GroundAroundSay(g_cpForced.rec.x, g_cpForced.rec.z, kCpGroundR, -1, -1, 12, 0) : std::string("not read (the pass ran off the main thread)");
         return g_cpForced.kindGd;
     }
-    if (g_cpDrawDone) return 0;
-    if (!CpSidPod(gd, rsid, (int)sizeof rsid)) { ++g_cpDrawUnreadable; return 0; }
-    if (g_cpFullSnap.find(rsid) != g_cpFullSnap.end()) return 0;
+    if (g_cpStep != campg::kRegionDraw) return 0;
     void* k = orig_cpKind(factory, gd, listName, type, p5);
     g_cpDrawKind = k; g_cpDrawRegion = rsid;
     return k;
 }
-/* The spot picker. In a BUILD pass, after the forced kind: the forced spot. In a DRAW pass: the engine's own spot becomes the proposal
-   and the engine is handed (0,0,0) - it builds nothing and goes on to the next region, where the kind picker hands out none. */
+/* The spot picker. For the waiting camp whose kind was just handed out: its spot. For a draw: the engine's own spot becomes the proposal
+   and the engine is handed (0,0,0) - it builds nothing and goes on to the next region. */
 float* detour_cpSpot(void* region, float* out, void* kind)
 {
     if (!CpInPass() || g_cpSpawnDepth != 0) return orig_cpSpot(region, out, kind);
-    if (g_cpMode == campg::kPassBuild)
+    if (g_cpStep == campg::kRegionBuild)
     {
-        out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f;
-        if (!g_cpKindGiven || g_cpSpotGiven || g_cpNearView) return out;
-        const float spot[3] = { g_cpForced.rec.x, g_cpForced.rec.y, g_cpForced.rec.z };
-        float vp[3] = { 0, 0, 0 }, dist = 0.0f;
-        if (!CpViewPod(vp, &dist)) ++g_cpViewUnread;   /* no view point (none to stand near): built */
-        else if (campg::CampNearView(vp, spot, dist)) { g_cpNearView = 1; return out; }   /* part 7: the spot is withheld - the camp waits */
-        out[0] = spot[0]; out[1] = spot[1]; out[2] = spot[2]; g_cpSpotGiven = 1;
+        out[0] = g_cpForced.rec.x; out[1] = g_cpForced.rec.y; out[2] = g_cpForced.rec.z; g_cpSpotGiven = 1;
         return out;
     }
     float* r = orig_cpSpot(region, out, kind);
@@ -1694,8 +1781,9 @@ float* detour_cpSpot(void* region, float* out, void* kind)
     g_cpDrawRec = c;
     return out;
 }
-/* The build. Its outermost call on a BUILD pass's thread after the forced spot is the forced camp's build; its answer is the engine's,
-   and the camp's position is read as the engine reads it right after (the BUILT line compares it with the list's spot). */
+/* The build. Its outermost call on the pass's thread after a waiting camp's spot is that camp's build; its answer is the engine's, and the
+   camp's position is read as the engine reads it right after (the BUILT line compares it with the list's spot). The camp is noted for
+   CampFillHeld here, before the engine's spawner - which runs after the pass, on this thread - can ask for its people. */
 void* detour_cpSpawn(void* self, void* gd, void* pos, unsigned long long p4, void* p5, void* p6, void* p7, void* p8, void* p9,
                      unsigned long long p10, unsigned long long p11, unsigned long long p12)
 {
@@ -1704,10 +1792,11 @@ void* detour_cpSpawn(void* self, void* gd, void* pos, unsigned long long p4, voi
     ++g_cpSpawnDepth;
     void* r = orig_cpSpawn(self, gd, pos, p4, p5, p6, p7, p8, p9, p10, p11, p12);
     --g_cpSpawnDepth;
-    if (outer && g_cpMode == campg::kPassBuild && g_cpSpotGiven && !g_cpSpawnSeen)
+    if (outer && g_cpStep == campg::kRegionBuild && g_cpSpotGiven && !g_cpSpawnSeen)
     {
         g_cpSpawnSeen = 1; g_cpSpawned = r != 0 ? 1 : 0; g_cpSpawnTown = r;
         g_cpSpawnPosOk = (r != 0 && CpPosPod(r, g_cpSpawnPos)) ? 1 : 0;
+        if (r != 0) { CpLocked l; if (g_cpPassLoadGen == g_cpLoadGen) { g_cpFillTown[r] = g_cpForced.rec.key; ::InterlockedExchange(&g_cpFillN, (LONG)g_cpFillTown.size()); } }
     }
     return r;
 }
@@ -1832,7 +1921,7 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
     if (walk)
     {
         sec = coop::SectorOf(eng[0], eng[2]);
-        bld0 = coop::LoadedBuildingsInSector(sec.x, sec.y, g_cpBldBuf, 4096, &trunc); if (trunc != 0) bld0 = -1;
+        bld0 = coop::LoadedBuildingsInSector(sec.x, sec.y, &g_cpBldBuf, &trunc); if (trunc != 0) bld0 = -1;
         coop::GroundAroundSay(eng[0], eng[2], kCpGroundR, -1, -1, 0, &gr0);
     }
     if (stepGate != kLogGateWrite) ++g_cpStepLinesCut;
@@ -1948,7 +2037,7 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
     if (walk)
     {
         trunc = 0;
-        bld1 = coop::LoadedBuildingsInSector(sec.x, sec.y, g_cpBldBuf, 4096, &trunc); if (trunc != 0) bld1 = -1;
+        bld1 = coop::LoadedBuildingsInSector(sec.x, sec.y, &g_cpBldBuf, &trunc); if (trunc != 0) bld1 = -1;
         grSay1 = coop::GroundAroundSay(eng[0], eng[2], kCpGroundR, -1, -1, 8, &gr1);
     }
     char tsid[campl::kCampStrMax + 1], rsid[campl::kCampStrMax + 1]; void* tk = 0; float tp[3] = { 0, 0, 0 };
@@ -1979,17 +2068,15 @@ void detour_cpPass(void* grid)
     int mode = campg::kPassSkip, scanWhy = campg::kScanNone; long scanGen = 0;
     {
         CpLocked l;
-        const int retry = campg::CampTakeViewRetry(g_cpBuildQ.empty() ? 0 : 1, g_cpViewWait.empty() ? 0 : 1, g_cpLastViewRetry);
-        mode = campg::CampPassMode(1, coop::RoleIsSingle() ? 1 : 0, g_cpScanDue != campg::kScanNone ? 1 : 0, (!g_cpBuildQ.empty() || retry) ? 1 : 0, g_cpWaiting, g_cpListComplete, g_cpListState);
+        const int single = coop::RoleIsSingle() ? 1 : 0;
+        mode = campg::CampPassMode(1, single, g_cpScanDue != campg::kScanNone ? 1 : 0, g_cpWaitCamps.empty() ? 0 : 1, g_cpWaiting, g_cpListComplete, g_cpListState);
         g_cpPassLoadGen = g_cpLoadGen;
-        g_cpLastViewRetry = 0;
-        if (mode == campg::kPassBuild)
+        if (mode == campg::kPassBuild || mode == campg::kPassDraw)
         {
-            if (!g_cpBuildQ.empty()) { g_cpForced = g_cpBuildQ.front(); g_cpBuildQ.pop_front(); }
-            else { g_cpForced = g_cpViewWait.front(); g_cpViewWait.pop_front(); g_cpLastViewRetry = 1; }
-            ++g_cpPassesBuild;
+            g_cpMayDraw = campg::CampPassDraws(single, g_cpWaiting, g_cpListComplete, g_cpListState);
+            if (g_cpMayDraw) { g_cpFullSnap = g_cpRegionFull; ++g_cpPassesDraw; }
+            g_cpWaitSnap = g_cpWaitCamps;   /* the pass's own copy: the main thread changes the list while the pass runs */
         }
-        else if (mode == campg::kPassDraw) { g_cpFullSnap = g_cpRegionFull; ++g_cpPassesDraw; }
         else if (mode == campg::kPassScan) { scanWhy = g_cpScanDue; scanGen = g_cpScanGen; }
         else if (mode == campg::kPassSkip) ++g_cpPassesSkipped;
         else ++g_cpPassesAlone;
@@ -2016,30 +2103,34 @@ void detour_cpPass(void* grid)
         g_cpScanOut.swap(live); g_cpScanReady = 1; g_cpScanOutWhy = scanWhy; g_cpScanOutGen = scanGen; g_cpScanOutLoad = g_cpLoadGen; g_cpScanOutWorld = worldGen; g_cpScanScale = scale;
         return;
     }
-    g_cpMode = mode;
-    g_cpKindGiven = 0; g_cpSpotGiven = 0; g_cpSpawnSeen = 0; g_cpSpawned = 0; g_cpSpawnDepth = 0; g_cpNearView = 0;
+    g_cpStep = campg::kRegionNone;
+    g_cpKindGiven = 0; g_cpSpotGiven = 0; g_cpSpawnSeen = 0; g_cpSpawned = 0; g_cpSpawnDepth = 0;
     g_cpSpawnTown = 0; g_cpSpawnPosOk = 0;
     g_cpDrawKind = 0; g_cpDrawRegion.clear(); g_cpDrawDone = 0; g_cpDrawRec = campl::Camp();
-    std::string groundBefore;   /* T-1429 s15 (F1369): the ground around a forced camp's spot as its pass begins */
-    if (mode == campg::kPassBuild)
-        groundBefore = CpOnMain() ? coop::GroundAroundSay(g_cpForced.rec.x, g_cpForced.rec.z, kCpGroundR, -1, -1, 12, 0) : std::string("not read (the pass ran off the main thread)");
+    g_cpForced = campg::WaitCamp(); g_cpGroundBefore.clear();
+    g_cpViewOk = 0; g_cpViewHeld = 0;
+    if (!g_cpWaitSnap.empty()) { g_cpViewOk = CpViewPod(g_cpViewAt, &g_cpViewDist); if (!g_cpViewOk) ++g_cpViewUnread; }   /* no view point (none to stand near): the view rule holds nothing back */
     ::InterlockedExchange(&g_cpPassTid, (LONG)::GetCurrentThreadId());
     orig_cpPass(grid);
     ::InterlockedExchange(&g_cpPassTid, 0);
     CpLocked l;
-    if (mode == campg::kPassBuild)
+    g_cpViewHeldNow = g_cpViewHeld; g_cpViewWaits += g_cpViewHeld;
+    if (g_cpKindGiven)
     {
-        CpDone d; d.rec = g_cpForced.rec; d.outcome = campg::CampBuildOutcome(g_cpKindGiven, g_cpNearView, g_cpSpotGiven, g_cpSpawned);
+        ++g_cpPassesBuild;
+        CpDone d; d.rec = g_cpForced.rec; d.outcome = campg::CampBuildOutcome(g_cpSpotGiven, g_cpSpawned);
+        d.waitedMs = (unsigned int)::GetTickCount() - g_cpForced.since;
         d.town = g_cpSpawnTown; d.posOk = g_cpSpawnPosOk; d.x = g_cpSpawnPos[0]; d.y = g_cpSpawnPos[1]; d.z = g_cpSpawnPos[2];
-        d.groundBefore = groundBefore;
+        d.groundBefore = g_cpGroundBefore;
         if (g_cpPassLoadGen == g_cpLoadGen)
         {
-            if (d.outcome == campg::kBuiltNearView) { g_cpViewWait.push_back(g_cpForced); ++g_cpViewWaits; }   /* part 7: it waits for the view point to leave */
-            else g_cpDoneQ.push_back(d);
+            const campg::WaitList::iterator w = g_cpWaitCamps.find(d.rec.key);
+            if (w != g_cpWaitCamps.end()) w->second.taken = 1;   /* no later pass hands it out before the main thread read this answer */
+            g_cpDoneQ.push_back(d);
         }
-        g_cpForced = CpBuild();
-        return;
+        g_cpForced = campg::WaitCamp();
     }
+    g_cpWaitSnap.clear();
     if (!g_cpDrawRec.key.empty() && g_cpPassLoadGen != g_cpLoadGen) ++g_cpStaleDraws;
     else if (!g_cpDrawRec.key.empty())
     {
@@ -2068,6 +2159,7 @@ void detour_cpDestroy(void* list, void* town)
         }
     }
     orig_cpDestroy(list, town);
+    coop::CopyTownListChanged();   /* T-1301: no copy keeps a town that is off the list */
 }
 
 void CpHook(unsigned long long rva, void* detour, void** orig, const char* what, int* ok)
@@ -2091,7 +2183,7 @@ void CpSendNotBuilt(const std::string& key, unsigned int reason)
     campl::CampMsg m; m.op = campl::kOpNotBuilt; m.reason = reason; m.key = key; CpSend(m);
 }
 
-void CpQueueBuild(const campl::Camp& c, const char* how);
+int CpWaitAdd(const campl::Camp& c, const char* how);
 /* AN ACCEPTED CAMP (a STORED outside a whole list; or, in single player, this game's own proposal answered here). MAIN THREAD. */
 void CpAccepted(const campl::Camp& c, const char* how)
 {
@@ -2104,24 +2196,44 @@ void CpAccepted(const campl::Camp& c, const char* how)
     g_cpList[c.key] = c;
     if (act == campg::kStoredKnown) { ++g_cpKnown; return; }
     if (wasMine) ++g_cpAccepted; else ++g_cpOthers;
-    CpQueueBuild(c, how);
+    if (!campg::CampStoredWaits(wasMine, coop::RoleIsSingle() ? 1 : 0, g_cpMatched)) return;   /* listed: the match to come decides */
+    if (CpWaitAdd(c, how)) CpLog("camp '" + c.key + "' region '" + c.region + "' " + how + " - waits for the engine's camp pass in its region");
 }
-/* a camp of the list queued for the engine's next camp pass (or NOT_BUILT: this game has no such town record). MAIN THREAD. */
-void CpQueueBuild(const campl::Camp& c, const char* how)
+/* may this camp of the list start to wait here (campgame.h CampWaitDecide)? MAIN THREAD */
+int CpWaitAsk(const campl::Camp& c)
 {
-    CpBuild b; b.rec = c; b.kindGd = CpDataBySidPod(&c.kind);
+    int waiting = 0;
+    { CpLocked l; waiting = g_cpWaitCamps.find(c.key) != g_cpWaitCamps.end() ? 1 : 0; }
+    const std::map<std::string, int>::const_iterator t = g_cpBuildTries.find(c.key);
+    return campg::CampWaitDecide(waiting, g_cpBuiltHere.find(c.key) != g_cpBuiltHere.end() ? 1 : 0, t != g_cpBuildTries.end() ? t->second : 0);
+}
+/* a camp of the list this game has not built starts to wait: 1 = it does (0: CpWaitAsk's answer, or NOT_BUILT - this game has no such
+   town record). MAIN THREAD. */
+int CpWaitAdd(const campl::Camp& c, const char* how)
+{
+    if (CpWaitAsk(c) != campg::kWaitStart) return 0;
+    campg::WaitCamp w; w.rec = c; w.kindGd = CpDataBySidPod(&c.kind); w.since = (unsigned int)::GetTickCount();
     int type = 0;
-    if (b.kindGd == 0 || !CpTypePod(b.kindGd, &type) || type != kCpTownType)
+    if (w.kindGd == 0 || !CpTypePod(w.kindGd, &type) || type != kCpTownType)
     {
         ++g_cpNoKind;
         g_cpBuildTries[c.key] = campg::kCampTriesNoKind;   /* never tried again this world load */
         CpLog("camp '" + c.key + "' (" + how + ") NOT BUILT: this game has no town record '" + c.kind + "' - NOT_BUILT sent");
         CpSendNotBuilt(c.key, campl::kNbNoKind);
-        return;
+        return 0;
     }
-    g_cpBuiltHere.insert(c.key);
-    { CpLocked l; g_cpBuildQ.push_back(b); }
-    CpLog("camp '" + c.key + "' region '" + c.region + "' " + how + " - queued for the engine's next camp pass");
+    const std::map<std::string, int>::const_iterator t = g_cpBuildTries.find(c.key);
+    if (t != g_cpBuildTries.end()) w.tries = t->second;
+    ++g_cpWaitStarted;
+    CpLocked l; g_cpWaitCamps[c.key] = w;
+    return 1;
+}
+/* no camp waits any more: the list they came from is no longer held (the link changed, or no whole list is here). A camp a pass has
+   built is left to its answer. MAIN THREAD. */
+void CpWaitEndAll()
+{
+    CpLocked l;
+    g_cpWaitDropped += (long long)campg::CampWaitKeep(&g_cpWaitCamps, std::map<std::string, campl::Camp>());
 }
 
 void CpEndWait(const char* why)
@@ -2182,8 +2294,16 @@ void CpSeed(const std::vector<CpLive>& live, float scale, long gen, int single, 
     CpLog("the world has no camp list: this game's " + CpN((long long)sent) + " camp(s) sent as its seed (" + CpN((long long)live.size()) + " read)");
 }
 
+/* the removal queue's camps as the creation gate reads them (CampFillHeld, any thread): sent on after every change of the queue. MAIN THREAD */
+void CpGoingSet()
+{
+    std::set<void*> s;
+    for (size_t i = 0; i < g_cpRemoveQ.size(); ++i) s.insert(g_cpRemoveQ[i].town);
+    CpLocked l; g_cpGoingTown.swap(s); ::InterlockedExchange(&g_cpGoingN, (LONG)g_cpGoingTown.size());
+}
+
 /* PART 3 - THIS GAME'S CAMPS MADE TO MATCH THE LIST (owner 1376): the camps no list camp names are removed (CpRunRemovals), then the
-   list camps this game lacks are queued for the engine's pass. MAIN THREAD */
+   list camps this game lacks start to wait for the engine's pass in their region. MAIN THREAD */
 void CpMatch(const std::vector<CpLive>& live)
 {
     std::vector<campg::LiveCamp> lc(live.size());
@@ -2191,6 +2311,8 @@ void CpMatch(const std::vector<CpLive>& live)
     std::vector<std::string> toBuild, liveKey; std::vector<size_t> toRemove;
     campg::CampMatchLive(g_cpList, lc, &toBuild, &toRemove, &liveKey);
     g_cpRemoveQ.clear(); g_cpMatchBuilds.clear();
+    g_cpMatched = 1;
+    { CpLocked l; g_cpWaitDropped += (long long)campg::CampWaitKeep(&g_cpWaitCamps, g_cpList); }
     for (size_t i = 0; i < live.size(); ++i) if (!liveKey[i].empty()) CpRegSet(liveKey[i], live[i].town);   /* part 6: this game's camp of each list key */
     for (std::map<std::string, void*>::iterator it = g_cpTownOfKey.begin(); it != g_cpTownOfKey.end(); )
     {
@@ -2198,21 +2320,18 @@ void CpMatch(const std::vector<CpLive>& live)
         g_cpKeyOfTown.erase(it->second); g_cpTownOfKey.erase(it++);
     }
     for (size_t i = 0; i < toRemove.size(); ++i) { const CpLive& l = live[toRemove[i]]; CpRemove r; r.town = l.town; r.kindGd = l.kindGd; r.kind = l.kind; r.x = l.x; r.z = l.z; r.held = 0; g_cpRemoveQ.push_back(r); }
+    CpGoingSet();
     for (size_t i = 0; i < toBuild.size(); ++i)
     {
-        if (g_cpBuiltHere.find(toBuild[i]) != g_cpBuiltHere.end()) continue;
-        const std::map<std::string, int>::const_iterator t = g_cpBuildTries.find(toBuild[i]);
-        const int tries = t != g_cpBuildTries.end() ? t->second : 0;
-        if (!campg::CampRetryBuild(tries)) { ++g_cpRetryGaveUp; continue; }   /* tried its limit this world load */
-        if (tries > 0) ++g_cpRetries;
-        g_cpMatchBuilds.push_back(toBuild[i]);
+        const int ask = CpWaitAsk(g_cpList[toBuild[i]]);
+        if (ask == campg::kWaitGaveUp) ++g_cpRetryGaveUp;   /* the engine refused it its limit of times this world load */
+        if (ask == campg::kWaitStart) g_cpMatchBuilds.push_back(toBuild[i]);
     }
     CpLog("this game's " + CpN((long long)live.size()) + " camp(s) against the list's " + CpN((long long)g_cpList.size()) + ": " + CpN((long long)g_cpRemoveQ.size())
           + " to remove, " + CpN((long long)g_cpMatchBuilds.size()) + " to build");
 }
 /* the removals whose area is not loaded here, while no camp pass runs (tried, never waited on); a camp in a loaded area waits, read
-   again on every tick until its area goes (campgame.h CampRemoveWhen). Then the builds. A removal frees a place in its region: a list
-   camp that ended NOT BUILT is tried again by a new match (CampRetryBuild). MAIN THREAD */
+   again on every tick until its area goes (campgame.h CampRemoveWhen). Then the list camps this game lacks start to wait. MAIN THREAD */
 void CpRunRemovals()
 {
     if (g_cpRemoveQ.empty() && g_cpMatchBuilds.empty()) return;
@@ -2230,7 +2349,6 @@ void CpRunRemovals()
             if (!r.held) { r.held = 1; ++g_cpRemoveHeld; CpLog("camp '" + campl::CampKey(r.kind, r.x, r.z) + "' (not on the world's list) waits: its area is loaded here - removed once the area unloads"); }
             held.push_back(r);
         }
-        int removed = 0;
         if (!now.empty())
         {
             if (!::TryEnterCriticalSection(&g_cpPassMx)) return;   /* a pass runs: the next tick */
@@ -2240,27 +2358,24 @@ void CpRunRemovals()
                 g_cpOwnTown = r.town;
                 const int got = CpRemovePod(r.town, r.kindGd, r.x, r.z);
                 g_cpOwnTown = 0;
-                if (got == 1) { ++g_cpRemovedHere; ++removed; CpRegDropTown(r.town); CpLog("camp '" + campl::CampKey(r.kind, r.x, r.z) + "' REMOVED here: the world's list does not hold it"); }
+                if (got == 1) { ++g_cpRemovedHere; CpRegDropTown(r.town); CpLog("camp '" + campl::CampKey(r.kind, r.x, r.z) + "' REMOVED here: the world's list does not hold it"); }
                 else if (got == 0) ++g_cpRemoveChanged;
                 else { ++g_cpRemoveFault; CpLog("camp '" + campl::CampKey(r.kind, r.x, r.z) + "' NOT removed: the engine's removal faulted or a row is missing"); }
             }
             ::LeaveCriticalSection(&g_cpPassMx);
         }
         g_cpRemoveQ.swap(held);
-        if (removed && !g_cpBuildTries.empty())
-        {
-            int complete = 0; unsigned int state = 0; { CpLocked l; complete = g_cpListComplete; state = g_cpListState; }
-            if (complete && state == (unsigned)campl::kListHere) CpAskScan(campg::kScanMatch, coop::StoreNotebookLinkGen());
-        }
+        if (!now.empty()) CpGoingSet();
     }
+    std::vector<campl::Camp> started;
     for (size_t i = 0; i < g_cpMatchBuilds.size(); ++i)
     {
         const std::map<std::string, campl::Camp>::const_iterator it = g_cpList.find(g_cpMatchBuilds[i]);
-        if (it == g_cpList.end() || g_cpBuiltHere.find(it->first) != g_cpBuiltHere.end()) continue;
-        ++g_cpMatchQueued;
-        CpQueueBuild(it->second, "on the list, not in this game");
+        if (it == g_cpList.end() || !CpWaitAdd(it->second, "on the list, not in this game")) continue;
+        ++g_cpMatchQueued; started.push_back(it->second);
     }
     g_cpMatchBuilds.clear();
+    if (!started.empty()) CpLog(CpN((long long)started.size()) + " listed camp(s) this game lacks wait until the engine's camp pass reaches their region (loaded here, with room): " + campg::CampWaitRegions(started, 8));
 }
 /* PART 4 - camps the engine's cell check removed: GONE for each that is a camp of the list (the world server takes it from the camp's
    area holder only); single player: it leaves the list. MAIN THREAD */
@@ -2277,7 +2392,7 @@ void CpTakeGone(int single, int up)
         ++g_cpGoneSent;
         CpLog("camp '" + key + "' removed by the engine's cell check - " + (single ? "it leaves this game's list" : "GONE sent"));
         CpRegDropKey(key);
-        if (single) { std::map<std::string, campl::Camp>::iterator it = g_cpList.find(key); if (it != g_cpList.end()) { CpLocked l; g_cpRegionFull.erase(it->second.region); } g_cpList.erase(key); continue; }
+        if (single) { std::map<std::string, campl::Camp>::iterator it = g_cpList.find(key); if (it != g_cpList.end()) { CpLocked l; g_cpRegionFull.erase(it->second.region); } coop::CampHomeGone(key); g_cpList.erase(key); continue; }
         campl::CampMsg m; m.op = campl::kOpGone; m.key = key; CpSend(m);
     }
 }
@@ -2460,6 +2575,19 @@ void CampLaidArrive(const std::string& id, const std::vector<char>& bytes)
     }
     ClWriteNow(id);
 }
+/* see camp.h: g_clToWrite keeps the keys, hiSent the generations used */
+void CampLaidLinkNew()
+{
+    for (std::map<std::string, ClKeep>::iterator m = g_clMark.begin(); m != g_clMark.end(); ++m)
+    {
+        const int n = camplaid::CampLaidLinkForget(&m->second.out, &m->second.inflight, &m->second.waitHolder);
+        if (n == 0) continue;
+        g_clLinkLost += n;
+        const std::map<std::string, std::map<std::string, std::vector<camplaid::CampPiece> > >::const_iterator w = g_clToWrite.find(m->first);
+        CpKeepSay("camp pieces write " + m->first + " was not answered before its link went - " + CpN(w != g_clToWrite.end() ? (long long)w->second.size() : 0)
+                  + " keys still to write, sent again at the world server's HELD for the area (linkLost=" + CpN(g_clLinkLost) + ")");
+    }
+}
 void CampLaidEcho(const std::string& id, int hasStamp, long long stamp)
 {
     std::map<std::string, ClKeep>::iterator m = g_clMark.find(id);
@@ -2495,6 +2623,23 @@ void CampLaidRefused(const std::string& id, int reason, unsigned int storedGen, 
                  : keep ? std::string("the stored record comes with the answer - written again on top of it") : "its " + CpN(dropped) + " keys dropped") + "; refused=" + CpN(g_clMarkRefused) + ")");
 }
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `dooronstop camp:<x,y>` (DEV, doors.cpp DoorOnStopTick), MAIN THREAD: one key with no pieces and no camp of its own into the area's camp
+   pieces record, through the pieces writer - nothing is built from it. step 0: is it free to write; 1: write it now; 2: 1 = that write is sent
+   and not answered; 3: the read for `show` (1 = the record kept here has the key). */
+int CampOnStop(int step, int area, std::string* said)
+{
+    const std::string id = camplaid::MakeCampLaidId(area / 64, area % 64), key = camplaid::CampLaidKey("lost write test", "lost write test", "");
+    const std::map<std::string, ClKeep>::const_iterator m = g_clMark.find(id);
+    const int has = (m != g_clMark.end() && m->second.haveAcc && camplaid::CampLaidFind(m->second.acc, key) >= 0) ? 1 : 0;
+    if (step == 1) { g_clToWrite[id][key] = std::vector<camplaid::CampPiece>(); ClWriteNow(id); *said = "its test key written"; return 1; }
+    *said = id + " kept " + (m != g_clMark.end() && m->second.haveAcc ? "gen " + CpN((long long)m->second.acc.generation) + " writer " + CpN((long long)m->second.acc.writerSlot) + " keys " + CpN((long long)m->second.acc.laid.size()) : std::string("none"))
+          + " testKey=" + (has != 0 ? "yes" : "no") + " keysToWrite=" + CpN(g_clToWrite.count(id) != 0 ? (long long)g_clToWrite[id].size() : 0);
+    if (step == 0) return has != 0 ? 0 : 1;
+    if (step == 3) return has;
+    return (m != g_clMark.end() && m->second.inflight != 0 && camplaid::CampLaidFind(m->second.sent, key) >= 0) ? 1 : 0;
+}
+#endif
 /* T-1429 A1: see camp.h */
 void CampAreaSaveBegin() { if (!CpOnMain()) return; g_cpSaveYesMain = 0; g_cpSaveDestroyedMain = 0; g_cpSaveEngineYesMain = 0; g_cpWhySlotMain = 0; g_cpWhyEntryMain = 0; g_cpWhyBothMain = 0; g_cpWhyUnreadMain = 0; }
 void CampAreaSaveEnd(void* content)
@@ -2558,7 +2703,7 @@ void CampArrive(const std::vector<char>& payload)
     switch (m.op)
     {
     case campl::kOpBegin:
-        g_cpList.clear(); g_cpInList = 1; g_cpBeginCount = m.count;
+        g_cpList.clear(); g_cpInList = 1; g_cpBeginCount = m.count; g_cpMatched = 0; g_cpNamed = 0;
         { CpLocked l; g_cpListComplete = 0; g_cpListState = m.flag; }
         return;
     case campl::kOpStored:
@@ -2572,6 +2717,9 @@ void CampArrive(const std::vector<char>& payload)
         unsigned int state = 0;
         { CpLocked l; g_cpListComplete = complete; state = g_cpListState; }
         if (complete) ++g_cpLists; else ++g_cpListsIncomplete;
+        if (complete) coop::CampHomesOffList();   /* a camp that left the world while the list was not here: nobody is owed it */
+        if (complete) coop::CampOwedKeysChanged();   /* a home owed before the list was here names its camp now, and that camp's fill waits for it. Not by a part of the list */
+        if (!complete || state != (unsigned)campl::kListHere) CpWaitEndAll();   /* no match follows that could say which of them the list still holds */
         {
             const long gen = coop::StoreNotebookLinkGen();
             CpAskScan(campg::CampScanWhy(0, 0, complete, state, g_cpSeededGen == gen ? 1 : 0), gen);   /* parts 2 / 3: the seed, or this game's camps made to match */
@@ -2600,7 +2748,8 @@ void CampArrive(const std::vector<char>& payload)
         std::map<std::string, campl::Camp>::iterator it = g_cpList.find(m.key);
         const int held = it != g_cpList.end() ? 1 : 0;
         if (held) { CpLocked l; g_cpRegionFull.erase(it->second.region); }
-        if (held) g_cpList.erase(it);
+        if (held) { coop::CampHomeGone(m.key); g_cpList.erase(it); }   /* first: the groups owed it are found by the list */
+        { CpLocked l; const campg::WaitList::iterator w = g_cpWaitCamps.find(m.key); if (w != g_cpWaitCamps.end() && !w->second.taken) { g_cpWaitCamps.erase(w); ++g_cpWaitDropped; } }
         CpRegDropKey(m.key);
         ++g_cpRemoved;
         if (held)
@@ -2625,10 +2774,12 @@ void CampWorldLoadBegan()
 {
     if (!CpOnMain() || g_cpLockReady == 0) return;
     CpLocked l;
-    g_cpBuildQ.clear(); g_cpDoneQ.clear(); g_cpWaiting = 0; g_cpWaitKey.clear(); g_cpWaitSent = 0; g_cpHaveDrawn = 0;
+    g_cpWaitDropped += (long long)g_cpWaitCamps.size(); g_cpWaitCamps.clear(); g_cpFillTown.clear(); ::InterlockedExchange(&g_cpFillN, 0);
+    g_cpGoingTown.clear(); ::InterlockedExchange(&g_cpGoingN, 0);
+    g_cpDoneQ.clear(); g_cpWaiting = 0; g_cpWaitKey.clear(); g_cpWaitSent = 0; g_cpHaveDrawn = 0;
     g_cpRegionFull.clear(); g_cpListComplete = 0; ++g_cpLoadGen;
-    g_cpList.clear(); g_cpInList = 0; g_cpBuiltHere.clear();
-    g_cpViewWait.clear(); g_cpLastViewRetry = 0; g_cpScanDue = campg::kScanNone; g_cpScanReady = 0; g_cpScanOut.clear(); g_cpGoneQ.clear();
+    g_cpList.clear(); g_cpInList = 0; g_cpBuiltHere.clear(); g_cpMatched = 0; g_cpNamed = 0;
+    g_cpViewHeldNow = 0; g_cpScanDue = campg::kScanNone; g_cpScanReady = 0; g_cpScanOut.clear(); g_cpGoneQ.clear();
     g_cpRemoveQ.clear(); g_cpMatchBuilds.clear(); g_cpLoadScanned = 0; g_cpSeededGen = -1;
     g_cpScanOver = 0; g_cpOverLogged = 0; g_cpBuildTries.clear(); g_cpTownOfKey.clear(); g_cpKeyOfTown.clear();
     g_cpDestroyedQ.clear(); g_cpDestroyedOver = 0;
@@ -2640,11 +2791,13 @@ void CampWorldTeardown()
     g_cpTownOfKey.clear(); g_cpKeyOfTown.clear();   /* this game's camps by key name the world that is going */
     g_cpGroundLater.clear();   /* T-1429 s15: their spots belong to the world that is going */
     g_cpRemoveQ.clear(); g_cpMatchBuilds.clear();   /* ... and so do the removals and the builds a match queued */
+    CpGoingSet();
     g_clMark.clear(); g_clToWrite.clear(); g_clApplyDue.clear(); g_clSqIdx.clear(); g_clWaitTown.clear(); g_clWaitTownSaid.clear(); g_clWaitNest.clear(); g_ciGoneSaid.clear(); g_ciTownStepSeq.clear();
     g_rlDone.clear(); g_rlWait.clear(); g_rlLastSaid.clear(); g_rlRetryDue = 0; g_rlFaultTries.clear(); g_rlGaveUpSaid.clear(); g_rlWaitSq.clear();   /* F1659 N1 / S1: the retry bound and the square index are the world's */   /* F1654 NIT: the line cap starts again with each world */   /* T-1429 F1648: the re-link is the world's */   /* T-1429 camp note design: the camp pieces records and notes are the world's */
     g_ckKept.clear(); g_ckLooseMade.clear(); g_cpUnsaved.clear();   /* F1617: the kept steps and the unsaved pieces name the world that is going */
     if (g_cnLockReady != 0) { CnLocked n; g_cnNote.clear(); g_cnLayerWaiting.clear(); g_cnLayerAtLoad.clear(); g_cnReadSince.clear(); g_cnReadGen.clear(); }
     CpLocked l; g_cpDestroyedQ.clear(); g_cpDestroyedOver = 0;
+    g_cpWaitDropped += (long long)g_cpWaitCamps.size(); g_cpWaitCamps.clear(); g_cpFillTown.clear(); ::InterlockedExchange(&g_cpFillN, 0);
 }
 
 void CampTick()
@@ -2653,6 +2806,7 @@ void CampTick()
     if (g_cpKeepOn != 0 && g_cnLockReady != 0)   /* F1612 item 3: the keep's part runs whenever the keep is on - with or without the camp list rule (g_cpReady) */
     {
         CuDrain();   /* F1627 item 3: the unloads the engine's unload hook counted */   /* T-1429 camp note design: an area read since the last tick - its record is applied once it is loaded here; a record that arrived waits likewise */
+        if (!g_clWaitTown.empty()) CpNameCamps();   /* stored pieces wait for their camp: found once it has its list key */
         std::set<std::string> rs;
         { CnLocked l; rs.swap(g_cnReadSince); }
         if (!rs.empty() && !g_clWaitNest.empty()) { g_clApplyDue.insert(g_clWaitNest.begin(), g_clWaitNest.end()); g_clWaitNest.clear(); }   /* F1753: an area file was read here - its buildings (a nest among them) came with it */
@@ -2749,6 +2903,8 @@ void CampTick()
         g_cpLinkGenSeen = gen;
         g_cpInList = 0;
         g_cpRemoveQ.clear(); g_cpMatchBuilds.clear();   /* a match read against the old link's list is not acted on */
+        CpGoingSet();
+        if (!single) { g_cpMatched = 0; g_cpNamed = 0; CpWaitEndAll(); }   /* the new link's list decides again */
         CpLocked l; g_cpListComplete = 0;   /* a new connection's whole list follows */
         if (!single) { g_cpScanDue = campg::kScanNone; g_cpScanReady = 0; }
     }
@@ -2771,6 +2927,7 @@ void CampTick()
             if (why == campg::kScanSeed) CpSeed(live, scale, sgen, single, sworld);
             else if (why == campg::kScanMatch && !single && sgen == gen) CpMatch(live);
             RlWaitRetry("this game's camps named by their list keys (the seed / match)");   /* T-1429 F1648 */
+            CpNamesWake();
         }
     }
     CpRunRemovals();
@@ -2790,13 +2947,18 @@ void CampTick()
         const CpDone& d = done[i];
         if (d.outcome == campg::kBuiltOk)
         {
-            ++g_cpBuilt; builtAny = 1;
+            { CpLocked l; g_cpWaitCamps.erase(d.rec.key); }
+            ++g_cpBuilt; ++g_cpWaitBuilt; builtAny = 1;
+            g_cpBuiltHere.insert(d.rec.key);
             CpRegSet(d.rec.key, d.town); g_cpBuildTries.erase(d.rec.key);
+            { CpLocked l; g_cpFillTown.erase(d.town); ::InterlockedExchange(&g_cpFillN, (LONG)g_cpFillTown.size()); }   /* its groups have their home: the camp may be filled */
+            if (!single && g_cpMatched && g_cpList.find(d.rec.key) == g_cpList.end()) CpAskScan(campg::kScanMatch, gen);   /* the list dropped it while the pass built it: a new match removes it */
             /* the list's spot against where the engine put the camp (the same on every game when the build takes the spot as given) */
             std::ostringstream o; o.setf(std::ios::fixed); o.precision(2);
             o << "camp '" << d.rec.key << "' BUILT by the engine's camp pass: list spot " << d.rec.x << "," << d.rec.y << "," << d.rec.z;
             if (d.posOk) { const float dx = d.x - d.rec.x, dy = d.y - d.rec.y, dz = d.z - d.rec.z; o << ", built at " << d.x << "," << d.y << "," << d.z << " (off by " << std::sqrt(dx * dx + dy * dy + dz * dz) << ")"; }
             else o << ", its position after the build did not read";
+            o << "; it waited " << (d.waitedMs / 1000u) << " s";
             CpLog(o.str());
             /* T-1429 s15 (F1369: a nest built on the joiner made none of the host's eggs): the ground around the list spot before and after
                the build, and again 30 s later (CampTick) */
@@ -2808,10 +2970,15 @@ void CampTick()
             continue;
         }
         ++g_cpNotBuilt;
-        g_cpBuiltHere.erase(d.rec.key);
         const int tries = ++g_cpBuildTries[d.rec.key];
-        CpLog("camp '" + d.rec.key + "' NOT BUILT: " + (d.outcome == campg::kBuiltRegionNotReached ? "the engine's pass did not reach its region (it holds its limit here, or it is not in the engine's table)" : "the engine refused the build")
-              + " - NOT_BUILT sent" + (campg::CampRetryBuild(tries) ? " (tried again at the next match)" : " (not tried again this world load)"));
+        const int waits = campg::CampRefusedWaits(tries, g_cpList.find(d.rec.key) != g_cpList.end() ? 1 : 0, (single || g_cpMatched) ? 1 : 0);
+        {
+            CpLocked l;
+            const campg::WaitList::iterator w = g_cpWaitCamps.find(d.rec.key);
+            if (w != g_cpWaitCamps.end()) { if (waits) { w->second.taken = 0; w->second.tries = tries; ++g_cpRetries; } else g_cpWaitCamps.erase(w); }
+        }
+        CpLog("camp '" + d.rec.key + "' NOT BUILT: the engine refused the build (time " + CpN((long long)tries) + " of at most " + CpN((long long)campg::kCampBuildTries) + ") - NOT_BUILT sent"
+              + (waits ? " (it waits behind the other camps of its region)" : campg::CampRetryBuild(tries) ? " (the next match with the list decides)" : " (not tried again this world load)"));
         CpSendNotBuilt(done[i].rec.key, campl::kNbEngineRefused);
     }
     if (builtAny) RlWaitRetry("this game's camp town built (the camp pass)");   /* T-1429 F1648: the town-built event */
@@ -2827,6 +2994,40 @@ void CampTick()
     CpLog("proposed camp '" + drawn.key + "' region '" + drawn.region + "' (limit " + CpN((long long)drawn.regionCap) + ")");
 }
 
+void CampOwedKeysSet(const std::set<std::string>& keys)
+{
+    if (g_cpLockReady == 0) return;
+    CpLocked l; g_cpOwedKeys = keys;
+}
+/* ANY THREAD, asked at each creation of a town's group. In the camp's own build its town is not known yet: the pass's thread, inside the
+   build, names it. */
+int CampFillHeld(void* town, char* holder, int holderCap)
+{
+    if (g_cpLockReady == 0 || town == 0) return 0;
+    if (g_cpGoingN != 0)
+    {
+        int going = 0;
+        { CpLocked l; going = g_cpGoingTown.find(town) != g_cpGoingTown.end() ? 1 : 0; }
+        if (going != 0)
+        {
+            ::InterlockedIncrement64(&g_cpGoingHeldN);
+            if (holder != 0 && holderCap > 1) { _snprintf(holder, (size_t)(holderCap - 1), "%s", "a camp that waits to be removed"); holder[holderCap - 1] = 0; }
+            return 1;
+        }
+    }
+    const int inBuild = (CpInPass() && g_cpSpawnDepth > 0 && g_cpStep == campg::kRegionBuild && g_cpSpotGiven) ? 1 : 0;
+    if (!inBuild && g_cpFillN == 0) return 0;
+    std::string key;
+    {
+        CpLocked l;
+        const std::map<void*, std::string>::const_iterator f = g_cpFillTown.find(town);
+        if (inBuild) key = g_cpForced.rec.key; else if (f != g_cpFillTown.end()) key = f->second;
+        if (!campg::CampFillHold(inBuild, f != g_cpFillTown.end() ? 1 : 0, g_cpOwedKeys.find(key) != g_cpOwedKeys.end() ? 1 : 0)) return 0;
+    }
+    ::InterlockedIncrement64(&g_cpFillHeldN);
+    if (holder != 0 && holderCap > 1) { _snprintf(holder, (size_t)(holderCap - 1), "camp %.120s (its groups here get it as their home first)", key.c_str()); holder[holderCap - 1] = 0; }
+    return 1;
+}
 std::string CampListKeyOfTown(void* town)
 {
     if (!CpOnMain() || town == 0 || g_cpLockReady == 0) return std::string();
@@ -2849,6 +3050,72 @@ std::string CampListKeyOfTown(void* town)
     ++g_cpHomeKeyUnknown;
     return campg::kCampKeyUnknown;
 }
+std::string CampKeyOfTown(void* town)
+{
+    if (!CpOnMain() || town == 0 || g_cpLockReady == 0) return std::string();
+    CpDrainDestroyed();
+    const std::map<void*, std::string>::const_iterator it = g_cpKeyOfTown.find(town);
+    return (it != g_cpKeyOfTown.end() && CpRegStill(town, it->second)) ? it->second : std::string();
+}
+/* MAIN THREAD. The world's list, not the engine's: it holds the camps not built here too, and every game names the same camp. Not while the
+   list is arriving (a part of it could name the wrong camp). */
+std::string CampListKeyOfTownPop(const std::string& kind, int sx, int sy, int spotKnown, float x, float z)
+{
+    if (!CpOnMain() || g_cpLockReady == 0 || g_cpInList != 0 || kind.empty()) return std::string();
+    std::vector<campg::CampSpot> c;
+    for (std::map<std::string, campl::Camp>::const_iterator it = g_cpList.begin(); it != g_cpList.end(); ++it)
+    {
+        if (it->second.kind != kind) continue;
+        const coop::Sector s = coop::SectorOf(it->second.x, it->second.z);
+        if (s.x != sx || s.y != sy) continue;
+        campg::CampSpot p; p.key = it->first; p.x = it->second.x; p.z = it->second.z;
+        c.push_back(p);
+    }
+    return campg::CampHomePick(c, spotKnown, x, z);
+}
+static int CpListAnswer(int listed)
+{
+    int complete = 0; unsigned int state = 0; { CpLocked l; complete = g_cpListComplete; state = g_cpListState; }
+    return campg::CampOnList(g_cpInList, complete, state, listed);
+}
+int CampListSays(const std::string& key)
+{
+    if (!CpOnMain() || g_cpLockReady == 0 || key.empty()) return campg::kListUnknown;
+    return CpListAnswer(g_cpList.find(key) != g_cpList.end() ? 1 : 0);
+}
+int CampListSaysKind(const std::string& kind, int sx, int sy)
+{
+    if (!CpOnMain() || g_cpLockReady == 0 || kind.empty()) return campg::kListUnknown;
+    int anywhere = 0, inSquare = 0;
+    for (std::map<std::string, campl::Camp>::const_iterator it = g_cpList.begin(); it != g_cpList.end(); ++it)
+    {
+        if (it->second.kind != kind) continue;
+        anywhere = 1;
+        const coop::Sector s = coop::SectorOf(it->second.x, it->second.z);
+        if (s.x == sx && s.y == sy) { inSquare = 1; break; }
+    }
+    return anywhere != 0 ? CpListAnswer(inSquare) : (int)campg::kListUnknown;
+}
+std::string CampTownPopId(const std::string& key)
+{
+    if (!CpOnMain() || g_cpLockReady == 0) return std::string();
+    const std::map<std::string, campl::Camp>::const_iterator it = g_cpList.find(key);
+    if (it == g_cpList.end()) return std::string();
+    const coop::Sector s = coop::SectorOf(it->second.x, it->second.z);
+    return townpop::MakeTownPopId(s.x, s.y, it->second.kind);
+}
+/* PROBE-START: P385 */
+#ifdef SW_DEV_BUILD
+void CampTownsHere(std::vector<void*>* out)
+{
+    out->clear();
+    if (!CpOnMain() || g_cpLockReady == 0) return;
+    CpDrainDestroyed();
+    for (std::map<std::string, void*>::const_iterator it = g_cpTownOfKey.begin(); it != g_cpTownOfKey.end(); ++it)
+        if (CpRegStill(it->second, it->first)) out->push_back(it->second);
+}
+#endif
+/* PROBE-END: P385 */
 void* CampTownOfListKey(const std::string& key)
 {
     if (!CpOnMain() || key.empty() || g_cpLockReady == 0) return 0;
@@ -2862,13 +3129,14 @@ void* CampTownOfListKey(const std::string& key)
 
 std::string CampReportToken()
 {
-    long long q = 0, skip = 0, alone = 0, draw = 0, build = 0, vw = 0, vwn = 0, scanWait = 0, noRegion = 0, notTown = 0, goneOver = 0, notRunning = 0;
+    long long wn = 0, skip = 0, alone = 0, draw = 0, build = 0, vw = 0, vwn = 0, scanWait = 0, noRegion = 0, notTown = 0, goneOver = 0, notRunning = 0;
     int waiting = 0;
-    if (g_cpLockReady) { CpLocked l; q = (long long)g_cpBuildQ.size(); skip = g_cpPassesSkipped; alone = g_cpPassesAlone; draw = g_cpPassesDraw; build = g_cpPassesBuild; waiting = g_cpWaiting;
-                         vw = (long long)g_cpViewWait.size(); vwn = g_cpViewWaits; scanWait = g_cpScanWaits; noRegion = g_cpScanNoRegion; notTown = g_cpScanNotTown; goneOver = g_cpGoneOver; notRunning = g_cpScanNotRunning; }
+    if (g_cpLockReady) { CpLocked l; wn = (long long)g_cpWaitCamps.size(); skip = g_cpPassesSkipped; alone = g_cpPassesAlone; draw = g_cpPassesDraw; build = g_cpPassesBuild; waiting = g_cpWaiting;
+                         vw = (long long)g_cpViewHeldNow; vwn = g_cpViewWaits; scanWait = g_cpScanWaits; noRegion = g_cpScanNoRegion; notTown = g_cpScanNotTown; goneOver = g_cpGoneOver; notRunning = g_cpScanNotRunning; }
     return "camps[on=" + CpN((long long)g_cpReady) + " list=" + CpN((long long)g_cpList.size()) + " passes skip/alone/draw/build " + CpN(skip) + "/" + CpN(alone) + "/" + CpN(draw) + "/" + CpN(build)
            + " proposed=" + CpN(g_cpProposed) + " answeredHere=" + CpN(g_cpAnsweredHere) + " accepted=" + CpN(g_cpAccepted) + " others=" + CpN(g_cpOthers) + " known=" + CpN(g_cpKnown)
-           + " refused=" + CpN(g_cpRefused) + " waiting=" + CpN((long long)waiting) + " waitLost=" + CpN(g_cpWaitLost) + " queued=" + CpN(q) + " built=" + CpN(g_cpBuilt) + " notBuilt=" + CpN(g_cpNotBuilt)
+           + " refused=" + CpN(g_cpRefused) + " waiting=" + CpN((long long)waiting) + " waitLost=" + CpN(g_cpWaitLost) + " campWait[now,started,built,dropped,fillHeld]=" + CpN(wn) + "," + CpN(g_cpWaitStarted) + "," + CpN(g_cpWaitBuilt) + "," + CpN(g_cpWaitDropped)
+           + "," + CpN((long long)g_cpFillHeldN) + " goingHeld=" + CpN((long long)g_cpGoingHeldN) + " built=" + CpN(g_cpBuilt) + " notBuilt=" + CpN(g_cpNotBuilt)
            + " noKind=" + CpN(g_cpNoKind) + " drawUnreadable=" + CpN(g_cpDrawUnreadable) + " lists=" + CpN(g_cpLists) + "/" + CpN(g_cpListsIncomplete) + " removed=" + CpN(g_cpRemoved)
            + " scans=" + CpN(g_cpScans) + " scanWaits=" + CpN(scanWait) + " noRegion=" + CpN(noRegion) + " notTown=" + CpN(notTown) + " seeds=" + CpN(g_cpSeeds) + "/" + CpN(g_cpSeedRecs)
            + " seedFail=" + CpN(g_cpSeedFail) + " seeded=" + CpN(g_cpSeeded) + " removedHere=" + CpN(g_cpRemovedHere) + " removeChanged=" + CpN(g_cpRemoveChanged) + " removeFault=" + CpN(g_cpRemoveFault)

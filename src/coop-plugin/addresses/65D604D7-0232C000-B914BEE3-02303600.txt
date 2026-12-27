@@ -12,7 +12,7 @@
 #         not found or not matching, ONLY that feature is off (its address 0) and the mod runs - logged '[ADDR] optional row ...'
 !fingerprint 65D604D7-0232C000-B914BEE3-02303600
 !version Steam_1.0.65
-!count 889
+!count 923
 AbstractMovementBase_pathGoal            code 0065DD40 0065DD40 8B81DC00000089028B81E00000008942
 AbstractMovementBase_headingVector        code 002AE000 002AE000 488D81D0000000C3CCCCCCCCCCCCCCCC
 AbstractMovementBase_orderMoveSpeed     code 003320D0 003320D0 83FA047403895120F3C3CCCCCCCCCCCC
@@ -51,6 +51,7 @@ AnimationClass_placeAnimationRoot                     code 005B1070 005B1070 488
 AnimationClass_ragdollModeUT                   code 005B8F80 005B8F80 488BC45557415441554156488BEC4883
 AnimClassBase_actionBlendWeight    code 005B2840 005B2840 40534883EC20488B99E0000000488B4B
 AnimClassBase_isActionAnimating  code 005B2A20 005B2A20 488B81E0000000488B500833C0448B4A
+AnimationClass_takeLook                        code 005B8DF0 005B8DF0 40574883EC6048C7442420FEFFFFFF48
 Appearance_readLook                   code 005B0650 005B0650 488B8148010000C3CCCCCCCCCCCCCCCC
 Appearance_writeLook                   code 005378D0 005378D0 488BC455574154488BEC4883EC6048C7
 AppearanceAnimalCreateBody                     code 00539C50 00539C50 488BC4554154415541564157488DA808
@@ -76,6 +77,7 @@ FactionHostileEntry                            code 00854960 00854960 4883EC2848
 FactionMarkHostile                             code 00858070 00858070 48895C24104889742418574883EC20F3
 PlayerInterfaceBuildingSelected                code 007FBB40 007FBB40 488BC45556574154415541564157488D
 BuildingDropItem                               code 0054DBA0 0054DBA0 4889742418574883EC70488BFA488BF1
+UseableTakeMoney                               code 0054DAD0 0054DAD0 48895C2408574883EC208BDA488BF948
 BuildingRegistryGlobal                         var  02133568 02133568 -
 Building_calculateSaleValue                    code 007AC760 007AC760 40534881EC8000000048C7442420FEFF
 Building_isForSale                             code 0029C4C0 0029C4C0 40534883EC6048C7442420FEFFFFFF48
@@ -549,6 +551,7 @@ MedUpdateDeathRet1                             ret  00651A15 00651A10 E82FCD9DFF
 MedUpdateDeathRet2                             ret  00651C6E 00651C69 E8D6CA9DFF
 RunningSpeedFactor                             ro   01695C84 01695C84 9A99593F
 LightBuildingVt                                ptr  016E9B58 016E9B58 00032727
+SetMountedBuildingCallbackVt                   ptr  016DE9D0 016DE9D0 00015893
 DoorStuffVt                                    ptr  016B0AB8 016B0AB8 000239E3
 StorageBuildingVt                              ptr  016AF7A8 016AF7A8 0003A666
 HandVt                                         ptr  016842D0 016842D0 00031B6A
@@ -660,6 +663,7 @@ InventoryGUI_stealFlag                         code 00710B70 00710B70 4C8BDC5556
 ItemHoverOwnerTest                             code 007FBA00 007FBA00 4883B85002000000751280B8D0010000
 TradeWindowTargetOwnerTest                     code 00790DD8 00790DD8 4883B85002000000400F95C5EB034032
 PlacementHostOwnerTest                         code 004D6222 004D6222 4C39A0500200000F859500000048C745
+PlacementMountOwnerTest                        code 004DCEDD 004DCEDD 4883B850020000000F8480030000488D
 ResearchBenchWorkOwnerTest                     code 0029B8D3 0029B8D3 4883B850020000000F84180100000F28
 ResearchBenchProgressOwnerTest                 code 0029B90B 0029B90B 4883B850020000000F84E000000033FF
 ResearchOperate                                code 0029B890 0029B890 48895C2408574881ECA000000080B960
@@ -902,3 +906,33 @@ GetFoodCheck                                   code 0059B140 0059B140 48896C2420
 FoodNeedHungerLimit                            ro   016EECA0 016EECA0 9A9919406666064000000C4300000000 optional:foodlog
 TownAreaAtSpot                                 code 009279C0 009279C0 48895C24085556574154415541564157
 TownListWilderness                             code 00926470 00926470 488B81F8800100C3CCCCCCCCCCCCCCCC
+Character_dontAggravate                        code 00855AD0 00855AD0 4889742410574883EC40488B01488BFA optional:ffshow
+SensoryData_holds                              code 00854A90 00854A90 48895C24084889742410574883EC4041 optional:ffshow
+TaskSquadTownEmptyTest                         code 002940C1 002940C1 4C8B084D8BC6BA11000000488BC841FF optional:squadtown
+RagdollRootPlace                               code 007D08F0 007D08F0 48895C2408574883EC30488BDA488B51 optional:fallenplace
+RagdollPartByName                              code 001B1E50 001B1E50 48895C24104889742420574883EC2048 optional:fallenplace
+ActivePlatoon_intactTest                       code 007A5040 007A5040 40555356574154415541564157488BEC optional:squadhold
+InputMouseAt                                   var  0213241C 0213241C - optional:buildclick-lever
+InputMouseOverGui                              var  02132758 02132758 - optional:buildclick-lever
+MedicalSystem_starvationRoll                   code 00643890 00643890 40534883EC30F30F1041640F297C2420
+HandleAddSerialCall                            code 000D1C47 000D1C47 E88D48F7FF8B7B28488B4500F30F5905 optional:freshserial
+SquadHandleSerialCall                          code 0039E181 0039E181 E85383CAFF488B07488BCFF30F5905A8 optional:freshserial
+ZoneHandleSerialCall                           code 00399D1F 00399D1F E8B5C7CAFFF30F590510A62E01F3480F optional:freshserial
+TownHandleSerialCall                           code 0092B622 0092B622 E8B2AE71FFF30F59050D8DD500F3480F optional:freshserial
+PersonNextTurn                                 code 00790FA0 00790FA0 84D2488B917802000074254885D27509 optional:koturn
+InputKeyPressed                                code 0082A460 0082A460 40565741544883EC4048C7442428FEFF optional:handclick-lever
+InputKeyReleased                               code 008299D0 008299D0 48895C2408574883EC208B5A10488BFA optional:handclick-lever
+InputMousePressed                              code 008294E0 008294E0 40574883EC3048C7442420FEFFFFFF48 optional:handclick-lever
+InputMouseReleased                             code 00829630 00829630 40574883EC3048C7442420FEFFFFFF48 optional:handclick-lever
+AI_findMastersFreeCage                         code 008C9C20 008C9C20 48896C24104889742418574883EC7048 optional:cagehop
+MountNodeNearest                               code 0038AB60 0038AB60 4C8944241853555657415541574881EC optional:mount-lever
+AI_scoreTargetAggrRet                          ret  0059D9E9 0059D9E4 E85BF2AAFF optional:peace-lever
+AI_findNeutralAggrRet                          ret  0059EDCF 0059EDCA E875DEAAFF optional:peace-lever
+BashDoorTaskStep                               code 00348BB0 00348BB0 488BC45557415441554156488D68A148
+TownListLoadStates                             code 00372190 00372190 405556574154415541564157488D6C24 optional:loadtown
+TutorialEntry_ctor                             code 00971450 00971450 48894C2408574883EC3048C7442420FE optional:tips
+TutorialPage_ctor                              code 009718D0 009718D0 48894C2408574883EC3048C7442420FE optional:tips
+TutorialList_add                               code 00975B50 00975B50 4055565741544155415641574881ECC0 optional:tips
+TutorialList_remove                            code 00973000 00973000 4057415441554883EC3048C7442420FE optional:tips
+TutorialList_arrange                           code 00971000 00971000 48895C2410574883EC20488BF9488B89 optional:tips
+TutorialListGlobal                             var  02132778 02132778 - optional:tips

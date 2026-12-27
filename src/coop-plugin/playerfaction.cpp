@@ -24,6 +24,9 @@
 #include "ui.h"           /* T-368: UiFactionTabCaption */
 #include "team.h"         /* TeamTabNameHeld / TeamShownFactionName: a member's FACTION tab shows the team's name */
 #include "../common/teameffect.h"   /* ShownWordTag / PairListSane: the dialogue's faction words, the bail window's rows */
+#include "../common/goalshown.h"   /* the goal line of a character another game runs */
+#include "replicate.h"    /* CopyGoalReceived, TaskDataOfType */
+#include "speech.h"       /* TalkCursorFaultReset */
 #include "worldsync.h"    /* stand1 fold (1d): WorldSyncReannounceAll */
 #include "tags.h"         // tags1: a peer-faction rename re-captions the name labels
 #include "coop_log.h"
@@ -511,6 +514,11 @@ static int MakePlaceholderStandIn(int slot, std::string* detail)
     g_si[i].placeholder = true; ++g_placeholderMade;
     if (detail) *detail = "'" + g_si[i].name + "' " + S((const void*)f);
     return 1;
+}
+int MakeLoadStandIn(int slot, std::string* detail)   /* playerfaction.h: the town records' road (build.cpp BdLoadTownsBefore) */
+{
+    if (slot < 0 || slot > coopslot::kSlotMax) { if (detail) *detail = "not a player's number"; return -1; }
+    return MakePlaceholderStandIn(slot, detail);
 }
 /* T-1477 design A1 (F2019 / F2020; pure half src/common/loadraidstandin.h). The war manager's load 0x9C8EF0 (Read,
    decomp_9c8ef0:151-157) reads each running raid's target as the saved id "enemy c<i>" and looks it up with 0x2E79E0, which gives
@@ -1248,24 +1256,28 @@ static StrConcatFn orig_strConcat = 0;
 static WordSwapFn orig_wordSwap = 0;
 static BailCtorFn orig_bailCtor = 0;
 static DWORD g_shownBuilderThread = 0;   /* the main thread while a builder of a shown display runs; 0 = none */
+static void* g_goalPanelChar = 0;   /* the character whose panel is being built on the main thread; 0 = none. Set there only */
 static volatile LONGLONG g_shownBuilds[3] = { 0, 0, 0 };   /* builder runs on the main thread: the character panel, the town hover, its tooltip */
 static volatile LONGLONG g_shownBuildOffMain = 0, g_shownJoins = 0, g_shownWords = 0, g_shownWordsOffMain = 0, g_shownBailValues = 0, g_shownBailUnread = 0;
 static const int kBailValuesCap = 64;   /* 'Faction:' values looked at in one bail window; past it a row keeps the engine's text */
 static const int kBailPairsMax = 64;    /* pairs one row's list may hold to be read (the constructor adds 30) */
 static const int kBailTextMax = 128;    /* a longer value text is no faction name here: it keeps the engine's text */
 struct BailValue { std::string* at; unsigned long long len; char text[kBailTextMax]; };   /* a value's place and a copy of its text */
-/* g_shownBuilderThread names the main thread for exactly the builder's span: the __finally puts the outer value back however the
-   builder ends. Off the main thread the builder runs as the engine's (counted). No C++ object in this function (C2712). */
+/* g_shownBuilderThread names the main thread for exactly the builder's span, and g_goalPanelChar the character of a character panel (the
+   builder's first argument): the __finally puts the outer values back however the builder ends. Off the main thread the builder runs as
+   the engine's (counted). No C++ object in this function (C2712). */
 static long long ShownBuilderCall(ShownBuilderFn fn, int which, void* a, void* b, void* c, void* d)
 {
     const DWORD me = ::GetCurrentThreadId();
     if (me != coop::StoreMainThreadId()) { ::InterlockedIncrement64(&g_shownBuildOffMain); return fn(a, b, c, d); }
     ::InterlockedIncrement64(&g_shownBuilds[which]);
     const DWORD outer = g_shownBuilderThread;
+    void* const outerChar = g_goalPanelChar;
     long long r = 0;
+    g_goalPanelChar = which == 0 ? a : 0;
     g_shownBuilderThread = me;
     __try { r = fn(a, b, c, d); }
-    __finally { g_shownBuilderThread = outer; }
+    __finally { g_shownBuilderThread = outer; g_goalPanelChar = outerChar; }
     return r;
 }
 /* T-1501 part 2 TEST-ONLY panelshow (command_channel.cpp, DEV build; src/common/panelcap.h): the character whose panel builds are
@@ -1300,6 +1312,73 @@ static long long PanelCapBuild(void* a, void* b, void* c, void* d)
 static long long detour_charPanel(void* a, void* b, void* c, void* d) { return g_panelCapChar == 0 ? ShownBuilderCall(orig_charPanel, 0, a, b, c, d) : PanelCapBuild(a, b, c, d); }
 static long long detour_townHover(void* a, void* b, void* c, void* d) { return ShownBuilderCall(orig_townHover, 1, a, b, c, d); }
 static long long detour_townTip(void* a, void* b, void* c, void* d) { return ShownBuilderCall(orig_townTip, 2, a, b, c, d); }
+/* THE GOAL LINE OF A CHARACTER ANOTHER GAME RUNS (rule: src/common/goalshown.h). The character panel's builder is the only caller in the
+   game of the goal text routine (1.0.65 0x50E930, 1.0.68 0x50F3C0: the task system [[character+0x650]+0x20], storage the caller owns).
+   The routine makes the text there: a copy of the text (+0x138) of the task row at the task system's +0x1C0, or the game's 'Aimless'
+   when that is 0; it reads nothing else. While a copy's panel is being built it is run on a stand-in - memory of this file with only
+   +0x1C0 set, to the row of the task type the character's runner named last - so the words are this game's own, in its language, and
+   the copy is only read. Any other call, on any thread, gets the engine's own answer: the mod itself reads a copy's own goal through
+   this routine (spawn.cpp GetupGoal). */
+static unsigned long long kPfGoalTextRva = 0; static coop::AddrReg kPfGoalTextRva_reg("AITaskSytem_describeCurrentGoal", &kPfGoalTextRva);   /* Steam_1.0.65 0x50E930, Steam_1.0.68 0x50F3C0 */
+typedef std::string* (*GoalTextFn)(void* tasks, std::string* out);
+static GoalTextFn orig_goalText = 0;
+static long long g_goalFromRunner = 0;   /* goal lines answered from the runner's goal */
+static const size_t kGoalRowAt = 0x1C0;   /* task system: its current goal's task row */
+static __declspec(align(16)) char g_goalStandIn[kGoalRowAt + 8];   /* main thread only; all 0 but +0x1C0 */
+static void* GoalTasksPod(const void* character)
+{
+    __try
+    {
+        const char* ai = *(const char* const*)((const char*)character + 0x650);
+        return ai != 0 ? *(void* const*)(ai + 0x20) : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY panelshow goal (command_channel.cpp; src/common/panelcap.h): the character whose goal lines are watched (0 = none) */
+static void* g_goalCapChar = 0;
+static unsigned int g_goalCapUid = 0;
+static panelcap::GoalSeen g_goalCapSeen;
+static void GoalCapNote(void* tasks, int how, int word, int type, const std::string& shown)
+{
+    std::string own = shown;
+    if (how != goalshown::kShowOwn)
+    {
+        typedef std::string Text;
+        __declspec(align(16)) char raw[sizeof(Text)];   /* the routine constructs the text here */
+        Text* const made = orig_goalText(tasks, (Text*)raw);
+        own = *made;
+        made->~Text();
+    }
+    if (panelcap::NoteGoal(&g_goalCapSeen, how, word, type, shown, own, ::GetTickCount()) != 0) DebugLog("[PF] panelgoal " + panelcap::GoalBody(g_goalCapUid, g_goalCapSeen));
+}
+#endif
+static __declspec(noinline) std::string* GoalTextPanel(void* tasks, std::string* out)
+{
+    void* const who = g_goalPanelChar;
+    int type = 0;
+    const int word = coop::CopyGoalReceived(who, &type);
+    int how = goalshown::Decide(who != 0, GoalTasksPod(who) == tasks, word >= 0, word == 1, type);
+    void* const row = how == goalshown::kShowType ? coop::TaskDataOfType(type) : 0;
+    if (how == goalshown::kShowType && row == 0) how = goalshown::kShowOwn;
+    std::string* shown = 0;
+    if (how == goalshown::kShowOwn) shown = orig_goalText(tasks, out);
+    else
+    {
+        *(void**)(g_goalStandIn + kGoalRowAt) = row;   /* 0 = no goal: the game's own word for it */
+        shown = orig_goalText(g_goalStandIn, out);
+        ++g_goalFromRunner;
+    }
+#ifdef SW_DEV_BUILD
+    if (g_goalCapChar != 0 && g_goalCapChar == who) GoalCapNote(tasks, how, word, type, *shown);
+#endif
+    return shown;
+}
+static std::string* detour_goalText(void* tasks, std::string* out)
+{
+    if (g_goalPanelChar == 0 || ::GetCurrentThreadId() != coop::StoreMainThreadId()) return orig_goalText(tasks, out);
+    return GoalTextPanel(tasks, out);
+}
 static __declspec(noinline) void* StrConcatShown(void* out, const std::string* a, const std::string* b, void* d)
 {
     std::string shown;
@@ -1437,8 +1516,52 @@ std::string PlayerFactionShownDisplaysText()
 {
     return "built[panel,town,tip,offMain]=" + S((long long)g_shownBuilds[0]) + "," + S((long long)g_shownBuilds[1]) + "," + S((long long)g_shownBuilds[2]) + "," + S((long long)g_shownBuildOffMain)
          + " joinsShown=" + S((long long)g_shownJoins) + " words[shown,offMain]=" + S((long long)g_shownWords) + "," + S((long long)g_shownWordsOffMain)
-         + " bail[shown,unread]=" + S((long long)g_shownBailValues) + "," + S((long long)g_shownBailUnread);
+         + " bail[shown,unread]=" + S((long long)g_shownBailValues) + "," + S((long long)g_shownBailUnread) + " goalsFromRunner=" + S(g_goalFromRunner);
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY panelshow goal: what the player's left click on a character does - the engine's own click handler (hooked entry) with the
+   PlayerInterface's left-button-up byte (+0x2F1) set for exactly the call, which selects the character: the info panel then shows it.
+   Nothing is ordered. The PlayerInterface is GameWorld+0x580. 1 made, 0 no world or no row, -1 faulted. */
+static unsigned long long kPfCharClickRva = 0; static coop::AddrReg kPfCharClickRva_reg("PlayerInterface_characterSelected", &kPfCharClickRva);   /* Steam_1.0.65 0x7FA870, Steam_1.0.68 0x7FB410 */
+static int GoalClickPod(void* who)
+{
+    typedef void (*CharClickFn)(void* playerInterface, void* who);
+    unsigned char* up = 0;
+    unsigned char was = 0;
+    __try
+    {
+        const char* const world = (const char*)coop::GameWorldPtr();
+        char* const pi = world != 0 ? *(char* const*)(world + 0x580) : 0;
+        if (pi == 0 || kPfCharClickRva == 0) return 0;
+        up = (unsigned char*)pi + 0x2F1;
+        was = *up;
+        *up = 1;
+        ((CharClickFn)coop::AddrAbs(kPfCharClickRva))(pi, who);
+        *up = was;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        __try { if (up != 0) *up = was; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        coop::TalkCursorFaultReset();   /* the click hook's own clean-up did not run */
+        return -1;
+    }
+}
+int PlayerFactionPanelGoalArm(void* character, unsigned int uid)
+{
+    g_goalCapSeen = panelcap::GoalSeen();
+    g_goalCapUid = uid;
+    g_goalCapChar = character;
+    const int clicked = character != 0 ? GoalClickPod(character) : 0;
+    if (clicked != 1) g_goalCapChar = 0;
+    return clicked;
+}
+void PlayerFactionPanelGoalEnd(panelcap::GoalSeen* seen)
+{
+    g_goalCapChar = 0;
+    *seen = g_goalCapSeen;
+}
+#endif
 static void InstallShownDisplayHooks()
 {
     const unsigned long long concat = coop::AddrAbs(kPfStrConcatRva);
@@ -1457,6 +1580,9 @@ static void InstallShownDisplayHooks()
             else if (coop::AddHook((void*)at[i], det[i], (void**)orig[i]) != coop::SUCCESS) ErrorLog(std::string("[PF] AddHook ") + what[i] + " FAILED - its faction line names the faction's own name");
         }
     }
+    const unsigned long long goal = coop::AddrAbs(kPfGoalTextRva);
+    if (orig_charPanel == 0 || goal == 0) ErrorLog("[PF] the goal line NOT hooked (no character panel hook or no AITaskSytem_describeCurrentGoal row) - the panel of another game's character shows the copy's own goal");
+    else if (coop::AddHook((void*)goal, (void*)&detour_goalText, (void**)&orig_goalText) != coop::SUCCESS) ErrorLog("[PF] AddHook goal text routine FAILED - the panel of another game's character shows the copy's own goal");
     const unsigned long long words = coop::AddrAbs(kPfWordSwapRva), bail = coop::AddrAbs(kPfBailCtorRva);
     if (words == 0) ErrorLog("[PF] dialogue faction words NOT team-aware (no Dialogue_wordSwap row) - /TARGETFACTION/ and /PLAYERFACTION/ name the faction's own name");
     else if (coop::AddHook((void*)words, (void*)&detour_wordSwap, (void**)&orig_wordSwap) != coop::SUCCESS) ErrorLog("[PF] AddHook dialogue word swap FAILED - /TARGETFACTION/ and /PLAYERFACTION/ name the faction's own name");

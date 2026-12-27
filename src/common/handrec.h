@@ -27,7 +27,7 @@
  *   to the item's id name by its key part, GroundNameSame); section the inventory
  *   section (a ground line: the position "x,y,z"); x,y the square; squadKey the receiver's squad record
  *   key ("" none); seqE the receiver's reserved sequence (0 on a holder line); frozen - (none) | 0 | 1 | 2; itemHex the item's
- *   bytes (an ITEM_CONFIRM body, net::EncodeItemConfirmBody), "" none; bag the pack path the item sat in (T-889 fold 1, review 9):
+ *   bytes (an ITEM_CONFIRM body, net::EncodeItemConfirmBody), "" none - and never written once the line is settled (HandKeepsItem); bag the pack path the item sat in (T-889 fold 1, review 9):
  *   - (none) | <x>,<y>,<pack's section>. where / section / squadKey / the pack's section escape '%', '|' and control characters
  *   as %XX. Family 17 is neither an outage-queue family (0-2) nor the ledger's (16): each parser refuses the others.
  *   T-889 fold 1 (review 3): a HOLDER line carries E_h too - a sequence reserved when it was written, right after the lift - and the
@@ -61,7 +61,7 @@ const unsigned int kHandPerOtherOff = 0xFFFFFFFFu;   /* T-1181 review: no per-pl
 inline std::string HandFile() { return "pp.handover"; }
 /* T-1181: lines this build cannot read, moved out of pp.handover (same records folder) - kept, never read back, never deleted */
 inline std::string HandSideFile() { return "pp.handover.unread"; }
-const unsigned int kGameProtocol = 265;    /* the game-to-game protocol of this build (net/session.cpp kProtocolVersion asserts it; 265: the runner's announcement (MSG_SQUAD_LEAD) and a refill's message (MSG_KEEPER_RESTOCK) set the money of a squad with a shop record that is no trader (shoprec.h HomeMoneyStep); a game of 264 takes the same messages and leaves that squad's money alone, so the pair SHIPS TOGETHER; 264 (unreleased): F2629 - a LAND's how 6 (holdwire.h kHowGround): the writer drops a held item on its ground for the asker, which a game of 263 refuses as out of range, so the pair SHIPS TOGETHER; 263 (unreleased): T-1579 - an item's game-data id (and its maker's, material's and colour's ids) is carried up to gameid.h kGameIdMax (255) characters in HAND (was 47), the capture block (was 48), the limb block (was 63), a pack path (was 95) and a shop request's strings (shopwire.h kMaxStr, was 96) and a worn kit's colour ids (garmentdetail.h kGarmentMaxColor, was 96; a longer one goes empty, never cut) - a game of 262 refuses such a message as malformed, so the pair SHIPS TOGETHER. 262 (unreleased): TAKEN_REFUSED answers a refused TAKEN with the refuser's gen and whether a body is live there or is its player character, which a game of 261 would never send, so the pair SHIPS TOGETHER; 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER; 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come; 259 T-1575 F2495 the dialogue lock key's index in CONTEXT; 258 T-1557 MSG_PRISON kind 13 OWNER ASK (prisonwire.h kPrisonOwnerAsk); 257 T-1533 D1 ground item ids in every ground name; 256 T-1533 F2434 a take commit's rest block (holdwire.h kHowRestKeep); 255 T-1533 design B step 1 the commit's dir flag (holdwire.h kDirCommitFlag); 254 T-1533 the hand-over message's RETURN kinds 5 / 6 (itemreturn.h); 253 T-578 the INTENT's walk-end block; 252 T-1429 s14 lock keys in the s17 member list) */
+const unsigned int kGameProtocol = 267;    /* the game-to-game protocol of this build (net/session.cpp kProtocolVersion asserts it; 267 = 266 with a new number, 266: a TALK of kind 9 PART (talkwire.h) carries what a line does to a listener another game runs; SLAVE's state byte says when the owner is a squad (slavewire.h kSlaveOwnerSquadBit); COMBATMODE carries a change number and is said again while the fight lasts (fightwish.h), and a STATE whose ranged mode is on ends with whom the character aims at and what it shows of the attack (statewire.h RangedAim), and an ITEM_MOVE of op 3 on a ground item takes units off that stack (groundsync.h GsUnitsOff), which a game of 265 only counts, and a pick-up whose bag is not stored yet says so (groundsync.h GsGoneSlot); a game of 265 sends it without the number, which this one refuses, so the pair SHIPS TOGETHER; 265 (unreleased): the runner's announcement (MSG_SQUAD_LEAD) and a refill's message (MSG_KEEPER_RESTOCK) set the money of a squad with a shop record that is no trader (shoprec.h HomeMoneyStep); a game of 264 takes the same messages and leaves that squad's money alone, so the pair SHIPS TOGETHER; 264 (unreleased): F2629 - a LAND's how 6 (holdwire.h kHowGround): the writer drops a held item on its ground for the asker, which a game of 263 refuses as out of range, so the pair SHIPS TOGETHER; 263 (unreleased): T-1579 - an item's game-data id (and its maker's, material's and colour's ids) is carried up to gameid.h kGameIdMax (255) characters in HAND (was 47), the capture block (was 48), the limb block (was 63), a pack path (was 95) and a shop request's strings (shopwire.h kMaxStr, was 96) and a worn kit's colour ids (garmentdetail.h kGarmentMaxColor, was 96; a longer one goes empty, never cut) - a game of 262 refuses such a message as malformed, so the pair SHIPS TOGETHER. 262 (unreleased): TAKEN_REFUSED answers a refused TAKEN with the refuser's gen and whether a body is live there or is its player character, which a game of 261 would never send, so the pair SHIPS TOGETHER; 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER; 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come; 259 T-1575 F2495 the dialogue lock key's index in CONTEXT; 258 T-1557 MSG_PRISON kind 13 OWNER ASK (prisonwire.h kPrisonOwnerAsk); 257 T-1533 D1 ground item ids in every ground name; 256 T-1533 F2434 a take commit's rest block (holdwire.h kHowRestKeep); 255 T-1533 design B step 1 the commit's dir flag (holdwire.h kDirCommitFlag); 254 T-1533 the hand-over message's RETURN kinds 5 / 6 (itemreturn.h); 253 T-578 the INTENT's walk-end block; 252 T-1429 s14 lock keys in the s17 member list) */
 
 
 const unsigned int kMsgHandover  = 79;     /* MSG_ITEM_HANDOVER (net/transport.h, liveenvelope.h kInnerItemHandover assert it) */
@@ -264,6 +264,10 @@ inline int HandShapeOk(int role, int state, int kind)
 /* open: a hold line only while held (its `in` is a settled put-back); every other line by its state */
 inline int IsOpenLine(int state, int kind) { return (kind == kKindHold) ? ((state == kStHeld) ? 1 : 0) : IsOpen(state); }
 
+/* The item's bytes are written only while the hand-over is open: a rebuild, a return and a removal read them, all of an open line. A
+   settled line answers by its state alone, and a big pack's bytes in every one of them would fill the player's record space. */
+inline int HandKeepsItem(int state, int kind) { return IsOpenLine(state, kind); }
+
 /* 0 (and *out untouched) for a role / state / kind out of range or in disagreement, a slot below 0, a negative time, a bad frozen
    value or a `where` that is not u: / b: / g:. The newline IS included. */
 inline int HandLineFormat(const HandLine& l, std::string* out)
@@ -287,7 +291,7 @@ inline int HandLineFormat(const HandLine& l, std::string* out)
     HrPutU(&p, l.seqE); p += '|';
     if (l.frozen == kVNone) p += '-'; else HrPutU(&p, (unsigned long long)l.frozen);
     p += '|';
-    p += HrToHex(l.item);
+    if (HandKeepsItem(l.state, l.kind) != 0) p += HrToHex(l.item);
     p += '|';
     if (l.bagHas == 0) p += '-';
     else { HrPutI(&p, (long long)l.bagX); p += ','; HrPutI(&p, (long long)l.bagY); p += ','; p += HrEsc(l.bagSection); }
@@ -794,6 +798,9 @@ inline int HoldsAfterLoad(unsigned long long appliedSeq, unsigned long long mark
     if (appliedSeq != 0ULL) return appliedSeq >= E ? 1 : 0;
     return markSeq >= E ? 1 : 0;
 }
+/* the appliedSeq of one person: fromSave 1 = this load copied him into his squad from the save's file - he carries the save's items, so no
+   record speaks for him (0: the save's mark decides) and his squad's record, squadSeq, never does */
+inline unsigned long long AppliedSeqOf(int fromSave, unsigned long long squadSeq) { return fromSave != 0 ? 0ULL : squadSeq; }
 /* THE RECEIVER'S ANSWER to a QUERY about one transfer.
    haveIn: an `in` line of that transfer; frozen: its frozen verdict (kVNone none); liveSinceLoad: the line was written in this process
    since its last load (a live placement); holdsAfterLoad: HoldsAfterLoad for it; squadKnown: the line names a squad record (a box has
@@ -814,6 +821,9 @@ inline int Verdict(int haveIn, int frozen, int liveSinceLoad, int holdsAfterLoad
     }
     return (writerOn != 0) ? kVNot : kVUnknown;
 }
+/* a pickup from another game's ground writes no `in` line: while its PLACED waits for the bag to be stored (placedWaits), the answer is
+   "unknown" - the holder keeps the item and its line, and asks again. verdict: the answer otherwise. */
+inline int WaitingVerdict(int placedWaits, int verdict) { return placedWaits != 0 ? kVUnknown : verdict; }
 /* T-889 fold 1 (review 7): an `in` line's unknown answer is settled by looking: live 1 = the item is at the line's place in the
    receiver's loaded character / box now (holds), 0 = that character / box is loaded and the item is not in it (not placed), -1 = not
    loaded here (still unknown - asked again). Any other answer, or no `in` line, is left as it is. */

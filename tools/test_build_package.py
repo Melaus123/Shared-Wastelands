@@ -3,8 +3,8 @@ the real address tables copied in) - no game, no instance, no build.
 
   python tools/test_build_package.py
 
-Covers: a clean package (manifest, zip, nothing left staged); refusal on a missing table, a stale DLL and a copy hash
-mismatch, each leaving nothing behind; and a PowerShell parse check. Temp folders go to the Recycle Bin at the end.
+Covers: a clean package (manifest, zip, nothing left staged); refusal on a missing table, a stale DLL, a work number in a program, a
+compiled crash, a missing map and a copy hash mismatch, each leaving nothing behind; and a PowerShell parse check. Temp folders go to the Recycle Bin at the end.
 """
 import os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
 
@@ -44,7 +44,7 @@ def make_tree(name):
     sources (so they are current)."""
     t = os.path.join(ROOT, name, "tree")
     src = {
-        ".gitignore": "*.dll\nsrc/installer/*.exe\nsrc/coop-store/*.exe\n",   # T-896: the world server is built, never committed
+        ".gitignore": "*.dll\n*.map\nsrc/installer/*.exe\nsrc/coop-store/*.exe\n",   # T-896: the world server is built, never committed
         "src/coop-plugin/coop.cpp": '#include "loadermarker.h"\nint x;\n',
         "src/coop-plugin/build.bat": "rem build\n",
         "src/coop-plugin/third_party/enet/LICENSE": "ENet MIT licence text\n",
@@ -66,9 +66,18 @@ def make_tree(name):
         "mod-package/Shared Wastelands/_Shared Wastelands.info": "<info/>\n",
         "mod-package/Shared Wastelands/shared-wastelands.loader.txt": "# marker\nformat=1\ndll=SharedWastelands.dll\nstart=coopEarlyStart\n",
         "mod-package/Shared Wastelands/title-background.png": b"\x89PNG\r\n\x1a\n title art stub",
+        # the package tool runs the tree's own checkers: the work number one is the real script; the compiled-crash one needs a
+        # linked program, so a stand-in with its command line and exit codes takes its place (test_retslot_check.py tests the real one)
+        "tools/retslot_check.py": "import os, sys\n"
+                                  "dll, opt, m = sys.argv[1:4]\n"
+                                  "assert opt == '--map' and os.path.isfile(m)\n"
+                                  "bad = b'BADSLOT' in open(dll, 'rb').read()\n"
+                                  "print('FAULT: stand-in' if bad else 'no fault')\n"
+                                  "sys.exit(1 if bad else 0)\n",
     }
     for rel, data in src.items():
         write(os.path.join(t, rel), data)
+    shutil.copyfile(os.path.join(HERE, "worknum_check.py"), os.path.join(t, "tools", "worknum_check.py"))
     addr = os.path.join(t, "src", "coop-plugin", "addresses")
     os.makedirs(addr, exist_ok=True)
     for f in os.listdir(ADDR):
@@ -81,6 +90,7 @@ def make_tree(name):
     git(t, "commit", "-q", "-m", "fixture")
     time.sleep(0.05)
     write(os.path.join(t, "src/coop-plugin/SharedWastelands.dll"), b"MZ plugin stub\x00coopEarlyStart\x00startPlugin\x00")
+    write(os.path.join(t, "src/coop-plugin/SharedWastelands.map"), "map stub\n")
     write(os.path.join(t, "src/kenshi-loader/SharedWastelandsLoader.dll"), b"MZ loader stub")
     write(os.path.join(t, "src/installer/SharedWastelandsSetup.exe"), b"MZ setup stub")
     write(os.path.join(t, "src/coop-store/SharedWastelandsServer.exe"), b"MZ store stub")   # T-896: a build output like the rest
@@ -223,6 +233,35 @@ class BuildPackage(unittest.TestCase):
         self.assertEqual(rc, 1, text)
         self.assertIn("COPY HASH MISMATCH: SharedWastelands.dll", text)
         self.assert_nothing_left(out)   # the staging folder went to the Recycle Bin; no package, no zip
+
+    def refused_dll(self, name, data, word):
+        t = make_tree(name)
+        dll = os.path.join(t, "src/coop-plugin/SharedWastelands.dll")
+        write(dll, data)
+        now = time.time() + 5
+        os.utime(dll, (now, now))
+        out = os.path.join(ROOT, name, "out")
+        rc, text = run(t, out)
+        self.assertEqual(rc, 1, text)
+        self.assertIn(word, text)
+        self.assertEqual(text.count("\n  "), text.count("\n  " + word) + text.count("\n    "), "refused for more than " + word + ": " + text)
+        self.assert_nothing_left(out)
+
+    def test_refuses_work_number(self):
+        self.refused_dll("worknum", b"MZ plugin stub\x00coopEarlyStart\x00startPlugin\x00a window text with T-1583 in it\x00",
+                         "WORK NUMBER: src/coop-plugin/SharedWastelands.dll")
+
+    def test_refuses_compiled_crash(self):
+        self.refused_dll("retslot", b"MZ plugin stub\x00coopEarlyStart\x00startPlugin\x00BADSLOT\x00", "COMPILED CRASH")
+
+    def test_refuses_missing_map(self):
+        t = make_tree("nomap")
+        os.remove(os.path.join(t, "src/coop-plugin/SharedWastelands.map"))
+        out = os.path.join(ROOT, "nomap", "out")
+        rc, text = run(t, out)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("NO MAP", text)
+        self.assert_nothing_left(out)
 
     def test_refuses_uncommitted_source(self):
         t = make_tree("dirty")

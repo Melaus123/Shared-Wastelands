@@ -51,6 +51,15 @@ namespace dupsquad
 {
 
 enum { kUnreadable = 0, kNotSquad = 1, kSquad = 2 };
+/* 1 = the record file `name` (an id with or without its suffix) is of a kind that holds no squad, by its first word: left out of the report.
+   The kinds DupReportRun leaves out itself are not listed here. */
+inline int OtherRecordName(const char* name)
+{
+    static const char* const kKinds[] = { "zone.", "bldg.", "cage.", "camplaid.", "piece.", "spots.", "deleted." };
+    for (size_t k = 0; k < sizeof(kKinds) / sizeof(kKinds[0]); ++k)
+        if (name != 0 && std::strncmp(name, kKinds[k], std::strlen(kKinds[k])) == 0) return 1;
+    return 0;
+}
 enum { kRecSquad = 30, kRecCharacter = 36, kRecAppearance = 66 };
 const int kMaxString = 100000;   /* longer than any string in the 46,327 store copies read so far */
 
@@ -403,7 +412,7 @@ inline void SummaryLine(const Totals& t, std::string* out)
         char one[48]; std::sprintf(one, "%s%dx: %lld", kinds.empty() ? " (" : ", ", it->first, it->second); kinds += one;
     }
     if (!kinds.empty()) kinds += ")";
-    std::sprintf(b, "[DUP] report: %lld squad records read, %lld have duplicate members (%lld clean%s, %lld partial), %lld members a trim would remove,"
+    std::sprintf(b, "[DUP] report: %lld record files read, %lld have duplicate members (%lld clean%s, %lld partial), %lld members a trim would remove,"
                     " %lld of them referred to inside their own record, %lld unreadable",
                  t.squads, t.withDup, t.clean, kinds.c_str(), t.partial, t.wouldRemove, t.linkedRemoved, t.unreadable);
     *out = b;

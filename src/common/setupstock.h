@@ -8,7 +8,7 @@
  */
 #pragma once
 #include "boxrec.h"   /* the box records' apply states (coopbrec::kBas*) */
-#include "buildwire.h"   /* T-1130 re-check: coopbuild::kBuildDeadHandleWait - the dead-handle wait the build copy gate (T-903) uses */
+#include "buildwire.h"   /* coopbuild::kBuildDeadHandleWait, BuildDeadSetSig and BuildDeadSetStep - how long a home's dead entries must stay the same */
 
 namespace shopsetup {
 
@@ -64,7 +64,7 @@ inline int HomePiecesHolding(const std::vector<HomePiece>& pieces)
 const int kHomeWalkTorn = 0, kHomeWalkRead = 1, kHomeWalkNoInterior = 2;
 /* T-1130 re-check (F1026, Confirmed T1226 / T1327: an interior list can keep entries that answer null from both engine lookups for
    300 s and more and are never pruned - a walk torn by them would hold the shop's restock for the whole session). THE WALK FROM ITS
-   LISTED BUILDINGS THAT DID NOT RESOLVE, the build copy gate's idea (coopbuild::BuildDeadHandlesIgnore, T-903): other = handles not
+   LISTED BUILDINGS THAT DID NOT RESOLVE, the house search's idea (coopbuild::BuildHouseEntryKind): other = handles not
    resolved for any other reason (a faulted lookup, hand::asObjectBase answering an object, unreadable or different ids) - the walk
    stays torn; dead = handles hand::asBuilding and hand::asObjectBase both answered null, neither faulted. Dead handles count as no
    piece (the walk reads whole) only when the home's area reads fully loaded here (areaLoaded) and the same dead set

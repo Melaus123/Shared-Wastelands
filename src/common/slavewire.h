@@ -3,7 +3,8 @@
  * after every SPAWN the owner sends, and when the owner's engine changes it (StateBroadcastData::setSlaveState 0x5A3EB0 and
  * the direct writes in StateBroadcastData::periodicUpdate 0x5A44C0) - and the other game sets it on its copy.
  *
- *   uid u32 | state u8 (SlaveStateEnum: 0 NOT_SLAVE, 1 IS_SLAVE, 2 ESCAPING_SLAVE, 3 EX_SLAVE) | ownerUid u32
+ *   uid u32 | state u8 (SlaveStateEnum: 0 NOT_SLAVE, 1 IS_SLAVE, 2 ESCAPING_SLAVE, 3 EX_SLAVE; bit 0x80: the owner is a SQUAD and
+ *   ownerUid names its leader) | ownerUid u32
  *
  * P11 (protocol 101): ownerUid = the replicated uid of the character the slave-owner hand (Character +0x328) names;
  * 0 = none, kSlaveOwnerUnknown = an owner that is not a replicated character (the receiver leaves its copy's hand alone).
@@ -19,6 +20,7 @@
 namespace coopslave {
 
 const int    kSlaveStateMax = 3;   /* EX_SLAVE */
+const int    kSlaveOwnerSquadBit = 0x80;   /* in the state byte: the slave-owner hand names a squad (a caged slave's owner) */
 const size_t kSlaveWireSize = 9;   /* P11 (protocol 101): + u32 ownerUid */
 const unsigned int kSlaveOwnerUnknown = 0xFFFFFFFFu;
 
@@ -27,26 +29,27 @@ const int kSlaveDecodeTooShort = 1;
 const int kSlaveDecodeBadState = 2;   /* state byte above kSlaveStateMax */
 
 /* false (nothing appended) for a state outside 0..kSlaveStateMax. */
-inline bool EncodeSlave(std::vector<char>* b, unsigned int uid, int state, unsigned int ownerUid)
+inline bool EncodeSlave(std::vector<char>* b, unsigned int uid, int state, unsigned int ownerUid, bool ownerSquad = false)
 {
     if (b == 0 || state < 0 || state > kSlaveStateMax) return false;
     const size_t at = b->size();
     b->resize(at + kSlaveWireSize);
     char* p = &(*b)[at];
     std::memcpy(p, &uid, 4);
-    p[4] = (char)(unsigned char)state;
+    p[4] = (char)(unsigned char)(state | (ownerSquad ? kSlaveOwnerSquadBit : 0));
     std::memcpy(p + 5, &ownerUid, 4);
     return true;
 }
 
 /* Nothing is written on a refusal. */
-inline int DecodeSlave(const char* p, size_t size, unsigned int* uid, int* state, unsigned int* ownerUid)
+inline int DecodeSlave(const char* p, size_t size, unsigned int* uid, int* state, unsigned int* ownerUid, bool* ownerSquad = 0)
 {
     if (p == 0 || uid == 0 || state == 0 || ownerUid == 0 || size < kSlaveWireSize) return kSlaveDecodeTooShort;
-    const int s = (int)(unsigned char)p[4];
+    const int s = (int)(unsigned char)p[4] & ~kSlaveOwnerSquadBit;
     if (s > kSlaveStateMax) return kSlaveDecodeBadState;
     std::memcpy(uid, p, 4);
     *state = s;
+    if (ownerSquad != 0) *ownerSquad = ((int)(unsigned char)p[4] & kSlaveOwnerSquadBit) != 0;
     std::memcpy(ownerUid, p + 5, 4);
     return kSlaveDecodeOk;
 }
@@ -234,6 +237,68 @@ inline int OwnerChangeRoad(bool applyThread, unsigned int uid, bool mine, bool i
 }
 
 const unsigned int kOwnerUidUnknown = 0xFFFFFFFFu;   /* an owner that is not a replicated character (cooprison::kOwnerAskUnknown) */
+/* ---- THE OWNER'S NAME: the uid one slave-owner hand is sent, saved and compared as ----
+   handType -1 unreadable. charUid: the uid of the character the hand names (0 none here, or no uid). leaderUid: for a squad hand, the uid
+   of the person that squad's ownership falls to (squadwriter.h SquadOwnerChoice; 0 when the squad sleeps, has nobody, or he has no uid).
+   setPrisonMode 0x3305C0 makes the cage building's resident squad the owner, and the engine turns that squad into its leader only out of
+   the cage (0x5A4050 returns at once for +0x2F8 == 2 - Read), so the leader is named here. */
+inline unsigned int SlaveOwnerUidOf(int handType, unsigned int charUid, unsigned int leaderUid)
+{
+    if (handType < 0) return kOwnerUidUnknown;
+    if (handType == kSlaveHandNone) return 0;
+    const unsigned int u = (handType == kSlaveHandSquad) ? leaderUid : charUid;
+    return u != 0 ? u : kOwnerUidUnknown;
+}
+/* What a slave's own game says of him: an empty hand on a slave whose owner another game told this one is not 'nobody' - the owner is only
+   not known here (a taken-over copy that never got him). */
+inline unsigned int SlaveOwnerSaidOf(unsigned int handOwner, bool toldOwned)
+{
+    return (handOwner == 0 && toldOwned) ? kOwnerUidUnknown : handOwner;
+}
+/* A copy told its owner's uid. handOwner: the uid the copy's own hand is named by; squadHand: the hand names a squad; toldInSquad: the told
+   owner is a member of that very squad here. The squad stands then: it is the same owner, and each game's own pick of its leader may differ
+   for a while. toldSquadHere: the sender's hand names a squad (kSlaveOwnerSquadBit) and the told person's squad stands here with a hand of
+   its own - the copy's hand names that squad too. A PERSON as the owner is judged by his distance (0x5A44C0: past about 3,535 units the
+   slave is escaping, in a cage too), a squad never while the game knows it. */
+const int kCopyOwnerNothing = 0;   /* the owner is not known to the sender: the copy's hand is left alone */
+const int kCopyOwnerStands  = 1;   /* already so */
+const int kCopyOwnerSet     = 2;   /* the told person is set */
+const int kCopyOwnerSetSquad = 3;  /* the told person's squad is set */
+inline int CopyOwnerDecide(unsigned int handOwner, unsigned int told, bool squadHand, bool toldInSquad, bool toldSquadHere)
+{
+    if (told == kOwnerUidUnknown) return kCopyOwnerNothing;
+    if (squadHand && toldInSquad) return kCopyOwnerStands;
+    if (told != 0 && toldSquadHere) return kCopyOwnerSetSquad;
+    if (handOwner == told) return kCopyOwnerStands;
+    return kCopyOwnerSet;
+}
+/* OUR slave, taken over with an owner this game was told of and never got (told; the hand empty): the engine's automatic 1 -> 2
+   (0x5A44C0 marks an empty hand's slave escaping at once) is held while he is in a cage. In single player his owner is the cage's squad:
+   0x5A4050 leaves a caged slave alone, and 0x5A44C0 marks him escaping only once the game no longer knows that squad (0x4FDC50). Each held
+   ask is judged (UntoldHoldKept); when it ends, `told` is forgotten and the engine's next ask goes through. Out of the cage, or for any
+   other caller (a walk-out, a rescue, a dialogue), the engine decides. */
+inline bool UntoldEscapeHeld(int cur, int want, int handType, bool toldOwned, bool caged, bool automatic)
+{
+    return cur == 1 && want == 2 && handType == kSlaveHandNone && toldOwned && caged && automatic;
+}
+/* that hold ends only when the told owner is gone (decision 2022: his owner dead or its squad deleted, he goes free). Not found yet - his
+   record has not arrived or could not be read, nobody here can name him - is not gone: held, and looked up again at the engine's next ask. */
+const int kToldOwnerNotFound = -1;
+const int kToldOwnerLives    = 0;
+const int kToldOwnerGone     = 1;
+inline bool UntoldHoldKept(int ownerGone) { return ownerGone != kToldOwnerGone; }
+/* an owner set on OUR slave (items.cpp SlaveRestoreOwnerOwn). asSquad: the owner is the squad itself; squadHere: it stands here with a hand
+   of its own. Its leader is not set in its place (a person is judged by his distance): nothing is set and the squad stays owed. */
+const int kOwnerSetNo   = 0;
+const int kOwnerSetDone = 1;
+const int kOwnerSetOwed = 2;
+inline int OwnerSetHow(bool asSquad, bool squadHere) { return (asSquad && !squadHere) ? kOwnerSetOwed : kOwnerSetDone; }
+/* OUR caged slave told that a squad owns him: still owed that squad while his hand names nobody or only the person it was told by */
+inline bool ToldSquadOwed(bool toldSquad, unsigned int toldOwner, unsigned int handOwner, bool handSquad, bool caged)
+{
+    return toldSquad && caged && !handSquad && (handOwner == 0 || (handOwner == toldOwner && toldOwner != kOwnerUidUnknown));
+}
+
 /* The sender, one refused change on a copy (main thread, from the note the detour left): asked only when the copy is still here and
    still a copy, the change names a character the owner can find (or nobody), the old owner can be recognised on the owner's game
    (its uid, or its squad's world id), this game is KNOWN to run the copy's area (a fresh area map naming this game's slot), and the

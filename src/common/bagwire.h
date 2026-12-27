@@ -17,7 +17,7 @@
  * else the 1-based index of the earlier pack row it sits in):
  *   marker u32 'BAGN' | n u32 (= the row count) | n x u16 parent
  * It is written only when some row sits in an inner pack, so a pack with no pack in it travels byte for byte as before. The owner
- * and gear tails index the same rows (every level). The 256-row cap counts the rows of every level. A tail that is cut, names a
+ * and gear tails index the same rows (every level). kBagMaxRows counts the rows of every level. A tail that is cut, names a
  * later row or goes past kBagMaxDepth levels refuses the block (kBagBadNest). BagRowsDigest counts every level's rows; the
  * parents are not in it.
  *
@@ -41,7 +41,11 @@
 namespace coopbag {
 
 const unsigned int kBagMarker = 0x31474142u;    /* 'B','A','G','1' little-endian */
-const unsigned int kBagMaxRows = 256u;          /* D5: 256 rows, about 38 KB at worst */
+const unsigned int kBagMaxRows = 65535u;        /* the block's own bound: a BAGN parent names a row by a u16. No smaller number is safe to pick -
+                                                   a pack's size is its game record's, and a mod's pack may hold any number of stacks. A big
+                                                   pack makes a big message (about 150 bytes a row); the world-server link sends it in pieces with
+                                                   the live messages between them (sendbound.h, the BULK line) and joins it; a piece that is lost is sent again, and a message
+                                                   that never came whole is asked for again whole */
 const unsigned int kBagMaxSection = 63u;        /* the plugin's section names are < 32 (kSecCap) */
 const unsigned int kBagMaxSid = gameid::kGameIdMax;   /* an item id and its maker, material and colour ids (items.cpp kSidCap is this + 1) */
 const unsigned int kBagMaxQty = 1000000u;
@@ -66,7 +70,7 @@ struct BagLimits
     unsigned int maxRows, maxSection, maxSid, maxQty, maxCell, maxTail, markMax, crafterMax;
     int maxDepth;
     BagLimits() : maxRows(kBagMaxRows), maxSection(kBagMaxSection), maxSid(kBagMaxSid), maxQty(kBagMaxQty), maxCell(kBagMaxCell),
-                  maxTail(coopmark::kOwnTailMax), markMax(coopmark::kOwnMaxSid), crafterMax(gearwire::kGearMaxCrafter), maxDepth(kBagMaxDepth) {}
+                  maxTail(kBagMaxRows), markMax(coopmark::kOwnMaxSid), crafterMax(gearwire::kGearMaxCrafter), maxDepth(kBagMaxDepth) {}
 };
 struct BagRow
 {
@@ -298,7 +302,7 @@ inline int DecodeBagRows(const char* p, size_t size, size_t at, std::vector<BagR
 
 inline const char* BagDecodeWhy(int why)
 {
-    return why == kBagOk ? "ok" : why == kBagAbsent ? "absent" : why == kBagOverCap ? "over the 256-row cap" : why == kBagBadOwner ? "carrying a malformed owner tail" : why == kBagBadGear ? "carrying a malformed gear tail" : why == kBagBadNest ? "carrying a malformed pack-inside-pack tail" : "malformed";
+    return why == kBagOk ? "ok" : why == kBagAbsent ? "absent" : why == kBagOverCap ? "over the row cap" : why == kBagBadOwner ? "carrying a malformed owner tail" : why == kBagBadGear ? "carrying a malformed gear tail" : why == kBagBadNest ? "carrying a malformed pack-inside-pack tail" : "malformed";
 }
 
 /* inv6 phase 2: how many rows would travel marked (the OWNL tail's entry count). */

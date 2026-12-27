@@ -128,14 +128,28 @@ inline std::string RestoredText(const std::string& n, unsigned grown, unsigned r
 }
 /* /here and /additem when this game has no character selected (mockups-t1205.md section 14) */
 inline std::string NoCharacterLine() { return "You have no character selected."; }
+/* the Level Editor window's 'Delete building': its result on the admin's screen, one sentence for every code */
+inline std::string DeleteBuildingLine(unsigned code)
+{
+    if (code == (unsigned)admincmd::kRepBuildingDeleted) return "Building deleted.";
+    if (code == (unsigned)admincmd::kRepBuildingInside) return "Not deleted: someone is inside.";
+    if (code == (unsigned)admincmd::kRepBuildingWall) return "Not deleted: move closer to the whole wall.";
+    if (code == (unsigned)admincmd::kRepNotAdmin || code == (unsigned)admincmd::kRepOwnerOnly) return "Only admins can delete buildings.";
+    return "Not deleted. Try again.";
+}
 /* the line for one reply; empty = no line (a /stop that worked: every player gets the DISCONNECTED box; an /additem that went in:
    the game's own AddItemLine, which knows the item and the count it asked) */
 inline std::string ReplyLine(const admincmd::Reply& r)
 {
     const std::string n = ShownName(r.name);
     const std::string verb = admincmd::VerbName((int)r.verb);
+    if (r.verb == (unsigned)admincmd::kVerbDeleteBuilding) return DeleteBuildingLine(r.code);
     switch (r.code)
     {
+    case admincmd::kRepBuildingDeleted:
+    case admincmd::kRepBuildingInside:
+    case admincmd::kRepBuildingWall:
+    case admincmd::kRepBuildingNotDeleted: return DeleteBuildingLine(r.code);
     case admincmd::kRepOk:
         switch (r.verb)
         {
@@ -211,7 +225,7 @@ inline std::string ReplyLine(const admincmd::Reply& r)
     case admincmd::kRepJailed:        return SquadMovedLine(r, false);
     case admincmd::kRepJailNotice:    return n + " has been jailed in " + JailPlace(r.place) + ".";
     case admincmd::kRepStillDown:     return n + " is still knocked out, so " + n + " was not moved. Try again in a moment.";
-    case admincmd::kRepRevived:       return n + " is back, beside " + ShownName(r.others.empty() ? std::string() : r.others[0]) + ". Nothing was paid.";
+    case admincmd::kRepRevived:       return n + " is back" + (r.others.empty() ? std::string() : ", beside " + ShownName(r.others[0])) + ". Nothing was paid.";
     case admincmd::kRepNoFallen:      return "No fallen character by that name.";
     case admincmd::kRepReviveNoMate:
         return n + " has no living character for " + ShownName(r.others.empty() ? std::string() : r.others[0]) + " to come back beside. Nothing was paid.";
@@ -259,7 +273,7 @@ inline std::string AfterWord(const std::string& typed)
 }
 /* "/where" or "/where <player name>" (plain or @name): true = goes up as kVerbWhere with *target ("" = every player in the world) and
    *flags (admincmd::kFlagPickPlayer for @name); false = nothing goes up and *lines are this game's answer - a name's mistake and the
-   usage line, or the usage line alone (no name after an @, a #character, or words after the name) */
+   usage line, or the usage line alone (no name after an @, a #character, or words after a quoted name) */
 inline bool WhereTyped(const std::string& typed, std::string* target, unsigned* flags, std::vector<std::string>* lines)
 {
     target->clear(); *flags = 0; lines->clear();
@@ -346,7 +360,7 @@ inline bool GodTyped(const std::string& typed, std::string* target, unsigned* fl
 {
     target->clear(); *flags = 0; extra->clear(); lines->clear();
     admintool::Name n; std::string after;
-    const int r = admintool::ParseName(AfterWord(typed), &n, &after);
+    const int r = admintool::ParseName(AfterWord(typed), &n, &after, admintool::kNameEndOnOff);
     const std::string word = admincmd::LowerAscii(admincmd::Trim(after));
     if (r == admintool::kNameOk && (word == "on" || word == "off"))
     {
@@ -371,12 +385,6 @@ inline std::string JailListLine()
     return o + ". With no spot, one is picked at random.";
 }
 inline std::string NoSpotLine(const std::string& typed) { return "No jail spot called \"" + typed + "\". Type /jail list to see them."; }
-/* a map number as typed for /tp: an optional '-', digits, an optional '.' and digits (a ',' after it is allowed, as /where shows) */
-inline bool TpNumber(std::string w, float* out)
-{
-    if (!w.empty() && w[w.size() - 1] == ',') w.erase(w.size() - 1);
-    return admintool::HomeNumber(w, out);
-}
 /* "/bring <name>", "/goto <name>" or "/tp <name> <x> <z>": true = goes up with *target, *flags (kFlagPickPlayer for @name,
    kFlagPickChar for #name with *extra = the player of #name@player) and for /tp *x, *z; false = nothing goes up and *lines are this
    game's answer - a name's mistake and the usage line, or the usage line alone */
@@ -384,16 +392,9 @@ inline bool MoveTyped(const std::string& typed, int verb, std::string* target, u
 {
     target->clear(); *flags = 0; extra->clear(); lines->clear(); *x = 0.0f; *z = 0.0f;
     admintool::Name n; std::string after;
-    const int r = admintool::ParseName(AfterWord(typed), &n, &after);
-    bool ok = r == admintool::kNameOk;
-    if (ok && verb == admincmd::kVerbTp)
-    {
-        size_t a = 0; while (a < after.size() && !admincmd::IsSpace(after[a])) ++a;
-        const std::string w1 = after.substr(0, a), w2 = admincmd::Trim(after.substr(a));
-        ok = TpNumber(w1, x) && w2.find(' ') == std::string::npos && TpNumber(w2, z) && w2[w2.size() - 1] != ',';
-    }
-    else if (ok) ok = after.empty();
-    if (ok)
+    const bool tp = verb == admincmd::kVerbTp;
+    const int r = admintool::ParseName(AfterWord(typed), &n, &after, tp ? admintool::kNameEndNumbers : admintool::kNameEndNone);
+    if (r == admintool::kNameOk && (tp ? admintool::TpNumbers(after, x, z) : after.empty()))
     {
         *target = n.name;
         if (n.pick == admintool::kPickPlayer) *flags |= admincmd::kFlagPickPlayer;
@@ -408,14 +409,14 @@ inline bool MoveTyped(const std::string& typed, int verb, std::string* target, u
 enum { kJailSend = 0, kJailList = 1, kJailAnswered = 2 };
 /* "/jail <player name> [spot]" or "/jail list": kJailSend = goes up with *target, *flags (kFlagPickPlayer for @name) and *spot (the
    spot's word, "" = at random); kJailList = this game shows JailListLine; kJailAnswered = *lines are this game's answer (a name's
-   mistake and the usage line, the usage line alone, or a spot that is not one) */
+   mistake and the usage line, the usage line alone, or a word after a quoted name that is no spot) */
 inline int JailTyped(const std::string& typed, std::string* target, unsigned* flags, std::string* spot, std::vector<std::string>* lines)
 {
     target->clear(); *flags = 0; spot->clear(); lines->clear();
     const std::string rest = AfterWord(typed);
     if (admincmd::LowerAscii(rest) == "list") return kJailList;
     admintool::Name n; std::string after;
-    const int r = admintool::ParseName(rest, &n, &after);
+    const int r = admintool::ParseName(rest, &n, &after, admintool::kNameEndJailSpot);
     if (r == admintool::kNameOk && n.pick != admintool::kPickChar && after.find(' ') == std::string::npos)
     {
         if (!after.empty() && admintool::JailSpotOf(after) < 0) { lines->push_back(NoSpotLine(after)); return kJailAnswered; }
@@ -529,7 +530,7 @@ inline std::vector<std::string> HelpLines()
     std::vector<std::string> v;
     v.push_back(HelpLine());
     v.push_back("Admin tools: /where [player], /here, /medic <name>, /heal <name>, /restore <name>, /revive <name>, /bring <name>, /tp <name> <x> <z>, /goto <name>, /sethome, /home, /jail <name> [spot], /additem <item> [count], /god <name> on|off");
-    v.push_back("A name is a player's (their lead character) or a character's. Quote names with spaces: \"Old Tam\".");
+    v.push_back("A name is a player's (their lead character) or a character's. For /ban, quote names with spaces: \"Old Tam\".");
     return v;
 }
 inline std::string LoginNoPasswordLine() { return "Type: /login <password>"; }
@@ -614,6 +615,94 @@ inline bool StandingLinkEnd(Standing* s, std::string* line)
 inline std::string AdminRowLine(const std::string& name, bool listed) { return ShownName(name) + (listed ? " is an admin." : " is not an admin."); }
 inline const char* AdminRowButton(bool listed) { return listed ? "REMOVE ADMIN" : "MAKE ADMIN"; }
 inline int AdminRowVerb(bool listed) { return listed ? (int)admincmd::kVerbRemoveAdmin : (int)admincmd::kVerbMakeAdmin; }
+
+/* ---- the PLAYERS tab's KICK and BAN, in the admin row left of MAKE ADMIN / REMOVE ADMIN: on every admin's game, the owner's
+   included. `verb` = admincmd::kVerbKick or kVerbBan everywhere here ---- */
+inline const char* KickBanWord(int verb) { return verb == (int)admincmd::kVerbBan ? "BAN" : "KICK"; }   /* the button, the box's title and its right button */
+inline const char* KickBanCancel() { return "CANCEL"; }
+/* the box's question, the name as the PLAYERS tab shows it (the caller escapes it for the caption); "" = no name */
+inline std::string KickBanText(int verb, const std::string& name)
+{
+    if (name.empty()) return std::string();
+    if (verb == (int)admincmd::kVerbBan) return "Ban " + name + "? They can only join again after /unban " + name + ".";
+    return "Remove " + name + " from the world? They can join again.";
+}
+/* what the tab knows when it draws the two buttons: this game's standing, and the picked player */
+struct KickBanAsk
+{
+    bool admin, owner;   /* this game is an admin now (the owner included) / the owner */
+    bool picked, self;   /* a player is picked / it is this game's own player */
+    bool online;         /* the STATUS cell reads Online */
+    int op;              /* the op bits of this link's PLAYERS roster for that player, -1 = not on it. Only the owner's copy carries the
+                            admin-list and owner bits (admincmd::RosterOp) */
+    KickBanAsk() : admin(false), owner(false), picked(false), self(false), online(false), op(-1) {}
+};
+enum KickBanLookKind { kKbHidden = 0, kKbGrey = 1, kKbLit = 2 };
+/* hidden: not an admin, or nobody picked. Grey: a player who is not here (the world server finds only a connected game, for /kick and
+   /ban alike), and one the world server would refuse as far as this game knows, by its own rule (admincmd::MayActOn). An admin who is
+   not the owner is never told who is an admin or the owner: lit there, and the world server's refusal is the answer. */
+inline int KickBanLook(int verb, const KickBanAsk& k)
+{
+    if (!k.admin || !k.picked) return kKbHidden;
+    if (!k.online || k.op < 0) return kKbGrey;
+    admincmd::Asker a; a.owner = k.owner; a.loggedIn = true;
+    admincmd::Target t; t.self = k.self;
+    t.owner = (k.op & (int)admincmd::kOpOwner) != 0;
+    t.admin = (k.op & (int)admincmd::kOpAdmin) != 0;
+    return admincmd::MayActOn(verb, a, t) == (int)admincmd::kRepOk ? kKbLit : kKbGrey;
+}
+inline const char* KickBanLookWord(int look) { return look == kKbLit ? "lit" : look == kKbGrey ? "grey" : "hidden"; }
+/* whether a KICK / BAN box still asks about the player it was opened for: asked on every frame it is up and again at its confirm.
+   A slot number belongs to one player for the world's life; the roster's name for it must be the one it had when the box opened too. */
+enum KickBanEnd { kKbStays = 0, kKbNotAdmin = 1, kKbLeft = 2, kKbOtherRow = 3, kKbOtherPerson = 4 };
+inline int KickBanBoxEnds(bool adminNow, int boxSlot, int pickedSlot, bool here, const std::string& nameThen, const std::string& nameNow)
+{
+    if (!adminNow) return kKbNotAdmin;
+    if (boxSlot < 0 || !here) return kKbLeft;
+    if (pickedSlot != boxSlot) return kKbOtherRow;
+    return nameThen == nameNow ? kKbStays : kKbOtherPerson;
+}
+inline const char* KickBanEndWhy(int e)
+{
+    switch (e)
+    {
+    case kKbNotAdmin:    return "this game is not an admin any more";
+    case kKbLeft:        return "that player is not in the world any more";
+    case kKbOtherRow:    return "another player is picked";
+    case kKbOtherPerson: return "that slot has another name now";
+    default:             return "";
+    }
+}
+/* a word of more than `n` characters is broken every n of them (n 0: nothing is): the text box wraps at spaces only, so a long name
+   without one would run out of the box */
+inline std::string BreakLongWords(const std::string& s, size_t n)
+{
+    if (n == 0) return s;
+    std::string o; size_t run = 0;
+    for (size_t i = 0; i < s.size(); ++i)
+    {
+        const unsigned char c = (unsigned char)s[i];
+        if (admincmd::IsSpace((char)c)) run = 0;
+        else if ((c & 0xC0) != 0x80) { if (run == n) { o += '\n'; run = 0; } ++run; }   /* a character starts here */
+        o += (char)c;
+    }
+    return o;
+}
+/* the longest word the box first tries, and the shortest: above every word of the two questions, so only a name is ever broken */
+const size_t kBreakFrom = 30, kBreakTo = 12;
+/* the admin row across a tab tabW wide: MAKE ADMIN / REMOVE ADMIN (adminW wide) ends `gap` before the right edge; KICK and BAN stand
+   left of it, a gap between each; the words start at textX and end a gap before KICK */
+struct AdminRowSpots { int kickX, banX, adminX, w, textW; };
+inline AdminRowSpots AdminRowPlace(int tabW, int adminW, int gap, int textX)
+{
+    AdminRowSpots s;
+    s.w = tabW * 125 / 1000; if (s.w < 64) s.w = 64; if (s.w > 150) s.w = 150;
+    s.adminX = tabW - adminW - gap;
+    s.banX = s.adminX - gap - s.w;
+    s.kickX = s.banX - gap - s.w;
+    s.textW = s.kickX - gap - textX; if (s.textW < 1) s.textW = 1;
+    return s;
+}
 
 /* ---- the MULTIPLAYER window's ADMIN PASSWORD part, on the owner's own game (mockups-t1158.md screen 3) ---- */
 inline const char* PasswordHead() { return "ADMIN PASSWORD"; }

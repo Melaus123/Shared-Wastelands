@@ -27,8 +27,10 @@
 #include <algorithm>   /* mmo2: std::sort for a character's hand keys */
 #include <set>         /* mmo2: the roster check's after-load roster */
 #include <map>         /* mmo2 fold: the roster's per-character count, a record's hands by prefix */
+#include "spimport.h"   /* TemplateOfRaceCopy */
 #include "storemeta.h"
 #include "queuejournal.h"   /* mmo6: the ledger line is the outage journal's q1 shape */
+#include "townverwire.h"   /* TvKeyPos: the place in a town key of the map record */
 #include "uidkeep.h"        /* T-1429: the members' list a strip keeps in step with the records (GdcStripMember) */
 
 namespace coopown {
@@ -461,6 +463,19 @@ inline int WriteDecision(bool force, bool haveLast, unsigned int lastCrc, long l
     if (force || !haveLast) return kWrite;
     return (crc == lastCrc && len == lastLen) ? kSkipSame : kWrite;
 }
+/* THE RECORD FRESH BYTES ARE COMPARED AGAINST: the one that will stand on the disk once the writer is done - the job still queued for the
+   key, else the job the writer has in hand, else the last committed record. Compared against the committed one while another is in hand, a
+   change undone at once would read as "nothing changed" and the record in hand would stay the last word. */
+struct HandedRec
+{
+    int have; long long len; unsigned int crc; unsigned long long seq;
+    HandedRec() : have(0), len(0), crc(0), seq(0) {}
+    HandedRec(long long l, unsigned int c, unsigned long long s) : have(1), len(l), crc(c), seq(s) {}
+};
+inline HandedRec LastHanded(const HandedRec& queued, const HandedRec& inHand, const HandedRec& committed)
+{
+    return queued.have != 0 ? queued : (inHand.have != 0 ? inHand : committed);
+}
 
 enum { kCommitOk = 0, kCommitWriteFail = 1, kCommitVerifyFail = 2 };
 /* After temp write + rename, the committed file is READ BACK. The index line (the commit point) is written only on
@@ -815,6 +830,19 @@ inline bool HandIdParse(const std::string& h, int* serial, int* type, int* index
 }
 /* the id a list entry names (uidkeep.h): the full id for an entry of K, HandId for an old entry */
 inline std::string EntryHandId(const uidkeep::Entry& e) { return HandIdOf((int)e.serial, (int)e.type, e.hasIndex != 0, (int)e.index); }
+/* the entry of a squad's list that names the person whose saved handle is `hand`: the full id's own entry, or an old entry (no index)
+   that is the only one of its serial + type; a handle saved without its index matches only the single entry of its serial + type. 0 =
+   not listed, or it cannot be told which person is meant */
+inline const uidkeep::Entry* EntryOfHand(const std::vector<uidkeep::Entry>& e, const std::string& hand)
+{
+    int s = 0, t = 0, ix = 0; bool has = false;
+    if (!HandIdParse(hand, &s, &t, &ix, &has) || s == 0) return 0;
+    const uidkeep::Entry k = uidkeep::Keyed((unsigned int)s, (unsigned int)t, (unsigned int)ix, 0);
+    if (has) return uidkeep::ElseFind(e, k);
+    const uidkeep::Entry* one = 0; int same = 0;
+    for (size_t i = 0; i < e.size(); ++i) if (uidkeep::SameST(e[i], k)) { ++same; one = &e[i]; }
+    return (same == 1 && one->uid != 0 && one->placeholder == 0) ? one : 0;
+}
 /* T-1429 (F2601): THE TEMPLATE A SQUAD RECORD STORES FOR LIST ENTRY x's PERSON, from its characters' ids -> templates (GdcCharTemplates).
    An entry of K: its own full id's, else the id without the index (a record naming him without it) - never a twin's under another index.
    An old entry (serial + type): its id's, else the one template the record stores for that serial + type's people. "" none or two
@@ -853,6 +881,22 @@ inline int WhoAt(const std::vector<std::string>& ids, const std::string& who, in
     for (size_t i = 0; i < ids.size(); ++i) if (!ids[i].empty() && ids[i][0] != '?' && HandIdBase(ids[i]) == who) { at = (int)i; ++n; }
     if (n > 1) { if (twins != 0) *twins = 1; return -1; }
     return at;
+}
+/* A SLEEPING SQUAD'S RECORD HANDS AS THE LIVE BODIES NAME THE SAME PEOPLE (live: full ids, read from their handles). A record's full id stays
+   as it is. One written without its index is the one live person of its serial + type, when the records name that serial + type once; where
+   two people could be meant it reads as no hand (""): never a pick between twins. Nobody live of its serial + type: as it is. */
+inline std::vector<std::string> HandsNamedAs(const std::vector<std::string>& recs, const std::set<std::string>& live)
+{
+    std::vector<std::string> out(recs);
+    for (size_t i = 0; i < recs.size(); ++i)
+    {
+        if (recs[i].empty() || HandIdHasIndex(recs[i])) continue;
+        std::string one; int nLive = 0, nRec = 0;
+        for (std::set<std::string>::const_iterator l = live.begin(); l != live.end(); ++l) if (HandIdBase(*l) == recs[i]) { ++nLive; one = *l; }
+        for (size_t j = 0; j < recs.size(); ++j) if (HandIdBase(recs[j]) == recs[i]) ++nRec;
+        if (nLive != 0) out[i] = (nLive == 1 && nRec == 1) ? one : std::string();
+    }
+    return out;
 }
 /* 1 = who is in ids: its exact id (once or more), else an id without the index by rule 1 (WhoAt) */
 inline bool WhoIn(const std::vector<std::string>& ids, const std::string& who)
@@ -1019,6 +1063,14 @@ const char* const kRecSlaveBlockKey = "mp slaves";
    id (townpop.h) of the squad's home town, put in at each write of the record and taken out after it, as the slave block is.
    The engine writes no string field of this name, so an older record has none. */
 const char* const kRecHomeTownKey = "mp hometown";
+/* and beside it, when that home is a camp or nest of the world's list: the camp's own list key (campwire.h CampKey, the kind and the spot).
+   The id above holds the kind and the area square only, and two camps of one kind can stand in one square. Put in and taken out with it;
+   a record without it names its camp by the id alone. */
+const char* const kRecHomeCampKey = "mp hometown camp";
+/* and, when that home is a town of the engine's list: its placed key (townverwire.h TvKey: the town's own record and its spot), the same on
+   every game and in every session. The id above names the record the town showed when it was written, and several towns share a record.
+   Put in and taken out with it; a record without it names its town by the id alone. */
+const char* const kRecHomePlaceKey = "mp hometown place";
 /* T-1575 (thief marks, ownreg.h EncodePairs): THE ROBBED PEOPLE OF THE SQUAD'S STOLEN MARKS - one string field of the squad record (type
    0x1E) listing, for every stolen mark its members' items carry whose robbed body the plugin knows by uid, the mark's five hand words and
    that uid ("v1;" text), put in at each own write of the record beside the uid list and read when the records are taken before a load.
@@ -1029,6 +1081,9 @@ const char* const kRecThiefMarksKey = "mp thief marks";
    the uid list and read when the records are taken before a load (RosterLoadsElsewhere). The engine writes no string field of this name,
    so an older record has none. */
 const char* const kRecFormerKey = "mp former members";
+/* the person holder field (src/common/personholder.h Stamp): present only in a squad record with a member who has a holder row or an
+   unanswered transfer, or with a kept copy of somebody who left */
+const char* const kRecHolderKey = "mp holder";
 /* T-1429 s10 (F1433, design A): THE RECORD'S SQUAD SETTINGS - six fields a group's record carries in its squad record (type 0x1E) under
    the ENGINE'S OWN keys and kinds, read LIVE off the group (Platoon) at the record's write and taken out after it as its money is
    (recsettings.h). The state record store.cpp CreateUnknownSquad builds from a record's squad record (StateMake22 copies every field)
@@ -1105,6 +1160,7 @@ struct GdcRecSpan
     size_t                   from, to, instCountAt, charCountAt;
     int                      type, charCount;
     bool                     hasCharCount;
+    std::string              charName;   /* a 0x24 record's string field "name" - the person's name; empty = no such field */
     std::string              sid, hand;   /* hand: a 0x24 record's own id (GdcScan's id: serial, type and index - T-1575 F2495), else empty */
     std::vector<std::string> listRefs;
     std::vector<std::string> handIds;   /* every whole hand in the record's int fields, any prefix (GdcScan's rule), as HandIdOf (T-1575 F2495: with the index) */
@@ -1123,14 +1179,20 @@ struct GdcRecSpan
     std::string              slaves;
     bool                     hasHomeTown;   /* T-1590 piece 2 (b): the record holds the string field kRecHomeTownKey - homeTown its text */
     std::string              homeTown;
+    bool                     hasHomeCamp;   /* the record holds the string field kRecHomeCampKey - homeCamp its text */
+    std::string              homeCamp;
+    bool                     hasHomePlace;   /* the record holds the string field kRecHomePlaceKey - homePlace its text */
+    std::string              homePlace;
     bool                     hasThief;   /* T-1575 thief marks: the record holds the string field kRecThiefMarksKey - thief its text */
     std::string              thief;
     bool                     hasFormer;   /* the record holds the string field kRecFormerKey - former its text */
     std::string              former;
+    bool                     hasHolder;   /* the record holds the string field kRecHolderKey - holder its text */
+    std::string              holder;
     std::string              uidKeep;
     size_t                   uidKeepAt;   /* the offset of the field's value (its int32 length, then its bytes) */
     size_t                   handSAt, handIAt;   /* T-1629 TEST-ONLY lever squadrec plant: the offsets of the record's own "handleS" / "handleI" values (0 = not there) */
-    GdcRecSpan() : hasUidKeep(false), uidKeepAt(0), handSAt(0), handIAt(0), hasSlaves(false), hasHomeTown(false), hasThief(false), hasFormer(false), from(0), to(0), instCountAt(0), charCountAt(0), type(0), charCount(0), hasCharCount(false), fields(0), lists(0), hasMoney(false), money(0), dead(-1), hasAnchor(false), hasAnchorSpot(false)
+    GdcRecSpan() : hasUidKeep(false), uidKeepAt(0), handSAt(0), handIAt(0), hasSlaves(false), hasHomeTown(false), hasHomeCamp(false), hasHomePlace(false), hasThief(false), hasFormer(false), hasHolder(false), from(0), to(0), instCountAt(0), charCountAt(0), type(0), charCount(0), hasCharCount(false), fields(0), lists(0), hasMoney(false), money(0), dead(-1), hasAnchor(false), hasAnchorSpot(false)
     { anchor[0] = anchor[1] = anchor[2] = 0.0f; anchorSpot[0] = anchorSpot[1] = anchorSpot[2] = 0.0f; }
 };
 /* T-1385: three little-endian floats at p (a vector field's value) */
@@ -1189,8 +1251,12 @@ inline bool GdcSpans(const char* data, size_t n, size_t* recsEnd, std::vector<Gd
                     else if (m == 5 && k == kRecUidKeepKey && !c.bad) { s.uidKeepAt = c.at; GdcStr(&c, &s.uidKeep); if (!c.bad) s.hasUidKeep = true; }   /* T-1429 s17: the members' identity numbers (uidKeepAt: its length's offset) */
                     else if (m == 5 && k == kRecSlaveBlockKey && !c.bad) { GdcStr(&c, &s.slaves); if (!c.bad) s.hasSlaves = true; }   /* T-1557: the slave block (slaveblock.h) */
                     else if (m == 5 && k == kRecHomeTownKey && !c.bad) { GdcStr(&c, &s.homeTown); if (!c.bad) s.hasHomeTown = true; }   /* T-1590 piece 2 (b): the home town's key (hometownrec.h) */
+                    else if (m == 5 && k == kRecHomeCampKey && !c.bad) { GdcStr(&c, &s.homeCamp); if (!c.bad) s.hasHomeCamp = true; }   /* the home camp's own list key */
+                    else if (m == 5 && k == kRecHomePlaceKey && !c.bad) { GdcStr(&c, &s.homePlace); if (!c.bad) s.hasHomePlace = true; }   /* the home town's placed key */
                     else if (m == 5 && k == kRecThiefMarksKey && !c.bad) { GdcStr(&c, &s.thief); if (!c.bad) s.hasThief = true; }   /* T-1575 thief marks: (hand words -> uid) of the squad's stolen marks (ownreg.h) */
+                    else if (m == 5 && s.type == 0x24 && k == "name" && !c.bad) GdcStr(&c, &s.charName);
                     else if (m == 5 && k == kRecFormerKey && !c.bad) { GdcStr(&c, &s.former); if (!c.bad) s.hasFormer = true; }   /* the squad's former members (uidkeep.h FormerForWrite) */
+                    else if (m == 5 && k == kRecHolderKey && !c.bad) { GdcStr(&c, &s.holder); if (!c.bad) s.hasHolder = true; }   /* who its members belong to (personholder.h) */
                     else GdcStr(&c, 0);
                     continue;
                 }
@@ -1309,6 +1375,27 @@ inline void GdcCharDeadOf(const std::vector<GdcRecSpan>& rs, std::vector<int>* o
         out->push_back(d);
     }
 }
+/* is list entry x's person stored dead in a squad file (GdcCharDeadOf)? 1 a corpse, 0 alive, -1 not known: the bytes or his death do not read, the
+   file holds none or two people of his serial + type, or the one it holds has another index than x */
+inline int RecordEntryDead(const char* data, size_t n, const uidkeep::Entry& x)
+{
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return -1;
+    std::vector<int> dead;
+    GdcCharDeadOf(rs, &dead);
+    const std::string base = HandId((int)x.serial, (int)x.type);
+    int hits = 0, d = -1;
+    for (size_t i = 0, c = 0; i < rs.size(); ++i)
+    {
+        if (rs[i].type != 0x24) continue;
+        const size_t at = c++;
+        if (rs[i].hand.empty() || HandIdBase(rs[i].hand) != base) continue;
+        ++hits;
+        d = (x.hasIndex != 0 && HandIdHasIndex(rs[i].hand) && rs[i].hand != EntryHandId(x)) || at >= dead.size() ? -1 : dead[at];
+    }
+    return hits == 1 ? d : -1;
+}
 /* T-1586 (T3452) review fold 1: EACH CHARACTER'S TEMPLATE AS A SQUAD FILE NAMES IT. The engine writes no template record for a character
    (Character::serialise 0x627610); the squad record's (0x1E) instance naming the character's own records among its states carries the
    template's stringID as its target (0x6c2af0: the placement entry's refID from the template's stringID). *out: per 0x24 record's own id
@@ -1335,6 +1422,80 @@ inline bool GdcCharTemplates(const char* data, size_t n, std::map<std::string, s
                     if (rs[r].inst[k].states[j] == rs[i].sid) { ++hits; target = rs[r].inst[k].target; }
         }
         if (hits == 1 && !target.empty()) (*out)[rs[i].hand] = target;
+    }
+    return true;
+}
+/* each character's name as its 0x24 record carries it, by hand (as GdcCharTemplates); a hand met twice, a record with no hand and one with
+   no name are left out. false = the bytes do not parse. */
+inline bool GdcCharNames(const char* data, size_t n, std::map<std::string, std::string>* out)
+{
+    out->clear();
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return false;
+    std::map<std::string, int> met;
+    for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x24 && !rs[i].hand.empty()) ++met[rs[i].hand];
+    for (size_t i = 0; i < rs.size(); ++i)
+        if (rs[i].type == 0x24 && !rs[i].charName.empty() && !rs[i].hand.empty() && met[rs[i].hand] == 1) (*out)[rs[i].hand] = rs[i].charName;
+    return true;
+}
+/* does a squad file hold a LIVING person of template sid (a named character's own id), or of a race look-alike of it, which a bring-back is
+   often made on? 1 yes, 0 no (nobody of it, or a corpse), -1 the bytes
+   or that person's death do not read */
+inline int GdcTemplateLives(const char* data, size_t n, const std::string& sid)
+{
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return -1;
+    std::vector<int> dead;
+    GdcCharDeadOf(rs, &dead);
+    const std::string want = spimport::TemplateOfRaceCopy(sid);
+    int r = 0;
+    size_t at = 0;
+    for (size_t i = 0; i < rs.size(); ++i)
+    {
+        if (rs[i].type != 0x24) continue;
+        const int d = at < dead.size() ? dead[at] : -1;
+        ++at;
+        if (rs[i].sid.empty()) continue;
+        bool his = false;
+        for (size_t q = 0; q < rs.size() && !his; ++q)
+        {
+            if (rs[q].type != 0x1E) continue;
+            for (size_t k = 0; k < rs[q].inst.size() && !his; ++k)
+                if (spimport::TemplateOfRaceCopy(rs[q].inst[k].target) == want && std::find(rs[q].inst[k].states.begin(), rs[q].inst[k].states.end(), rs[i].sid) != rs[q].inst[k].states.end()) his = true;
+        }
+        if (!his) continue;
+        if (d == 0) return 1;
+        if (d < 0) r = -1;
+    }
+    return r;
+}
+/* the people of a squad file who are not known dead: hand serial and character template (the target of the squad record's instance naming the
+   person's record). A person whose hand or template does not read is left out. false = the bytes do not parse */
+inline bool GdcLivingKinds(const char* data, size_t n, std::vector<std::pair<int, std::string> >* out)
+{
+    out->clear();
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return false;
+    std::vector<int> dead;
+    GdcCharDeadOf(rs, &dead);
+    size_t at = 0;
+    for (size_t i = 0; i < rs.size(); ++i)
+    {
+        if (rs[i].type != 0x24) continue;
+        const int d = at < dead.size() ? dead[at] : -1;
+        ++at;
+        int s = 0;
+        if (d == 1 || rs[i].sid.empty() || std::sscanf(rs[i].hand.c_str(), "S=%d;", &s) != 1) continue;
+        for (size_t q = 0; q < rs.size(); ++q)
+        {
+            if (rs[q].type != 0x1E) continue;
+            for (size_t k = 0; k < rs[q].inst.size(); ++k)
+                if (!rs[q].inst[k].target.empty() && std::find(rs[q].inst[k].states.begin(), rs[q].inst[k].states.end(), rs[i].sid) != rs[q].inst[k].states.end())
+                    out->push_back(std::make_pair(s, rs[q].inst[k].target));
+        }
     }
     return true;
 }
@@ -1407,11 +1568,13 @@ inline int RecordMoneyOf(const char* data, size_t n, int* money)
 }
 /* T-1590 piece 2 (b), review HT-H1: the home town's key (kRecHomeTownKey) a record file's squad record carries, for a LOAD-OVERRIDE -
    kRecHomeTownCarried (*key its text), kRecHomeTownNone (no field), kRecHomeTownUnread (the bytes do not parse, or not exactly one
-   squad record) */
+   squad record). *camp, when asked for: the home camp's own list key; *place: the home town's placed key ("" none carried) */
 const int kRecHomeTownUnread = -1, kRecHomeTownNone = 0, kRecHomeTownCarried = 1;
-inline int RecordHomeTownOf(const char* data, size_t n, std::string* key)
+inline int RecordHomeTownOf(const char* data, size_t n, std::string* key, std::string* camp = 0, std::string* place = 0)
 {
     key->clear();
+    if (camp != 0) camp->clear();
+    if (place != 0) place->clear();
     std::vector<GdcRecSpan> rs;
     size_t end = 0;
     if (!data || !GdcSpans(data, n, &end, &rs)) return kRecHomeTownUnread;
@@ -1421,6 +1584,8 @@ inline int RecordHomeTownOf(const char* data, size_t n, std::string* key)
     if (squads != 1) return kRecHomeTownUnread;
     if (!rs[at].hasHomeTown) return kRecHomeTownNone;
     *key = rs[at].homeTown;
+    if (camp != 0 && rs[at].hasHomeCamp) *camp = rs[at].homeCamp;
+    if (place != 0 && rs[at].hasHomePlace) *place = rs[at].homePlace;
     return kRecHomeTownCarried;
 }
 /* T-1385: the people anchor a record file carries - kRecAnchorCarried (a[] the raw anchor, spot[] the sleeping spot read with it - both
@@ -1591,6 +1756,27 @@ inline int RecordFormerOf(const char* data, size_t n, std::string* text)
     *text = rs[at].former;
     return kRecUidKeepCarried;
 }
+/* the holder field a record file carries (kRecHolderKey) - the former members' answers, the same reader */
+inline int RecordHolderOf(const char* data, size_t n, std::string* text)
+{
+    text->clear();
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return kRecUidKeepUnread;
+    size_t at = 0;
+    int squads = 0;
+    for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x1E) { ++squads; at = i; }
+    if (squads != 1) return kRecUidKeepUnread;
+    if (!rs[at].hasHolder) return kRecUidKeepNone;
+    *text = rs[at].holder;
+    return kRecUidKeepCarried;
+}
+/* 1 = the bytes can carry the field at all (its name stands in them): a record without it is not walked */
+inline int RecordHolderMay(const std::vector<char>& b)
+{
+    const std::string k(kRecHolderKey);
+    return std::search(b.begin(), b.end(), k.begin(), k.end()) != b.end() ? 1 : 0;
+}
 /* T-1429: the record's bytes with the squad record's list text replaced by `text`: the field stays, its length and bytes are written
    anew and the bytes after it follow unchanged (a record holds no offsets). kRecUidKeepCarried = *out the new bytes; kRecUidKeepNone =
    no such field; kRecUidKeepUnread = as RecordUidKeepOf. *out is empty unless carried. */
@@ -1636,16 +1822,16 @@ inline int RecordSettingsOf(const char* data, size_t n, RecSettings* out)
 /* HOW MANY FIELDS OF A SQUAD RECORD ARE KNOWN HERE: its char count and every optional field GdcSpans reads into the span. Both layout checks
    (GdcStripChar, GdcSquadLayout) compare a record's field count with this one number, so a record with a field nobody here knows is refused
    and goes whole. A field added to GdcSpans is added here in the same step. All of them belong to the squad record and are copied as they
-   are when a member is cut out or added: the group's money, its people anchor and spot, its settings, its home town, and three lists - the
+   are when a member is cut out or added: the group's money, its people anchor and spot, its settings, its home town with that town's camp key and placed key, and three lists - the
    former members, the slave block and the stolen marks' owners, whose lines name a person by his handle and match nobody while he is
-   away. listToo 0: the members' list is not counted - a cut that would leave him on the list is refused. */
+   away - and the holder field, which names people by uid and counts only for one the record holds. listToo 0: the members' list is not counted - a cut that would leave him on the list is refused. */
 inline int RecKnownFields(const GdcRecSpan& s, bool listToo)
 {
     return 1 + (s.hasMoney ? 1 : 0) + (s.hasAnchor ? 1 : 0) + (s.hasAnchorSpot ? 1 : 0) + RecSetCount(s.set.has) + ((listToo && s.hasUidKeep) ? 1 : 0)
-         + (s.hasFormer ? 1 : 0) + (s.hasSlaves ? 1 : 0) + (s.hasHomeTown ? 1 : 0) + (s.hasThief ? 1 : 0);
+         + (s.hasFormer ? 1 : 0) + (s.hasHolder ? 1 : 0) + (s.hasSlaves ? 1 : 0) + (s.hasHomeTown ? 1 : 0) + (s.hasHomeCamp ? 1 : 0) + (s.hasHomePlace ? 1 : 0) + (s.hasThief ? 1 : 0);
 }
 inline const char* RecordSettingsWord(int k) { return k == kRecSetCarried ? "carried" : k == kRecSetAbsent ? "absent" : k == kRecSetUnread ? "unread" : "?"; }
-inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, std::vector<char>* out, bool listStays = false)   /* listStays: the squad record may carry the members' list (kRecUidKeepKey) - the caller has written it without the person (RecordMemberOut, GdcStripMember) */
+inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, std::vector<char>* out, bool listStays = false, bool twin = false)   /* listStays: the squad record may carry the members' list (kRecUidKeepKey) - the caller has written it without the person (RecordMemberOut, GdcStripMember) */
 {
     std::vector<GdcRecSpan> rs;
     size_t end = 0;
@@ -1654,7 +1840,7 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, st
     std::string who = whoIn;   /* T-1575 F2495: the full id; an id without the index (older text) names the one character of its serial + type
                                   (WhoAt, rule 1) - twins: none (kStripNoChar below), never a pick. Refused as "the same person twice" only on a
                                   true repeat of the full id */
-    if (!who.empty() && who[0] != '?' && !HandIdHasIndex(who))
+    if (!twin && !who.empty() && who[0] != '?' && !HandIdHasIndex(who))
     {
         std::vector<std::string> ids;
         for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x24) ids.push_back(rs[i].hand);
@@ -1671,15 +1857,17 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, st
         bySid[rs[i].sid] = i;
     }
     size_t mainRec = rs.size();
-    int chars = 0;
+    int chars = 0, met = 0;
     for (size_t i = 0; i < rs.size(); ++i)
     {
         if (rs[i].type != 0x24) continue;
         ++chars;
         if (rs[i].hand != who || who.empty()) continue;
-        if (mainRec != rs.size()) return kStripNoChar;   /* the same person twice in one file */
+        if (mainRec != rs.size() && !twin) return kStripNoChar;   /* the same person twice in one file */
         mainRec = i;
+        ++met;
     }
+    if (twin && met < 2) return kStripNoChar;   /* GdcStripTwin: nobody of that hand stands here twice */
     if (mainRec == rs.size() || rs[mainRec].sid.empty()) return kStripNoChar;
     if (chars < 1) return kStripEmpty;   /* no character in the file (the last one strips to an empty squad record) */
     size_t ownRec = rs.size(), ownInst = 0;
@@ -1727,7 +1915,7 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, st
     for (size_t i = 0; i < rs.size(); ++i)   /* no kept record may name a dropped one, or hold the person's hand */
     {
         if (gone.count(i) != 0) continue;
-        for (size_t h = 0; h < rs[i].handIds.size(); ++h) if (rs[i].handIds[h] == who) return kStripHandRef;
+        for (size_t h = 0; h < rs[i].handIds.size() && !twin; ++h) if (rs[i].handIds[h] == who) return kStripHandRef;   /* twin: the copy that stays holds it */
         std::vector<std::string> refs = rs[i].listRefs;
         for (size_t k = 0; k < rs[i].inst.size(); ++k)
         {
@@ -1763,20 +1951,26 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, st
         return kStripCheck;
     std::vector<std::string> want, got;
     bool dropped = false;
+    size_t dropAt = before.chars.size();   /* which of them went: the one, or the later of the twins */
+    for (size_t j = 0; j < before.chars.size(); ++j) if (before.chars[j] == who && (twin || dropAt == before.chars.size())) dropAt = j;
     for (size_t j = 0; j < before.chars.size(); ++j)
     {
-        if (!dropped && before.chars[j] == who) { dropped = true; continue; }
+        if (j == dropAt) { dropped = true; continue; }
         if (before.chars[j].empty() || before.chars[j][0] != '?') want.push_back(before.chars[j]);
     }
     for (size_t j = 0; j < after.chars.size(); ++j)
     {
-        if (after.chars[j] == who) return kStripCheck;
+        if (after.chars[j] == who && !twin) return kStripCheck;
         if (after.chars[j].empty() || after.chars[j][0] != '?') got.push_back(after.chars[j]);
     }
     if (!dropped || want != got) return kStripCheck;
     out->swap(o);
     return kStripOk;
 }
+/* ONE PERSON WHO STANDS TWICE IN ONE SQUAD RECORD: the later copy of `who` (a full id) taken out with the records only it names; the first
+   copy, the hands kept records name him by and the members' list stay. kStripNoChar: he does not stand here twice. *out is written only on
+   kStripOk. */
+inline int GdcStripTwin(const char* data, size_t n, const std::string& who, std::vector<char>* out) { return GdcStripChar(data, n, who, out, true, true); }
 
 /* T-1429: A PERSON WHO LEFT THE SQUAD CUT OUT OF ITS RECORD (store.cpp StoreUidKeepLeft). The squad record's list text is replaced by
    `text` (RecordUidKeepReplace - the caller's list without the person), then the character `who` (HandId of the handle the list gave the
@@ -1942,6 +2136,24 @@ inline int GdcStripMember(const char* data, size_t n, const std::string& who, st
     return r;
 }
 
+/* THE MEMBER A RECORD'S OWN LIST GIVES uid (uidkeep::MatchMembers over the squad record's members): *who his person id, *entry his line of
+   the list. false = the list does not name him, or it matches him to no one member the record holds */
+inline bool RecordMemberOfUid(const char* data, size_t n, unsigned int uid, std::string* who, uidkeep::Entry* entry)
+{
+    std::string text; std::vector<uidkeep::Entry> listed, members; std::vector<std::string> ids;
+    who->clear();
+    if (uid == 0 || RecordUidKeepOf(data, n, &text) != kRecUidKeepCarried || !uidkeep::Decode(text, &listed) || !uidkeep::HasUid(listed, uid)) return false;
+    if (GdcMemberHands(data, n, &ids) != kStripOk) return false;
+    GdcMemberKeys(ids, &members);
+    const std::vector<uidkeep::Entry> m = uidkeep::MatchMembers(members, listed);
+    size_t at = ids.size();
+    for (size_t i = 0; i < m.size() && i < ids.size(); ++i)
+        if (m[i].uid == uid) { if (at != ids.size()) return false; at = i; }
+    if (at == ids.size()) return false;
+    *who = ids[at];
+    for (size_t i = 0; i < listed.size(); ++i) if (listed[i].uid == uid) { *entry = listed[i]; break; }
+    return true;
+}
 /* ONE CHARACTER BACK INTO A RECORD'S LOAD COPY (T-1062, owner decision 1091 a): the reverse of GdcStripChar. src = the file
    holding the person: the newest record that holds him when one does (his items, stats and wounds come from the server's record -
    T-1578, owner 2074 over decision 1097; store.cpp NewestHolder; when the record's copy cannot be built, his copy is taken from the save's file for him alone), else the
@@ -2099,130 +2311,225 @@ inline int GdcSquadLayout(const std::vector<GdcRecSpan>& rs, size_t* sqAt)
     *sqAt = at;
     return kStripOk;
 }
-inline int GdcAddChar(const char* src, size_t sn, const char* dst, size_t dn, const std::string& who, std::vector<char>* out)
+/* PEOPLE PUT INTO ONE SQUAD FILE, THE FILE READ ONCE. Begin reads the file (dst, which must stay as it is until Write); Add puts one
+   person into it with GdcAddChar's rules, answers and renames, and reads only the bytes that hold him; Write gives the file with everybody
+   added. A refused person leaves nothing behind. What the file holds is kept as sets and grows with each person: the records' names, every
+   name a record or an entry refers to, every hand, the characters, the entries' own names.
+   GdcAddChar's check that the result less him is the file before is asked of those sets: taking him out again fails exactly when his hand
+   stands in a record of the file, when something in the file names one of his records, or when one of his records names one of the
+   file's (kStripCheck). */
+struct GdcAdder
 {
-    if (who.empty() || who[0] == '?') return kStripNoChar;
-    std::vector<GdcRecSpan> ss, ds;
-    size_t send = 0, dend = 0;
-    if (!src || !dst || !GdcSpans(src, sn, &send, &ss) || !GdcSpans(dst, dn, &dend, &ds)) return kStripParse;
-    if (send != sn || dend != dn) return kStripLayout;   /* bytes after the records: not the verified layout */
-    size_t sAt = 0, dAt = 0;
-    int lay = GdcSquadLayout(ss, &sAt);
-    if (lay != kStripOk) return lay;
-    lay = GdcSquadLayout(ds, &dAt);
-    if (lay != kStripOk) return lay;
-    std::map<std::string, size_t> sBySid;
-    std::set<std::string> dSids;
-    for (size_t i = 0; i < ss.size(); ++i)
+    const char*                   dst;
+    size_t                        dn, end, dAt, dupAt;   /* end: the offset after the last record; dAt: the squad record; dupAt: the first record under a name met before (ds.size() none) */
+    bool                          parsed;
+    int                           lay;                   /* GdcSquadLayout's answer for the file */
+    std::vector<GdcRecSpan>       ds;
+    std::map<std::string, size_t> charAt;                /* a character's hand -> its record */
+    std::set<std::string>         sids, refs, hands, entries, used;   /* used: sids and refs together, made at the first name clash */
+    bool                          usedMade;
+    std::vector<char>             recs, ents;            /* the bytes added: records before the squad record, entries at its end */
+    int                           addedRecs, added;
+    GdcAdder() : dst(0), dn(0), end(0), dAt(0), dupAt(0), parsed(false), lay(kStripParse), usedMade(false), addedRecs(0), added(0) {}
+
+    static const std::string& Named(const std::map<std::string, std::string>& ren, const std::string& s)
     {
-        if (ss[i].sid.empty()) continue;
-        if (sBySid.count(ss[i].sid) != 0) return kStripShared;
-        sBySid[ss[i].sid] = i;
+        const std::map<std::string, std::string>::const_iterator f = ren.find(s);
+        return f != ren.end() ? f->second : s;
     }
-    for (size_t i = 0; i < ds.size(); ++i)
+    void Ref(const std::string& s) { refs.insert(s); if (usedMade) used.insert(s); }
+    void RefsOf(const GdcRecSpan& g, const std::map<std::string, std::string>& ren)
     {
-        if (ds[i].type == 0x24 && ds[i].hand == who) return kAddPresent;
-        if (!ds[i].sid.empty() && !dSids.insert(ds[i].sid).second) return kStripShared;
-    }
-    size_t mainRec = ss.size();
-    for (size_t i = 0; i < ss.size(); ++i)
-    {
-        if (ss[i].type != 0x24 || ss[i].hand != who) continue;
-        if (mainRec != ss.size()) return kStripNoChar;   /* the same person twice in one file */
-        mainRec = i;
-    }
-    if (mainRec == ss.size() || ss[mainRec].sid.empty()) return kStripNoChar;
-    size_t inst = ss[sAt].inst.size();
-    int hits = 0;
-    for (size_t i = 0; i < ss.size(); ++i)
-        for (size_t k = 0; k < ss[i].inst.size(); ++k)
-            for (size_t j = 0; j < ss[i].inst[k].states.size(); ++j)
-                if (ss[i].inst[k].states[j] == ss[mainRec].sid) { ++hits; if (i == sAt) inst = k; }
-    if (hits != 1 || inst == ss[sAt].inst.size()) return kStripNoInstance;
-    std::set<size_t> take;
-    std::vector<size_t> todo;
-    const std::vector<std::string>& names = ss[sAt].inst[inst].states;
-    for (size_t j = 0; j < names.size(); ++j)
-    {
-        std::map<std::string, size_t>::const_iterator f = sBySid.find(names[j]);
-        if (f == sBySid.end() || f->second == sAt) return kStripShared;   /* a state that is no record of this file */
-        if (take.insert(f->second).second) todo.push_back(f->second);
-    }
-    while (!todo.empty())
-    {
-        const GdcRecSpan& g = ss[todo.back()];
-        todo.pop_back();
-        std::vector<std::string> refs = g.listRefs;
+        for (size_t i = 0; i < g.listRefs.size(); ++i) Ref(Named(ren, g.listRefs[i]));
         for (size_t k = 0; k < g.inst.size(); ++k)
         {
-            refs.push_back(g.inst[k].target);
-            refs.insert(refs.end(), g.inst[k].states.begin(), g.inst[k].states.end());
+            Ref(Named(ren, g.inst[k].target));
+            for (size_t j = 0; j < g.inst[k].states.size(); ++j) Ref(Named(ren, g.inst[k].states[j]));
         }
-        for (size_t j = 0; j < refs.size(); ++j)
+        hands.insert(g.handIds.begin(), g.handIds.end());
+    }
+    void Begin(const char* data, size_t n)
+    {
+        *this = GdcAdder();
+        dst = data; dn = n;
+        parsed = data != 0 && GdcSpans(data, n, &end, &ds);
+        if (!parsed) return;
+        lay = GdcSquadLayout(ds, &dAt);
+        dupAt = ds.size();
+        const std::map<std::string, std::string> none;
+        for (size_t i = 0; i < ds.size(); ++i)
         {
-            std::map<std::string, size_t>::const_iterator f = sBySid.find(refs[j]);
-            if (f == sBySid.end()) continue;   /* a game-data name (a template, a race): not in this file */
-            if (f->second == sAt) return kStripShared;
+            if (ds[i].type == 0x24) charAt.insert(std::make_pair(ds[i].hand, i));
+            if (!ds[i].sid.empty() && !sids.insert(ds[i].sid).second && dupAt == ds.size()) dupAt = i;
+            RefsOf(ds[i], none);
+        }
+        if (lay != kStripOk) return;
+        for (size_t k = 0; k < ds[dAt].inst.size(); ++k) entries.insert(ds[dAt].inst[k].name);
+    }
+    /* the names his records take where the file has a record of the same name (*ren); kStripOk, or why not. *temp: the names put into `used`
+       for him alone (his own file's), taken out again by the caller */
+    int Renames(const std::vector<GdcRecSpan>& ss, const std::set<size_t>& take, size_t mainRec, std::map<std::string, std::string>* ren, std::vector<std::string>* temp)
+    {
+        for (std::set<size_t>::const_iterator g = take.begin(); g != take.end(); ++g)
+        {
+            if (ss[*g].type == 0x24 && *g != mainRec) return kStripShared;   /* another character would come with him */
+            if (sids.count(ss[*g].sid) == 0) continue;
+            if (!usedMade) { used = sids; used.insert(refs.begin(), refs.end()); usedMade = true; }
+            if (ren->empty())
+            {   /* a fresh name is none of either file's, a game-data name his records refer to included */
+                std::vector<std::string> his;
+                for (size_t i = 0; i < ss.size(); ++i)
+                {
+                    if (!ss[i].sid.empty()) his.push_back(ss[i].sid);
+                    his.insert(his.end(), ss[i].listRefs.begin(), ss[i].listRefs.end());
+                    for (size_t k = 0; k < ss[i].inst.size(); ++k) { his.push_back(ss[i].inst[k].target); his.insert(his.end(), ss[i].inst[k].states.begin(), ss[i].inst[k].states.end()); }
+                }
+                for (size_t i = 0; i < his.size(); ++i) if (used.insert(his[i]).second) temp->push_back(his[i]);
+            }
+            const std::string fresh = GdcFreshName(ss[*g].sid, &used);
+            if (fresh.empty()) return kAddSidClash;
+            temp->push_back(fresh);
+            (*ren)[ss[*g].sid] = fresh;
+        }
+        return kStripOk;
+    }
+    int Add(const char* src, size_t sn, const std::string& who)
+    {
+        if (who.empty() || who[0] == '?') return kStripNoChar;
+        std::vector<GdcRecSpan> ss;
+        size_t send = 0, sAt = 0;
+        if (!src || !parsed || !GdcSpans(src, sn, &send, &ss)) return kStripParse;
+        if (send != sn || end != dn) return kStripLayout;   /* bytes after the records: not the verified layout */
+        const int sl = GdcSquadLayout(ss, &sAt);
+        if (sl != kStripOk) return sl;
+        if (lay != kStripOk) return lay;
+        std::map<std::string, size_t> sBySid;
+        for (size_t i = 0; i < ss.size(); ++i)
+        {
+            if (ss[i].sid.empty()) continue;
+            if (sBySid.count(ss[i].sid) != 0) return kStripShared;
+            sBySid[ss[i].sid] = i;
+        }
+        const std::map<std::string, size_t>::const_iterator here = charAt.find(who);
+        if (here != charAt.end() && here->second <= dupAt) return kAddPresent;
+        if (dupAt != ds.size()) return kStripShared;
+        size_t mainRec = ss.size();
+        for (size_t i = 0; i < ss.size(); ++i)
+        {
+            if (ss[i].type != 0x24 || ss[i].hand != who) continue;
+            if (mainRec != ss.size()) return kStripNoChar;   /* the same person twice in one file */
+            mainRec = i;
+        }
+        if (mainRec == ss.size() || ss[mainRec].sid.empty()) return kStripNoChar;
+        size_t inst = ss[sAt].inst.size();
+        int hits = 0;
+        for (size_t i = 0; i < ss.size(); ++i)
+            for (size_t k = 0; k < ss[i].inst.size(); ++k)
+                for (size_t j = 0; j < ss[i].inst[k].states.size(); ++j)
+                    if (ss[i].inst[k].states[j] == ss[mainRec].sid) { ++hits; if (i == sAt) inst = k; }
+        if (hits != 1 || inst == ss[sAt].inst.size()) return kStripNoInstance;
+        const GdcInstSpan& his = ss[sAt].inst[inst];
+        std::set<size_t> take;
+        std::vector<size_t> todo;
+        for (size_t j = 0; j < his.states.size(); ++j)
+        {
+            const std::map<std::string, size_t>::const_iterator f = sBySid.find(his.states[j]);
+            if (f == sBySid.end() || f->second == sAt) return kStripShared;   /* a state that is no record of this file */
             if (take.insert(f->second).second) todo.push_back(f->second);
         }
-    }
-    /* every name either file uses or names - a game-data name (a template, a race) his records refer to included: a record given
-       such a name would take over that reference. A fresh name must be none of them. */
-    std::set<std::string> used(dSids);
-    for (std::map<std::string, size_t>::const_iterator s = sBySid.begin(); s != sBySid.end(); ++s) used.insert(s->first);
-    for (int f = 0; f < 2; ++f)
-    {
-        const std::vector<GdcRecSpan>& rs = f == 0 ? ds : ss;
-        for (size_t i = 0; i < rs.size(); ++i)
+        std::vector<std::string> loose;   /* names his records refer to that are no record of his file: game data, or a record that is gone */
+        while (!todo.empty())
         {
-            used.insert(rs[i].listRefs.begin(), rs[i].listRefs.end());
-            for (size_t k = 0; k < rs[i].inst.size(); ++k) { used.insert(rs[i].inst[k].target); used.insert(rs[i].inst[k].states.begin(), rs[i].inst[k].states.end()); }
+            const GdcRecSpan& g = ss[todo.back()];
+            todo.pop_back();
+            std::vector<std::string> named = g.listRefs;
+            for (size_t k = 0; k < g.inst.size(); ++k)
+            {
+                named.push_back(g.inst[k].target);
+                named.insert(named.end(), g.inst[k].states.begin(), g.inst[k].states.end());
+            }
+            for (size_t j = 0; j < named.size(); ++j)
+            {
+                const std::map<std::string, size_t>::const_iterator f = sBySid.find(named[j]);
+                if (f == sBySid.end()) { loose.push_back(named[j]); continue; }
+                if (f->second == sAt) return kStripShared;
+                if (take.insert(f->second).second) todo.push_back(f->second);
+            }
         }
-    }
-    /* his entry in the squad record: its own name comes from the engine's per-process counter as record names do, so it can be
-       the name of an entry dst's squad record already has - it then takes a name no entry of either squad record has */
-    std::string entryName = ss[sAt].inst[inst].name;
-    bool entryRenamed = false;
-    {
-        std::set<std::string> entries;
-        for (size_t k = 0; k < ds[dAt].inst.size(); ++k) entries.insert(ds[dAt].inst[k].name);
+        /* his entry in the squad record: its own name comes from the engine's per-process counter as record names do, so it can be the name
+           of an entry the file's squad record already has - it then takes a name no entry of either squad record has */
+        std::string entryName = his.name;
+        bool entryRenamed = false;
         if (entries.count(entryName) != 0)
         {
-            for (size_t k = 0; k < ss[sAt].inst.size(); ++k) entries.insert(ss[sAt].inst[k].name);
-            entryName = GdcFreshName(entryName, &entries);
+            std::set<std::string> both(entries);
+            for (size_t k = 0; k < ss[sAt].inst.size(); ++k) both.insert(ss[sAt].inst[k].name);
+            entryName = GdcFreshName(entryName, &both);
             if (entryName.empty()) return kAddSidClash;
             entryRenamed = true;
         }
-    }
-    std::map<std::string, std::string> ren;   /* a record of his whose name dst uses -> a name neither file uses */
-    for (std::set<size_t>::const_iterator g = take.begin(); g != take.end(); ++g)
-    {
-        if (ss[*g].type == 0x24 && *g != mainRec) return kStripShared;   /* another character would come with him */
-        if (dSids.count(ss[*g].sid) == 0) continue;
-        const std::string fresh = GdcFreshName(ss[*g].sid, &used);
-        if (fresh.empty()) return kAddSidClash;
-        ren[ss[*g].sid] = fresh;
-    }
-    std::vector<char> o;
-    o.insert(o.end(), dst, dst + 8);
-    GdcPutI32(&o, (int)(ds.size() + take.size()));
-    for (size_t i = 0; i < ds.size(); ++i)
-    {
-        const GdcRecSpan& g = ds[i];
-        if (i != dAt) { o.insert(o.end(), dst + g.from, dst + g.to); continue; }
-        for (std::set<size_t>::const_iterator t = take.begin(); t != take.end(); ++t)   /* his records, then the squad record */
+        std::map<std::string, std::string> ren;   /* a record of his whose name the file uses -> a name neither file uses */
+        std::vector<std::string> temp;
+        const int rn = Renames(ss, take, mainRec, &ren, &temp);
+        for (size_t i = 0; i < temp.size(); ++i) used.erase(temp[i]);
+        if (rn != kStripOk) return rn;
+        if (hands.count(who) != 0) return kStripCheck;
+        for (std::set<size_t>::const_iterator t = take.begin(); t != take.end(); ++t) if (refs.count(Named(ren, ss[*t].sid)) != 0) return kStripCheck;
+        for (size_t i = 0; i < loose.size(); ++i) if (sids.count(loose[i]) != 0) return kStripCheck;
+        std::vector<char> r, e;
+        for (std::set<size_t>::const_iterator t = take.begin(); t != take.end(); ++t)
         {
-            if (ren.empty()) o.insert(o.end(), src + ss[*t].from, src + ss[*t].to);
-            else if (!GdcRenamedRec(src, ss[*t].from, ss[*t].to, ren, &o)) return kStripCheck;
+            if (ren.empty()) r.insert(r.end(), src + ss[*t].from, src + ss[*t].to);
+            else if (!GdcRenamedRec(src, ss[*t].from, ss[*t].to, ren, &r)) return kStripCheck;
         }
-        o.insert(o.end(), dst + g.from, dst + g.charCountAt);
-        GdcPutI32(&o, g.charCount + 1);
-        o.insert(o.end(), dst + g.charCountAt + 4, dst + g.instCountAt);
-        GdcPutI32(&o, (int)g.inst.size() + 1);
-        o.insert(o.end(), dst + g.instCountAt + 4, dst + g.to);
-        if (ren.empty() && !entryRenamed) o.insert(o.end(), src + ss[sAt].inst[inst].from, src + ss[sAt].inst[inst].to);
-        else if (!GdcRenamedInst(src, ss[sAt].inst[inst].from, ss[sAt].inst[inst].to, ren, &o, entryRenamed ? &entryName : 0)) return kStripCheck;
+        if (ren.empty() && !entryRenamed) e.insert(e.end(), src + his.from, src + his.to);
+        else if (!GdcRenamedInst(src, his.from, his.to, ren, &e, entryRenamed ? &entryName : 0)) return kStripCheck;
+        recs.insert(recs.end(), r.begin(), r.end());
+        ents.insert(ents.end(), e.begin(), e.end());
+        for (std::set<size_t>::const_iterator t = take.begin(); t != take.end(); ++t)
+        {
+            const std::string& sid = Named(ren, ss[*t].sid);
+            sids.insert(sid);
+            if (usedMade) used.insert(sid);
+            RefsOf(ss[*t], ren);
+        }
+        Ref(Named(ren, his.target));
+        for (size_t j = 0; j < his.states.size(); ++j) Ref(Named(ren, his.states[j]));
+        entries.insert(entryName);
+        charAt.insert(std::make_pair(who, (size_t)0));
+        addedRecs += (int)take.size(); ++added;
+        return kStripOk;
     }
+    /* the file with everybody added: their records just before the squad record (the engine writes a squad's member records first and its
+       squad record last), their entries after its own, its two counts and the record count raised; every other byte as it was. Only after a
+       Begin whose file reads (parsed, lay kStripOk) */
+    void Write(std::vector<char>* out) const
+    {
+        out->clear();
+        if (!parsed || lay != kStripOk) return;
+        const GdcRecSpan& g = ds[dAt];
+        out->reserve(dn + recs.size() + ents.size());
+        out->insert(out->end(), dst, dst + 8);
+        GdcPutI32(out, (int)ds.size() + addedRecs);
+        out->insert(out->end(), dst + 12, dst + g.from);
+        out->insert(out->end(), recs.begin(), recs.end());
+        out->insert(out->end(), dst + g.from, dst + g.charCountAt);
+        GdcPutI32(out, g.charCount + added);
+        out->insert(out->end(), dst + g.charCountAt + 4, dst + g.instCountAt);
+        GdcPutI32(out, (int)g.inst.size() + added);
+        out->insert(out->end(), dst + g.instCountAt + 4, dst + g.to);
+        out->insert(out->end(), ents.begin(), ents.end());
+        out->insert(out->end(), dst + g.to, dst + dn);
+    }
+};
+inline int GdcAddChar(const char* src, size_t sn, const char* dst, size_t dn, const std::string& who, std::vector<char>* out)
+{
+    GdcAdder a;
+    a.Begin(dst, dn);
+    const int r = a.Add(src, sn, who);
+    if (r != kStripOk) return r;
+    std::vector<char> o;
+    a.Write(&o);
     /* the result less him must be dst exactly, and must scan as dst's people plus him */
     std::vector<char> back;
     if (GdcStripChar(&o[0], o.size(), who, &back, true) != kStripOk || back != std::vector<char>(dst, dst + dn)) return kStripCheck;   /* dst's members' list carried through unchanged (an entry already naming him stays: he belongs to this squad) */
@@ -2283,7 +2590,7 @@ inline const char* StoreIndexVerdictName(int v)
 }
 /* THE ROSTER CHECK (design 3.3; review-mmo2 items 2 and 5). One squad the overlay may apply: its characters in the
    save's version and in the record. apply: in = 1 for a candidate; out = 1 when the record is laid over the save.
-   conflict / duplicate / empty: why it was refused (the save's version is kept).
+   conflict / empty: why it was refused (conflict: the save's version is kept; empty: a rebuilt squad with nobody left in it).
    movedIn / movedFrom (T-802): people this record took, since the save, from a squad that is not a candidate (and that
    squad's sid), for the log. stripped = 1: not a record but that other squad's save file without those people (recChars =
    the copy's characters); it is checked like any candidate, so it stands only together with the record that took them.
@@ -2296,30 +2603,34 @@ inline const char* StoreIndexVerdictName(int v)
    addBack = people of the save's version in no squad after the load and with no left note: the caller copies each back into
    the record's load copy (GdcAddChar) and the record is applied with them (nobody is deleted: a person moved to a squad made
    after the save, which the load cannot rebuild yet, stays in his old squad - design 3.3). leftOut / leftWhy = such people
-   whose left note (LeftNote: a death) keeps them out. dupSave = record people counted twice or more after the load only
-   because the save itself holds them so (never more copies than the save alone loads): the record is applied, the other copy
-   is left alone. noAdd (in) = people whose copy-back the caller could not make: a conflict, as before.
+   whose left note (LeftNote: a death) keeps them out. dupSave = people of the record who stand in the load more than once (another record
+   that proves another person, a save copy nobody could prove to be him, a strip that could not be made): the record is applied, every
+   copy stays where it is and the caller says it. noAdd (in) = people whose copy-back the caller could not make: one of them in
+   no squad refuses this squad (conflict). refusedFor (out) = the people a refused squad was refused for: they stand nowhere in the load
+   with its record laid, and in the save's version they do.
    RosterCounts.moved = people applied as moved after the save; stripped = stripped squads applied; restored = restore
    candidates applied; addBack / leftOut / dupSave = people settled each way in applied squads. */
+enum { kLeftDied = 1, kLeftHolder = 2 };   /* why a person of a save version is left out: a died note; he belongs to another holder now (never a note: this load only) */
 struct RosterSquad
 {
     std::string              key;
     std::vector<std::string> saveChars, recChars, movedIn, movedFrom, fileChars;
-    std::vector<std::string> addBack, leftOut, dupSave, noAdd;
+    std::vector<std::string> addBack, leftOut, dupSave, noAdd, refusedFor;
     std::vector<std::string> goneBack;   /* T-1578 C1 (a) fold MED 1/2: a gone squad's record people not in its save version - settled like its save people (store.cpp copies them from the record) */
     std::vector<std::string> dropRec;   /* T-1578 B1: people a NEWER record holds - taken out of this record's load copy (RosterResolve) */
-    std::vector<uidkeep::Entry> uidList, uidFormer;   /* (in) the squad's own record's uid list and former members (kRecFormerKey); empty for a squad with no own record */
+    std::vector<uidkeep::Entry> uidList, uidFormer;   /* (in) the squad's own record's uid list and former members (kRecFormerKey); a stripped squad: RosterFixedSquad's; empty: none */
     std::vector<std::string>  movedAway, movedAwayAs, movedAwayIn;   /* (out) people not copied back because they load under another handle (RosterLoadsElsewhere): the handle, the squad key */
     std::vector<unsigned int> movedAwayUid;   /* (out) their uids */
     std::vector<int>         leftWhy;
-    int                      apply, conflict, duplicate, empty, stripped, restore, fenced;
-    unsigned long long       seq;   /* T-1303 item (2) fold (review M2): a restore candidate's record seq - of two failing, the older is refused first */
-    RosterSquad() : apply(0), conflict(0), duplicate(0), empty(0), stripped(0), restore(0), fenced(0), seq(0) {}
+    std::vector<std::string> holderOut;   /* (in) people of this squad's save version who belong to another holder now (personholder.h): never copied back into it */
+    int                      apply, conflict, empty, stripped, restore, fenced;
+    unsigned long long       seq;   /* the record's write number: of two records holding one person the higher keeps him */
+    RosterSquad() : apply(0), conflict(0), empty(0), stripped(0), restore(0), fenced(0), seq(0) {}
 };
 struct RosterCounts
 {
-    int conflict, duplicate, empty, moved, stripped, restored, addBack, leftOut, dupSave, movedAway;
-    RosterCounts() : conflict(0), duplicate(0), empty(0), moved(0), stripped(0), restored(0), addBack(0), leftOut(0), dupSave(0), movedAway(0) {}
+    int conflict, empty, moved, stripped, restored, addBack, leftOut, dupSave, movedAway;
+    RosterCounts() : conflict(0), empty(0), moved(0), stripped(0), restored(0), addBack(0), leftOut(0), dupSave(0), movedAway(0) {}
 };
 inline bool RosterHas(const std::vector<std::string>& v, const std::string& p)
 {
@@ -2345,29 +2656,83 @@ inline unsigned int RosterUidOf(const RosterSquad& s, const std::string& p)
     const unsigned int u = RosterUidIn(s.uidList, p);
     return u != 0 ? u : RosterUidIn(s.uidFormer, p);
 }
-/* A PERSON WHO LOADS UNDER ANOTHER HANDLE: person id p of squad i (the caller has found him in no squad after the load, count[p] == 0)
+/* two uids of one person id: two different people? Only two known uids that differ prove it; a uid not known (0) proves nothing. The id
+   leaves the squad out, so two people of two squads can share one. */
+inline bool RosterOthers(unsigned int a, unsigned int b) { return a != 0 && b != 0 && a != b; }
+/* are the copies with these uids and names all different people? Not when any uid is not known, two agree, or two copies of the one id bear
+   one name (a clone: one person whose second body was given a uid of its own), or a name could not be read */
+inline bool RosterAllOthers(const std::vector<unsigned int>& u, const std::vector<std::string>& names)
+{
+    for (size_t i = 0; i < u.size(); ++i)
+    {
+        if (i >= names.size() || names[i].empty()) return false;
+        for (size_t j = 0; j < i; ++j) if (!RosterOthers(u[i], u[j]) || names[i] == names[j]) return false;
+    }
+    return u.size() > 1;
+}
+/* THE IDS TWO PEOPLE SHARE: every copy of an id met with the uid its squad's list gives him there (0: not known, says nothing); shared = the
+   ids met with two uids that differ. A copy of such an id with no uid can be either of them, or a third. */
+struct RosterIds
+{
+    std::map<std::string, unsigned int> first;
+    std::set<std::string>               shared;
+    RosterIds() {}
+    void See(const std::string& p, unsigned int u)
+    {
+        if (u == 0 || p.empty() || p[0] == '?') return;
+        const unsigned int was = first.insert(std::make_pair(p, u)).first->second;
+        if (was != u) shared.insert(p);
+    }
+};
+/* DOES A PERSON STAND among the copies of his id that load? at: their uids. A known uid: only a copy with that uid proves him (one whose uid
+   is not known may be someone else). No uid: any copy, unless two people share the id - then none proves him. */
+inline bool RosterStands(const std::vector<unsigned int>& at, unsigned int u, bool shared)
+{
+    if (u != 0) return std::find(at.begin(), at.end(), u) != at.end();
+    return !at.empty() && !shared;
+}
+/* THE ORDER OF TWO RECORDS that hold one person: the higher write number first; equal numbers: the squad key that sorts first. The store
+   gives every write its own number, so equal ones come only from two stores or a damaged index; any fixed order then keeps him once. */
+inline bool RosterNewer(const RosterSquad& a, const RosterSquad& b) { return a.seq != b.seq ? a.seq > b.seq : a.key < b.key; }
+/* people with no hand ('?' ids): their id names the file and the record in it, so it never matches between a save file and a record - only
+   how many there are can be compared */
+inline size_t RosterNoIds(const std::vector<std::string>& v)
+{
+    size_t n = 0;
+    for (size_t k = 0; k < v.size(); ++k) if (!v[k].empty() && v[k][0] == '?') ++n;
+    return n;
+}
+/* who stands more than once in one squad's people, once each ('?' ids never) */
+inline std::vector<std::string> RosterTwice(const std::vector<std::string>& v)
+{
+    std::vector<std::string> out;
+    for (size_t k = 0; k < v.size(); ++k)
+        if (!v[k].empty() && v[k][0] != '?' && std::count(v.begin(), v.end(), v[k]) > 1 && !RosterHas(out, v[k])) out.push_back(v[k]);
+    return out;
+}
+/* A PERSON WHO LOADS UNDER ANOTHER HANDLE: person id p of squad i (the caller has found him in no squad after the load)
    is the uid squad i's own record gives him (RosterUidOf), and an applied record's uid list (any squad's, squad i's too) gives that uid a
-   handle that loads (count > 0) and that the save alone does not hold (base == 0: a handle a squad move drew after the save, F2509) - he
+   handle that loads with that uid (count: the uids of the copies of each id that load) and that the save alone does not hold (base == 0: a handle a squad move drew after the save, F2509) - he
    is in the load already, so a copy-back would make him twice. A handle the save holds is a body of the save: two bodies sharing a uid
    are not taken for one, and p is copied back. true: *at the index of that squad, *as that handle, *uid. A record that does not load
    (apply 0) places nobody. */
 inline bool RosterLoadsElsewhere(const std::vector<RosterSquad>& sq, std::vector<RosterSquad>::size_type i, const std::string& p,
-                                 const std::map<std::string, int>& count, const std::map<std::string, int>& base,
+                                 const std::map<std::string, std::vector<unsigned int> >& count, const std::map<std::string, int>& base,
                                  std::vector<RosterSquad>::size_type* at, std::string* as, unsigned int* uid)
 {
     const unsigned int u = RosterUidOf(sq[i], p);
     if (u == 0) return false;
     for (std::vector<RosterSquad>::size_type j = 0; j < sq.size(); ++j)
     {
-        if (!sq[j].apply) continue;
+        if (!sq[j].apply || sq[j].stripped) continue;
         for (size_t k = 0; k < sq[j].uidList.size(); ++k)
         {
             const uidkeep::Entry& e = sq[j].uidList[k];
             if (e.uid != u || e.placeholder != 0) continue;
             const std::string h = EntryHandId(e);
             if (h == p) continue;
-            std::map<std::string, int>::const_iterator c = count.find(h);
-            if (c == count.end() || c->second <= 0) continue;
+            std::map<std::string, std::vector<unsigned int> >::const_iterator c = count.find(h);
+            if (c == count.end() || !RosterStands(c->second, u, false)) continue;
             std::map<std::string, int>::const_iterator s = base.find(h);
             if (s != base.end() && s->second > 0) continue;
             *at = j; *as = h; *uid = u;
@@ -2386,36 +2751,46 @@ inline bool RosterLoadsElsewhere(const std::vector<RosterSquad>& sq, std::vector
    not copied back (movedAway: he is in the load already under that handle - RosterLoadsElsewhere), else copied back (addBack): no record places him, so
    he stays where the save has him. A stripped squad's person in no squad is left out by his left note like anyone's (a mover who
    died after the move stays dead); with no note (the record that took him no longer loads with him) he refuses that stripped squad: no strip stands without the record that took him, and the squad loads the save's own file with him
-   in it - where the save has him, his members'-list entry kept (a copy-back would lose it). A person with no hand ('?' id) or one
-   in noAdd (his copy-back could not be made) is not settled and refuses the squad (conflict).
-   T-1578 B1, A PERSON TWO RECORDS HOLD: the record with the higher seq keeps him and he is taken out of every other record's
-   load copy (dropRec; a restore candidate left with nobody is refused, empty). seq is the records store's ONE write counter
-   (store.cpp g_ownSeq: +1 for every own record this game writes, whatever its key), so the higher seq is the later write.
-   Two-PC risk (Inferred): the counter is re-derived from THIS PC's own.index at open, so a player whose game wrote records
-   from two PCs can have two counters that do not agree. Records of equal seq are not decided here (duplicate, as before).
-   A person the squad loads counted twice or more refuses it (duplicate) only when the load makes more copies of him than the
-   save alone (count > base); otherwise he stays in the record (dupSave). A squad whose save version has no character (an empty
-   squad, or a save file that could not be read) is NOT refused for it (T-1578 B1, owner: the server always wins): its record is
-   laid and its people are checked like any other's - a person of it in exactly one other squad of the save was already stripped
-   from that squad's load copy (RosterFindMoves, T-802's road). A restore candidate has no save version by nature and is refused at
-   once only when its record holds nobody. Otherwise ONE squad is refused at a time and everything is settled again, since
-   refusing one changes the roster: the first failing restore candidate in order, else the first failing squad in order - a
-   squad the save has is kept over one the save lacks (a record of a squad that was made and then merged away after the save
-   still names its people). Returns the number refused. */
+   in it - where the save has him, his members'-list entry kept (a copy-back would lose it).
+   A RECORD IS LAID (owner 2078: the world's newer records win over a save) - and NOBODY IS LOST BY IT. One exception follows from the second:
+   a person of the save's version who would stand nowhere and whose copy-back could not be made (noAdd), or whom no copy-back can bring (no
+   hand: '?' ids of whom the record holds fewer than the save), refuses his squad; the save's version, with him in it, is loaded.
+   WHO STANDS is judged by the uid (RosterStands): a person with a known uid stands only where a copy with that uid loads.
+   A PERSON TWO RECORDS HOLD (T-1578 B1): the newer record (RosterNewer) keeps him. An older copy is taken out (dropRec; a restore candidate
+   left with nobody is refused, empty) only against a copy that stays: one with a known uid only when a copy with that same uid stays, one
+   with no uid only when nothing shows two people under the id (RosterIds). So a copy whose uid is known is never taken out for one whose uid
+   is not: both stay. seq is the records store's ONE write counter (store.cpp g_ownSeq: +1 for every own record this game writes,
+   whatever its key), so the higher seq is the later write. Two-PC risk (Inferred): the counter is re-derived from THIS PC's own.index at
+   open, so a player whose game wrote records from two PCs can have two counters that do not agree.
+   A person who still stands more than once after that refuses nobody: he is listed (dupSave) and every copy stays - in doubt a doubled
+   person, never a lost one. A squad whose save version has no character (an empty squad, or a save file that could not be read) is laid
+   over like any other. A restore candidate has no save version by nature and is refused only when its record holds nobody (left). ONE
+   squad is refused at a time and everything is settled again, since refusing one changes the roster. fixedUid (may be 0): the uid of each
+   person of `fixed`, 0 where not known. Returns the number refused. */
 inline int RosterResolve(std::vector<RosterSquad>* sq, const std::vector<std::string>& fixed, RosterCounts* rc,
-                         const std::map<std::string, int>* left = 0)
+                         const std::map<std::string, int>* left = 0, const std::vector<unsigned int>* fixedUid = 0)
 {
     RosterCounts local;
     RosterCounts* out = rc ? rc : &local;
     *out = RosterCounts();
     int refused = 0;
+    std::vector<std::vector<RosterSquad>::size_type> drained;   /* rebuilt squads refused because newer records hold everybody of theirs: judged again when a squad is refused, which may have been that keeper */
     std::vector<std::vector<std::string> > origRec;   /* T-1578 fold H1: each record's people as given - every pass starts from them */
     for (std::vector<RosterSquad>::size_type i = 0; i < sq->size(); ++i) origRec.push_back((*sq)[i].recChars);
     std::map<std::string, int> base;
-    for (std::vector<std::string>::size_type k = 0; k < fixed.size(); ++k) ++base[fixed[k]];
+    RosterIds ids;
+    for (std::vector<std::string>::size_type k = 0; k < fixed.size(); ++k)
+    {
+        ++base[fixed[k]];
+        if (fixedUid != 0 && k < fixedUid->size()) ids.See(fixed[k], (*fixedUid)[k]);
+    }
     for (std::vector<RosterSquad>::size_type i = 0; i < sq->size(); ++i)
     {
         RosterSquad& s = (*sq)[i];
+        s.refusedFor.clear();
+        for (size_t k = 0; k < s.saveChars.size(); ++k) ids.See(s.saveChars[k], RosterUidOf(s, s.saveChars[k]));
+        for (size_t k = 0; k < s.recChars.size(); ++k) ids.See(s.recChars[k], RosterUidOf(s, s.recChars[k]));
+        for (size_t k = 0; k < s.goneBack.size(); ++k) ids.See(s.goneBack[k], RosterUidOf(s, s.goneBack[k]));
         const std::vector<std::string>& v = s.fenced ? s.fileChars : s.saveChars;
         for (std::vector<std::string>::size_type k = 0; k < v.size(); ++k) ++base[v[k]];
         if (s.apply && s.restore && s.recChars.empty()) { s.apply = 0; s.empty = 1; ++out->empty; ++refused; }   /* T-1578 B1: an empty save version is laid over */
@@ -2423,8 +2798,8 @@ inline int RosterResolve(std::vector<RosterSquad>* sq, const std::vector<std::st
     for (;;)
     {
         {   /* T-1578 B1 + fold H1: A PERSON TWO APPLIED RECORDS HOLD - every pass rebuilds each record's people from its ORIGINAL list and
-               drops a person only against the records still applied in this pass: the higher seq (the later write) keeps him, every other
-               record's copy loses him (dropRec). A keeper refused later frees him again in the older record, so nobody is dropped for a
+               drops a person only against the records still applied in this pass: the newest keeps him, every other record's copy that a
+               kept copy proves to be him loses him (dropRec; not one who stands twice in that record: no one copy can be named). A keeper refused later frees him again in the older record, so nobody is dropped for a
                record that does not load. A restore candidate left with nobody is refused (empty) and the pass starts again. */
             std::map<std::string, std::vector<std::vector<RosterSquad>::size_type> > holders;
             for (std::vector<RosterSquad>::size_type i = 0; i < sq->size(); ++i)
@@ -2439,19 +2814,16 @@ inline int RosterResolve(std::vector<RosterSquad>* sq, const std::vector<std::st
             for (std::map<std::string, std::vector<std::vector<RosterSquad>::size_type> >::const_iterator h = holders.begin(); h != holders.end(); ++h)
             {
                 if (h->second.size() < 2) continue;
-                std::vector<RosterSquad>::size_type keep = h->second[0];
-                int ties = 0;
-                for (size_t m = 1; m < h->second.size(); ++m)
+                std::vector<std::vector<RosterSquad>::size_type> at(h->second), kept;
+                for (size_t a = 1; a < at.size(); ++a)   /* the newest first */
+                    for (size_t m = a; m > 0 && RosterNewer((*sq)[at[m]], (*sq)[at[m - 1]]); --m) std::swap(at[m], at[m - 1]);
+                for (size_t m = 0; m < at.size(); ++m)
                 {
-                    const unsigned long long sm = (*sq)[h->second[m]].seq;
-                    if (sm > (*sq)[keep].seq) { keep = h->second[m]; ties = 0; }
-                    else if (sm == (*sq)[keep].seq) ++ties;
-                }
-                if (ties != 0) continue;   /* equal seqs: not decided here (duplicate, as before) */
-                for (size_t m = 0; m < h->second.size(); ++m)
-                {
-                    if (h->second[m] == keep) continue;
-                    RosterSquad& o = (*sq)[h->second[m]];
+                    RosterSquad& o = (*sq)[at[m]];
+                    const unsigned int u = RosterUidOf(o, h->first);
+                    std::vector<unsigned int> stay;
+                    for (size_t j = 0; j < kept.size(); ++j) stay.push_back(RosterUidOf((*sq)[kept[j]], h->first));
+                    if (!RosterStands(stay, u, ids.shared.count(h->first) != 0) || std::count(o.recChars.begin(), o.recChars.end(), h->first) > 1) { kept.push_back(at[m]); continue; }
                     o.recChars.erase(std::remove(o.recChars.begin(), o.recChars.end(), h->first), o.recChars.end());
                     o.dropRec.push_back(h->first);
                 }
@@ -2460,37 +2832,51 @@ inline int RosterResolve(std::vector<RosterSquad>* sq, const std::vector<std::st
             for (std::vector<RosterSquad>::size_type i = 0; i < sq->size(); ++i)
             {
                 RosterSquad& o = (*sq)[i];
-                if (o.apply && o.restore && !o.dropRec.empty() && o.recChars.empty()) { o.apply = 0; o.empty = 1; ++out->empty; ++refused; emptied = true; }
+                if (o.apply && o.restore && !o.dropRec.empty() && o.recChars.empty()) { o.apply = 0; o.empty = 1; ++out->empty; ++refused; emptied = true; drained.push_back(i); }
             }
             if (emptied) continue;
         }
-        std::map<std::string, int> count;
-        for (std::vector<std::string>::size_type k = 0; k < fixed.size(); ++k) ++count[fixed[k]];
+        std::map<std::string, std::vector<unsigned int> > count;   /* every copy that loads: person id -> the uid of each */
+        for (std::vector<std::string>::size_type k = 0; k < fixed.size(); ++k) count[fixed[k]].push_back(fixedUid != 0 && k < fixedUid->size() ? (*fixedUid)[k] : 0);
         for (std::vector<RosterSquad>::size_type i = 0; i < sq->size(); ++i)
         {
             RosterSquad& s = (*sq)[i];
             s.addBack.clear(); s.leftOut.clear(); s.leftWhy.clear(); s.dupSave.clear();
             s.movedAway.clear(); s.movedAwayAs.clear(); s.movedAwayIn.clear(); s.movedAwayUid.clear();
             const std::vector<std::string>& v = s.apply ? s.recChars : s.fenced ? s.fileChars : s.saveChars;   /* refused: what the squad loads */
-            for (std::vector<std::string>::size_type k = 0; k < v.size(); ++k) ++count[v[k]];
+            for (std::vector<std::string>::size_type k = 0; k < v.size(); ++k) count[v[k]].push_back(!s.apply && s.fenced ? 0 : RosterUidOf(s, v[k]));
         }
         /* settle each person of an applied squad's save version who is in no squad after the load */
+        std::vector<std::pair<size_t, std::string> > open;   /* squad, person: neither standing nor settled when his squad was judged */
         for (std::vector<RosterSquad>::size_type i = 0; i < sq->size(); ++i)
         {
             RosterSquad& s = (*sq)[i];
             if (!s.apply || s.restore) continue;   /* a stripped squad keeps the left-note step (a mover who died stays out); only its copy-back is skipped */
             std::vector<std::string> cand(s.saveChars);   /* T-1578 C1 (a) fold: a gone squad's record people beside its save's */
             for (size_t g = 0; g < s.goneBack.size(); ++g) if (!RosterHas(cand, s.goneBack[g])) cand.push_back(s.goneBack[g]);
+            const size_t noIdHere = RosterNoIds(origRec[i]);
+            size_t noId = 0;
+            std::set<std::string> judged;
             for (std::vector<std::string>::size_type k = 0; k < cand.size(); ++k)
             {
                 const std::string& p = cand[k];
-                if (count[p] != 0 || p.empty() || p[0] == '?' || RosterHas(s.noAdd, p)) continue;
+                if (p.empty()) continue;
+                if (p[0] == '?')
+                {   /* as many as the record holds are its own; the rest cannot be found nor copied back */
+                    if (++noId > noIdHere) open.push_back(std::make_pair((size_t)i, p));
+                    continue;
+                }
+                if (!judged.insert(p).second || RosterHas(s.recChars, p)) continue;
+                const unsigned int u = RosterUidOf(s, p);
+                if (RosterStands(count[p], u, ids.shared.count(p) != 0)) continue;
+                if (RosterHas(s.noAdd, p)) { open.push_back(std::make_pair((size_t)i, p)); continue; }
+                if (RosterHas(s.holderOut, p)) { s.leftOut.push_back(p); s.leftWhy.push_back(kLeftHolder); continue; }
                 if (left != 0)
                 {
                     std::map<std::string, int>::const_iterator ln = left->find(p);
                     if (ln != left->end()) { s.leftOut.push_back(p); s.leftWhy.push_back(ln->second); continue; }
                 }
-                if (s.stripped) continue;   /* T-1578 re-check 2: no copy-back into a stripped copy - an unsettled mover refuses it (the save's file, him in it) */
+                if (s.stripped) { open.push_back(std::make_pair((size_t)i, p)); continue; }   /* T-1578 re-check 2: no copy-back into a stripped copy - an unsettled mover refuses it (the save's file, him in it) */
                 {   /* the person loads already under another handle a record gives his uid: not copied back */
                     std::vector<RosterSquad>::size_type at = 0;
                     std::string as;
@@ -2502,34 +2888,17 @@ inline int RosterResolve(std::vector<RosterSquad>* sq, const std::vector<std::st
                     }
                 }
                 s.addBack.push_back(p);
-                ++count[p];
+                count[p].push_back(u);
             }
         }
-        std::vector<RosterSquad>::size_type bad = sq->size();
-        int why = 0;
-        /* pass 0: restore candidates only - of those failing, the one with the OLDEST record (lowest seq; T-1303 item (2) fold, review
-           M2: a stale record of a squad whose people moved on loses to the newer one), ties by order; pass 1: every squad, in order */
-        for (int pass = 0; pass < 2 && bad == sq->size(); ++pass)
-        for (std::vector<RosterSquad>::size_type i = 0; i < sq->size() && (pass == 0 || bad == sq->size()); ++i)
+        std::vector<RosterSquad>::size_type bad = sq->size();   /* the first squad with a person of its save version who still stands nowhere (a later squad may have copied him back) */
+        for (size_t k = 0; k < open.size(); ++k)
         {
-            const RosterSquad& s = (*sq)[i];
-            if (!s.apply || (pass == 0 && !s.restore)) continue;
-            if (pass == 0 && bad != sq->size() && (*sq)[bad].seq <= s.seq) continue;
-            int w = 0;
-            for (std::vector<std::string>::size_type k = 0; k < s.saveChars.size() && w == 0; ++k)
-                if (count[s.saveChars[k]] == 0 && !RosterHas(s.leftOut, s.saveChars[k]) && !RosterHas(s.movedAway, s.saveChars[k])) w = 1;
-            for (std::vector<std::string>::size_type k = 0; k < s.goneBack.size() && w == 0; ++k)   /* T-1578 C1 (a) fold: an unsettled record person too */
-                if (count[s.goneBack[k]] == 0 && !RosterHas(s.leftOut, s.goneBack[k]) && !RosterHas(s.movedAway, s.goneBack[k])) w = 1;
-            for (int part = 0; part < 2 && w == 0; ++part)
-            {
-                const std::vector<std::string>& v = part == 0 ? s.recChars : s.addBack;
-                for (std::vector<std::string>::size_type k = 0; k < v.size() && w == 0; ++k)
-                {
-                    const int c = count[v[k]];
-                    if (c > 1 && c > base[v[k]]) w = 2;
-                }
-            }
-            if (w != 0) { bad = i; why = w; }
+            const std::string& p = open[k].second;
+            if (bad != sq->size() && open[k].first != bad) break;
+            if (p[0] != '?' && RosterStands(count[p], RosterUidOf((*sq)[open[k].first], p), ids.shared.count(p) != 0)) continue;
+            bad = open[k].first;
+            (*sq)[bad].refusedFor.push_back(p);
         }
         if (bad == sq->size())
         {
@@ -2540,33 +2909,41 @@ inline int RosterResolve(std::vector<RosterSquad>* sq, const std::vector<std::st
                 if (s.stripped) ++out->stripped; else out->moved += (int)s.movedIn.size();
                 if (s.restore) ++out->restored;
                 for (std::vector<std::string>::size_type k = 0; k < s.recChars.size(); ++k)
-                    if (count[s.recChars[k]] > 1 && !RosterHas(s.dupSave, s.recChars[k])) s.dupSave.push_back(s.recChars[k]);
+                    if (count[s.recChars[k]].size() > 1 && !RosterHas(s.dupSave, s.recChars[k])) s.dupSave.push_back(s.recChars[k]);
+                for (std::vector<std::string>::size_type k = 0; k < s.addBack.size(); ++k)   /* copied back beside a copy that does not prove him */
+                    if (count[s.addBack[k]].size() > 1 && !RosterHas(s.dupSave, s.addBack[k])) s.dupSave.push_back(s.addBack[k]);
                 out->addBack += (int)s.addBack.size(); out->leftOut += (int)s.leftOut.size(); out->dupSave += (int)s.dupSave.size(); out->movedAway += (int)s.movedAway.size();
             }
             return refused;
         }
         RosterSquad& b = (*sq)[bad];
         b.apply = 0;
-        if (why == 1) { b.conflict = 1; ++out->conflict; } else { b.duplicate = 1; ++out->duplicate; }
+        b.conflict = 1; ++out->conflict;
         ++refused;
+        for (std::vector<std::vector<RosterSquad>::size_type>::size_type d = 0; d < drained.size(); ++d) { (*sq)[drained[d]].apply = 1; (*sq)[drained[d]].empty = 0; --out->empty; --refused; }
+        drained.clear();
     }
 }
 
-/* MOVED AFTER THE SAVE (T-802; owner rule: records win). A person a candidate's record holds who is in NO candidate's save
-   version, in no other candidate's record, and in exactly ONE squad that is not a candidate (its save version, part of
-   `fixed`) joined the record's squad after the save. Each such person is one move: cand = the candidate (index into sq),
-   from = the squad he left (index into fx). The caller loads that squad from a copy of its save file without him
-   (GdcStripChar) and adds it to sq as a stripped candidate; a person in two squads of the save, in two records, in a
-   candidate's own save version, or with no hand ('?' id) is never a move and keeps today's refusal.
-   T-1303 item (2) fold 3 (re-check M1): ONE holder per person is decided before counting - the record with the highest seq
-   among every applying record that holds him (the last place he was recorded; NewestHolder's rule), so a stale record of a
-   rebuilt squad (made after the save and since merged back, or re-split) never blocks the newer record's move. Only the holder
-   can take the move. A tie for the newest, or two records of squads the SAVE has (not rebuilt) holding him, is no move and
-   keeps today's refusal (T-802 unchanged). The caller sets every record's seq. */
+/* MOVED AFTER THE SAVE (T-802; owner rule: records win). A squad that is not a candidate loads its save file (part of `fixed`); a person of
+   it whom a candidate's record holds left it after the save. Each such person is one move: cand = the candidate that takes him (index into
+   sq), from = the squad he left (index into fx). The caller loads that squad from a copy of its save file without him (GdcStripMember) and
+   adds it to sq as a stripped candidate. Which save copies are him:
+     - ONE taker per person: the newest applying record that holds him (RosterNewer), whatever other records hold him - the older ones lose
+       him in the roster check, and a stale record of a rebuilt squad never blocks the newer one;
+     - a copy whose squad's list (the save file's own, else the world server's record) gives him the uid a record that holds him gives (uidList) is him: a move, from every
+       such squad;
+     - a copy with a uid that differs from every record's is another person: it stays;
+     - with no proof he is moved only when that is the ONE copy it can be: no copy is proven to be him, a single save squad outside the
+       candidates holds one, no candidate's save version holds him, and nothing shows two people under the id (RosterIds). Any other copy
+       with no proof stays, and the roster check lists him (dupSave): in doubt a doubled person, never a lost one.
+   A person with no hand ('?' id) is never a move. The caller sets every record's seq, uidList and uidFormer. */
 struct RosterFixedSquad
 {
     std::string              key;
     std::vector<std::string> chars;
+    std::vector<uidkeep::Entry> uidList;   /* (in) the members' list the save file carries, else that of the squad's record on the world server; empty: none, nothing proven */
+    RosterFixedSquad() {}
 };
 struct RosterMove
 {
@@ -2578,40 +2955,68 @@ struct RosterMove
 inline void RosterFindMoves(const std::vector<RosterSquad>& sq, const std::vector<RosterFixedSquad>& fx, std::vector<RosterMove>* moves)
 {
     moves->clear();
-    std::map<std::string, int> inSavedRec, inFixed, tie;
     std::set<std::string> inCandSave;
-    std::map<std::string, std::vector<RosterFixedSquad>::size_type> fixedAt;
-    std::map<std::string, std::vector<RosterSquad>::size_type> holder;   /* fold 3: the newest applying record that holds him */
+    RosterIds ids;
+    std::map<std::string, std::vector<std::vector<RosterSquad>::size_type> > holders;   /* the applying records that hold him, the newest first */
+    std::map<std::string, std::vector<std::vector<RosterFixedSquad>::size_type> > at;   /* the save squads outside the candidates that hold him */
     for (std::vector<RosterSquad>::size_type i = 0; i < sq.size(); ++i)
     {
         inCandSave.insert(sq[i].saveChars.begin(), sq[i].saveChars.end());
+        for (size_t k = 0; k < sq[i].saveChars.size(); ++k) ids.See(sq[i].saveChars[k], RosterUidOf(sq[i], sq[i].saveChars[k]));
+        for (size_t k = 0; k < sq[i].recChars.size(); ++k) ids.See(sq[i].recChars[k], RosterUidOf(sq[i], sq[i].recChars[k]));
         if (!sq[i].apply || sq[i].stripped) continue;
-        std::set<std::string> seen;   /* a record naming him twice: no move (as before) */
+        std::set<std::string> seen;
         for (std::vector<std::string>::size_type k = 0; k < sq[i].recChars.size(); ++k)
         {
             const std::string& p = sq[i].recChars[k];
-            if (!seen.insert(p).second) { tie[p] = 1; continue; }
-            if (!sq[i].restore) ++inSavedRec[p];
-            std::map<std::string, std::vector<RosterSquad>::size_type>::iterator h = holder.find(p);
-            if (h == holder.end()) { holder[p] = i; tie[p] = 0; }
-            else if (sq[i].seq > sq[h->second].seq) { h->second = i; tie[p] = 0; }
-            else if (sq[i].seq == sq[h->second].seq) tie[p] = 1;
+            if (p.empty() || p[0] == '?' || !seen.insert(p).second) continue;
+            std::vector<std::vector<RosterSquad>::size_type>& h = holders[p];
+            size_t pos = h.size();
+            while (pos > 0 && RosterNewer(sq[i], sq[h[pos - 1]])) --pos;
+            h.insert(h.begin() + (long)pos, i);
         }
     }
     for (std::vector<RosterFixedSquad>::size_type f = 0; f < fx.size(); ++f)
-        for (std::vector<std::string>::size_type k = 0; k < fx[f].chars.size(); ++k) { ++inFixed[fx[f].chars[k]]; fixedAt[fx[f].chars[k]] = f; }
-    for (std::vector<RosterSquad>::size_type i = 0; i < sq.size(); ++i)
-    {
-        const RosterSquad& s = sq[i];
-        if (!s.apply || s.stripped) continue;
-        for (std::vector<std::string>::size_type k = 0; k < s.recChars.size(); ++k)
+        for (std::vector<std::string>::size_type k = 0; k < fx[f].chars.size(); ++k)
         {
-            const std::string& p = s.recChars[k];
-            if (p.empty() || p[0] == '?') continue;
-            if (holder[p] != i || tie[p] != 0 || inSavedRec[p] > 1 || inCandSave.count(p) != 0 || inFixed[p] != 1) continue;
-            RosterMove m;
-            m.cand = i; m.from = fixedAt[p]; m.who = p;
-            moves->push_back(m);
+            const std::string& p = fx[f].chars[k];
+            if (holders.find(p) == holders.end()) continue;
+            ids.See(p, RosterUidIn(fx[f].uidList, p));
+            std::vector<std::vector<RosterFixedSquad>::size_type>& a = at[p];
+            if (a.empty() || a.back() != f) a.push_back(f);
+        }
+    for (std::vector<RosterSquad>::size_type i = 0; i < sq.size(); ++i)   /* the takers in order, each one's people in its record's order */
+    {
+        if (!sq[i].apply || sq[i].stripped) continue;
+        std::set<std::string> done;
+        for (std::vector<std::string>::size_type k = 0; k < sq[i].recChars.size(); ++k)
+        {
+            const std::string& p = sq[i].recChars[k];
+            if (at.find(p) == at.end() || !done.insert(p).second) continue;
+            const std::vector<std::vector<RosterSquad>::size_type>& h = holders[p];
+            const std::vector<std::vector<RosterFixedSquad>::size_type>& a = at[p];
+            std::vector<unsigned int> hu;
+            for (size_t m = 0; m < h.size(); ++m) hu.push_back(RosterUidOf(sq[h[m]], p));
+            std::vector<std::vector<RosterFixedSquad>::size_type> unproven;
+            bool found = false;   /* a copy proven to be him */
+            for (size_t m = 0; m < a.size(); ++m)
+            {
+                const unsigned int u = RosterUidIn(fx[a[m]].uidList, p);
+                size_t same = h.size();
+                bool open = false;
+                for (size_t j = 0; j < h.size(); ++j)
+                {
+                    if (u != 0 && hu[j] == u && same == h.size()) same = j;
+                    if (!RosterOthers(u, hu[j])) open = true;
+                }
+                if (same < h.size()) { found = true; if (h[same] == i) { RosterMove mv; mv.cand = i; mv.from = a[m]; mv.who = p; moves->push_back(mv); } }
+                else if (open) unproven.push_back(a[m]);
+            }
+            if (h[0] == i && unproven.size() == 1 && !found && ids.shared.count(p) == 0 && inCandSave.count(p) == 0)
+            {
+                RosterMove mv; mv.cand = i; mv.from = unproven[0]; mv.who = p;
+                moves->push_back(mv);
+            }
         }
     }
 }
@@ -2630,7 +3035,6 @@ inline void RosterFindMoves(const std::vector<RosterSquad>& sq, const std::vecto
    A landed save drops no note: any older named save may be loaded next, and for it the note still counts. The file is bounded by
    one note per person and the count cap kLeftNoteHardCap, past which the oldest note goes (its drops counted and logged). Pure:
    no disk. */
-enum { kLeftDied = 1 };
 struct LeftNote
 {
     std::string who;
@@ -2656,7 +3060,7 @@ inline bool LeftFieldOk(const std::string& s)
 }
 inline const char* LeftNoteFile() { return "pp.left.notes"; }
 const size_t kLeftNoteHardCap = 4096;
-inline const char* LeftKindName(int k) { return k == kLeftDied ? "died" : "?"; }
+inline const char* LeftKindName(int k) { return k == kLeftDied ? "died" : k == kLeftHolder ? "with another holder" : "?"; }
 inline bool LeftNoteFormat(const LeftNote& e, std::string* out)
 {
     if (!LeftFieldOk(e.who) || e.kind != kLeftDied || e.at < 0) return false;
@@ -2843,6 +3247,24 @@ inline std::vector<std::string> FallenStaleHolders(const std::vector<FallenSeqRo
     }
     return out;
 }
+/* THE DEAD OF A SQUAD'S SAVE VERSION THE WORLD SERVER'S FALLEN LIST PROVES (used when the died notes cannot be read): the people of s's save
+   version whose uid (RosterUidOf: his squad's own record or its former members) has a fallen row. Not one whom a record this load does not
+   lay (held) holds after that death - its number above the row's, or a row with no number (0): he was brought back, or it cannot be told.
+   saveChars order. Pure. */
+inline std::vector<std::string> FallenSaveDead(const std::vector<FallenSeqRow>& rows, const RosterSquad& s, const std::vector<HeldRec>& held)
+{
+    std::vector<std::string> out;
+    for (size_t k = 0; k < s.saveChars.size(); ++k)
+    {
+        const std::string& p = s.saveChars[k];
+        const unsigned int u = RosterUidOf(s, p);
+        if (u == 0) continue;
+        const size_t h = NewestHolder(held, p);
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].uid == u && (h >= held.size() || (rows[i].recSeq != 0 && held[h].seq <= rows[i].recSeq))) { out.push_back(p); break; }
+    }
+    return out;
+}
 /* T-1578 review fold 3: DOES A RECORD'S PEOPLE LIST NAME THE PERSON OF HAND (serial, type, index)? 1 = by his full id, or by an id written
    without the index (HandId(serial, type) - an older record); -1 = not named, but the list has a person whose hand did not read ('?') who
    could be him; 0 = not named. A full id of the same serial and type with another index is another person (a twin). Pure. */
@@ -2856,6 +3278,20 @@ inline int RecordListsHand(const std::vector<std::string>& chars, int serial, in
         if (!chars[k].empty() && chars[k][0] == '?') noHand = true;
     }
     return noHand ? -1 : 0;
+}
+/* 1 = the person of hand (serial, type, index) is among `people`: those this load copied back from the save's file, his id -> the squad he was
+   put back into (full ids; an id without the index only where the save's own hand has none). haveIndex 0: no handle of his is known here (he is
+   not loaded, or two loaded people share his serial and type), so a second person with the same two, whom his own squad's record laid, could be
+   the one asked for. Then 1 only for the one of them he can be (WhoAt; none when two were put back) and only when the asked line names, in
+   squadKey, the squad he was put back into */
+inline int FromSaveHas(const std::map<std::string, std::string>& people, int serial, int type, bool haveIndex, int index, const std::string& squadKey)
+{
+    if (people.empty()) return 0;
+    std::vector<std::string> ids;
+    for (std::map<std::string, std::string>::const_iterator p = people.begin(); p != people.end(); ++p) ids.push_back(p->first);
+    if (haveIndex) return RecordListsHand(ids, serial, type, index) == 1 ? 1 : 0;
+    const int at = WhoAt(ids, HandId(serial, type));
+    return (at >= 0 && !squadKey.empty() && people.find(ids[(size_t)at])->second == squadKey) ? 1 : 0;
 }
 /* T-1578 review folds 1-3: THE COPIES ONE LOAD MADE OF THIS PLAYER'S SQUADS, as the fallen list's load rule asks them (store.cpp
    OwnLaidNewestWith): each copy's own-record number, its people, laid (1: the engine loaded it; 0: refused, failed or never loaded) and
@@ -2979,8 +3415,8 @@ inline bool LeftNoteHoldsDeath(const std::vector<LeftNote>& v, unsigned int seri
     }
     return false;
 }
-/* THE ROSTER CHECK WITH NOBODY SETTLED (the rule before T-1062): every person of every squad's save version is marked noAdd, so
-   a lost person refuses his squad and nobody is copied back or kept out by a note - a fixed point that needs no copy-back made.
+/* THE ROSTER CHECK WITH NOBODY SETTLED (the rule before T-1062): every person of every squad's save version is marked
+   noAdd, so a lost person refuses his squad and nobody is copied back or kept out by a note - a fixed point that needs no copy-back made.
    The load's last resort when its copy-back rounds do not settle. */
 inline void RosterNoSettle(std::vector<RosterSquad>* sq)
 {
@@ -3228,6 +3664,14 @@ inline int CreatedEdge(CreatedSave* s, unsigned long long win, int mode, int aiO
     s->pending = 1; s->worldArmed = world; s->waitLogged = 0; s->tries = 0;
     return kCrEdgeArm;
 }
+/* T-1665: DOES THE EDITOR WINDOW BELONG TO THIS WORLD - the area report's new-game screen bit asks it. win = the window open now, s = the
+   edge's own record of it (CreatedEdge, each frame), world = the load/reset count now. 0 = the record says this very window was opened
+   before a world load or teardown: it was left behind and is not this world's screen. A window the edge has not recorded yet is opening
+   now: 1. */
+inline int EditorOpenedHere(const CreatedSave& s, unsigned long long win, long world)
+{
+    return (s.open != 0 && s.win == win && s.worldAtOpen != world) ? 0 : 1;
+}
 /* THE ARMED TRIGGER, each tick: dropped only on a world change or when stopping; started when the leave save is wanted;
    otherwise it waits (stays armed) and is tried again next frame. */
 const int kCrWait = 0, kCrStartNow = 1, kCrDropWorld = 2, kCrDropStopping = 3;
@@ -3343,10 +3787,12 @@ const int kHlSaveFailed = 6;   /* T-1573 D3: this game's saving to the world ser
 /* T-1573 D3: the save-failed box's ONE sentence */
 /* owner 2043 (2026-12-04) approved wording */
 const char* const kHlSaveFailedSentence = "Saving failed, you were disconnected to avoid losing progress.";
+const int kHlLoadFailed = 7;   /* the world went back and the people here are not the ones it holds (wentback.h): DISCONNECTED, the load box's sentence, nothing saved */
+const char* const kHlLoadFailedSentence = "Couldn't load your game.";   /* coopui::kLoadFailText's words */
 /* a running world's REFUSE that removed this player: the box's kind (banned = reason 16, else 15) */
 inline int HostLeftRemovedKind(bool banned) { return banned ? kHlBanned : kHlKicked; }
 /* a box the world server ended this game's place in the world for - saved first, closed after 20 s on the fallback */
-inline bool HostLeftDeliberate(int kind) { return kind == kHlAnnounced || kind == kHlWorldStopped || kind == kHlKicked || kind == kHlBanned || kind == kHlSaveFailed; }
+inline bool HostLeftDeliberate(int kind) { return kind == kHlAnnounced || kind == kHlWorldStopped || kind == kHlKicked || kind == kHlBanned || kind == kHlSaveFailed || kind == kHlLoadFailed; }
 const unsigned int kHlLostRedials = 4;      /* link1's backoff steps; after them link1 only re-dials every 30 s, for ever */
 const unsigned int kHlAutoExitMs = 20000;   /* the fallback's automatic exit, counted from the moment the save settled */
 const int kHlSaveNone = 0, kHlSaving = 1, kHlSaved = 2, kHlSaveGaveUp = 3;
@@ -3439,6 +3885,7 @@ inline const char* HostLeftSentence(int kind)
     if (kind == kHlKicked) return "An admin removed you from the world.";
     if (kind == kHlBanned) return "You are banned from this world.";
     if (kind == kHlSaveFailed) return kHlSaveFailedSentence;   /* T-1573 D3 */
+    if (kind == kHlLoadFailed) return kHlLoadFailedSentence;
     if (kind == kHlLost) return "Reconnecting to host...";
     return "";
 }
@@ -3524,6 +3971,9 @@ inline const char* CatKey(int c)
 }
 /* the mmo2 squad overlay only ever looks at squad records */
 inline bool IsSquadKey(const std::string& k) { return k.compare(0, 9, "pp.squad.") == 0; }
+/* a squad key up to its first '_': the engine names a squad's file after its faction ("Nameless_2"), so one player's squads share this
+   part and the world's own squads have others */
+inline std::string SquadKeyFamily(const std::string& key) { return key.substr(0, key.find('_')); }
 
 inline void RecPutI32(std::vector<char>* v, int x)
 {
@@ -3723,6 +4173,14 @@ inline bool HeadFilled(const SquadHead& h)
    (kRestoreHeadUnfilled) and does not rebuild from it either. A squad that gets people again writes its full head over it on its next
    write (a different CRC). */
 const char* const kHeadGoneKey = "#gone";
+/* h as the head of another squad id: the id itself and the two fields that repeat it (HeadFilled reads the content file) */
+inline void HeadUnderOtherId(SquadHead* h, const std::string& sid)
+{
+    for (size_t k = 0; k < h->file.size(); ++k)
+        if (h->file[k].first == "content file") h->file[k].second = "platoon/" + sid + (h->file[k].second == "platoon/" + h->sid + ".platoon" ? ".platoon" : "");
+    for (size_t k = 0; k < h->s.size(); ++k) if (h->s[k].first == "platoon stringID") h->s[k].second = sid;
+    h->sid = sid;
+}
 inline SquadHead GoneHead(const std::string& sid)
 {
     SquadHead h; h.sid = sid; h.type = 0x22;
@@ -4194,6 +4652,21 @@ inline const char* NewSquadWhyName(int v)
          : v == kNsNoSquadRecord ? "record-holds-no-squad-record" : v == kNsNoPosition ? "head-has-no-position" : v == kNsNoTemplate ? "template-not-found"
          : v == kNsNoEngineRows ? "engine-rows-missing" : v == kNsCopyFail ? "load-copy-not-written" : "?";
 }
+/* WHAT A REFUSED REBUILD LEAVES FOR LATER LOADS, for a brought-back character its record may hold (fallenwire.h PendRec): can this record
+   still be laid one day? headBytes / recBytes: the head's / the record's stored bytes are the ones its index line names; headServer /
+   recServer: the world server lists that key, so the take before the next load brings a good copy back.
+     kNsLaterNever  the same bytes are refused at every load, or do not read with no other copy to come
+     kNsLaterNext   the next load tries again: a copy comes back, the load copy could not be written, this game's address table lacks a row
+     kNsLaterClose  the bytes are good and only the squad's template is missing: putting its mod back would let a load lay it */
+enum { kNsLaterNever = 0, kNsLaterNext = 1, kNsLaterClose = 2 };
+inline int NewSquadLater(int restoreVerdict, int why, bool headBytes, bool headServer, bool recBytes, bool recServer)
+{
+    if (restoreVerdict == kRestoreHeadBad) return !headBytes && headServer ? kNsLaterNext : kNsLaterNever;
+    if (restoreVerdict != kRestoreYes) return kNsLaterNever;
+    if (why == kNsRecordBad) return !recBytes && recServer ? kNsLaterNext : kNsLaterNever;
+    if (why == kNsNoTemplate) return kNsLaterClose;
+    return (why == kNsNoEngineRows || why == kNsCopyFail) ? kNsLaterNext : kNsLaterNever;
+}
 /* the squads of the save that pass the roster check only because the rebuilt squads are counted (a split's source, P): applied in
    `with` (the check with the rebuilt squads) and refused in `without` (the same roster, resolved with them left out); i runs over
    `without`'s squads, which are `with`'s first squads in the same order */
@@ -4268,15 +4741,25 @@ inline int ResearchFinishedUsable(const ResearchRec& r)
     return k;
 }
 
-/* D map knowledge: per town (stringID) the discovered (+0x180), explored (+0x181) and - T-1580 (F2548 b, world-server protocol
-   210) - recently discovered (+0x182) bytes, sorted by town: "om3e", count, (sid, byte, byte, byte)... An "om3d" record (no third
-   byte) still reads: its rows' recent is -1 (not recorded), and the lay-back leaves that town's live byte as it is (MapRecentLay). */
+/* D map knowledge: per town the discovered (+0x180), explored (+0x181) and recently discovered (+0x182) bytes, sorted by the town's name.
+   "om3j": count, (key, byte, byte, byte)... - key = the placed-town key (townverwire.h TvKey: the town's OWN record and its place in
+   whole metres). Many towns share one record (eight Hive Villages), and a town that changed to another version (new leader, destroyed)
+   keeps its own record and its place, so its mark stays with it. A town whose place does not read has its record's id alone.
+   Player towns are not in it: they all share one record and their centre moves. A player's own outposts are marked by the save that
+   holds them, or by the founding when they are made again; the other players' outposts it found are in pp.outposts by id.
+   A row whose town is not in this game stays in the record (MapPlan kept), so its mark comes back when the town does.
+   Older records still read. "om3e": (sid, byte, byte, byte)... sid = the record the town SHOWED (its version's, if it had one), one row
+   per town and no place - rows of one sid do not say which town each is of (MapLayPlan). "om3d": the same without the third byte: its
+   rows' recent is -1 (not recorded) and the lay-back leaves that town's live byte as it is (MapRecentLay).
+   A build that does not know om3j refuses the record as unreadable (DecodeMap): the marks of its own save stay, and its next write
+   replaces the record with one of its own form. */
 struct MapRow
 {
-    std::string   sid;
+    std::string   sid;      /* placed 1: the town's key; 0: the record it showed */
     unsigned char disc, expl;
     int           recent;   /* T-1580: Town+0x182 'recently discovered' 0..255 as read; -1 = not recorded (an om3d row) */
-    MapRow() : disc(0), expl(0), recent(-1) {}
+    int           placed;   /* 1 = a row of an om3j record */
+    MapRow() : disc(0), expl(0), recent(-1), placed(0) {}
 };
 inline bool MapRowLess(const MapRow& a, const MapRow& b)
 {
@@ -4285,19 +4768,25 @@ inline bool MapRowLess(const MapRow& a, const MapRow& b)
     if (a.expl != b.expl) return a.expl < b.expl;
     return a.recent < b.recent;
 }
-/* T-1580: 1 = every row carries its recently-discovered byte (the record is written as om3e); a row without one (-1, or a value no
+/* T-1580: 1 = every row carries its recently-discovered byte (the record is written as om3j or om3e); a row without one (-1, or a value no
    byte holds) makes the record om3d, as before this piece - never a made-up byte */
 inline int MapAllRecent(const std::vector<MapRow>& rows)
 {
     for (size_t i = 0; i < rows.size(); ++i) if (rows[i].recent < 0 || rows[i].recent > 255) return 0;
     return 1;
 }
+/* 1 = there are rows and every one is placed (the record is om3j) */
+inline int MapAllPlaced(const std::vector<MapRow>& rows)
+{
+    for (size_t i = 0; i < rows.size(); ++i) if (rows[i].placed == 0) return 0;
+    return rows.empty() ? 0 : 1;
+}
 inline void EncodeMap(const std::vector<MapRow>& rowsIn, std::vector<char>* out)
 {
     std::vector<MapRow> rows = rowsIn;
     std::sort(rows.begin(), rows.end(), MapRowLess);
     const int withRecent = MapAllRecent(rows);
-    out->clear(); RecPutStr(out, withRecent != 0 ? "om3e" : "om3d");
+    out->clear(); RecPutStr(out, withRecent == 0 ? "om3d" : MapAllPlaced(rows) != 0 ? "om3j" : "om3e");
     RecPutI32(out, (int)rows.size());
     for (size_t i = 0; i < rows.size(); ++i)
     {
@@ -4309,7 +4798,7 @@ inline bool DecodeMap(const std::vector<char>& b, std::vector<MapRow>* rows)
 {
     GdcCur c; RecCur(&c, b);
     std::string tag; GdcStr(&c, &tag);
-    const bool v2 = tag == "om3e";   /* T-1580: om3e = om3d plus the recently-discovered byte; om3d still reads (recent -1) */
+    const bool v3 = tag == "om3j", v2 = v3 || tag == "om3e";   /* om3e = om3d plus the recently-discovered byte; om3j = om3e with placed keys */
     if (c.bad || (!v2 && tag != "om3d")) return false;
     std::vector<MapRow> o;
     const int n = GdcCount(&c, v2 ? 7 : 6);
@@ -4317,6 +4806,7 @@ inline bool DecodeMap(const std::vector<char>& b, std::vector<MapRow>* rows)
     {
         MapRow r; GdcStr(&c, &r.sid); r.disc = GdcU8(&c); r.expl = GdcU8(&c);
         if (v2) r.recent = (int)GdcU8(&c);
+        r.placed = v3 ? 1 : 0;
         o.push_back(r);
     }
     if (!RecEnd(&c)) return false;
@@ -4325,6 +4815,244 @@ inline bool DecodeMap(const std::vector<char>& b, std::vector<MapRow>* rows)
 /* T-1580 (F2548 b): the lay-back of the recently-discovered byte - EXACT, as the record gives it (it is cleared in play, 0x48F110:51,
    so the never-lower rule of discovered / explored (MapMergeByte) does not apply); a row with none recorded (-1) keeps the live byte */
 inline unsigned char MapRecentLay(int rec, unsigned char live) { return (rec >= 0 && rec <= 255) ? (unsigned char)rec : live; }
+/* ONE TOWN OF THIS GAME'S TOWN LIST: its key, its own record, the record it shows now (its version's when it has one) and its marks */
+struct MapTown
+{
+    std::string   key, own, shown;
+    int           player;   /* 1 = a player's town (its own or a copy of another player's) */
+    unsigned char disc, expl;
+    int           recent;
+    MapTown() : player(0), disc(0), expl(0), recent(-1) {}
+};
+const char* const kMapPlayerTown = "player_town_template";   /* the one record every player town is founded from */
+/* placedKey: the town's placed-town key (TvKey), empty when its place does not read */
+inline void MapTownName(MapTown* t, const std::string& shown, const std::string& placedKey)
+{
+    const size_t at = placedKey.rfind('@');
+    const bool placed = at != std::string::npos && at != 0;
+    t->shown = shown;
+    t->own = placed ? placedKey.substr(0, at) : shown;
+    t->player = t->own == kMapPlayerTown ? 1 : 0;
+    t->key = (placed && t->player == 0) ? placedKey : t->own;
+}
+/* the record's rows: every town but the players' by its key; oldForm 1 (a test lever's): the om3e rows, every town by the record it shows */
+inline std::vector<MapRow> MapRowsOf(const std::vector<MapTown>& towns, int oldForm)
+{
+    std::vector<MapRow> rows;
+    for (size_t i = 0; i < towns.size(); ++i)
+    {
+        if (oldForm == 0 && towns[i].player != 0) continue;
+        MapRow r;
+        r.sid = oldForm != 0 ? towns[i].shown : towns[i].key; r.placed = oldForm != 0 ? 0 : 1;
+        r.disc = towns[i].disc; r.expl = towns[i].expl; r.recent = towns[i].recent;
+        rows.push_back(r);
+    }
+    return rows;
+}
+/* a town key's parts: its own record and, when the key has one, its place */
+struct MapSpot
+{
+    std::string own;
+    int         has;   /* 1 = x / z are the place */
+    float       x, z;
+    explicit MapSpot(const std::string& key) : own(key), has(0), x(0), z(0)
+    {
+        const size_t at = key.rfind('@');
+        if (at == std::string::npos || at == 0 || cooptv::TvKeyPos(key, &x, &z) == 0) return;
+        own = key.substr(0, at); has = 1;
+    }
+};
+/* THE LAY-BACK OF A MAP RECORD.
+   A key names one town (two only when a mod puts two towns of one record on one spot): its row is laid on it.
+   Rows and towns left over (a town moved by a mod or a game update, a place that did not read at the write or now) meet by their own
+   record: the pairs of the nearest places first, none farther apart than kMapMovedMax; then the rows and towns without a place, by the
+   count rule, with the rows and towns still left. A placed row and a placed town farther apart are two different towns and never meet.
+   The rows of an older record name no place: every row of a name and every town that shows it - or whose own record it is, when no row
+   names the version it shows - are taken together by the count rule. A row that names a version no town shows now counts for the town
+   record that lists it (versions).
+   THE COUNT RULE: the rows say how many of the towns were found, not which. When the loaded save is of this very record (saveOurs) and
+   holds as many marks, those are the found ones and none is added; otherwise every one of the towns gets the mark: one too many rather
+   than one lost. One row and one town: exactly that row. Discovered and explored each by their own count.
+   A mark is never lowered. Recently discovered: as recorded; rows taken together that differ do not say whose it is: the live bytes stay.
+   A row that finds no town is kept for the next write; of more rows than towns the most marked ones over the number. */
+struct MapLay
+{
+    int           had;      /* 1 = a row was laid on the town; 0 = none, or a player's town */
+    int           unsure;   /* 1 = a mark is added here though the rows do not say it was this town */
+    int           moved;    /* 1 = the row has another key of the same own record */
+    unsigned char disc, expl;
+    int           recent;   /* -1 = the live byte stays */
+    MapLay() : had(0), unsure(0), moved(0), disc(0), expl(0), recent(-1) {}
+};
+struct MapPlan
+{
+    std::vector<MapLay> lay;    /* one per live town */
+    std::vector<MapRow> kept;   /* the rows with no town here, as rows of an om3j record */
+};
+const size_t kMapKeptMax = 1024;
+const double kMapMovedMax = 500.0;   /* game units: the farthest a town can have moved and still be the same one; the closest two of one name stand 1,270 apart */
+inline int MapMarks(const MapRow& r) { return (r.disc != 0 ? 1 : 0) + (r.expl != 0 ? 1 : 0); }
+/* n of these rows kept, the most marked first; a row with no recently-discovered byte is kept as not recently discovered */
+inline void MapKeep(const std::vector<MapRow>& rec, const std::vector<size_t>& rows, size_t n, std::vector<MapRow>* kept)
+{
+    for (int marks = 2; marks >= 0; --marks)
+        for (size_t i = 0; i < rows.size() && n > 0; ++i)
+        {
+            if (MapMarks(rec[rows[i]]) != marks) continue;
+            MapRow r = rec[rows[i]];
+            r.placed = 1; if (r.recent < 0) r.recent = 0;
+            kept->push_back(r); --n;
+        }
+}
+/* the count rule on these rows and these towns; keep 1: the rows over the number of towns are kept */
+inline void MapLayGroup(const std::vector<MapRow>& rec, const std::vector<size_t>& rows, const std::vector<MapTown>& live, const std::vector<size_t>& towns,
+                        int saveOurs, int moved, int keep, MapPlan* p)
+{
+    size_t found = 0, expl = 0, liveFound = 0, liveExpl = 0;
+    unsigned char discMax = 0, explMax = 0;
+    int recent = -1;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        const MapRow& r = rec[rows[i]];
+        if (r.disc != 0) ++found;
+        if (r.expl != 0) ++expl;
+        if (r.disc > discMax) discMax = r.disc;
+        if (r.expl > explMax) explMax = r.expl;
+        recent = (i == 0 || recent == r.recent) ? r.recent : -1;
+    }
+    for (size_t i = 0; i < towns.size(); ++i)
+    {
+        if (live[towns[i]].disc != 0) ++liveFound;
+        if (live[towns[i]].expl != 0) ++liveExpl;
+    }
+    const bool addDisc = !(saveOurs != 0 && liveFound >= found), addExpl = !(saveOurs != 0 && liveExpl >= expl);
+    const size_t most = rows.size() > towns.size() ? rows.size() : towns.size();
+    for (size_t i = 0; i < towns.size(); ++i)
+    {
+        const MapTown& t = live[towns[i]];
+        MapLay& l = p->lay[towns[i]];
+        l.had = 1; l.moved = moved; l.disc = t.disc; l.expl = t.expl; l.recent = recent;
+        if (addDisc && l.disc < discMax) { l.disc = discMax; if (found < most) l.unsure = 1; }
+        if (addExpl && l.expl < explMax) { l.expl = explMax; if (expl < most) l.unsure = 1; }
+    }
+    if (keep != 0 && rows.size() > towns.size()) MapKeep(rec, rows, rows.size() - towns.size(), &p->kept);
+}
+/* the leftover rows and towns of one own record: the nearest places first, then by the count rule a town without a place with every row
+   left, and a placed town with the rows without a place */
+inline void MapLayLeft(const std::vector<MapRow>& rec, const std::vector<size_t>& rows, const std::vector<MapTown>& live, const std::vector<size_t>& towns,
+                       int saveOurs, MapPlan* p)
+{
+    std::vector<MapSpot> rs, ts;
+    for (size_t i = 0; i < rows.size(); ++i) rs.push_back(MapSpot(rec[rows[i]].sid));
+    for (size_t i = 0; i < towns.size(); ++i) ts.push_back(MapSpot(live[towns[i]].key));
+    std::vector<std::pair<double, std::pair<size_t, size_t> > > near2;
+    for (size_t i = 0; i < rows.size(); ++i)
+        for (size_t k = 0; k < towns.size(); ++k)
+            if (rs[i].has != 0 && ts[k].has != 0)
+            {
+                const double dx = (double)rs[i].x - ts[k].x, dz = (double)rs[i].z - ts[k].z;
+                if (dx * dx + dz * dz <= kMapMovedMax * kMapMovedMax) near2.push_back(std::make_pair(dx * dx + dz * dz, std::make_pair(i, k)));
+            }
+    std::sort(near2.begin(), near2.end());
+    std::vector<int> rowDone(rows.size(), 0), townDone(towns.size(), 0);
+    for (size_t n = 0; n < near2.size(); ++n)
+    {
+        const size_t i = near2[n].second.first, k = near2[n].second.second;
+        if (rowDone[i] != 0 || townDone[k] != 0) continue;
+        rowDone[i] = 1; townDone[k] = 1;
+        MapLayGroup(rec, std::vector<size_t>(1, rows[i]), live, std::vector<size_t>(1, towns[k]), saveOurs, 1, 0, p);
+    }
+    std::vector<size_t> rAll, rPlaced, rBare, tPlaced, tBare;
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rowDone[i] == 0) { rAll.push_back(rows[i]); (rs[i].has != 0 ? rPlaced : rBare).push_back(rows[i]); }
+    for (size_t k = 0; k < towns.size(); ++k)
+        if (townDone[k] == 0) (ts[k].has != 0 ? tPlaced : tBare).push_back(towns[k]);
+    if (!rAll.empty() && !tBare.empty()) MapLayGroup(rec, rAll, live, tBare, saveOurs, 1, 0, p);
+    if (!rBare.empty() && !tPlaced.empty()) MapLayGroup(rec, rBare, live, tPlaced, saveOurs, 1, 0, p);
+    /* the rows over: the placed ones over the towns without a place, the others over the towns then left */
+    const size_t bareLeft = tBare.size() > rPlaced.size() ? tBare.size() - rPlaced.size() : 0;
+    if (rPlaced.size() > tBare.size()) MapKeep(rec, rPlaced, rPlaced.size() - tBare.size(), &p->kept);
+    if (rBare.size() > tPlaced.size() + bareLeft) MapKeep(rec, rBare, rBare.size() - tPlaced.size() - bareLeft, &p->kept);
+}
+inline void MapLiveNames(const std::vector<MapTown>& live, int placed, std::set<std::string>* names)
+{
+    for (size_t i = 0; i < live.size(); ++i)
+    {
+        if (live[i].player != 0) continue;
+        names->insert(live[i].own);
+        if (placed == 0) names->insert(live[i].shown);
+    }
+}
+/* 1 = a row names a town record no town here has or shows: MapLayPlan's versions can say whose version it is */
+inline int MapNeedsVersions(const std::vector<MapRow>& rec, const std::vector<MapTown>& live)
+{
+    std::set<std::string> names;
+    MapLiveNames(live, MapAllPlaced(rec), &names);
+    for (size_t i = 0; i < rec.size(); ++i)
+        if (rec[i].sid != kMapPlayerTown && names.count(rec[i].placed != 0 ? MapSpot(rec[i].sid).own : rec[i].sid) == 0) return 1;
+    return 0;
+}
+/* versions: a version's record -> the one town record of this game that lists it; saveOurs 1: the loaded save was made in this record's
+   world by this player, with this record's store (its multiplayer.mark names it) */
+inline void MapLayPlan(const std::vector<MapRow>& rec, const std::vector<MapTown>& live, const std::map<std::string, std::string>& versions, int saveOurs, MapPlan* out)
+{
+    typedef std::map<std::string, std::vector<size_t> > ByName;
+    out->lay.assign(live.size(), MapLay()); out->kept.clear();
+    const int placed = MapAllPlaced(rec);
+    std::set<std::string> names;
+    MapLiveNames(live, placed, &names);
+    ByName rows, towns, leftRows, leftTowns;
+    for (size_t i = 0; i < rec.size(); ++i)
+    {
+        if (rec[i].sid == kMapPlayerTown) continue;
+        std::string name = rec[i].sid;
+        if (placed == 0 && names.count(name) == 0) { const std::map<std::string, std::string>::const_iterator v = versions.find(name); if (v != versions.end()) name = v->second; }
+        rows[name].push_back(i);
+    }
+    for (size_t i = 0; i < live.size(); ++i)
+    {
+        if (live[i].player != 0) continue;
+        const std::string& name = placed != 0 ? live[i].key : rows.count(live[i].shown) != 0 ? live[i].shown : live[i].own;
+        if (rows.count(name) != 0) towns[name].push_back(i);
+        else leftTowns[live[i].own].push_back(i);
+    }
+    for (ByName::const_iterator it = rows.begin(); it != rows.end(); ++it)
+    {
+        const ByName::const_iterator t = towns.find(it->first);
+        if (t != towns.end()) { MapLayGroup(rec, it->second, live, t->second, saveOurs, 0, 1, out); continue; }
+        std::string own = placed != 0 ? MapSpot(it->first).own : it->first;
+        if (names.count(own) == 0) { const std::map<std::string, std::string>::const_iterator v = versions.find(own); if (v != versions.end()) own = v->second; }
+        std::vector<size_t>& l = leftRows[own];
+        l.insert(l.end(), it->second.begin(), it->second.end());
+    }
+    for (ByName::const_iterator it = leftRows.begin(); it != leftRows.end(); ++it)
+    {
+        const ByName::const_iterator t = leftTowns.find(it->first);
+        MapLayLeft(rec, it->second, live, t != leftTowns.end() ? t->second : std::vector<size_t>(), saveOurs, out);
+    }
+    if (out->kept.size() > kMapKeptMax)
+    {
+        std::vector<size_t> all; std::vector<MapRow> most;
+        for (size_t i = 0; i < out->kept.size(); ++i) all.push_back(i);
+        MapKeep(out->kept, all, kMapKeptMax, &most);
+        out->kept.swap(most);
+    }
+}
+/* the kept rows put into the rows of a write: a row of a key a town here has raises that town's marks in the record (it is laid at the
+   next load), any other is added */
+inline void MapKeptJoin(std::vector<MapRow>* rows, const std::vector<MapRow>& kept)
+{
+    std::map<std::string, size_t> at;
+    for (size_t i = 0; i < rows->size(); ++i) at[(*rows)[i].sid] = i;
+    for (size_t i = 0; i < kept.size(); ++i)
+    {
+        const std::map<std::string, size_t>::const_iterator it = at.find(kept[i].sid);
+        if (it == at.end()) { rows->push_back(kept[i]); continue; }
+        MapRow& r = (*rows)[it->second];
+        if (kept[i].disc > r.disc) r.disc = kept[i].disc;
+        if (kept[i].expl > r.expl) r.expl = kept[i].expl;
+    }
+}
 
 /* E the player faction row: its name, platoonIDs (Faction+0x260), and per NPC faction (stringID) this faction's standing
    with it (relation, trust, trustNeg) and its standing with this faction (the *Back fields): "om3f", name, platoonIDs,
@@ -4726,14 +5454,16 @@ inline bool RestoreHoldNoRelease(const std::string& why) { return why == "record
    good): held when the clean take's index lists its key. The whole load (identity): held when the take ended clean with
    rows. Otherwise the refusal is final (the save's copy is written, as before). */
 enum { kSwWrite = 0, kSwHold = 1 };
-/* F2578 re-check fold (owner 1858: no working-behaviour change unasked): WHICH squad refusals hold. A roster refusal (rosterConflict,
-   rosterDuplicate) and the load's squad cap stay FINAL, as before T-1580: the squad's first write replaces the record, which nothing else
-   would ever rewrite (the world server's copy is that same record - held, it would be refused at every load). A record that passes
+/* F2578 re-check fold (owner 1858: no working-behaviour change unasked): WHICH squad refusals hold. A roster refusal (rosterConflict)
+   and the load's squad cap stay FINAL, as before T-1580: the squad's first write replaces the record, which nothing else
+   would ever rewrite (the world server's copy is that same record - held, it would be refused at every load). A roster refusal can have a
+   reason that never goes away (a squadmate's record names the hand of the person to copy back): held, the player would keep the old squad for
+   ever and nothing they do with it would be saved. The refused record is kept aside. A record that passes
    its check value but does not parse is final too (kept aside, not held: OwnKeepRefused is called with hold 0). A failed check value,
    an empty save file, a strip that failed and a load copy that could not be written hold. why: OwnKeepRefused's reason text. */
 inline bool SqRefusalHolds(const std::string& why)
 {
-    return why != "rosterConflict" && why != "rosterDuplicate" && why != "copyFail: past the load's squad cap";
+    return why != "rosterConflict" && why != "copyFail: past the load's squad cap";
 }
 inline int ServerWinsHoldDecide(bool wholeLoad, bool serverListsKey, bool takeCleanWithRows)
 {
@@ -5096,15 +5826,18 @@ inline void MergeBuildRows(const std::vector<BuildRow>& file, const std::vector<
    is what must not repeat. */
 inline std::string HelpRecKey() { return "pp.help"; }
 /* THE RECORDS CARRIED INTO A RESET WORLD (store.cpp ResetCarryRekey copies the player's store): every record but the player's buildings
-   (pp.build) and help rows (pp.help) - in the reset world a player's buildings come only from the world server's area records. */
-inline bool CarryKeyDropped(const std::string& key) { return key == BuildRecKey() || key == HelpRecKey(); }
+   (pp.build) and help rows (pp.help) - in the reset world a player's buildings come only from the world server's area records.
+   outpostsToo: a reset did not keep the buildings (worldreset::ResetBoxNotKept) - its world numbers the outposts from 1 again, so the
+   numbers of the other players' outposts this player has found (pp.outposts, which holds nothing else) are left behind too. */
+inline std::string OutpostsRecKey();   /* below */
+inline bool CarryKeyDropped(const std::string& key, bool outpostsToo = false) { return key == BuildRecKey() || key == HelpRecKey() || (outpostsToo && key == OutpostsRecKey()); }
 /* A file of the store, by name (any case): <key>.rec, <key>.rec.prev or <key>.rec.<pid>.tmp of a record left behind. */
-inline bool CarryFileDropped(const std::string& name)
+inline bool CarryFileDropped(const std::string& name, bool outpostsToo = false)
 {
     std::string l(name);
     for (std::string::size_type i = 0; i < l.size(); ++i) if (l[i] >= 'A' && l[i] <= 'Z') l[i] = (char)(l[i] - 'A' + 'a');
-    const std::string keys[2] = { BuildRecKey(), HelpRecKey() };
-    for (int k = 0; k < 2; ++k)
+    const std::string keys[3] = { BuildRecKey(), HelpRecKey(), OutpostsRecKey() };
+    for (int k = 0; k < (outpostsToo ? 3 : 2); ++k)
     {
         const std::string r = RecFile(keys[k]);
         if (l == r || (l.size() > r.size() && l.compare(0, r.size(), r) == 0 && l[r.size()] == '.')) return true;
@@ -5113,7 +5846,7 @@ inline bool CarryFileDropped(const std::string& name)
 }
 /* own.index without the lines of the records left behind, so the copy's index names only records it holds: the identity line and every
    other line byte for byte (a line that does not parse is kept). *dropped (may be 0) = the keys left out, each once, in order seen. */
-inline std::string CarryIndexText(const std::string& text, std::vector<std::string>* dropped)
+inline std::string CarryIndexText(const std::string& text, std::vector<std::string>* dropped, bool outpostsToo = false)
 {
     std::string out;
     std::string::size_type from = 0;
@@ -5125,7 +5858,7 @@ inline std::string CarryIndexText(const std::string& text, std::vector<std::stri
         IndexLine l;
         std::string carriedId;
         if (ParseIndexWorldId(seg, &carriedId)) continue;   /* T-1505: the old world's id stays with it - the copy's first index write records its own */
-        if (!IsIndexHeader(seg) && ParseIndexLine(seg, &l) && CarryKeyDropped(l.key))
+        if (!IsIndexHeader(seg) && ParseIndexLine(seg, &l) && CarryKeyDropped(l.key, outpostsToo))
         {
             if (dropped != 0 && std::find(dropped->begin(), dropped->end(), l.key) == dropped->end()) dropped->push_back(l.key);
             continue;
@@ -5324,6 +6057,25 @@ inline int LedgerLoadVerdict(bool notFound, bool readOk)
 /* T-251 review fold M1: worldChanged = the store's world-reset count moved since the window's first gameplay frame (a new
    game or a quit to the title - only a LOAD's prepare reopens the window): the window closes SILENTLY (world-changed), ahead
    of every other rule - no BROKEN and no late check, because that load's squads say nothing about the new world. */
+/* THE TIME A LOAD'S PEOPLE ARE WAITED FOR, from the world's first frame: only the time in which no areas are loading counts, as a squad's
+   people come with their area and a slow computer or a busy disk takes minutes for its areas. kLoadWaitMostMs is the most in all, loading
+   or not. Tick once a frame; its answer is held against the waiter's own limit. */
+const unsigned long kLoadWaitMostMs = 600000;
+struct LoadWaitClock
+{
+    unsigned long first, last, idle; int on;
+    LoadWaitClock() : first(0), last(0), idle(0), on(0) {}
+    void Reset() { first = last = idle = 0; on = 0; }
+    unsigned long Tick(unsigned long now, bool areasLoading, unsigned long limitMs)
+    {
+        now &= 0xFFFFFFFFul;
+        if (on == 0) { on = 1; first = last = now; idle = 0; return 0; }
+        const unsigned long step = (now - last) & 0xFFFFFFFFul, all = (now - first) & 0xFFFFFFFFul;
+        last = now;
+        if (!areasLoading) idle += step;
+        return all >= kLoadWaitMostMs && idle < limitMs ? limitMs : idle;
+    }
+};
 const int kOvWinOpen = 0, kOvWinAllClaimed = 1, kOvWinCap = 2, kOvWinWorldChanged = 3;
 inline int OverlayWindowDecide(long entries, long done, bool firstFrameSeen, unsigned long sinceFirstFrameMs, unsigned long capMs,
                                bool worldChanged = false)

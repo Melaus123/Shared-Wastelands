@@ -6122,6 +6122,36 @@ void t_door_a_lock_no_detour_saw_is_a_local_write()
     if (DoorPlayLandReport(1, 0, 0) != 1) Fail("[7] a lock pressed mid-swing is not reported at the landing");
     if (DoorPlayLandReport(0, 0, 1) != 1) Fail("[8] an NPC's lock written mid-swing is not reported at the landing");
     if (DoorPlayLandReport(0, 3, 3) != 0) Fail("[9] a plain landing is reported");
+    /* T-1704: a lock word that arrives while the door swings here, opening and closing, is on it before the landing */
+    const int swing[2] = { kDoorOpening, kDoorClosing };
+    for (int i = 0; i < 2; ++i)
+    {
+        const int sw = swing[i], from = (i == 0) ? kDoorClosed : kDoorOpen;
+        const int plain = DoorSwingLockOwn(1, from, sw, 0, 0, 0);   /* somebody here moves the door, the lock untouched; an older flag falls */
+        if (plain != 0 || DoorSwingLockOwn(0, -1, sw, 0, -1, 2) != 0) Fail("[10] a swing alone is taken for a lock change");
+        for (int heard = 0; heard < 4; ++heard)
+            for (int live = 0; live < 4; ++live)
+            {
+                const int goal = (sw == kDoorOpening && heard == 3 && (live & 1) == 0) ? 2 : heard;   /* opening: the wish alone, the next shutting locks */
+                if (DoorLockMidSwing(sw, live, live, heard, 1, plain) != (goal != live ? 1 : 0)) Fail("[11] a lock that arrived mid-swing waits for the landing");
+                if (DoorLockMidSwing(sw, live, live, heard, 0, plain) != 0) Fail("[12] an old word is written with nothing heard");
+                if (DoorLockMidSwing(sw, live, live, heard, 1, 1) != 0) Fail("[13] a lock changed here mid-swing is undone by an arrived one");
+                if (live != 0 && DoorLockMidSwing(sw, live, 0, heard, 1, plain) != 0) Fail("[14] an NPC's lock no detour saw is undone mid-swing");
+                int w = live;   /* the writes of one visit, a moving door taken as an open one: lockDoor makes the wish only */
+                for (int n = 0; n < kDoorLockStepsPerVisit; ++n)
+                {
+                    const int step = DoorLockStep(kDoorOpen, w, DoorSwingHeardWord(sw, w, heard));
+                    if (step == kDoorLockStepLock) w |= 2; else if (step == kDoorLockStepClearWants) w &= 1;
+                    else if (step == kDoorLockStepSetLocked) w |= 1; else if (step == kDoorLockStepUnlock) w &= 2;
+                }
+                if (w != goal) Fail("[15] the arrived lock (opening: its wish) is not on the door at its landing");
+            }
+        if (DoorSwingLockOwn(0, sw, sw, 0, 0, 2) != 1 || DoorSwingLockOwn(0, from, sw, 0, 3, 2) != 1) Fail("[16] a lock press mid-swing, or the panel's Open of a locked door, is not this game's own change");
+        if (DoorSwingLockOwn(1, sw, sw, 1, 2, 3) != 1 || DoorSwingLockOwn(1, sw, swing[1 - i], 0, 2, 2) != 1) Fail("[17] a lock press is forgotten before its landing");
+        if (DoorSwingLockOwn(0, sw, sw, 1, 0, 2) != 0) Fail("[18] this game's own lock apply is taken for a lock change made here");
+        if (DoorLockMidSwing(sw, 0, 0, -1, 1, 0) != 0) Fail("[19] a lock nobody has spoken about is written mid-swing");
+    }
+    if (DoorLockMidSwing(kDoorOpen, 0, 0, 3, 1, 0) != 0 || DoorLockMidSwing(kDoorClosed, 0, 0, 3, 1, 0) != 0) Fail("[20] a door at rest is taken for a swinging one");
 }
 /* T-160: THE LIVE ROWS ARE SWEPT TOO.  The holder's own NPC locking a shut door no word has named, and a lockDoor
  * the engine refuses on a closed door that has not settled.  [1] fails where the unseen-lock test runs only on
@@ -6444,6 +6474,36 @@ void t_t920_notstored_judge()
     if (livechar::FingerprintName(same)[0] == '?' || livechar::FingerprintName(differs)[0] == '?' || livechar::FingerprintName(unknown)[0] == '?'
         || livechar::FingerprintName(-1)[0] != '?')
         Fail("[t920 19] every fingerprint answer has a name, out of range prints '?'");
+}
+
+/* src/common/livechar.h ReusedRowJudge: a body at the address of a row of this game's own person - the person himself, or somebody the
+   engine made in the freed memory. */
+void t_t1630_reused_row()
+{
+    using namespace livechar;
+    const bool away = true, standing = false, Y = true, n = false;
+    /*                 row      own player read stored same fp          self */
+    if (ReusedRowJudge(away,     Y,  n,     Y,   Y,     Y,   kFpSame,    Y) != kReusedKeep) Fail("[t1630 1] away, the same serial: he came back, his id stays");
+    if (ReusedRowJudge(away,     Y,  n,     Y,   Y,     Y,   kFpDiffers, Y) != kReusedKeep) Fail("[t1630 2] away, the same serial: enough, whatever his objects are now");
+    if (ReusedRowJudge(away,     Y,  n,     Y,   Y,     n,   kFpSame,    Y) != kReusedKeep) Fail("[t1630 3] away, a new handle on the same fingerprint: the same person");
+    if (ReusedRowJudge(away,     Y,  n,     Y,   Y,     n,   kFpDiffers, Y) != kReusedNew) Fail("[t1630 4] away, another serial and fingerprint: somebody else");
+    if (ReusedRowJudge(away,     Y,  n,     Y,   Y,     n,   kFpUnknown, Y) != kReusedNew) Fail("[t1630 5] away, another serial, no fingerprint: nothing proves him");
+    if (ReusedRowJudge(away,     Y,  n,     Y,   n,     n,   kFpUnknown, Y) != kReusedNew) Fail("[t1630 6] away, no handle stored: no proof");
+    if (ReusedRowJudge(away,     Y,  n,     Y,   n,     Y,   kFpUnknown, Y) != kReusedNew) Fail("[t1630 7] no handle stored is never the same serial");
+    if (ReusedRowJudge(away,     Y,  n,     n,   Y,     n,   kFpUnknown, n) != kReusedAskLater) Fail("[t1630 8] away, the body does not read: asked again, never decided");
+    if (ReusedRowJudge(standing, Y,  n,     Y,   Y,     Y,   kFpDiffers, Y) != kReusedKeep) Fail("[t1630 9] standing, the same serial: himself");
+    if (ReusedRowJudge(standing, Y,  n,     Y,   Y,     n,   kFpSame,    Y) != kReusedKeep) Fail("[t1630 10] standing, a new handle on the same living person");
+    if (ReusedRowJudge(standing, Y,  n,     Y,   Y,     n,   kFpDiffers, Y) != kReusedNew) Fail("[t1630 11] standing, disproven and the new handle is this body's: somebody else");
+    if (ReusedRowJudge(standing, Y,  n,     Y,   Y,     n,   kFpDiffers, n) != kReusedKeep) Fail("[t1630 12] standing, the new handle does not resolve to the body: kept");
+    if (ReusedRowJudge(standing, Y,  n,     Y,   Y,     n,   kFpUnknown, Y) != kReusedKeep) Fail("[t1630 13] standing, no fingerprint: not disproven");
+    if (ReusedRowJudge(standing, Y,  n,     Y,   n,     n,   kFpDiffers, Y) != kReusedKeep) Fail("[t1630 14] standing, no handle stored: not disproven");
+    if (ReusedRowJudge(standing, Y,  n,     n,   Y,     n,   kFpDiffers, n) != kReusedKeep) Fail("[t1630 15] standing, the body does not read: kept");
+    for (int k = 0; k < 2; ++k)
+    {   /* the proof of cases 4 and 11 changes nothing for a player's character or another game's person */
+        if (ReusedRowJudge(k == 0, Y, Y, Y, Y, n, kFpDiffers, Y) != kReusedKeep) Fail("[t1630 16] a player's character never gets another id");
+        if (ReusedRowJudge(k == 0, n, n, Y, Y, n, kFpDiffers, Y) != kReusedKeep) Fail("[t1630 17] another game's person keeps the copy's own road");
+        if (ReusedRowJudge(k == 0, n, n, n, Y, n, kFpUnknown, n) != kReusedKeep) Fail("[t1630 18] another game's person whose body does not read: as before");
+    }
 }
 
 /* src/common/livechar.h: a stored Character pointer is called into only when the engine still knows it this frame. */
@@ -7177,6 +7237,235 @@ void t_b12c_only_state_families_supersede_and_the_cap_is_bounded()
     if (coopqueue::kQueueMaxEntries <= 0) Fail("the entry cap is not a bound");
     if (coopqueue::kQueueMaxBytes == 0u) Fail("the byte cap is not a bound");
     if (coopqueue::kQueueMaxEntries > 4096) Fail("the entry cap is large enough that a whole-file rewrite stalls the main thread, which is what the cap is for");
+}
+
+/* ================= THE OWED WRITES: a write the journal file has no room for is kept, in its turn ================= */
+static coopqueue::QueueEntry OwedMake(int family, const char* key, char what, long long at)
+{
+    coopqueue::QueueEntry e;
+    e.family = family; e.key = key; e.queuedAtUnix = at; e.payload.assign(3, what);
+    return e;
+}
+/* the list as text: key, content and its place on the disk (j = the journal file, else its own file's number) */
+static std::string OwedShow(const std::vector<coopqueue::QueueEntry>& l)
+{
+    std::string s;
+    for (size_t i = 0; i < l.size(); ++i)
+        s += (i != 0 ? " " : "") + l[i].key + "=" + std::string(1, l[i].payload.empty() ? '-' : l[i].payload[0]) + (l[i].owed > 0 ? I((int)l[i].owed) : std::string("j"));
+    return s;
+}
+static void OwedWant(const std::vector<coopqueue::QueueEntry>& l, const char* want, const char* what)
+{
+    if (OwedShow(l) != want) Fail(std::string("owed writes: ") + what + " - the list is '" + OwedShow(l) + "', it must be '" + want + "'");
+}
+/* the list full, then room: nothing is refused, the order stays, and the journal takes new writes again once no owed one waits */
+void t_t1671_owed_when_full()
+{
+    using namespace coopqueue;
+    std::vector<QueueEntry> l; long long next = 1; int sup = 0;
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", 'a', 1), 2, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyDoor, "door.1", 'b', 2), 2, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyZone, "zone.1.1", 'c', 3), 2, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", 'd', 4), 2, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", 'e', 5), 2, 100u, &next, &sup);
+    OwedWant(l, "zone.1.1=aj door.1=bj zone.1.1=c1 zone.1.1=d2 zone.1.1=e3", "past the limit every write is kept, in order");
+    if (QueueOwedCount(l) != 3 || l[2].owedDirty != 1 || l[0].owedDirty != 0) Fail("owed writes: a new owed write is not marked for its own file, or a journal one is");
+    /* room, but owed ones wait: a new write must not be read back ahead of them */
+    l.erase(l.begin(), l.begin() + 2);
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.2.2", 'f', 6), 2, 100u, &next, &sup);
+    OwedWant(l, "zone.1.1=c1 zone.1.1=d2 zone.1.1=e3 zone.2.2=f4", "a new write passes an owed one into the journal");
+    l.clear();
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.2.2", 'g', 7), 2, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.2.2", 'h', 8), 1, 100u, &next, &sup);
+    OwedWant(l, "zone.2.2=gj zone.2.2=h5", "with none owed the journal is used again, and a number is never used twice");
+    /* the size limit, and a write larger than the whole of it */
+    l.clear();
+    QueuePut(&l, OwedMake(kQueueFamilyZone, "zone.3.3", 'i', 9), 256, 5u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyZone, "zone.3.4", 'k', 9), 256, 5u, &next, &sup);
+    OwedWant(l, "zone.3.3=ij zone.3.4=k6", "the size limit");
+    l.clear();
+    QueuePut(&l, OwedMake(kQueueFamilyZone, "zone.3.3", 'm', 9), 256, 2u, &next, &sup);
+    OwedWant(l, "zone.3.3=m7", "an area save larger than the journal's limit");
+}
+/* the newest content wins, in the owed one's place and file; a box move replaces nothing */
+void t_t1671_owed_newest_wins()
+{
+    using namespace coopqueue;
+    std::vector<QueueEntry> l; long long next = 1; int sup = 0;
+    QueuePut(&l, OwedMake(kQueueFamilyZone, "zone.1.1", 'a', 1), 0, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", 'b', 2), 0, 100u, &next, &sup);
+    l[0].owedDirty = 0; l[0].ownAhead = 1; l[0].sentOwn.push_back(50); l[0].sentInherited.push_back(40);
+    QueueEntry n = OwedMake(kQueueFamilyZone, "zone.1.1", 'c', 3);
+    n.sentInherited.push_back(50); n.sentInherited.push_back(60);
+    const size_t at = QueuePut(&l, n, 0, 100u, &next, &sup);
+    OwedWant(l, "zone.1.1=c1 zone.1.1=b2", "a newer save of an area");
+    if (at != 0 || sup != 1 || next != 3) Fail("owed writes: a newer save of an area did not replace the owed one");
+    if (l[0].owedDirty != 1) Fail("owed writes: the file of a replaced save is not written again - the older one would be read back");
+    if (l[0].ownAhead != 1 || !l[0].sentOwn.empty() || l[0].sentInherited.size() != 3 || l[0].sentInherited[0] != 40 || l[0].sentInherited[1] != 50 || l[0].sentInherited[2] != 60)
+        Fail("owed writes: the replaced save's send stamps are not handed on once each");
+    QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", 'd', 4), 0, 100u, &next, &sup);
+    OwedWant(l, "zone.1.1=c1 zone.1.1=b2 zone.1.1=d3", "a second box move");
+    if (sup != 0) Fail("owed writes: a box move replaced another");
+    /* a newer state of a write that stands in the journal stays there */
+    l.clear();
+    QueuePut(&l, OwedMake(kQueueFamilyDoor, "door.1", 'e', 5), 1, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyDoor, "door.2", 'f', 6), 1, 100u, &next, &sup);
+    QueuePut(&l, OwedMake(kQueueFamilyDoor, "door.1", 'g', 7), 1, 100u, &next, &sup);
+    OwedWant(l, "door.1=gj door.2=f4", "a newer state of a door in the journal");
+    QueueChanged(&l[0]); l[1].owedDirty = 0; QueueChanged(&l[1]);
+    if (l[0].owedDirty != 0 || l[1].owedDirty != 1) Fail("owed writes: a change marks the wrong file");
+    QueueNoted(&l[0]); QueueNoted(&l[1]);
+    if (l[0].owedDirty != kOwedClean || l[1].owedDirty != kOwedNow) Fail("owed writes: a send note puts off new content, or marks a file the entry has not");
+    l[1].owedDirty = kOwedClean; QueueNoted(&l[1]);
+    if (l[1].owedDirty != kOwedLater) Fail("owed writes: a send note is not marked to be written later");
+}
+/* entries leave without their neighbours being copied or moved out of turn */
+void t_t1671_owed_drop_in_place()
+{
+    using namespace coopqueue;
+    std::vector<QueueEntry> l; long long next = 1; int sup = 0;
+    for (int i = 0; i < 5; ++i) QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", (char)('a' + i), 10 + i), 2, 100u, &next, &sup);
+    l[4].payload.assign(5000, 'z'); l[4].sentOwn.push_back(77); l[4].sentInherited.push_back(66); l[4].ownAhead = 1; l[4].base = 9ULL; l[4].hasBase = 1; l[4].seqSeen = 8ULL; l[4].owedDirty = kOwedLater;
+    const char* const content = &l[4].payload[0];
+    std::vector<char> gone(4, 0); gone[0] = 1; gone[2] = 1;   /* one mark short: the last entry came while they were made */
+    QueueDropMarked(&l, gone);
+    OwedWant(l, "zone.1.1=bj zone.1.1=d2 zone.1.1=z3", "the first and the third leave");
+    if (l.size() != 3) return;
+    if (&l[2].payload[0] != content) Fail("owed writes: a waiting entry's content is copied when another leaves");
+    if (l[2].payload.size() != 5000 || l[2].sentOwn.size() != 1 || l[2].sentInherited.size() != 1 || l[2].ownAhead != 1 || l[2].base != 9ULL || l[2].hasBase != 1 || l[2].seqSeen != 8ULL || l[2].queuedAtUnix != 14 || l[2].owedDirty != kOwedLater)
+        Fail("owed writes: an entry that moved up lost a field");
+    QueueDropMarked(&l, std::vector<char>(3, 0));
+    OwedWant(l, "zone.1.1=bj zone.1.1=d2 zone.1.1=z3", "none leaves");
+    QueueDropMarked(&l, std::vector<char>(3, 1));
+    if (!l.empty()) Fail("owed writes: all marked, not all gone");
+}
+/* one frame's share: a limit on files and on bytes, everything done in the end, and new content never put off */
+void t_t1671_owed_frame_share()
+{
+    using namespace coopqueue;
+    std::vector<QueueEntry> l;
+    const size_t sizes[] = { 600000, 400000, 100000, 3000000, 10 };
+    for (int i = 0; i < 5; ++i) { QueueEntry e = OwedMake(kQueueFamilyZone, "zone.1.1", 'a', 1); e.payload.assign(sizes[i], 'a'); e.owed = i + 1; e.owedDirty = kOwedLater; l.push_back(e); }
+    { QueueEntry e = OwedMake(kQueueFamilyZone, "zone.1.2", 'n', 1); e.owed = 6; e.owedDirty = kOwedNow; l.push_back(e); e.owed = 0; e.owedDirty = kOwedLater; l.push_back(e); }
+    std::vector<long long> gone;
+    for (long long n = 100; n < 175; ++n) gone.push_back(n);
+    std::string shares; int frames = 0; size_t removed = 0;
+    for (; frames < 20; ++frames)
+    {
+        QueueStep s; QueueOwedStep(l, gone, &s);
+        if (s.write.size() + s.remove.size() > kOwedFrameFiles) Fail("owed writes: a frame takes more files than its share");
+        unsigned long long bytes = 0ULL;
+        for (size_t i = 0; i < s.write.size(); ++i) { bytes += l[s.write[i]].payload.size(); l[s.write[i]].owedDirty = kOwedClean; }
+        if (bytes > kOwedFrameBytes && s.write.size() > 1) Fail("owed writes: a frame writes more than its share");
+        removed += s.remove.size();
+        gone.erase(gone.begin(), gone.begin() + s.remove.size());
+        shares += (shares.empty() ? "" : " ") + I((int)s.write.size()) + "+" + I((int)s.remove.size());
+        if (s.more == 0) break;
+    }
+    if (shares != "2+30 1+31 1+14 1+0") Fail("owed writes: the frames' shares are '" + shares + "'");
+    if (removed != 75 || !gone.empty()) Fail("owed writes: not every file was deleted");
+    for (int i = 0; i < 5; ++i) if (l[i].owedDirty != kOwedClean) Fail("owed writes: a send note was never written");
+    if (l[5].owedDirty != kOwedNow) Fail("owed writes: new content waits for a frame's share");
+}
+/* a game that ends while files wait to be deleted: the journal's first line names them, so nothing that has gone out is read back */
+void t_t1671_owed_given_line()
+{
+    using namespace coopqueue;
+    std::vector<QueueEntry> l(1, OwedMake(kQueueFamilyBox, "zone.1.1", 'a', 1)); l[0].owed = 5;
+    std::set<long long> files;
+    for (long long n = 1; n <= 9; ++n) if (n != 7) files.insert(n);
+    const std::vector<long long> gone = QueueOwedGone(l, files);
+    const std::string line = QueueGivenFormat(gone);
+    if (line != "w1\t1-4\t6-6\t8-9\n") Fail("owed writes: the files that wait to be deleted are named as '" + line + "'");
+    const std::string text = line + "q1\t0\tzone.1.1\t1\t2\tff\n";
+    const QueueGivenList g = QueueGivenParse(QueueGivenLine(std::vector<char>(text.begin(), text.end())));
+    for (long long n = 0; n <= 10; ++n) if (QueueGivenHas(g, n) != ((files.count(n) != 0 && n != 5) ? 1 : 0)) Fail("owed writes: file " + I((int)n) + " is taken for a waiting write, or a waiting one for a given one");
+    QueueEntry e;
+    if (QueueGivenIs(line) != 1 || QueueLineParse(line, &e) != 0 || QueueGivenIs("q1\t0\tk\t1\t2\t") != 0) Fail("owed writes: the first line is read as an entry, or an entry as that line");
+    const std::string plain = "q1\t0\tzone.1.1\t1\t2\tff\n";
+    if (!QueueGivenLine(std::vector<char>(plain.begin(), plain.end())).empty() || !QueueGivenLine(std::vector<char>()).empty() || !QueueGivenFormat(std::vector<long long>()).empty()) Fail("owed writes: a journal without that line gives one");
+    if (QueueGivenParse("w1\t3-2\n").size() != 0 || QueueGivenParse("w1\t0-4\n").size() != 0 || QueueGivenParse("w1\t1-2\tx\t3-4\n").size() != 1) Fail("owed writes: a broken field of that line is guessed");
+}
+/* the time line: frames with work only, the longest of them, and said once - after the last answer and the last file */
+void t_t1671_resend_time()
+{
+    using namespace coopqueue;
+    QueueResend r;
+    r.frame = 0.5;
+    if (QueueResendFrame(&r, 0) != 0 || r.frames != 0 || r.longest != 0.0) Fail("resend time: time with nothing sent is a resend");
+    r.entries = 3; r.bytes = 900; r.frame = 0.25;
+    if (QueueResendFrame(&r, 1) != 0) Fail("resend time: said while an answer is still to come");
+    if (QueueResendFrame(&r, 1) != 0 || r.frames != 1) Fail("resend time: a frame without work is counted");
+    r.frame = 0.5;
+    if (QueueResendFrame(&r, 1) != 0) Fail("resend time: said too early");
+    r.frame = 0.125;
+    if (QueueResendFrame(&r, 0) != 1 || r.frames != 3 || r.longest != 0.5 || r.all != 0.875) Fail("resend time: the frames, the longest or the sum are wrong");
+}
+/* a quit or a crash with something owed: the journal's lines and the own files, read back, are the same list in the same order */
+void t_t1671_owed_read_back()
+{
+    using namespace coopqueue;
+    std::vector<QueueEntry> l; long long next = 9; int sup = 0;
+    for (int i = 0; i < 5; ++i) QueuePut(&l, OwedMake(kQueueFamilyBox, "zone.1.1", (char)('a' + i), 10 + i), 2, 100u, &next, &sup);
+    OwedWant(l, "zone.1.1=aj zone.1.1=bj zone.1.1=c9 zone.1.1=d10 zone.1.1=e11", "the list before the quit");
+    std::vector<QueueEntry> back; std::vector<std::string> names; std::map<std::string, std::string> disk;
+    names.push_back("queue.txt"); names.push_back("owed-write-10.txt.4242.tmp"); names.push_back("owed-write-010.txt"); names.push_back("owed-write-x.txt"); names.push_back("owed-write-0.txt");
+    for (size_t i = 0; i < l.size(); ++i)
+    {
+        std::string line; QueueEntry e;
+        if (QueueLineFormat(l[i], &line) == 0) { Fail("owed writes: an entry cannot be written"); return; }
+        if (l[i].owed > 0) { names.push_back(QueueOwedFileName(l[i].owed)); disk[names.back()] = line; }
+        else if (QueueLineParse(line, &e) != 0) back.push_back(e);
+    }
+    std::sort(names.begin(), names.end());   /* as a folder lists them: 10, 11, 9 */
+    const std::vector<long long> nums = QueueOwedNumbers(names);
+    if (nums.size() != 3 || nums[0] != 9 || nums[1] != 10 || nums[2] != 11) { Fail("owed writes: the own files are not found in the order they were made"); return; }
+    std::vector<QueueEntry> own;
+    for (size_t i = 0; i < nums.size(); ++i)
+    {
+        QueueEntry e;
+        if (QueueLineParse(disk[QueueOwedFileName(nums[i])], &e) == 0) { Fail("owed writes: an own file does not read back"); return; }
+        e.owed = nums[i]; own.push_back(e);
+    }
+    if (QueueJoinOwed(&back, own) != 0 || OwedShow(back) != OwedShow(l)) Fail("owed writes: the list read back is '" + OwedShow(back) + "', it was '" + OwedShow(l) + "'");
+    /* a state in both files is one write: the newer content stays, in the journal's place */
+    std::vector<QueueEntry> j(1, OwedMake(kQueueFamilyZone, "zone.4.4", 'o', 20)), o(1, OwedMake(kQueueFamilyZone, "zone.4.4", 'n', 21));
+    o[0].owed = 3;
+    if (QueueJoinOwed(&j, o) != 1) Fail("owed writes: a save in both files is not seen as one");
+    OwedWant(j, "zone.4.4=nj", "a save in both files, its own file the newer");
+    o[0] = OwedMake(kQueueFamilyZone, "zone.4.4", 'p', 19); o[0].owed = 3;
+    QueueJoinOwed(&j, o);
+    OwedWant(j, "zone.4.4=nj", "a save in both files, its own file the older");
+    /* an older folder's journal goes ahead: what replaces its entry is kept where that one was */
+    std::vector<QueueEntry> older(1, OwedMake(kQueueFamilyDoor, "door.1", 'q', 1)), newer(1, OwedMake(kQueueFamilyDoor, "door.1", 'r', 2));
+    newer[0].owed = 5; newer.push_back(OwedMake(kQueueFamilyBox, "zone.1.1", 's', 3)); newer[1].owed = 6;
+    OwedWant(QueueMergeOlderFirst(older, newer, 0), "door.1=rj zone.1.1=s6", "an older folder's journal merged ahead");
+}
+/* store.cpp keeps to the tested rules */
+void t_t1671_owed_wiring()
+{
+    const std::string s = T313ReadFile("../coop-plugin/store.cpp");
+    if (s.empty()) { Fail("owed writes: store.cpp not read"); return; }
+    struct Fn { static std::string Of(const std::string& t, const char* head) { const size_t a = t.find(head); if (a == std::string::npos) return std::string(); const size_t z = t.find("\n}\n", a); return z == std::string::npos ? std::string() : t.substr(a, z - a); } };
+    const std::string put = Fn::Of(s, "int StoreQueueWriteImpl(int family,"), load = Fn::Of(s, "void QueueLoad()\n{"), save = Fn::Of(s, "int QueueSave()\n{"), own = Fn::Of(s, "void QueueOwedSave()\n{");
+    const std::string tick = Fn::Of(s, "void StoreQueueReplayTick()\n{"), due = Fn::Of(s, "int ZoneReplaySendDue(const char* when)\n{"), ans = Fn::Of(s, "int ZoneReplayAnswer(const std::string& zoneId, int ans, long long uploadStamp, int hasStamp, long long storedStamp, unsigned long long seq)\n{");
+    if (put.empty() || load.empty() || save.empty() || own.empty() || tick.empty() || due.empty() || ans.empty()) { Fail("owed writes: a function of the list is not found in store.cpp"); return; }
+    if (put.find("coopqueue::QueuePut(&g_queue, e, maxEntries, coopqueue::kQueueMaxBytes, &g_queueOwedNext, &superseded)") == std::string::npos) Fail("owed writes: a write does not enter the list by the tested rule");
+    const size_t in = put.find("coopqueue::QueuePut(");
+    if (in != std::string::npos && put.find("return 0;", in) != std::string::npos) Fail("owed writes: a write is refused after it entered the list");
+    if (put.find("QueueSaveFor(owed > 0 ? 1 : 0);") == std::string::npos || Fn::Of(s, "void QueueSaveFor(int owedOnly)\n{").find("QueueOwedSave();\n    else QueueSave();") == std::string::npos) Fail("owed writes: a new write does not reach the disk");
+    if (save.find("if (g_queue[i].owed > 0) continue;") == std::string::npos || save.find("std::string all = coopqueue::QueueGivenFormat(given);") == std::string::npos || save.find("QueueOwedSave();\n    return 1;") == std::string::npos) Fail("owed writes: the journal's save does not keep the own files with it");
+    if (own.find("StoreWorldLeft() != 0) return;") == std::string::npos || own.find("owedDirty == coopqueue::kOwedNow) (void)QueueOwedWrite(&g_queue[i]);") == std::string::npos) Fail("owed writes: own files are written in a world that was left, or new content is not written at once");
+    const std::string each = Fn::Of(s, "void QueueOwedTick()\n{"), frame = Fn::Of(s, "void StoreTick()\n{"), merge = Fn::Of(s, "bool JoinedQueueTake(const std::string& oldPath)\n{");
+    if (frame.find("    QueueOwedTick();") == std::string::npos) Fail("owed writes: no frame takes its share of the own files");
+    if (each.find("StoreWorldLeft() != 0") == std::string::npos || each.find("coopqueue::QueueOwedStep(g_queue, g_queueJournalStale == 0 ? gone : std::vector<long long>(), &step);") == std::string::npos) Fail("owed writes: files are deleted in a world that was left, past a frame's share, or while the journal does not name them");
+    if (each.find("coopqueue::QueueResendFrame(&g_queueResend,") == std::string::npos || each.find("longest frame part") == std::string::npos) Fail("resend time: no line says it");
+    if (load.find("coopqueue::QueueGivenHas(given, nums[i]) != 0) continue;") == std::string::npos || merge.find("std::string all = given;") == std::string::npos) Fail("owed writes: a write that has gone out is read back at the load, or a merge forgets which have");
+    if (tick.find("QueueSave();") == std::string::npos) Fail("owed writes: box moves that went out are not named by the journal");
+    if ((tick + due + ans).find("keep.push_back(") != std::string::npos || due.find("coopqueue::QueueEntry& e = g_queue[i];") == std::string::npos || ans.find("coopqueue::QueueSwap(&e, &g_queue[at]);") == std::string::npos) Fail("owed writes: the whole list is copied at an answer");
+    if (load.find("coopqueue::QueueOwedNumbers(names)") == std::string::npos || load.find("coopqueue::QueueJoinOwed(&g_queue, own)") == std::string::npos) Fail("owed writes: the load does not read the own files");
+    if (tick.find("coopqueue::QueueChanged(&g_queue[i])") == std::string::npos || due.find("coopqueue::QueueNoted(&e)") == std::string::npos || ans.find("coopqueue::QueueNoted(&g_queue[at])") == std::string::npos) Fail("owed writes: a changed entry's own file is not written again");
+    if (tick.find("QueueOwedGiven(e, ") == std::string::npos || ans.find("QueueOwedGiven(e, ") == std::string::npos) Fail("owed writes: an owed write that was written is not said");
 }
 
 
@@ -8371,6 +8660,108 @@ void t_r3_rest_table_post_take_withdraw()
     if (t.pending != (long)cooprest::kRestSlots) Fail("a full table has every slot READY");
 }
 
+/* The place of a fallen body (ragdollrest.h): known only when a part was found and read, never judged by its numbers; an unknown
+   place sends, moves and judges nothing. */
+void t_t1673_fallen_place_decisions()
+{
+    using namespace cooprest;
+    /* is there a part to read */
+    if (RestPlaceWhy(false, true, true, true, 3) != kRestPlaceNotReady) Fail("t1673: a physics object whose parts have not arrived has no place");
+    if (RestPlaceWhy(true, false, true, true, 3) != kRestPlaceNoParts) Fail("t1673: no parts object is no place");
+    if (RestPlaceWhy(true, true, false, false, 3) != kRestPlaceNoRootBone) Fail("t1673: without a root bone the engine's lookup must not be made");
+    if (RestPlaceWhy(true, true, true, false, 0) != kRestPlaceNoAttached) Fail("t1673: no root part and no attached part is no place (the engine's call answers 0,0,0)");
+    if (RestPlaceWhy(true, true, true, true, 0) != kRestPlaceKnown) Fail("t1673: a root part found is a place");
+    if (RestPlaceWhy(true, true, true, false, 1) != kRestPlaceKnown) Fail("t1673: an attached part is a place when the root part is missing");
+    /* an unknown place is named once, and only when it stays so */
+    if (RestUnknownSayNow(kRestPlaceNotReady, false, 2999, 3000) || !RestUnknownSayNow(kRestPlaceNotReady, false, 3000, 3000)) Fail("t1673: an unknown place is named after the limit, not before");
+    if (RestUnknownSayNow(kRestPlaceNoParts, true, 9000, 3000) || RestUnknownSayNow(kRestPlaceKnown, false, 9000, 3000)) Fail("t1673: an unknown place is named once, a known one never");
+    if (RestUnknownSayNow(kRestPlaceNoEngine, false, 9000, 3000)) Fail("t1673: missing engine functions are one line at the start, not one a character");
+    /* a row a catch-up refused for its spot is sent once the spot reads */
+    if (cooplive::PlaceOwedResend(1, 1, 1, 0) != 1) Fail("t1673: a refused row must be re-sent once its spot reads");
+    if (cooplive::PlaceOwedResend(0, 1, 1, 0) != 0 || cooplive::PlaceOwedResend(1, 1, 1, 1) != 0 || cooplive::PlaceOwedResend(1, 0, 1, 0) != 0 || cooplive::PlaceOwedResend(1, 1, 0, 0) != 0)
+        Fail("t1673: a row is re-sent only when owed, announced, wanted by another game and at a real spot");
+
+    const float zero[3] = { 0.0f, 0.0f, 0.0f };
+    const float owner[3] = { 59411.0f, 941.0f, -89000.0f };
+    const float near1[3] = { 59412.0f, 941.0f, -89001.0f };    /* 1.41 off */
+    const float off[3] = { 59381.0f, 951.0f, -88990.0f };
+    float d[3] = { 7.0f, 7.0f, 7.0f };
+
+    /* the copy's move */
+    if (RestMoveDecide(false, owner, zero, 2.0f, d) != kRestMoveUnknown || d[0] != 0.0f || d[1] != 0.0f || d[2] != 0.0f)
+        Fail("t1673: an unknown place must move nothing");
+    if (RestMoveDecide(false, owner, owner, 2.0f, d) != kRestMoveUnknown) Fail("t1673: an unknown place is not 'already right'");
+    if (RestMoveDecide(true, owner, off, 2.0f, d) != kRestMoveGo || d[0] != 30.0f || d[1] != -10.0f || d[2] != -10.0f)
+        Fail("t1673: the move is the owner's place minus the copy's own, on all three axes");
+    if (RestMoveDecide(true, owner, near1, 2.0f, d) != kRestMoveRight || d[0] != 0.0f || d[2] != 0.0f) Fail("t1673: a body within the smallest move stays untouched");
+    const float at2[3] = { 59409.0f, 941.0f, -89000.0f }, at3[3] = { 59408.0f, 941.0f, -89000.0f };
+    if (RestMoveDecide(true, owner, at2, 2.0f, d) != kRestMoveRight || RestMoveDecide(true, owner, at3, 2.0f, d) != kRestMoveGo)
+        Fail("t1673: the smallest move is more than 2 units");
+    const float want0[3] = { 10.0f, 0.0f, 0.0f };
+    if (RestMoveDecide(true, want0, zero, 2.0f, d) != kRestMoveGo || d[0] != 10.0f) Fail("t1673: 0,0,0 read from a real part is a place like any other");
+    if (RestMoveDecide(true, zero, zero, 2.0f, d) != kRestMoveRight) Fail("t1673: an owner's place of 0,0,0 is a place like any other");
+
+    /* the owner's send */
+    if (RestSendDecide(false, owner, false, zero, 20.0f) != kRestSendNothing || RestSendDecide(false, owner, true, owner, 20.0f) != kRestSendNothing
+        || RestSendDecide(false, zero, true, owner, 20.0f) != kRestSendNothing) Fail("t1673: an unknown place must send nothing");
+    if (RestSendDecide(true, owner, false, owner, 20.0f) != kRestSendNew) Fail("t1673: the first known place is sent");
+    if (RestSendDecide(true, near1, true, owner, 20.0f) != kRestSendSame) Fail("t1673: a body that barely moved is not sent again");
+    if (RestSendDecide(true, off, true, owner, 20.0f) != kRestSendNew) Fail("t1673: a body that moved more than 20 is sent again");
+    if (RestSendDecide(true, zero, true, owner, 20.0f) != kRestSendNew) Fail("t1673: a real 0,0,0 is sent like any other place");
+
+    /* the verdict after the move */
+    if (RestJudgeDecide(false, owner, owner, 2.0f, 100, 10000) != kRestJudgeWait) Fail("t1673: an unknown place is not landed");
+    if (RestJudgeDecide(false, owner, zero, 2.0f, 10000, 10000) != kRestJudgeUnread) Fail("t1673: an unknown place is not missed");
+    if (RestJudgeDecide(true, owner, near1, 2.0f, 0, 10000) != kRestJudgeLanded) Fail("t1673: a part beside the owner's has landed");
+    const float below[3] = { 59411.0f, 841.0f, -89000.0f };
+    if (RestJudgeDecide(true, owner, below, 2.0f, 0, 10000) != kRestJudgeLanded) Fail("t1673: landed is judged over the ground, not by height");
+    if (RestJudgeDecide(true, owner, off, 2.0f, 9999, 10000) != kRestJudgeWait) Fail("t1673: a part still away is waited for until the limit");
+    if (RestJudgeDecide(true, owner, off, 2.0f, 10000, 10000) != kRestJudgeMissed) Fail("t1673: a part still away at the limit is missed");
+}
+
+/* The wiring: the owner's send, the copy's move and its verdict all take the root part's place from the one reader, and the animation
+   field is read only in the test build's log lines. */
+void t_t1673_fallen_place_wiring()
+{
+    const std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    if (sp.empty()) { Fail("t1673 wiring: spawn.cpp did not read"); return; }
+    const size_t rw = sp.find("void RestWatchTick()"), ra = sp.find("void RestApplyTick()"), ge = sp.find("static const char* GetupArmedWhy(");
+    if (rw == std::string::npos || ra == std::string::npos || ge == std::string::npos || !(rw < ra && ra < ge)) { Fail("t1673 wiring: RestWatchTick / RestApplyTick not found"); return; }
+    const std::string own = sp.substr(rw, ra - rw), copy = sp.substr(ra, ge - ra);
+    if (own.find("const int why = RagRootPlaceWhy(r.rag, at);") == std::string::npos || own.find("cooprest::RestSendDecide(known, at,") == std::string::npos)
+        Fail("t1673 wiring: the owner's send does not take the root part's place");
+    if (copy.find("const bool known = RagRootPlace(r.rag, here);") == std::string::npos || copy.find("cooprest::RestJudgeDecide(known, want, here,") == std::string::npos)
+        Fail("t1673 wiring: the verdict does not read the root part again");
+    if (copy.find("const int why = RagRootPlaceWhy(r.rag, here);") == std::string::npos
+        || copy.find("cooprest::RestMoveDecide(why == cooprest::kRestPlaceKnown, want, here, kRestApplyMin, d);") == std::string::npos)
+        Fail("t1673 wiring: the move does not take the root part's place");
+    const size_t rf = sp.find("bool ReadRagFields(const void* c, RagRead* o)"), rp = sp.find("int RagRootPlaceWhy(void* rag, float* out3)");
+    if (rf == std::string::npos || rp == std::string::npos || !(rf < rp) || sp.substr(rf, rp - rf).find("0x98)") != std::string::npos)
+        Fail("t1673 wiring: ReadRagFields reads the animation field, or the reader is gone");
+    const size_t there = sp.find("cooprest::RestPlaceWhy(ready, parts != 0, root != 0, found, attached)", rp), call = sp.find("g_ragdollRootPlace(rag, p)", rp);
+    if (there == std::string::npos || call == std::string::npos || !(there < call)) Fail("t1673 wiring: the part is not looked for before the engine is asked for its place");
+    const std::string rep = T313ReadFile("../coop-plugin/replicate.cpp"), ws = T313ReadFile("../coop-plugin/worldsync.cpp");
+    if (rep.find("FallenPlaceNow(c, &p);") == std::string::npos) Fail("t1673 wiring: a fallen character's MOVE does not carry its body's place");
+    size_t n = 0;
+    for (size_t at = ws.find("FallenPlaceNow("); at != std::string::npos; at = ws.find("FallenPlaceNow(", at + 1)) ++n;
+    if (n != 4) Fail("t1673 wiring: the three announcing roads and the catch-up read of worldsync.cpp must take a fallen character's body place");
+    const size_t cr = ws.find("static bool CatchupCharReads("), ow = ws.find("g_placeOwed.insert(uid);"), ps = ws.find("cooplive::PlaceOwedResend(");
+    if (cr == std::string::npos || ow == std::string::npos || ps == std::string::npos || ow < cr || ws.find("return false;", ow) > ws.find("*c = ch;", ow))
+        Fail("t1673 wiring: a row the catch-up refuses for its spot is not noted as owed, or the announce pass does not re-send it");
+    const std::string ho = T313ReadFile("../coop-plugin/handoff.cpp");
+    const size_t offer = ho.find("if (!ReadPos(c, &rm.m.x, &rm.m.y, &rm.m.z)"), lies = ho.find("if (FallenPlaceNow(c, &lies))");
+    if (offer == std::string::npos || lies == std::string::npos || lies < offer) Fail("t1673 wiring: the put-away offer does not carry a fallen character's body place");
+    /* a game version where the two functions are not found loses only this */
+    const char* tables[2] = { "../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt", "../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt" };
+    for (int i = 0; i < 2; ++i)
+    {
+        const std::string t = T313ReadFile(tables[i]);
+        const size_t a = t.find("\nRagdollRootPlace "), b = t.find("\nRagdollPartByName ");
+        if (a == std::string::npos || b == std::string::npos || t.find("optional:fallenplace", a) > t.find('\n', a + 1) || t.find("optional:fallenplace", b) > t.find('\n', b + 1))
+            Fail(std::string("t1673 wiring: the two rows are not optional in ") + tables[i]);
+    }
+}
+
 /* S1 (read-stats, T260). The 44 saved stat values as one 176-byte block: the offsets are the serialise set,
    a block and a MSG_STATS round-trip bit-for-bit, a truncated one is refused, and a NaN or infinite FLOAT refuses
    the whole block and names its index (the int at index 43 is not a float and is never refused). */
@@ -8518,7 +8909,7 @@ void t_quality1_garment_details_block()
 }
 
 /* inv3a (inv3-backpack-design.md D5, phase 1): the BAG1 block a handed-over backpack's contents ride in - round trip, absent,
-   truncated at every length, wrong marker, the 256-row cap (257 refused by the encoder and by the decoder, never truncated),
+   truncated at every length, wrong marker, the row cap (one more refused by the encoder and by the decoder, never truncated),
    rows out of range, and the order-free digest `bagtest list` prints. */
 /* bag23 part 2 (inv3 phase 3): the pack path block (BAGP) - round trip at an offset, every cut, absent, out of range both ways; and an
    ITEM_MOVE op-0 tail leaves a trailing BAGP for its caller. */
@@ -9341,9 +9732,9 @@ void t_t578_seat_wiring()
     if (cl.find("int PoseOperateJobNow(::Character* c)") == std::string::npos) Fail("t578 wiring: clothing.cpp's operate-job test");
     if (rp.find("if (PoseSeatHoldsCopy(uid)) { PoseSeatNoteSnapGated(); return 8; }") == std::string::npos)
         Fail("t578 wiring: the combat-close snap skips a seated copy");
-    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos
-        || hovrec::kGameProtocol != 265u)
-        Fail("t578 wiring: the game-to-game protocol is not 265");
+    if (se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 267;") == std::string::npos
+        || hovrec::kGameProtocol != 267u)
+        Fail("t578 wiring: the game-to-game protocol is not 267");
 }
 
 /* T-1494 (design C): body limits judged in game units - at m = 1 every limit is its written value; at m = 5 a 5x walk is a walk. */
@@ -9488,9 +9879,9 @@ void t_t1494_wiring()
     const std::string fdst = T1494Body(rp, "static void PathForgetDest(Puppet& p)");
     if (fdst.empty() || fdst.find("p.pathOutstanding = false;") == std::string::npos)
         Fail("t1494 wiring: PathForgetDest (the hold's leave) does not end the copy's outstanding request");
-    /* the 1950 a cadence: moving characters every 12 / speed frames, everyone on the 12-frame pass; still passes on full passes */
-    const size_t me = rt.find("const int moveEvery = followplay::MovingSendEveryTicks(g_gcRate, (int)kSendEveryTicks);");
-    const size_t fp = rt.find("if (!fullPass && (g_tick % moveEvery) != 0) return;");
+    /* the cadence: moving characters every 12 / speed frames or by the clock, everyone on the 12-frame pass; still passes on full passes */
+    const size_t me = rt.find("const int pass = followplay::SendPassStep(&g_sendClock, g_tick, NowSeconds(), g_gcRate, (int)kSendEveryTicks);");
+    const size_t fp = rt.find("if (pass == followplay::kSendNothing) return;");
     if (me == std::string::npos || fp == std::string::npos || !(gm < me && me < fp)
         || rt.find("FollowOwnerNoteSample(uid, s.sampleVerdict, p.x, p.z, fullPass);") == std::string::npos
         || rt.find("if (!fullPass) continue;") == std::string::npos
@@ -9685,6 +10076,281 @@ void t_t1494_pathgap()
         Fail("t1494 pathgap: no recording, or a value that is not a number, gives -1");
     if (!NearF(PathStretchDist(k, tR, tN, true, nan, 0.0f, 49.0f, 3.0f), 3.0f))
         Fail("t1494 pathgap: a stop point that is not a number adds no leg");
+}
+
+/* followplay::SendPassStep at a steady frame rate for `secs` seconds: the passes that carried the player's own moving characters,
+   the full passes, those the clock brought, the longest time between two passes for those characters, and the frames on which
+   the answer is not the one the frame count alone gives. */
+struct T1534Run { int movers, full, clock, differs; double maxGap; };
+static T1534Run T1534Steady(double fps, float speed, double secs)
+{
+    using namespace followplay;
+    T1534Run r; r.movers = r.full = r.clock = r.differs = 0; r.maxGap = 0.0;
+    SendClock c; SendClockReset(&c);
+    const int every = MovingSendEveryTicks(speed, 12);
+    const long long n = (long long)(secs * fps + 0.5);
+    double last = 0.0;
+    for (long long t = 1; t <= n; ++t)
+    {
+        const double now = 1000.0 + (double)t / fps;
+        const int p = SendPassStep(&c, t, now, speed, 12);
+        const int byFrames = (t % 12) == 0 ? kSendFullPass : ((t % every) == 0 ? kSendMovingPass : kSendNothing);
+        if (p != byFrames) ++r.differs;
+        if (p & kSendFullPass) ++r.full;
+        if (p & kSendByClock) ++r.clock;
+        if (SendPassTakes(p, true, false, true) != kTakeReport) continue;
+        ++r.movers;
+        if (last > 0.0 && now - last > r.maxGap) r.maxGap = now - last;
+        last = now;
+    }
+    return r;
+}
+void t_t1534_send_rule()
+{
+    using namespace followplay;
+    volatile float zero = 0.0f;
+    const float nan = zero / zero;
+    const double kFast[] = { 60.0, 75.0, 118.0, 240.0 };
+    const double kSlow[] = { 59.0, 50.0, 45.0, 30.0, 25.0, 23.0, 20.0, 12.0, 5.0 };
+    /* 60 frames a second and above: every frame's answer is the frame count's, at every speed */
+    for (int i = 0; i < 4; ++i)
+        for (int s = 10; s <= 100; ++s)
+            if (T1534Steady(kFast[i], (float)s * 0.1f, 5.0).differs != 0) { Fail("t1534 rule: at 60 frames a second or more the clock changes a pass"); i = 4; break; }
+    /* below: a moving character never waits longer than the limit and the frame it falls in, the full passes keep their frames, and
+       no more reports go out than at 60 frames */
+    for (int i = 0; i < 9; ++i)
+        for (int s = 10; s <= 100; ++s)
+        {
+            const float sp = (float)s * 0.1f;
+            const T1534Run r = T1534Steady(kSlow[i], sp, 20.0);
+            const int cap = T1534Steady(60.0, sp, 20.0).movers;
+            if (r.maxGap > MovingSendMaxGapSec(sp, 12) + 1.0 / kSlow[i] + 1.0e-6) { Fail("t1534 rule: a slow game's moving character waits longer than the limit and one frame"); i = 9; break; }
+            if (r.movers > cap + 1) { Fail("t1534 rule: a slow game sends more reports than one at 60 frames"); i = 9; break; }
+            if (r.full != (int)(kSlow[i] * 20.0 + 0.5) / 12) { Fail("t1534 rule: the full passes left their 12 frames"); i = 9; break; }
+        }
+    /* the figures at x1, a minute each: 5 reports a second at 60, 30 and 20 frames; for 100 walkers 500 messages a second at most
+       (by frames alone 250 at 30 and 167 at 20) */
+    const T1534Run a60 = T1534Steady(60.0, 1.0f, 60.0), a30 = T1534Steady(30.0, 1.0f, 60.0), a20 = T1534Steady(20.0, 1.0f, 60.0), a12 = T1534Steady(12.0, 1.0f, 60.0);
+    if (a60.movers != 300 || a60.clock != 0) Fail("t1534 rule: 5 reports a second at 60 frames, none by the clock");
+    if (a30.movers < 299 || a30.movers > 300 || a30.maxGap > 0.2001) Fail("t1534 rule: 5 reports a second at 30 frames, 0.2 s apart");
+    if (a20.movers < 298 || a20.movers > 300 || a20.maxGap > 0.2001) Fail("t1534 rule: 5 reports a second at 20 frames, 0.2 s apart");
+    if (a12.maxGap > 0.2501) Fail("t1534 rule: at 12 frames a report every third frame");
+    if (100 * a30.movers / 60 > 500 || 100 * a20.movers / 60 > 500) Fail("t1534 rule: 100 walkers of a slow game send more than those of one at 60 frames");
+    /* the sped-up game at 20 frames: 0.1 s at x2 and x3 (whole frames), every frame at x5 */
+    if (T1534Steady(20.0, 2.0f, 60.0).maxGap > 0.1001 || T1534Steady(20.0, 3.0f, 60.0).maxGap > 0.1001 || T1534Steady(20.0, 5.0f, 60.0).maxGap > 0.0501)
+        Fail("t1534 rule: a sped-up slow game's moving reports");
+    /* the limit: 0.2 s at x1 and in slow motion, / speed above, none while the world stands or the speed is no number */
+    if (MovingSendMaxGapSec(1.0f, 12) != 0.2 || MovingSendMaxGapSec(0.5f, 12) != 0.2 || MovingSendMaxGapSec(2.0f, 12) != 0.1 || MovingSendMaxGapSec(0.0f, 12) != 0.0
+        || MovingSendMaxGapSec(-1.0f, 12) != 0.0 || MovingSendMaxGapSec(nan, 12) != 0.0)
+        Fail("t1534 rule: the limit by time");
+    /* A HITCH at 118 frames: a frame of 1.5 s gives one pass, the next ones none until the cadence is due again */
+    {
+        SendClock c; SendClockReset(&c);
+        double now = 1000.0;
+        int clocked = 0, after = 0;
+        for (long long t = 1; t <= 240; ++t)
+        {
+            now += (t == 125) ? 1.5 : 1.0 / 118.0;
+            const int p = SendPassStep(&c, t, now, 1.0f, 12);
+            if (p & kSendByClock) { ++clocked; if (t != 125) Fail("t1534 rule: a pass by the clock away from the long frame"); }
+            if (t > 125 && t < 137 && SendPassTakes(p, true, false, true) == kTakeReport) ++after;
+            if (t > 144 && p != ((t % 12) == 0 ? kSendFullPass : kSendNothing)) { Fail("t1534 rule: the frame cadence does not come back after a long frame"); break; }
+        }
+        if (clocked != 1 || after != 0) Fail("t1534 rule: one long frame gives one pass");
+    }
+    /* A PAUSE at 20 frames: frames only while the world stands; the first running frame gives at most one pass, then 0.2 s */
+    {
+        SendClock c; SendClockReset(&c);
+        int paused = 0, first = 0;
+        for (long long t = 1; t <= 400; ++t)
+        {
+            const float sp = (t > 100 && t <= 310) ? 0.0f : 1.0f;
+            const int p = SendPassStep(&c, t, 1000.0 + (double)t * 0.05, sp, 12);
+            if (sp == 0.0f && (p & kSendByClock)) ++paused;
+            if (t > 310 && t <= 314 && SendPassTakes(p, true, false, true) == kTakeReport) ++first;
+        }
+        if (paused != 0) Fail("t1534 rule: the clock sends while the world stands");
+        if (first != 1) Fail("t1534 rule: one pass in the first 0.2 s after a pause");
+    }
+    /* NO PASS YET, A LOAD, A CLOCK THAT STEPS BACK, NO TIME */
+    {
+        SendClock c; SendClockReset(&c);
+        for (long long t = 1; t < 12; ++t) if (SendPassStep(&c, t, 1000.0 + (double)t * 0.5, 1.0f, 12) != kSendNothing) { Fail("t1534 rule: the clock starts before a first pass"); break; }
+        if (SendPassStep(&c, 12, 1006.0, 1.0f, 12) != kSendFullPass) Fail("t1534 rule: the first pass is the frame count's");
+        if (SendPassStep(&c, 13, 1066.0, 1.0f, 12) != (kSendMovingPass | kSendByClock)) Fail("t1534 rule: the first frame after a load sends once");
+        if (SendPassStep(&c, 14, 1066.05, 1.0f, 12) != kSendNothing) Fail("t1534 rule: the second frame after a load sends again");
+        if (SendPassStep(&c, 15, 500.0, 1.0f, 12) != kSendNothing) Fail("t1534 rule: a clock that stepped back sends at once");
+        if (SendPassStep(&c, 16, 500.1, 1.0f, 12) != kSendNothing || SendPassStep(&c, 17, 500.21, 1.0f, 12) != (kSendMovingPass | kSendByClock))
+            Fail("t1534 rule: a clock that stepped back does not count on from there");
+        if (SendPassStep(&c, 18, 0.0, 1.0f, 12) != kSendNothing || SendPassStep(&c, 36, 0.0, 1.0f, 12) != kSendFullPass) Fail("t1534 rule: with no time the frames alone decide");
+    }
+}
+
+/* One townsperson that walks and stands by turns and that the engine moves only on every 7th frame, reported for 60 s by the frame count
+   alone (byRule false: every 12th frame, a moving one also on every MovingSendEveryTicks-th) or as SendPassStep and SendPassTakes say.
+   `log` takes the frame, the body's place and the speed measured there since its last report: the speed's memory is part of it. */
+static void T1534Town(double fps, float speed, bool byRule, std::vector<double>* log)
+{
+    using namespace followplay;
+    SendClock c; SendClockReset(&c);
+    const int every = MovingSendEveryTicks(speed, 12);
+    double x = 0.0, owed = 0.0, now = 1000.0, sentAt = 0.0, sentX = 0.0;
+    bool moving = false;
+    for (long long t = 1; t <= (long long)(fps * 60.0); ++t)
+    {
+        const double dt = (t % 311) == 0 ? 0.9 : 1.0 / fps;   /* a long frame now and then */
+        now += dt;
+        if ((t / 90) % 3 != 2) owed += 27.0 * dt;             /* walks two thirds of the time */
+        if (t % 7 == 0) { x += owed; owed = 0.0; }
+        bool go = false;
+        if (byRule) go = SendPassTakes(SendPassStep(&c, t, now, speed, 12), moving, false, false) != kTakeNothing;
+        else go = (t % 12) == 0 || ((t % every) == 0 && moving);
+        if (!go) continue;
+        const double v = sentAt > 0.0 ? (x - sentX) / (now - sentAt) : 0.0;
+        moving = v > 1.0 && v < 150.0;
+        sentAt = now; sentX = x;
+        log->push_back((double)t); log->push_back(x); log->push_back(v);
+    }
+}
+void t_t1534_send_who()
+{
+    using namespace followplay;
+    const int kClockPass = kSendMovingPass | kSendByClock;
+    /* by the clock: the player's own that move or owe their stop, nobody else */
+    if (SendPassTakes(kClockPass, true, false, true) != kTakeReport || SendPassTakes(kClockPass, false, true, true) != kTakeReport) Fail("t1534 who: the player's own go by the clock");
+    if (SendPassTakes(kClockPass, false, false, true) != kTakeNothing) Fail("t1534 who: a standing one waits for the full pass");
+    if (SendPassTakes(kClockPass, true, false, false) != kTakeNothing || SendPassTakes(kClockPass, false, true, false) != kTakeNothing) Fail("t1534 who: a townsperson goes by the clock");
+    /* a pass by frames just after one by the clock: only the player's own moving ones leave their report out */
+    if (SendPassTakes(kSendFullPass | kSendOwnDone, true, false, true) != kTakeRest || SendPassTakes(kSendMovingPass | kSendOwnDone, true, false, true) != kTakeNothing)
+        Fail("t1534 who: the player's own report twice");
+    if (SendPassTakes(kSendFullPass | kSendOwnDone, false, false, true) != kTakeReport || SendPassTakes(kSendFullPass | kSendOwnDone, true, false, false) != kTakeReport
+        || SendPassTakes(kSendFullPass | kSendOwnDone, false, false, false) != kTakeReport || SendPassTakes(kSendMovingPass | kSendOwnDone, true, false, false) != kTakeReport
+        || SendPassTakes(kSendMovingPass | kSendOwnDone, false, true, false) != kTakeReport)
+        Fail("t1534 who: somebody who did not go by the clock loses a report");
+    /* any other pass by frames: the same for everyone */
+    for (int own = 0; own < 2; ++own)
+        if (SendPassTakes(kSendFullPass, false, false, own != 0) != kTakeReport || SendPassTakes(kSendFullPass, true, false, own != 0) != kTakeReport
+            || SendPassTakes(kSendMovingPass, true, false, own != 0) != kTakeReport || SendPassTakes(kSendMovingPass, false, true, own != 0) != kTakeReport
+            || SendPassTakes(kSendMovingPass, false, false, own != 0) != kTakeNothing || SendPassTakes(kSendNothing, true, true, own != 0) != kTakeNothing)
+            Fail("t1534 who: a pass by frames");
+    /* the townsperson: the same frames, places and speeds as by the frame count alone, at 20 frames and at others, sped up or not */
+    const double kFps[] = { 20.0, 12.0, 30.0, 45.0, 60.0, 118.0 };
+    const float kSpeed[] = { 1.0f, 1.5f, 2.0f, 3.0f, 5.0f };
+    for (int f = 0; f < 6; ++f)
+        for (int s = 0; s < 5; ++s)
+        {
+            std::vector<double> rule, frames;
+            T1534Town(kFps[f], kSpeed[s], true, &rule);
+            T1534Town(kFps[f], kSpeed[s], false, &frames);
+            if (frames.size() < 3 * 60) Fail("t1534 who: the townsperson sent too few reports to compare");
+            if (rule != frames) { Fail("t1534 who: a townsperson's reports are not those of the frame count alone"); return; }
+        }
+}
+
+
+/* One of the player's own characters walking at 73 u/s, drawn at `fps`, its reports sent as SendPassStep says (byClock) or by the frame count alone, 30 to 40 ms
+   on the way; one copy at 60 frames a second replaying them as replicate.cpp does: the clock offset, the delay re-read only while the
+   owner stands, the target at now - offset - delay. *frames = the copy's frames while its owner walks, *dry = those in which the replay
+   stood at the end of its recording. The owner's stamps pass 2^32 ms in the middle of the walk. */
+static void T1534Replay(double fps, bool byClock, int* frames, int* dry)
+{
+    using namespace followplay;
+    const double kStart = 4294957.0, kWalkFrom = 5.0, kSecs = 25.0, kShift = -4290000.0;   /* the wrap is 10.3 s in */
+    const double v = 73.0;
+    std::vector<double> at, px, vx;
+    std::vector<unsigned int> stamp;
+    SendClock c; SendClockReset(&c);
+    double sentAt = 0.0, sentX = 0.0;
+    bool moving = false;
+    const long long n = (long long)(kSecs * fps);
+    for (long long t = 1; t <= n; ++t)
+    {
+        const double e = (double)t / fps, now = kStart + e;
+        const double x = e > kWalkFrom ? v * (e - kWalkFrom) : 0.0;
+        int p = SendPassStep(&c, t, now, 1.0f, 12);
+        if (!byClock) p = (t % 12) == 0 ? kSendFullPass : kSendNothing;
+        if (SendPassTakes(p, moving, false, true) != kTakeReport) continue;
+        const double sp = sentAt > 0.0 ? (x - sentX) / (now - sentAt) : 0.0;
+        moving = sp > 1.0;
+        sentAt = now; sentX = x;
+        at.push_back(now + kShift + 0.030 + 0.005 * (double)(at.size() % 3));
+        px.push_back(x); vx.push_back(moving ? sp : 0.0);
+        stamp.push_back((unsigned int)((unsigned long long)(now * 1000.0) & 0xFFFFFFFFull));
+    }
+    *frames = *dry = 0;
+    Track k; TrackClear(&k);
+    ClockOff off; ClockReset(&off);
+    double offset = 0.0, delay = PlaybackDelay(0.0), ivl = 0.0, movIvl = 0.0, movAt = 0.0, lastAt = 0.0;
+    size_t next = 0;
+    for (int f = 0; f < (int)((kSecs - 1.0) * 60.0); ++f)
+    {
+        const double now = kStart + kShift + (double)f / 60.0;
+        for (; next < at.size() && at[next] <= now; ++next)
+        {
+            const double t = StampUnwrapMs(&off, stamp[next]) * 0.001;
+            offset = ClockOffsetUpdate(&off, now, t);
+            Sample s; s.x = (float)px[next]; s.y = 0.0f; s.z = 0.0f; s.vx = (float)vx[next]; s.vz = 0.0f; s.t = t; s.still = vx[next] == 0.0;
+            if (Push(&k, s) != 1) Fail("t1534 replay: a report is not recorded");
+            movIvl = MovingIntervalStep(movIvl, &movAt, now, !s.still);
+            if (lastAt > 0.0) ivl = ivl <= 0.0 ? now - lastAt : ivl * 0.8 + (now - lastAt) * 0.2;
+            lastAt = now;
+            if (s.still) delay = PlaybackDelay(DelayInterval(movIvl, ivl, 1.0f));
+        }
+        if (k.n == 0 || TrackNewest(k).still) continue;
+        Sample out;
+        ++*frames;
+        if (TargetAt(k, now - offset - delay, kExtrapMaxSec, &out) == kModeHeld) ++*dry;
+    }
+}
+void t_t1534_send_replay()
+{
+    const double kFps[] = { 118.0, 60.0, 30.0, 25.0, 23.0, 20.0, 15.0, 12.0 };
+    int frames = 0, dry = 0;
+    for (int i = 0; i < 8; ++i)
+    {
+        T1534Replay(kFps[i], true, &frames, &dry);
+        if (frames < 1000) Fail("t1534 replay: the copy did not replay the walk");
+        if (dry != 0) Fail("t1534 replay: a slow owner's walk runs dry on the copy");
+    }
+    T1534Replay(20.0, false, &frames, &dry);
+    if (frames < 1000 || dry * 100 < frames * 30) Fail("t1534 replay: by frames alone a walk at 20 frames a second runs dry - the test no longer shows it");
+}
+
+void t_t1534_send_wiring()
+{
+    const std::string rp = T578NoCr(T313ReadFile("../coop-plugin/replicate.cpp"));
+    const std::string cc = T578NoCr(T313ReadFile("../coop-plugin/coop.cpp"));
+    const std::string pf = T578NoCr(T313ReadFile("../coop-plugin/perf.cpp"));
+    if (rp.empty() || cc.empty() || pf.empty()) { Fail("t1534 wiring: could not read the sources"); return; }
+    const std::string rt = T1494Body(rp, "void ReplicateTick()");
+    const size_t np = std::string::npos;
+    const size_t rate = rt.find("g_gcRate = rateNow;"), ps = rt.find("const int pass = followplay::SendPassStep("), stop = rt.find("FollowOwnerStopFrame();");
+    if (rate == np || ps == np || stop == np || rate > ps || stop > ps || T1494Count(rp, "SendPassStep(&g_sendClock") != 1)
+        Fail("t1534 wiring: the send pass is not asked once a frame, after the live speed is read");
+    if (rt.find("const bool fullPass = (pass & followplay::kSendFullPass) != 0;") == np || rt.find("if ((pass & followplay::kSendByClock) != 0) ++g_clockPasses;") == np)
+        Fail("t1534 wiring: the full pass or the clock's counter");
+    /* who goes is settled before anything of the character is read, measured or noted */
+    const size_t ow = rt.find("const bool own = askOwn && (moving || stopOwed) && PlausibleObj(c) && !IsRetiredObject(c) && FollowOwnPlayerPod(c) == 1;");
+    const size_t tk0 = rt.find("const int take = followplay::SendPassTakes(pass, moving, stopOwed, own);", ow), sk = rt.find("if (take == followplay::kTakeNothing) continue;", tk0);
+    const size_t rd = rt.find("if (!SafeReadPosition(c, &p)) continue;"), m0 = rt.find("MeasureVelocity(");
+    if (ow == np || tk0 == np || sk == np || rd == np || m0 == np || sk > rd || rd > m0
+        || rt.find("const bool askOwn = (pass & (followplay::kSendByClock | followplay::kSendOwnDone)) != 0;") == np)
+        Fail("t1534 wiring: somebody who does not go with a pass by the clock is read or measured on it");
+    const size_t dn = rt.find("const bool report = take == followplay::kTakeReport;", sk);
+    const size_t mv = rt.find("MeasureVelocity(c, uid, p, s, nowSec,", dn), nt = rt.find("if (report) FollowOwnerNoteSample(", dn), in = rt.find("AuthorityIntent(c, &it2", dn);
+    if (dn == np || mv == np || nt == np || in == np || mv > nt || nt > in || rt.substr(dn, mv - dn).find("else") == np)
+        Fail("t1534 wiring: a full pass right after one by the clock sends a moving character twice, or loses its INTENT");
+    if (rp.find("<< \" moveClockPasses=\" << N2(g_clockPasses)") == np) Fail("t1534 wiring: the clock's passes are not on the [PUPPET] REPORT line");
+    /* the copy's side, players' own characters apart from everybody else: the replay's modes and the frames behind schedule */
+    if (rp.find("if (p.followPlayer) ++g_followPlayers[3];", rp.find("++g_followBehindFrames;")) == np || rp.find("if (p.followPlayer) ++g_followPlayers[p.fMode ==", rp.find("else ++g_followHeld;")) == np
+        || rp.find("<< \" followPlayers[interp,extrap,held,behindFrames]=\" << N2(g_followPlayers[0])") == np)
+        Fail("t1534 wiring: the players' own copies are not counted apart on the [PUPPET] REPORT line");
+    /* the TEST-ONLY lever: test builds alone, at the top of the frame, before the engine's own wait */
+    const size_t lv = cc.find("#ifdef SW_DEV_BUILD\n    coop::PerfSlowFramesTick();"), wt = cc.find("    TickWaitAi(thisptr);", lv);
+    if (lv == np || wt == np || wt - lv > 700) Fail("t1534 wiring: slowframes does not wait at the top of the frame in test builds alone");
+    const size_t dv = pf.find("#ifdef SW_DEV_BUILD"), tk = pf.find("void PerfSlowFramesTick()"), en = pf.find("#endif", dv);
+    if (dv == np || tk == np || en == np || tk < dv || tk > en || pf.find("if (now >= g_slowEnd) { PerfSlowClose(now, freq); return; }", tk) == np)
+        Fail("t1534 wiring: slowframes is in the players' build, or does not end by itself");
 }
 
 }   /* namespace suite */

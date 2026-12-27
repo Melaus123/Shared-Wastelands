@@ -44,6 +44,12 @@ int  MineStepRelay(void* pb, void* who, float amount);
 int  MineLinked();
 // T-1125, ANY THREAD, crash-guarded: 1 = the character is in the building's worker list (a torture building's occupant), 0 = not, -1 unreadable
 int  FarmWorkerListedPod(const void* b, const void* c);
+// T-1223, T-1692, MAIN THREAD at K2: a living person in a cage, a bed or a torture building goes back on its list (ins = his +0x2F8).
+// 1 put back, 2 full (nobody added), 0 nothing to do, -1 refused
+int  FarmSeatPutBack(void* b, const void* c, int ins, unsigned int uid, long long* size, int* limit);
+#ifdef SW_DEV_BUILD
+long long FarmOffListRun(void* b, const void* c);   // TEST-ONLY (jobtest offlist), MAIN THREAD at K2: c off the list of b, he stays in it
+#endif
 // ANY THREAD (items.cpp detour_prodOperate): a worker's step ran here on a production building this game writes - its bar and
 // state go to the other games (MINE_STATE, FarmTick) while the work goes on, and once when it stops.
 void MineWorkedNote(void* pb);

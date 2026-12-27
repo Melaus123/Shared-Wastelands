@@ -14,6 +14,7 @@
 #include "../common/datadir.h"   /* PP3: the data folder, the identity decision, player.cfg's text */
 #include "../common/worlddir.h"   /* W2b: WorldFolderName / WorldOrDefault - a world switch is compared by folder name */
 #include "../common/joinstage.h"   /* WorldDoorPick: the world server a game dials */
+#include "../common/titleleave.h"   /* a world left for the title: the refusal and its words */
 #include "../common/storelink.h"   /* TitleRedialDecide and the world-server link states (kSock*) */
 #include "../common/relaybridge.h"   /* AddrForLog (a Steam id is never logged) and a Steam dial's connect budget */
 #include "net/relay_bridge.h"        /* RelayRouteFor: the route the title dial takes */
@@ -32,6 +33,7 @@
 #include <string>
 #include <cstdlib>
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls */
+#include "../common/launchmark.h"   /* the file this start of the game holds until its process ends */
 
 namespace {
 
@@ -42,9 +44,10 @@ bool g_titleDone = false;
 long long g_dials = 0;          /* a joining game's world-server dials at the title that went unanswered (bounded) */
 int g_modsStopSaid = 0;         /* T-247 (T2420): the title re-dial's "refused for its mods - no more dials" line has been said since the last arm or leave */
 /* The bound on those, which is what ends a JOIN with CAN'T JOIN. 12 dials of at most kTitleConnectBudgetMs each is about
-   the minute the JOIN has always had before it gave up; a dial that fails at once (an address that does not resolve) is
-   re-dialled once a second, so that case ends in about 12 s. */
+   the minute the JOIN has always had before it gave up; a dial that fails at once is re-dialled once a second, so that case
+   ends in about 12 s. A JOIN press whose first dial cannot look up the typed address does not wait for this (g_joinLookupErr). */
 const long long kDialCap = 12;
+int g_joinLookupErr = 0;        /* config.h ConfigJoinLookupError: the arming's own dial could not look up the typed address */
 const DWORD kTitleRedialPaceMs    = 1000;   /* at most one dial a second */
 const DWORD kTitleConnectBudgetMs = 5000;   /* a dial still connecting is left alone this long: ENet's own minimum timeout */
 long long g_armGen = 0;         /* U2: how many times the arming below has actually run (0 = never) */
@@ -235,6 +238,29 @@ void DataDirLatch(const std::string& overrideDir)
     else
         DebugLog("[CFG] data folder '" + g_dataDir + "' (from " + coopdata::DataDirSourceName(g_dataDirSource)
                  + "): player.cfg = identity, session.cfg = the panel's settings, worlds\\ = the world server's data.");
+}
+
+/* THIS LAUNCH'S FILE (launchmark.h): <data folder>\launches\<id>.lock, made once at start and held open until the process ends - Windows
+   closes it at a crash too, which is what tells the next start that this one has ended. It is never closed here. No data folder, a
+   folder that is not on a disk of this computer, or a file that cannot be made: this launch has no id and its greetings name none, so
+   the world server tells a crashed game from a running one by its silence alone. */
+std::string g_launchId;
+HANDLE g_launchFile = INVALID_HANDLE_VALUE;
+int g_launchEndedSaid = -1;   /* how many ended launches the last logged greeting named */
+void LaunchMarkStart()
+{
+    if (g_launchFile != INVALID_HANDLE_VALUE) return;
+    const std::string dir = DataFile(launchmark::kDirSub);
+    if (dir.empty()) return;
+    const std::string none = "[CFG] launch file: NONE (";
+    EnsureDirTree(dir);
+    if (!launchmark::OnLocalDisk(dir)) { DebugLog(none + "the data folder is not on a fixed disk of this computer) - greetings name no launch"); return; }
+    const std::string id = MakePlayerId();   /* a fresh 32-hex id: nothing to do with the player's */
+    std::string why;
+    if (launchmark::Hold(dir, id, &g_launchFile, &why)) g_launchId = id;
+    const int gone = launchmark::CleanUp(dir, id);
+    if (g_launchId.empty()) DebugLog(none + why + ") - greetings name no launch");
+    else DebugLog("[CFG] launch file: " + id.substr(0, 8) + "... held in '" + dir + "' until this process ends; " + N(gone) + " old file(s) deleted");
 }
 
 bool g_identityNoWrite = false;   /* PP3b: player.cfg was present but unusable at start - it is NOT written this session */
@@ -485,6 +511,17 @@ std::string    ConfigWorldKey()  { return g_world; }
 std::string    ConfigSaveRoot()  { return g_cfgSaveRoot; }
 std::string    ConfigStoreDir()  { return g_cfgStoreDir; }
 std::string    ConfigDataDir()   { return g_dataDir; }   /* PP3 */
+void           ConfigLaunchMarks(std::string* own, std::vector<std::string>* ended)
+{
+    *own = g_launchId;
+    ended->clear();
+    if (g_launchId.empty()) return;
+    *ended = launchmark::EndedNewest(launchmark::ListAt(DataFile(launchmark::kDirSub), g_launchId));
+    if ((int)ended->size() == g_launchEndedSaid) return;
+    g_launchEndedSaid = (int)ended->size();
+    DebugLog("[CFG] launch file: this greeting names launch " + g_launchId.substr(0, 8) + "... and " + N(g_launchEndedSaid) + " ended launch(es) of this computer"
+             + (ended->empty() ? std::string() : ", the newest " + (*ended)[0].substr(0, 8) + "...") + " (said again when the number changes)");
+}
 int            ConfigOwnSave()   { return g_ownSaveCfg; }   /* mmo1 */
 int            ConfigRouterPort() { return g_routerPortCfg; }
 int            ConfigModFingerprintSalt() { return g_modSalt; }
@@ -844,6 +881,7 @@ static int ConfigReadFileInto(std::string* whyOut)
                        " folder is %LOCALAPPDATA%" + std::string(swnames::kDataSub) + " and the notebook's top folder is <data folder>\\worlds).");
         DataDirLatch(tf.dataDir);
         IdentityLoad(testPanelOld ? tIdent : tf);
+        LaunchMarkStart();
     }
     else if (tf.saveRoot != g_cfgSaveRoot || tf.storeDir != g_cfgStoreDir)
         DebugLog("[CFG] " + testPath + " now names saveroot='" + tf.saveRoot + "' storedir='" + tf.storeDir
@@ -1059,6 +1097,14 @@ bool ConfigWorldSwitchRefused(const std::string& fileWorld, const char* why, std
    order, through the same code F574 measured. */
 bool ConfigRearmFromFile(const char* why, std::string* err)
 {
+    /* this game went back to the title from a world: refused before the file is read, the same world included (every press
+       is refused earlier, in the panel; this holds any other road) */
+    if (titleleave::PressRefused(StoreLeftForTitle()) != 0)
+    {
+        if (err) *err = titleleave::kRestartText;
+        ErrorLog(std::string("[CFG] re-arm by ") + (why ? why : "?") + " REFUSED: this game went back to the title screen from a world - " + titleleave::kRestartText);
+        return false;
+    }
     /* W2b (decision 58; design-worlds section 1) - ONE WORLD PER GAME START. Once the record index of a world is
        read, this process's records, mirror and queue belong to that world's folder; another world needs a fresh
        start. W2-f (review-w2 C): PARSE FIRST - the file's world is read into locals and compared BEFORE anything is
@@ -1080,6 +1126,7 @@ bool ConfigRearmFromFile(const char* why, std::string* err)
 
     g_titleDone = false;
     g_dials = 0;
+    g_joinLookupErr = 0;
     g_modsStopSaid = 0;
     g_lastDialMs = 0;
     g_hostListenPending = 0; g_hostListenDials = 0;   /* T-1403 */
@@ -1103,6 +1150,7 @@ bool ConfigRearmFromFile(const char* why, std::string* err)
 long long   ConfigArmGen()            { return g_armGen; }
 long long   ConfigDialCount()         { return g_dials; }
 long long   ConfigDialCap()           { return kDialCap; }
+int         ConfigJoinLookupError()   { return g_joinLookupErr; }
 long long   ConfigWorldKeyMismatches(){ return g_worldKeyMismatch; }
 std::string ConfigRemoteWorldKey()    { return g_remoteWorld; }
 
@@ -1128,7 +1176,17 @@ void ConfigTitleTick()
         g_doorAddr.clear(); g_doorPort = 0;
         if (door == coopjoin::kDoorStore) { g_doorAddr = g_storeAddr; g_doorPort = g_storePort; }
         else if (door == coopjoin::kDoorTyped) { g_doorAddr = g_hostAddr; g_doorPort = g_hostPort; }
-        if (!g_doorAddr.empty()) SetStoreServer(g_doorAddr, g_doorPort);
+        g_joinLookupErr = 0;
+        if (!g_doorAddr.empty())
+        {
+            const DWORD dialAt = ::GetTickCount();
+            SetStoreServer(g_doorAddr, g_doorPort);
+            if (door == coopjoin::kDoorTyped) g_joinLookupErr = StoreDialLookupError();   /* this dial alone: the re-dials below never set it */
+            if (g_joinLookupErr != 0)
+                ErrorLog("[CFG] world road: the typed address " + relaybridge::AddrForLog(g_doorAddr) + " could not be looked up (Windows error "
+                         + N((long long)g_joinLookupErr) + ", after " + N((long long)(DWORD)(::GetTickCount() - dialAt)) + " ms) - a JOIN press ends"
+                         " at once; without a press the re-dials go on");
+        }
         if (door == coopjoin::kDoorNone)
             ErrorLog("[CFG] world road: role=" + std::string(RoleName(role)) + " but shared_wastelands.cfg names no world server to ring - this game joins nothing.");
         else
@@ -1221,6 +1279,7 @@ void ConfigLeave(const char* why)
     ::InterlockedExchange(&g_role, (long)kRoleSingle);
     g_titleDone = false;
     g_dials = 0;
+    g_joinLookupErr = 0;
     g_modsStopSaid = 0;
     g_lastDialMs = 0;
     g_hostListenPending = 0; g_hostListenDials = 0;   /* T-1403 */
@@ -1228,10 +1287,16 @@ void ConfigLeave(const char* why)
              + (linked ? "was linked and is closed (BYE sent)" : "is closed") + ", the store link is closed, the title-screen latch and the"
              " dial count are reset - the next HOST / JOIN press arms from nothing, no restart. A world server this game started is stopped by"
              " the HOST's leave (ui.cpp HostLeave), not here.");
+    if (was != kRoleSingle) StoreWorldLeftOff(why);   /* LAST, below the link's own end: nothing of the left world acts in single player */
 }
 
 void ConfigSetRole(int role, const char* why)
 {
+    if (role != kRoleSingle && titleleave::PressRefused(StoreLeftForTitle()) != 0)
+    {
+        ErrorLog(std::string("[CFG] role ") + RoleName(role) + " by " + (why ? why : "?") + " REFUSED: this game went back to the title screen from a world - " + titleleave::kRestartText);
+        return;
+    }
     const long was = ::InterlockedExchange(&g_role, (long)role);
     if (was == (long)role) return;
     DebugLog(std::string("[CFG] role ") + RoleName((int)was) + " -> " + RoleName(role) + " (" + (why ? why : "?")
@@ -1244,6 +1309,13 @@ void ConfigSetRole(int role, const char* why)
 // updates NO global and arms NOTHING, so a settings save cannot change what this session is doing.
 // ------------------------------------------------------------------------------------------------
 std::string ConfigFilePath() { return DataFile(coopdata::kSessionCfg); }   /* PP3: session.cfg in the data folder */
+std::string ConfigDataFileRead(const char* name) { std::string t; ReadCfgTextAt(DataFile(name), &t); return t; }
+bool ConfigDataFileWrite(const char* name, const std::string& body, std::string* err)
+{
+    if (g_dataDir.empty()) { if (err) *err = "there is no data folder"; return false; }
+    EnsureDirTree(g_dataDir);
+    return WriteFileAtomic(DataFile(name), body, err);
+}
 
 bool ConfigWrite(const coopcfg::CfgFields& fields, std::string* err, bool keepLastAddr)
 {

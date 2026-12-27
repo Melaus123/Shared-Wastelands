@@ -9,7 +9,10 @@
    THE QUESTION. The game's route test (1.0.65 0x3A5D40 / 1.0.68 0x3A5E80) answers whether the walking map links one spot to another.
    It is asked from the character's floor to outdoor points around it, 900 to 3500 away. One link = free. The test looks only at links: a
    door is a face of the map that is marked open or shut, never a missing link, so a house with a shut or locked door still has a way
-   out. An answer that is missing is never taken as 'no way'. */
+   out. An answer that is missing is never taken as 'no way'.
+
+   LOCKED IN. So a second question is asked where a door can hold this player (THE LOCKED DOORS below): the character is trapped too when
+   every way out leads through a shut door or gate this player may not open now. */
 
 namespace wayout {
 
@@ -303,12 +306,12 @@ inline void WalkSee(Walk* w, int key)
     w->slot[h] = key;
     w->seen[w->n++] = key;
 }
-inline void WalkBegin(Walk* w, int key)
+inline void WalkClear(Walk* w)
 {
     w->n = w->next = w->out = w->ways = w->gone = w->full = w->edge = 0; w->farSize = 0.0f;
     memset(w->slot, 0xFF, sizeof w->slot);
-    WalkSee(w, key);
 }
+inline void WalkBegin(Walk* w, int key) { WalkClear(w); WalkSee(w, key); }
 /* a set of faces: all zeros = empty, a slot holds the key + 1. A full set takes no more */
 struct KeySet { int n; int slot[kWalkSlots]; };
 inline unsigned int KeySlot(const KeySet& s, int key)   /* the key's slot, or the free one it would take */
@@ -324,6 +327,60 @@ inline void SetAdd(KeySet* s, int key)
     if (s->slot[h] != 0 || s->n >= kWalkFaces) return;
     s->slot[h] = key + 1; ++s->n;
 }
+
+/* THE LOCKED DOORS: the doors and gates near the character that this game's player may not open now, listed by the engine side with the
+   same question that refuses the open. A walk from the character's own face over the map's links, through every other door, tells whether
+   they hold it in: it ends at these doors only. Reaching natural dry ground outside all walled spaces and more than kFar away = a way out;
+   a walk that ends without it, and met one of these doors, is the space they close, seen whole.
+
+   A door's faces are those the engine marks open or shut with it: the ones that touch the door's box round its closed place, five lower at
+   the bottom (1.0.65 0x3A5F30, 0x3A68C0). Only a face marked shut stops the walk: a gate that stands open lets it through. */
+const int kDoors = 512, kDoorAreas = 9;     /* doors listed; the areas asked, one a part: the character's own and the eight round it */
+const int kDoorFaces = 64;                  /* a doorway's faces read for a character that stands in it */
+const float kDoorUnder = 5.0f, kDoorSlack = 2.0f;   /* the engine's search takes a face by its padded box */
+struct Door
+{
+    const void* door; const void* house;    /* names only: nothing is read through them here */
+    int area[2];             /* the area the house is listed in */
+    float lo[3], hi[3];      /* the box */
+    float at[2], out[2];     /* its middle on x and z, and the way from its inner to its outer side */
+    int met;                 /* 1 = the character's own walk ended at it */
+};
+struct Doors { int n, met, more, unread; Door door[kDoors]; };   /* more = the list was full; unread = a locked door, or an area, that could not be read */
+/* at = the closed door's middle, half = half its size, outer and inner = the engine's points on its two sides */
+inline void DoorBox(Door* d, const float* at, const float* half, const float* outer, const float* inner)
+{
+    for (int k = 0; k < 3; ++k) { d->lo[k] = at[k] - half[k] - kDoorSlack; d->hi[k] = at[k] + half[k] + kDoorSlack; }
+    d->lo[1] -= kDoorUnder;
+    d->at[0] = at[0]; d->at[1] = at[2];
+    d->out[0] = outer[0] - inner[0]; d->out[1] = outer[2] - inner[2];
+}
+inline Door* DoorAdd(Doors* l, const Door& d)
+{
+    if (l->n >= kDoors) { l->more = 1; return 0; }
+    l->door[l->n] = d; l->door[l->n].met = 0;
+    return &l->door[l->n++];
+}
+/* the listed door a shut face belongs to, 0 = none */
+inline Door* DoorOf(Doors* l, const Face& f)
+{
+    if (f.mark != kShutMark || f.corners < 1) return 0;
+    float lo[3], hi[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        lo[k] = hi[k] = f.corner[0].p[k];
+        for (int i = 1; i < f.corners; ++i) { const float v = f.corner[i].p[k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+    }
+    for (int i = 0; i < l->n; ++i)
+    {
+        Door& d = l->door[i];
+        if (lo[0] <= d.hi[0] && hi[0] >= d.lo[0] && lo[1] <= d.hi[1] && hi[1] >= d.lo[1] && lo[2] <= d.hi[2] && hi[2] >= d.lo[2]) return &d;
+    }
+    return 0;
+}
+inline void DoorMet(Doors* l, Door* d) { if (d->met == 0) { d->met = 1; ++l->met; } }
+/* above 0 = on its outer side, below 0 = on its inner side */
+inline float DoorSide(const Door& d, const Spot& s) { return (s.p[0] - d.at[0]) * d.out[0] + (s.p[2] - d.at[1]) * d.out[1]; }
 
 /* THE SEARCH, over many frames: the first reading (trapped or not), for a trapped character the spot, and with `use` the second reading
    and the spot asked again, both just before the caller moves the character. The spot: the faces within kNear are read, one map piece a
@@ -341,6 +398,11 @@ inline void SetAdd(KeySet* s, int key)
    A walk that ends without a way out has seen a closed pocket whole, unless it met a face beyond kWide: none of the pocket's faces is
    walked from again or listed as a candidate again. When the list was too short for all candidates, the faces of that reach are read
    again without those already tried.
+
+   A character that is locked in is searched a spot for in the same way, with three differences. The space the doors close is one more
+   closed pocket. The spot's far ground lies outside every walled space, whatever space the spot is in; and as every spot's walk stops at
+   each shut door, the spot is in nobody's locked space. The route from the character to the spot is not asked: it leads through doors. The
+   second reading walks from the character again, with the doors listed anew.
 
    'No open ground' is said only when all of it was read: an area of the map not loaded, a walk that met a piece not there or grew past
    its list, or more tried faces than are remembered makes the search end as unsure instead. */
@@ -407,6 +469,8 @@ struct Asker
     virtual int Piece(int place, unsigned int* id, int* faces) = 0;   /* kNo = the place is empty */
     virtual int FaceAt(int key, int natural, Face* f) = 0;   /* kNo = no such face, or with `natural` one of another kind (told by its mark alone) */
     virtual int Ground(const Spot& at, float* height) = 0;   /* the terrain's height; kNo = none there, kUnasked = it cannot be read */
+    /* the locked doors of one of the kDoorAreas areas round `at`, added to the list; kUnasked = no door can hold this player now */
+    virtual int DoorsIn(const Spot& at, int area, Doors* list) { (void)at; (void)area; (void)list; return kUnasked; }
 };
 
 /* one part of a reading: kYes = it is whole, kNo = more to ask, kBusy = the same part again, kUnasked = the character cannot be read */
@@ -460,8 +524,9 @@ inline int ReadPart(Reading* r, Asker* a)
 }
 
 /* one part of a walk from `from`, which lies in the walled space `wall` (0 = in none): kYes = it is over (out = 1: it reached far ground),
-   kNo = more to read, kBusy. A face is judged when it is read, so a link into a shut door or beyond kWide ends there */
-inline int WalkStep(Walk* w, const Spot& from, int wall, Asker* a)
+   kNo = more to read, kBusy. A face is judged when it is read, so a link into a shut door or beyond kWide ends there. own = the listed
+   doors: the character's own walk, which only they stop; 0 = a spot's walk, which every shut door stops */
+inline int WalkStep(Walk* w, const Spot& from, int wall, Doors* own, Asker* a)
 {
     Face f;
     for (int i = 0; i < kWalkPart; ++i)
@@ -473,7 +538,12 @@ inline int WalkStep(Walk* w, const Spot& from, int wall, Asker* a)
         if (g != kYes) { ++w->gone; continue; }
         if (first == 0)
         {
-            if (f.mark == kShutMark) continue;
+            if (f.mark == kShutMark)
+            {
+                Door* d = own != 0 ? DoorOf(own, f) : 0;
+                if (d != 0) DoorMet(own, d);
+                if (own == 0 || d != 0) continue;
+            }
             const float away = FaceAway(f, from);
             if (away > kWide) { w->edge = 1; continue; }
             if (away > kFar && GroundFace(f) != 0 && (wall == 0 || WallCode(f.mark) == 0))
@@ -487,10 +557,44 @@ inline int WalkStep(Walk* w, const Spot& from, int wall, Asker* a)
     }
     return kNo;
 }
+/* the own walk of a character that stands in a locked doorway begins at the faces beside the doorway on the character's side of it. None
+   found, or a doorway too large = the walk is not whole. kYes, or kBusy = the same again */
+inline int DoorStart(Walk* w, Doors* l, const Spot& from, int key, const Door& at, Asker* a)
+{
+    int face[kDoorFaces], n = 1;
+    const float side = DoorSide(at, from);
+    Face f, g;
+    Spot m;
+    WalkClear(w);
+    face[0] = key;
+    for (int i = 0; i < n; ++i)
+    {
+        int got = a->FaceAt(face[i], 0, &f);
+        if (got == kBusy) return kBusy;
+        if (got != kYes) { ++w->gone; continue; }
+        Door* d = DoorOf(l, f);
+        if (d != 0) DoorMet(l, d);
+        if (f.cut != 0) w->full = 1;
+        for (int k = 0; k < f.links; ++k)
+        {
+            got = a->FaceAt(f.link[k], 0, &g);
+            if (got == kBusy) return kBusy;
+            if (got != kYes) { ++w->gone; continue; }
+            if (DoorOf(l, g) == 0) { if (FaceMiddle(g, &m) == 0) m = g.corner[0]; if (DoorSide(at, m) * side > 0.0f) WalkSee(w, g.key); continue; }
+            int seen = 0;
+            for (int j = 0; j < n; ++j) if (face[j] == g.key) seen = 1;
+            if (seen != 0) continue;
+            if (n >= kDoorFaces) w->full = 1; else face[n++] = g.key;
+        }
+    }
+    if (w->n == 0) w->full = 1;
+    return kYes;
+}
 /* one part of a candidate: kYes = its `why` is known, kNo = more to ask, kBusy. Its face is read again first, and the spot is put at the
    terrain's height. For a good one the route from `start`, the character's face, is asked last (kNoPiece = no character). The spot's own
-   face is asked first: a goal the engine cannot find reads 'none' whatever the links are, and then nothing is known */
-inline int CandPart(Cand* c, Walk* w, int start, Asker* a)
+   face is asked first: a goal the engine cannot find reads 'none' whatever the links are, and then nothing is known. locked = 1: the spot
+   is for a character that is locked in: no route is asked, and its far ground lies outside every walled space */
+inline int CandPart(Cand* c, Walk* w, int start, int locked, Asker* a)
 {
     if (c->asked == 2)
     {
@@ -522,11 +626,11 @@ inline int CandPart(Cand* c, Walk* w, int start, Asker* a)
         WalkBegin(w, c->key);
         return kNo;
     }
-    const int g = WalkStep(w, c->at, WallCode(c->mark), a);
+    const int g = WalkStep(w, c->at, locked != 0 ? 1 : WallCode(c->mark), 0, a);
     if (g != kYes) return g;
     c->ways = w->ways; c->walked = w->next;
     c->why = w->out != 0 ? kSpotGood : ((w->gone != 0 || w->full != 0) ? kSpotUnsure : kSpotNoWay);
-    if (c->why != kSpotGood || start == kNoPiece) return kYes;
+    if (c->why != kSpotGood || start == kNoPiece || locked != 0) return kYes;
     c->asked = 2;
     return kNo;
 }
@@ -554,6 +658,15 @@ inline const char* MoveWord(int m)
     return (m >= 0 && m < kMoves) ? n[m] : "?";
 }
 
+/* what the locked doors near a character say: no door can hold this player or none is near; a way out that needs none of them; they close
+   the space it is in; a door was met but the walk could not see everything */
+enum { kLockNone = 0, kLockWay, kLockIn, kLockUnsure, kLocks };
+inline const char* LockWord(int l)
+{
+    static const char* const n[kLocks] = { "no-doors", "way", "locked-in", "unsure" };
+    return (l >= 0 && l < kLocks) ? n[l] : "?";
+}
+
 /* this frame's facts about the world and the character: running = the world runs and is not torn down; same = the engine still knows it as
    the one the search began with */
 struct Now { int running; long world; int same; int dead; Spot pos; };
@@ -567,6 +680,11 @@ struct Search
     int move;                /* kMoveOk, or why it is not moved */
     long world;
     Reading first, second;
+    int whole;               /* 1 = the reading that runs is whole and the locked doors are being asked */
+    int lockStep;            /* areas asked, then kDoorAreas = the own walk is to begin, above it = it runs */
+    int lock[2], lockWalked[2];   /* the first and the second reading's kLock answer, and the faces its walk read */
+    Doors doors;             /* the locked doors of the reading asked last */
+    int locked;              /* 1 = the first reading found the character locked in */
     int wide;                /* 0 = the faces within kNear, 1 = those from there to kWide */
     int areas, areasRead;    /* the world's areas within that reach, and how many of their pieces were read whole */
     int piece, face;         /* the next face to read: its piece's place in the world's list, its number */
@@ -683,7 +801,7 @@ inline int CheckPart(Search* s, Asker* a)
             ++s->checked; ++s->why[kSpotNoWay]; ++s->skipped;
             return kNo;
         }
-        const int g = CandPart(&c, &s->walk, s->first.start, a);
+        const int g = CandPart(&c, &s->walk, s->first.start, s->locked, a);
         if (g != kYes) return g;
         ++s->checked; ++s->why[c.why]; s->walked += c.walked;
         if (c.why != kSpotGood)
@@ -704,17 +822,63 @@ inline int CheckPart(Search* s, Asker* a)
     s->done = kEndDone;
     return kNo;
 }
+/* one part of the question whether the locked doors hold the character of a whole reading (0 the first, 1 the second): kYes = lock[which]
+   is known, kNo = more to ask, kBusy. A walk that went beyond kWide met no wall on its way: that is a way out */
+inline int LockPart(Search* s, int which, Asker* a)
+{
+    const Reading& r = which != 0 ? s->second : s->first;
+    Doors& l = s->doors;
+    int* const say = &s->lock[which];
+    if (s->lockStep < kDoorAreas)
+    {
+        if (s->lockStep == 0) { l.n = l.met = l.more = l.unread = 0; *say = kLockNone; }
+        if (r.start == kNoPiece) return kYes;
+        const int g = a->DoorsIn(r.pos, s->lockStep, &l);
+        if (g == kBusy) return kBusy;
+        if (g == kUnasked) { l.n = 0; s->lockStep = 0; return kYes; }
+        if (++s->lockStep < kDoorAreas) return kNo;
+        if (l.n == 0) { s->lockStep = 0; return kYes; }
+        return kNo;
+    }
+    if (s->lockStep == kDoorAreas)
+    {
+        Face f;
+        const int g = a->FaceAt(r.start, 0, &f);
+        if (g == kBusy) return kBusy;
+        const Door* d = g == kYes ? DoorOf(&l, f) : 0;
+        if (d == 0) WalkBegin(&s->walk, r.start);
+        else if (DoorStart(&s->walk, &l, r.pos, r.start, *d, a) == kBusy) return kBusy;
+        ++s->lockStep;
+        return kNo;
+    }
+    const int g = WalkStep(&s->walk, r.pos, 1, &l, a);
+    if (g != kYes) return g;
+    const Walk& w = s->walk;
+    s->lockStep = 0; s->lockWalked[which] = w.next;
+    if (w.out != 0 || w.edge != 0 || w.full != 0 || l.met == 0) *say = kLockWay;   /* full = more ground than any locked house or base holds */
+    else *say = w.gone != 0 ? kLockUnsure : kLockIn;
+    if (*say == kLockIn && which == 0) for (int i = 0; i < w.n; ++i) SetAdd(&s->tried, w.seen[i]);
+    return kYes;
+}
 /* one part: kNo = go on, kBusy and kPause = go on next frame */
 inline int Part(Search* s, Asker* a)
 {
     if (s->phase == kFirst)
     {
-        const int g = ReadPart(&s->first, a);
-        if (g == kUnasked) s->done = kEndUnread;
-        if (g != kYes) return g == kBusy ? kBusy : kNo;
+        if (s->whole == 0)
+        {
+            const int g = ReadPart(&s->first, a);
+            if (g == kUnasked) s->done = kEndUnread;
+            if (g != kYes) return g == kBusy ? kBusy : kNo;
+            s->whole = 1;
+        }
+        const int l = LockPart(s, 0, a);
+        if (l != kYes) return l;
+        s->whole = 0;
         s->firstMs = a->Ms();
-        if (s->first.verdict == kTrapped) s->phase = kFind;
-        else { s->move = kMoveNotTrapped; s->done = kEndDone; }
+        s->locked = s->lock[0] == kLockIn ? 1 : 0;
+        if (s->locked != 0 || s->first.verdict == kTrapped) s->phase = kFind;
+        else { s->move = (s->first.verdict == kFree && s->lock[0] == kLockUnsure) ? kMoveUnsure : kMoveNotTrapped; s->done = kEndDone; }
     }
     else if (s->phase == kFind) return FindPart(s, a);
     else if (s->phase == kCheck) return CheckPart(s, a);
@@ -726,19 +890,30 @@ inline int Part(Search* s, Asker* a)
     }
     else if (s->phase == kSecond)
     {
-        const int g = ReadPart(&s->second, a);
-        if (g == kBusy || g == kNo) return g;
-        if (g == kYes && s->second.verdict == kTrapped)
+        int g = kYes;
+        if (s->whole == 0)
+        {
+            g = ReadPart(&s->second, a);
+            if (g == kBusy || g == kNo) return g;
+        }
+        if (g == kYes && s->locked != 0)
+        {
+            s->whole = 1;
+            const int l = LockPart(s, 1, a);
+            if (l != kYes) return l;
+            s->whole = 0;
+        }
+        if (g == kYes && (s->locked != 0 ? s->lock[1] == kLockIn : s->second.verdict == kTrapped))
         {
             s->again = s->cand[s->best];
             s->again.asked = 0; s->again.why = kSpotAsk;
             s->phase = kAgain;
         }
-        else { s->move = kMoveSecond; s->done = kEndDone; }
+        else { s->move = s->lock[1] == kLockUnsure ? kMoveUnsure : kMoveSecond; s->done = kEndDone; }
     }
     else if (s->phase == kAgain)
     {
-        const int g = CandPart(&s->again, &s->walk, s->second.start, a);
+        const int g = CandPart(&s->again, &s->walk, s->second.start, s->locked, a);
         if (g != kYes) return g;
         if (s->again.why != kSpotGood) s->move = kMoveSpotLost;
         else if (s->again.reached != 0) s->move = kMoveReached;

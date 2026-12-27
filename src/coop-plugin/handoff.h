@@ -157,6 +157,7 @@ struct SquadView
 int ReadSquadAt(void* activePlatoon, SquadView* out);   // 1 read; 0 not a squad (null / back-pointer mismatch); -1 faulted
 int ReadSquadOf(::Character* c, SquadView* out);        // the same, from a character (+0x658)
 void* SquadActivePlatoonOf(::Character* c);             // the verified ActivePlatoon*, 0 = no squad
+::Character* SquadOwnerLeaderOf(void* platoon);         // ANY THREAD: the person the squad's slaves belong to (squadwriter.h SquadOwnerChoice); 0 = asleep, nobody, unread
 int SquadMemberLive(::Character* c, void** platoon);   // T-1627 (T3716): 1 = c's squad reads awake and lists c (*platoon); 0 not; -1 fault
 int SquadOfForHold(::Character* c, void** platoon, void** ap, int* isLeader);   // T-1552 TEST-ONLY hold: 1 = c's squad read (platoon, ap, c is its leader)
 // The position that decides which game runs `c`: its squad's position when it is in a squad whose position is usable

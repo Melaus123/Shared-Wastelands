@@ -267,6 +267,8 @@ struct ItemConfirmMsg
 
 void InstallItems();          // preload, MAIN THREAD: the four hooks
 void ItemsTick();             // MAIN THREAD, every frame: drains the detours' ring, applies the ownership test and sends
+int  ItemsDrainNow();         // MAIN THREAD (store.cpp TitleReturnSeen): the queued item moves published now; the moves left, -1 = not drained
+std::string ItemsGroundWriteNow();   // MAIN THREAD (store.cpp TitleReturnSeen, after ItemsDrainNow): the drops not told yet and the owed ground records of the areas this game runs, now; what was done, for the log
 void InvNetNoteAnnounced(void* ch, unsigned int uid);   /* inv2a, MAIN THREAD: an owned character's CLOTHING snapshot went out - the safety net's baseline is its inventory now */
 /* T-1463 (charparity.h), MAIN THREAD: a kit dropped because KitApplyBusy held it (busy = its reason) - the copy is checked again once
    clear; a kit apply finished on a copy (ok 0 / 1) - logged when it was the runner's answer to a mismatch; a check owed for uid (why:
@@ -381,6 +383,11 @@ std::string BoxTestPlainKind(const std::string& arg);
 /* TEST-ONLY `boxtest stalewrite <record id | box key>`: this game's next write of the named box (loaded here, written by this game) fails
    its write check once, through the ordinary failed-check road (BOX_STALE); [BOXREC] TEST-ONLY boxtest stalewrite lines. Returns the status. */
 std::string BoxTestStaleWrite(const std::string& arg);
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY `boxtest unread <record id | box key> [for=answer|write|push|work] [hold <seconds>]`: this game's next read of the box's whole contents
+   for an answer, the record write or a push (for=: for that one only, work: a crafting bench's work alone, in the record's read; hold: every such read for that long) answers 'unreadable'; [BOXREC] TEST-ONLY boxtest unread lines (ARMED, FIRED, HOLD ENDED). Returns the status. */
+std::string BoxTestUnread(const std::string& arg);
+#endif
 /* P17 TEST LEVER: boxtest's path into one chosen section - `input` = the section whose limit list names the item, any other text =
    the section of that name; no whole-inventory fallback after a refusal. MAIN THREAD, command channel only. */
 bool BoxTestIn(const std::string& needle, const std::string& baseSid, int count, const std::string& sectionWant);
@@ -458,6 +465,13 @@ void SpotRecEcho(const std::string& id, int hasStamp, long long stamp);
 void SpotRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);
 void SpotRecLinkNew();
 void SpotRecMapEvent();   /* store.cpp, each applied area map: rows waiting on a not-holder refusal written where the map names this game the holder */
+void SpotRestoredNote(void* spot);   /* store.cpp detour_afSpotLoad: a spot was restored with an item - judged once against the area's spot record */
+void SpotAreaAway(int area);   /* items.cpp, the zone poll: that area (sx * 64 + sy) was unloaded here - its restored spots not judged yet are dropped */
+/* MAIN THREAD (store.cpp): pickups whose "taken" mark still waits for the bag that holds the item (the ground records, items.cpp) */
+int GroundHoldsOpen();                                          /* how many wait for a bag that can be stored; their squads are written at once */
+long long ItemsGroundHoldsSettle(const char* why, unsigned int waitMs);   /* the world or the link is about to go: the marks of the stored bags go now */
+void SpotTakerWrote(const std::string& id, long long stamp);    /* store.cpp: this game sent a whole write of squad record id, made from the live squad, with that stamp */
+void SpotTakerStored(const std::string& id, long long stamp);   /* store.cpp: the world server stored this game's whole write of squad record id sent with that stamp */
 void ParityNoteReq(const char* p, size_t n, unsigned int fromPeer);   // M7b slice 2: fromPeer = the asker, the answers go back to it
 void BoxLockNote(const char* p, size_t n, unsigned int fromPeer);   // T-1061, MAIN THREAD: one BOX_LOCK (boxrec.h); fromPeer = the sender, for a NO
 void ParityNoteBox(const char* p, size_t n, unsigned int fromPeer);   // M7b slice 2 fold 1: a box's contents are taken only from its writer (parityBoxNotWriter)
@@ -557,16 +571,18 @@ void GroundSpotGoneEcho(const std::string& zoneId, long long stamp);
    IdsInArea: the kept ids of one area square (their count; the ids appended); LinkLost: the world-server link is down - the kept
    copies are forgotten (the feed sends every record again); Report: the counts for the [STORE] REPORT line. */
 void BoxRecordArrive(const std::string& id, const std::vector<char>& bytes);
+void BoxRecGoneLost(const std::string& id, const std::vector<char>& bytes);   /* MAIN THREAD: the removal of box record id was lost with its link, the record is still stored: owed again */
 void BoxRecordGone(const std::string& id, const char* from);
 void BoxRecordEcho(const std::string& id, int hasStamp, long long stamp);   /* MAIN THREAD: the world server stored this game's box record write sent with that stamp (RECORD_SEQ) */
 /* A PLAYER'S BOX (coopbrec::BoxIsPlayerRec), MAIN THREAD: IsPlayerBox - 1 = the key names one (its contents travel only as its record);
    MarkSoft - the safety net's mark of one; PieceRemoved - a player-built piece's removal mark removes the box records at its position;
    MoveDropped / MoveRefused - counters of the item moves not sent / not taken for one. */
 int  BoxMoveIsPlayerBox(const std::string& key);
+int BoxLoneBaseKnown(const std::string& key);   /* MAIN THREAD: 1 = a lone change of the player's box at key has a record to be asked from */
 int  BoxIsPlayerBoxAt(void* b, const std::string& key);   /* the same for building b (no resolve) */
 std::string BoxRecDigestTag(const std::string& key);   /* boxdigest: a player's box's record id, kept generation and digest, and this game's generation */
 void BoxRecMarkSoft(const std::string& key);
-void BoxRecPieceRemoved(const std::string& pieceKey);
+void BoxRecPieceRemoved(const std::string& pieceKey, int town = 0);   /* town 1: a piece of a deleted town building */
 /* a player-built piece re-keyed by an upgrade or downgrade (the same box, a new record): the record under the old key is removed (a
    later re-key back to that key must not find stale contents there) and the box is marked under its new key, so its writer writes
    its contents there (a seed: no record of the new id exists) */
@@ -606,9 +622,10 @@ void BoxJrnHint(const std::string& key, unsigned int uid, const char* section);
 /* T-1603, MAIN THREAD. BoxLoneNote (the drain): this game changed the player's box at key, which another game writes, with no pairing -
    the box is marked and the change is owed to the journal, which asks the writer for it (BoxRecWriteOne, or before a record is laid over
    the box). BoxLoneTakeKept (a paired take's yes): units of this game's take from such a box stay shown gone until a record holding the
-   take is laid here. BoxLoneHeld: 1 = the writer's contents may not go over the box now (a lone change not asked, or asks not sent) */
+   take is laid here; units below 0 = units of this game's give that show on their stack already (ItGiveRestShow). 1 = noted, 0 = not (no
+   player's box, no record laid here, this game writes it, or the list is full). BoxLoneHeld: 1 = the writer's contents may not go over the box now (a lone change not asked, or asks not sent) */
 void BoxLoneNote(const std::string& key);
-void BoxLoneTakeKept(const char* key, const char* section, int x, int y, int inPack, const char* packSection, int packX, int packY, const char* sid, int units);
+int BoxLoneTakeKept(const char* key, const char* section, int x, int y, int inPack, const char* packSection, int packX, int packY, const char* sid, int units);
 int BoxLoneHeld(const std::string& key);
 /* T-1603, MAIN THREAD: the writer's contents were swapped into the player's box at key (a parity answer): the lone journal's base is the
    box as it is now */
@@ -629,18 +646,20 @@ void BoxRecWTeardown();
    keeper squad with a home - the game running the keeper takes the record's money, the holder starts a due refill; RepairAsk: the
    empty-shop repair through the record (0 = no record - the caller asks the engine; 1 = asked; 2 = already asked since the last
    refill; 3 = not decidable here yet); HolderExact: 1 = the current area map names this game as the holder of the area at `pos`;
-   RestockDueCommand / KeeperMoneyCommand: the test levers `restockdue <homeKey>` and `keepermoney <squad> <amount>`; Report: the
+   RestockDueCommand / KeeperMoneyCommand: the test levers `restockdue <homeKey> [hours ahead]` and `keepermoney <squad> <amount>`; Report: the
    counters on the [ITEMS] REPORT line; WorldTeardown: the per-world marks go. */
 void ShopRecordArrive(const std::string& id, const std::vector<char>& bytes);
 void ShopRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);
 void ShopRecordLinkLost();
+void ShopLostMapEvent();   /* MAIN THREAD (store.cpp, an area map arrived): the shop writes lost with their link sent again, or given up to the area's holder */
 void ShopRecordEcho(const std::string& id, int hasStamp, long long stamp);   /* MAIN THREAD: the world server stored this game's shop record write sent with that stamp (RECORD_SEQ) */
 int  ShopRestockGate(void* ap, char force);
 void ShopTraderTick(void* ap, void* leader);
+void WanderFarTimerHeal(void* ap, void* platoon);   /* a wandering trader's refill timer weeks ahead becomes now, on the game that runs it */
 void ShopMoneyTick(void* ap, void* leader);    /* the money of a recorded squad that is no trader (shoprec::HomeMoneyStep) */
 int  ShopRepairAsk(void* ap);
 int  ShopHolderExact(const float* pos);
-std::string ShopRestockDueCommand(const std::string& homeKey);
+std::string ShopRestockDueCommand(const std::string& arg);
 std::string ShopKeeperMoneyCommand(const std::string& homeKey, const std::string& squad, int amount);
 /* T-478 step 5 (T2017): KeeperPot - an NPC squad member's squad pot (the leader's getOwnerships()->money; 1 read, 0 refused: a
    player faction's purse, a stand-in, no squad, or a faulted read) - also read by spawn.cpp's selling window line.
@@ -649,6 +668,20 @@ std::string ShopKeeperMoneyCommand(const std::string& homeKey, const std::string
    to the other game's copy. One [TEST] npcmoney line. MAIN THREAD. */
 int KeeperPot(void* character, void** ownOut, int* catsOut);
 std::string NpcMoneyCommand(long long amount, const std::string& who);
+/* T-1301 (decision 2255): the current town of the copies of other players' characters, as the engine keeps it for a character it walks
+   (copytown.h). CopyTownPlayers: those copies' uids, handed over by the player-character table's sweep every 0.5 s (MAIN THREAD).
+   CopyTownListChanged: a town was destroyed (ANY THREAD). CopyTownSafePoint: the look and the write (K2 safe point, the AI worker
+   paused). CopyTownWorldTeardown: the rows name the world that is going; nothing is written (MAIN THREAD). */
+void CopyTownPlayers(const std::vector<unsigned int>& uids);
+void CopyTownListChanged();
+void CopyTownSafePoint();
+void CopyTownWorldTeardown();
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever `copytown <who> show | set | clear`, DEV build only: a character's current town shown, or a copy's written / emptied
+   ("ok .." / "error ..", one [TEST] copytown line). CharTownWords: that town's name in quotes, "none" or "unreadable". MAIN THREAD. */
+std::string CopyTownCommand(const std::string& who, const std::string& mode);
+std::string CharTownWords(void* ch);
+#endif
 std::string ShopReport();
 void ShopRecWorldTeardown();
 /* Trades through the shop record: ApRecorded / KeeperRecorded (character; countIt 1 = counted as an announcement skipped) /
@@ -663,6 +696,7 @@ void ShopPlatoonForget(void* platoon);   /* a freed or newly made squad: off the
 void ShopPotLoaded(void* platoon);       /* a load set the squad's money: its remembered money ended */
 int  ShopPotReady(void* keeper);         /* before a trade or its undo moves a recorded keeper's money: a squad not matched yet takes the record's money first */
 void ShopTradeCallNote(const void* pot, int taken);   /* ANY THREAD: a trade call took `taken` from the pot (negative: gave) */
+void* ShopSalePot(void* pot, int amount);   /* ANY THREAD: the pot a trade call pays - this player's for a sale out of a teammate's box or a rock, else `pot` */
 int  ShopKeeperRecordRole(void* keeper);  /* shoprec::ShopTradeRole for keeper's squad: 0 no record, 1 this game records its trades, 2 refused */
 int  ShopRequestSeen(void* keeper, unsigned int asker, unsigned int epoch, unsigned int id, int* n, int* move);   /* 0 not applied, 1 applied (*n / *move its entry), 2 applied and cancelled */
 void ShopNoteRequest(void* keeper, unsigned int asker, unsigned int epoch, unsigned int id, int n, int move);
@@ -712,6 +746,8 @@ std::string ItemTestRefuseNextCommand(const std::string& arg);   /* T-1 B4-1: TE
 std::string ItemTestBoxMoveCommand(const std::string& arg);   /* T-164 211: TEST-ONLY `itemtest boxmove <fromBoxKey|peer> <toBoxKey> <sid|any>` - one whole stack across the authority line through the engine's own remove + add */
 std::string CursorTestCommand(const std::string& arg);   /* p105h: TEST-ONLY `cursortest open <boxKey> | close | pick <c> <section> <x> <y> [all] | drop <c> <section> <x> <y> | back | list` - the engine's own cursor pickup / drop / return aimed at one square */
 std::string BoxMoveCommand(const std::string& arg);
+std::string HandClickCommand(const std::string& arg);   /* T-1224 TEST-ONLY (DEV build): `handclick` - a click on an inventory item through the engine's own key and mouse listeners */
+void HandClickTick();                                    /* MAIN THREAD, the tail of the in-world pump: one frame of it */
 std::string HoldTestCommand(const std::string& arg);   /* P105 build 2: TEST-ONLY `holdtest delay <s> [n] | refusenext <gone|busy|policy> | list` - the writer keeps the next n HOLD / LAND requests unprocessed for s seconds (released in arrival order), refuses the next HOLD, or lists its rows */
 void ItemsHoldSave(int phase, int onMainThread, int zoneRead = 0, int zx = 0, int zy = 0);       /* P105 build 2, the save pre-hooks (store.cpp): phase 0 before saveGame (every kept item back into its own square), 1 after it returns (lifted out again), 2 a saveLevelData outside a game save (a zone write of zone zx.zy, zoneRead 1 when the detour read it: the holds of that zone this game writes are put back and ended - every hold when the zone is not read; T-1533 fold 13) */       /* p105h: TEST-ONLY `boxmove <boxKey> <section> <fx> <fy> <tx> <ty> [n]` - a move of n units (all when omitted) inside one box through the engine's own take-out + add */
 std::string ItemTestBjRefuseCommand(const std::string& arg);   /* T-1346: TEST-ONLY `itemtest bjrefuse <0..100>` - as a box's holder, refuse the next n journal asks received (one log line each) */
@@ -975,6 +1011,9 @@ void ObjectByPositionKeyMissSay();
    live furniture row), else ItBoxResolve. A farm table that asks for every farm every 500 ms keeps its rows here instead of
    in the box cache's 16 rows, so it neither misses past 16 farms nor evicts a chest's row. */
 void* ObjectByPositionKeyHint(const char* key, void* hint);
+/* MAIN THREAD: the same, but "nothing answers" may come from the list of loaded buildings kept from an earlier drain, without a walk made to
+   be sure. Only for a caller that does nothing on a miss but ask again later (the power looks); its miss is no complete search. */
+void* ObjectByPositionKeyKept(const char* key, void* hint);
 /* T-1623, MAIN THREAD: the loaded buildings this frame's box walk already listed (no walk made); -1 = none listed this frame */
 int ItBoxWalkFresh(void* const** listOut);
 /* T-1633, MAIN THREAD: the loaded buildings, walked now unless this frame's walk listed them; 0 = none listed */
@@ -1031,6 +1070,9 @@ long long BoxWalkGen();
    fold 1 (F4): gone = walkdrop::GoneAfterDismantle - 0 (the call faulted or the building does not read dismantled) leaves it listed
    and is counted (buildingGone[...notDismantled]). */
 void ItemsBuildingGone(void* b, int gone);
+/* MAIN THREAD (elsewhere it does nothing): a building was just made at b. One dismantled here a moment ago may have stood at that very address and is
+   kept out of the list by it; the new one is listed at once. */
+void ItemsBuildingMade(void* b);
 /* T-454 (owner 354 a), MAIN THREAD: the furniture registry (items.cpp ItFurnBuild) is out of date - a building piece newly exists
    on this game or flipped to complete. Sets the mark only; the rebuild stays lazy (ItFurnEnsure at the next lookup, at most once
    per drain). why: 1 placed (or a restore recreated it), 2 a copy made or adopted, 3 complete 0 -> 1. */

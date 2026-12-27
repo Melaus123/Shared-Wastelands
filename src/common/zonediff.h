@@ -610,13 +610,14 @@ inline int OwnCarried(int road, int recordHeld, long long recordAt, long long ba
 /* T-1391 fold (F1754): the piece record's town against the save's. recRead: 1 = the held record's town part was read here (rec: its
    town, kPtfNone = the record carries no town part); saveRead: 1 = the save's town was named here (save: kPtfNone = the save names no
    town; an outpost with id 0 = a player's town whose outpost id is not known here) */
-enum { kTmSame = 0, kTmNoPart = 1, kTmOther = 2, kTmSaveUnknown = 3, kTmRecUnread = 4, kTmOwed = 5, kTmOwedSame = 6 };
+enum { kTmSame = 0, kTmNoPart = 1, kTmOther = 2, kTmSaveUnknown = 3, kTmRecUnread = 4, kTmOwed = 5, kTmOwedSame = 6, kTmRecKnows = 7 };   /* kTmRecKnows: the save has 'Nowhere', the record a world town */
 inline int TownLinkMatch(int recRead, const piecerec::PieceTownFact& rec, int saveRead, const piecerec::PieceTownFact& save)
 {
     if (recRead == 0) return kTmRecUnread;
     if (rec.kind == piecerec::kPtfNone) return kTmNoPart;
     if (saveRead == 0 || (save.kind == piecerec::kPtfOutpost && save.id == 0u)) return kTmSaveUnknown;
-    return piecerec::PieceTownFactSame(rec, save) != 0 ? (int)kTmSame : (int)kTmOther;
+    if (piecerec::PieceTownNowhereOverKnown(save, rec) != 0) return kTmRecKnows;   /* never written over the record: no own work */
+    return piecerec::PieceTownFactAgree(rec, save) != 0 ? (int)kTmSame : (int)kTmOther;   /* a record that lacks its world town's place: by the town's id */
 }
 /* T-1391 fix attempt 2 (F1774 / F1775): the town an OWED write will carry against the save's - owed 1: a player's town whose outpost
    id is not known here yet (the record will carry it once the id is learned - not carried now: kTmOwed); else rec as TownLinkMatch */
@@ -637,9 +638,10 @@ inline int TownLinkMatchOwedWords(int owed, const int* capWords, const int* save
 }
 /* the town link: carried when the record carries the save's town (match kTmSame) - an owed write by what it WILL carry (match from
    TownLinkMatchOwed; T-1391 fix attempt 2, F1774: no longer carried merely because a write waits), else a record held at or after the
-   base (OwnCarried's rule) */
+   base (OwnCarried's rule). kTmRecKnows: carried whatever the record's age - the piece goes to the record's town, 'Nowhere' never into it */
 inline int OwnTownCarried(int recordHeld, long long recordAt, long long baseAt, int waits, int match)
 {
+    if (match == kTmRecKnows) return (waits != 0 || recordHeld != 0) ? 1 : 0;
     if (waits != 0) return (match == kTmSame || match == kTmOwedSame) ? 1 : 0;
     if (OwnCarried(kRoadPiece, recordHeld, recordAt, baseAt, 0) == 0) return 0;
     return match == kTmSame ? 1 : 0;
@@ -656,6 +658,7 @@ inline std::string TownLinkWhy(int match, const piecerec::PieceTownFact& rec, in
 {
     const std::string sv = saveRead != 0 ? TownFactText(save) : "a town not named here (" + Clean(saveWhy) + ")";
     if (match == kTmSame) return "carries town " + TownFactText(rec) + ", as the save";
+    if (match == kTmRecKnows) return "carries town " + TownFactText(rec) + ", which stands over the save's 'Nowhere'";
     if (match == kTmNoPart) return "piece record carries no town, the save has " + sv;
     if (match == kTmOther) return "carries town " + TownFactText(rec) + ", the save has " + sv;
     if (match == kTmSaveUnknown) return "carries town " + TownFactText(rec) + ", the save's town cannot be told: " + sv;

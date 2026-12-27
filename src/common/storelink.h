@@ -16,6 +16,7 @@
 #include <vector>
 #include "modlist.h"   /* T-246 (store protocol 57): the world's mod list rides in a kModsDiffers WELCOME */
 #include "relaybridge.h"   /* AddrForLog: a reason names a steam:<id> host without its id */
+#include "worlddir.h"   /* coopworld::WorldIdWentBack */
 #include "modversion.h"   /* T-1578: the version refusal's words name the two mod versions (modversion::Pack) */
 
 namespace coopstore {
@@ -364,6 +365,10 @@ const unsigned int kStoreWelcomeWorldMax = 256;
 const unsigned int kStoreWelcomeIdSince     = 69;
 const unsigned int kStoreWelcomeWorldIdMax  = 40;
 const unsigned int kStoreWelcomeIdUpgraded  = 1u;
+/* flags bit 1 = THE WORLD WENT BACK at least once: a row of the history below is a loaded save (kStoreWelcomeResetWentBack). Whether it went
+   back for THIS player is asked with the id their own save carries (StoreWelcomeWentBackFor) - the world server cannot know that id: a game
+   finds its save folder only once this WELCOME has named the world. */
+const unsigned int kWelcomeWentBack         = 2u;
 /* Store protocol 91: right after the world id field's flags, {u32 len, len bytes} - the player id the world server knows this game by
    (the HELLO's id through the world's aliases.txt; len 0 = none). Written and read on every WELCOME of protocol kStoreWelcomePersonSince
    or later that carries a world; a field longer than kStoreWelcomePersonMax or running past the payload is not read (personMalformed)
@@ -378,9 +383,10 @@ const unsigned int kStoreWelcomePersonMax   = 64;
 const unsigned int kStoreWelcomeHistorySince = 93;
 const unsigned int kStoreWelcomeHistoryMax   = 64;   /* coopworld::kWorldEarlierIdsMax */
 const unsigned int kStoreWelcomeResetKept    = 1u;
+const unsigned int kStoreWelcomeResetWentBack = 2u;   /* flags bit 1: no reset - an earlier save of the world was loaded (world.txt line 4 "wentback"; bit 0 is set too) */
 struct StoreWelcomeReset
 {
-    std::string id; unsigned int flags; unsigned long long at;
+    std::string id; unsigned int flags; unsigned long long at;   /* at: UTC, unix seconds - the reset's; of a went-back row, when the loaded save was made */
     StoreWelcomeReset() : flags(0), at(0ULL) {}
 };
 enum StoreModsVerdict { kModsNotChecked = 0, kModsMatch = 1, kModsRecorded = 2, kModsDiffers = 3 };
@@ -389,14 +395,14 @@ struct StoreWelcome
     unsigned int protocol, authority, recordCount, slot;
     bool hasSlot, hasWorld, worldMalformed;
     std::string world;
-    bool hasWorldId, worldIdMalformed, worldIdUpgraded; std::string worldId;   /* T-490 (store protocol 69) */
+    bool hasWorldId, worldIdMalformed, worldIdUpgraded, worldWentBack /* kWelcomeWentBack */; std::string worldId;   /* T-490 (store protocol 69) */
     bool hasPerson, personMalformed; std::string person;   /* store protocol 91: the player id the world knows this game by */
     bool hasHistory, historyMalformed; std::vector<StoreWelcomeReset> history;   /* store protocol 93: the world's earlier ids, oldest first */
     bool hasMods; unsigned int modsVerdict, modsActive, modsPlugins;   /* settings5 S5 */
     bool hasModsWorld; coopmods::ModList modsWorld;   /* T-246 (store protocol 57): the world's list - written and read only when modsVerdict is kModsDiffers */
     bool hasWorldGen; std::vector<char> worldTail;   /* restore1a (store protocol 52): the world guard's tail after the mods - restoreguard::WorldMsg bytes (src/common/restoreguard.h) */
     StoreWelcome() : protocol(0), authority(0), recordCount(0), slot(0), hasSlot(false), hasWorld(false), worldMalformed(false),
-                     hasWorldId(false), worldIdMalformed(false), worldIdUpgraded(false), hasPerson(false), personMalformed(false), hasHistory(false), historyMalformed(false), hasMods(false), modsVerdict(0), modsActive(0), modsPlugins(0), hasModsWorld(false), hasWorldGen(false) {}   /* T-246: hasModsWorld */
+                     hasWorldId(false), worldIdMalformed(false), worldIdUpgraded(false), worldWentBack(false), hasPerson(false), personMalformed(false), hasHistory(false), historyMalformed(false), hasMods(false), modsVerdict(0), modsActive(0), modsPlugins(0), hasModsWorld(false), hasWorldGen(false) {}   /* T-246: hasModsWorld */
 };
 inline void StoreWelcomePutU32(std::vector<char>* out, unsigned int v)
 {
@@ -416,7 +422,7 @@ inline void StoreWelcomeEncode(const StoreWelcome& w, std::vector<char>* out)
         const std::string id = w.hasWorldId ? w.worldId.substr(0, kStoreWelcomeWorldIdMax) : std::string();
         StoreWelcomePutU32(out, (unsigned int)id.size());
         out->insert(out->end(), id.begin(), id.end());
-        StoreWelcomePutU32(out, w.worldIdUpgraded ? kStoreWelcomeIdUpgraded : 0u);
+        StoreWelcomePutU32(out, (w.worldIdUpgraded ? kStoreWelcomeIdUpgraded : 0u) | (w.worldWentBack ? kWelcomeWentBack : 0u));
         if (w.protocol >= kStoreWelcomePersonSince)   /* the player id the world knows this game by */
         {
             const std::string pid = w.hasPerson ? w.person.substr(0, kStoreWelcomePersonMax) : std::string();
@@ -464,7 +470,7 @@ inline bool StoreWelcomeDecode(const std::vector<char>& p, StoreWelcome* w)
             if (idn > kStoreWelcomeWorldIdMax || p.size() < mo + 8 + (size_t)idn) { w->worldIdMalformed = true; return true; }
             w->worldId.assign(p.begin() + mo + 4, p.begin() + mo + 4 + idn);
             std::memcpy(&flags, &p[mo + 4 + idn], 4);
-            w->hasWorldId = idn > 0; w->worldIdUpgraded = (flags & kStoreWelcomeIdUpgraded) != 0;
+            w->hasWorldId = idn > 0; w->worldIdUpgraded = (flags & kStoreWelcomeIdUpgraded) != 0; w->worldWentBack = (flags & kWelcomeWentBack) != 0;
             mo += 8 + (size_t)idn;
             if (w->protocol >= kStoreWelcomePersonSince)   /* the player id the world knows this game by */
             {
@@ -512,6 +518,19 @@ inline bool StoreWelcomeDecode(const std::vector<char>& p, StoreWelcome* w)
     else if (p.size() > 16) w->worldMalformed = true;
     return true;
 }
+
+/* DID THE WORLD GO BACK SINCE A SAVE WITH savedId WAS MADE (coopworld::WorldIdWentBack over the WELCOME's history)? 1 until that player's first
+   finished save under the world's own id: that save carries the new id, which the history does not list. */
+inline std::vector<coopworld::WorldResetEntry> StoreWelcomeSteps(const std::vector<StoreWelcomeReset>& history)
+{
+    std::vector<coopworld::WorldResetEntry> l(history.size());
+    for (size_t i = 0; i < history.size(); ++i)
+    { l[i].id = history[i].id; l[i].at = (long long)history[i].at; l[i].kept = (history[i].flags & kStoreWelcomeResetKept) != 0; l[i].wentBack = (history[i].flags & kStoreWelcomeResetWentBack) != 0; }
+    return l;
+}
+inline int StoreWelcomeWentBackFor(const std::vector<StoreWelcomeReset>& history, const std::string& savedId) { return coopworld::WorldIdWentBack(StoreWelcomeSteps(history), savedId); }
+/* when the save the world went back to was made (UTC, unix seconds; the last load's), 0 = it did not go back since savedId */
+inline long long StoreWelcomeWentBackAt(const std::vector<StoreWelcomeReset>& history, const std::string& savedId) { return coopworld::WorldWentBackAt(StoreWelcomeSteps(history), savedId); }
 
 /* ---- THE NOTEBOOK ADDRESS A JOINER DIALS (join1, 2026-09-24) ----
    The Multiplayer panel's Host button writes `store=127.0.0.1:27016` when the notebook runs on the host's own computer

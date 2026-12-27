@@ -5,7 +5,7 @@
  * than one file uses is in suite.h. New tests go in test_main.cpp.
  */
 #include "suite.h"
-#include "adminwords.h"   /* T-247 owner 1703: /login's not-an-admin line */
+#include "adminwords.h"   /* T-247 owner 1703: /login's not-an-admin line; T-1302: names with spaces */
 #include "startprogress.h"   /* T-1403: the world server's start-up progress file and the HOST move watch */
 #include "grounddiff.h"   /* T-1429 (F2309 / F2310): the holder's shared-ground compare and the receiving game's near match */
 
@@ -1433,7 +1433,7 @@ void t_t247_world_list()
     /* USE MY MODS */
     if (ModsSetDecide(0, 1, 1, 0) != kMsNotAdmin || ModsSetDecide(1, 0, 0, 0) != kMsNoList || ModsSetDecide(1, 1, 0, 0) != kMsOwnUnreadable || ModsSetDecide(1, 1, 1, 1) != kMsFileHeld || ModsSetDecide(1, 1, 1, 0) != kMsSet)
         Fail("t247: USE MY MODS's decision");
-    if (admincmd::kVerbUseMyMods != 21 || admincmd::kVerbCount != 22 || admincmd::kRepModsUnreadable != 51 || admincmd::MayAsk(admincmd::kVerbUseMyMods, admincmd::Asker()) != admincmd::kRepNotAdmin)
+    if (admincmd::kVerbUseMyMods != 21 || admincmd::kVerbCount != 23 || admincmd::kRepModsUnreadable != 51 || admincmd::MayAsk(admincmd::kVerbUseMyMods, admincmd::Asker()) != admincmd::kRepNotAdmin)
         Fail("t247: USE MY MODS is admin verb 21, for admins only");
     { admincmd::Asker a; a.loggedIn = true; if (admincmd::MayAsk(admincmd::kVerbUseMyMods, a) != admincmd::kRepOk) Fail("t247: any admin may press USE MY MODS (not the owner only)"); }
     /* the words (the approved page, version 3) */
@@ -1514,7 +1514,7 @@ void t_t247_world_list()
         playermods::World n; n.hasList = 0; n.flags = playermods::kFlagTellAdmin;
         if (playermods::NoticeOfWorld(n, diff) != ModNoListAdminText()) Fail("t247: an admin's no-list notice (the chat line of one whose own list cannot be read whole; what waits for the question, T-1634)");
         n.flags = 0; if (!playermods::NoticeOfWorld(n, diff).empty()) Fail("t247: a player who is not an admin is told nothing about no list");
-        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 227u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 216");
+        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 231u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 216");
     }
 }
 
@@ -2432,8 +2432,6 @@ void t_inv4_owner_writer()
     if (UnreadRung(kOwnMe) != kRungDefer || UnreadRung(kOwnPeer) != kRungDefer || UnreadRung(kOwnUnknown) != kRungDefer)
         Fail("a player box that cannot be read must wait (alone too)");
     if (UnreadRung(kOwnNone) != kRungArea || UnreadRung(kOwnShared) != kRungArea) Fail("a box known not player-owned keeps the area rule");
-    /* inv4b 5 */
-    if (HandbackEvictable(1) != 1 || HandbackEvictable(0) != 0 || HandbackEvictable(2) != 0) Fail("only done hand-backs may be evicted");
     /* inv4b 7: an answer is counted once; contents on the way are never released by a later answer */
     int counted = 0;
     if (HandbackAnswer(0, 1, &counted) != 2 || counted != 1) Fail("first contents answer: wait for the swap, counted");
@@ -2903,6 +2901,8 @@ void t_carry_sums()
     if (CarrySetParse("standing Holy Nation", &t, &ex) != kCarrySetStanding || t != "Holy Nation" || ex != 0) Fail("carryset standing <name>");
     if (CarrySetParse("recent The  Hub 1", &t, &ex) != kCarrySetRecent || t != "The Hub" || ex != 1) Fail("carryset recent <name> 1");   /* T-1580 */
     if (CarrySetParse("recent 12 0", &t, &ex) != kCarrySetRecent || t != "12" || ex != 0) Fail("carryset recent <index> 0");
+    if (CarrySetParse("map 40631-Newwworld.mod@-97280,-4286 explored", &t, &ex) != kCarrySetMap || t != "40631-Newwworld.mod@-97280,-4286" || ex != 1) Fail("carryset map <town key> explored");
+    if (CarrySetParse("mapform old", &t, &ex) != kCarrySetMapForm || t != "old" || ex != 0 || CarrySetParse("mapform new", &t, &ex) != kCarrySetMapForm || t != "new") Fail("carryset mapform old / new");
     {   /* T-1580 squad rename: carryset squadname <own squad index|squad stringID> <name> */
         std::string nm = "keep";
         if (CarrySetParse("squadname 0 Night  Watch", &t, &ex, &nm) != kCarrySetSquadName || t != "0" || nm != "Night Watch" || ex != 0) Fail("carryset squadname <index> <name with blanks>");
@@ -2917,7 +2917,7 @@ void t_carry_sums()
     }
     t = "keep"; ex = 7;
     const char* const badSet[] = { "", "research", "research a b", "map", "standing", "relation x", "Research any",
-                                   "recent", "recent 1", "recent The Hub", "recent The Hub 2", "recent The Hub on" };
+                                   "mapform", "mapform older", "recent", "recent 1", "recent The Hub", "recent The Hub 2", "recent The Hub on" };
     for (size_t k = 0; k < sizeof(badSet) / sizeof(badSet[0]); ++k)
         if (CarrySetParse(badSet[k], &t, &ex) != kCarrySetBad) Fail(std::string("carryset must refuse '") + badSet[k] + "'");
     if (t != "keep" || ex != 7) Fail("carryset: a refused shape leaves the outputs untouched");
@@ -3921,7 +3921,9 @@ void t_ui5_panel_screens()
         || coopui::PanelLayoutOf(7, 1) != coopui::kLayNewProfile || coopui::PanelLayoutOf(7, 2) != coopui::kLayDeleteProfile
         || coopui::PanelLayoutOf(0, 0, 1) != coopui::kLayLanding || coopui::PanelLayoutOf(1, 0, 1) != coopui::kLayHostHint   /* T-201 N1b */
         || coopui::PanelLayoutOf(1, 0, 0) != coopui::kLayHost || coopui::PanelLayoutOf(2, 0, 1) != coopui::kLayJoinHint
-        || coopui::PanelLayoutOf(2, 0, 0) != coopui::kLayJoin || coopui::PanelLayoutOf(8, 0) != coopui::kLayPassword)   /* T-290 */
+        || coopui::PanelLayoutOf(2, 0, 0) != coopui::kLayJoin || coopui::PanelLayoutOf(8, 0) != coopui::kLayPassword   /* T-290 */
+        || coopui::PanelLayoutOf(coopui::kScreenSaves, 0) != coopui::kLaySaves
+        || coopui::PanelLayoutOf(4, coopui::kWorldDlgLoadSave) != coopui::kLayDeleteWorld || coopui::PanelLayoutOf(4, coopui::kWorldDlgDeleteSave) != coopui::kLayDeleteWorld)
         Fail("ui5: the screen -> layout map");
     /* one title, the window's caption */
     if (coopui::PanelScreenTitle(0, 0, 0, "", "") != "MULTIPLAYER" || coopui::PanelScreenTitle(1, 0, 1, "", "") != "HOST GAME"
@@ -3930,7 +3932,9 @@ void t_ui5_panel_screens()
         || coopui::PanelScreenTitle(6, 0, 1, "", "World-1") != "GAME OPTIONS: World-1"
         || coopui::PanelScreenTitle(7, 0, 1, "World-1", "") != "PROFILES: World-1" || coopui::PanelScreenTitle(7, 0, 0, "World-1", "") != "PROFILES"
         || coopui::PanelScreenTitle(7, 1, 1, "World-1", "") != "NEW PROFILE" || coopui::PanelScreenTitle(7, 2, 1, "World-1", "") != "DELETE PROFILE?"
-        || coopui::PanelScreenTitle(8, 0, 0, "", "") != "PASSWORD REQUIRED")   /* T-290 */
+        || coopui::PanelScreenTitle(8, 0, 0, "", "") != "PASSWORD REQUIRED"   /* T-290 */
+        || coopui::PanelScreenTitle(coopui::kScreenSaves, 0, 1, "", "Our World 2") != "SAVES OF OUR WORLD 2"
+        || coopui::PanelScreenTitle(4, coopui::kWorldDlgLoadSave, 1, "", "") != "LOAD SAVE" || coopui::PanelScreenTitle(4, coopui::kWorldDlgDeleteSave, 1, "", "") != "DELETE SAVE")
         Fail("ui5: a screen title");
     if (coopui::PanelHomeAddrLine("192.168.1.20", 7777) != "192.168.1.20:7777"
         || coopui::PanelHomeAddrLine("", 7777) != "Couldn't find your local IP address.")
@@ -4128,7 +4132,7 @@ void t_ui5_panel_screens()
     {
         const coopui::PanelGeom g = coopui::PanelGeomIn(1280, 720);
         const int lays[] = { coopui::kLayHost, coopui::kLayJoin, coopui::kLayHosting, coopui::kLayProfiles, coopui::kLayNewWorld,
-                             coopui::kLayDeleteWorld, coopui::kLayNewProfile, coopui::kLayDeleteProfile };
+                             coopui::kLayDeleteWorld, coopui::kLayNewProfile, coopui::kLayDeleteProfile, coopui::kLaySaves };
         for (int k = 0; k < (int)(sizeof(lays) / sizeof(lays[0])); ++k)
         {
             const int lay = lays[k];
@@ -4653,6 +4657,55 @@ void t_m11flip_world_door_press_and_redial()
     f.worldLinked = 0; f.notebookUp = 0;
     if (coopui::PanelLinkStateOf(f) != coopui::kPanelHostWaiting) Fail("flip: a host with no world link was not hostWaiting");
 }
+/* A TYPED ADDRESS THAT CANNOT BE LOOKED UP ends the JOIN press at once with the approved words; a later dial's failed look-up and an
+   address that is found but does not answer keep the old road. */
+void t_t1647_lookup()
+{
+    const std::string want = "Can't find \"777\". Check the IP address.";
+    std::string box;
+    coopui::PressFacts j;
+    j.mode = 1; j.armed = 1; j.dialCap = 12; j.lookupFailed = 1; j.typedAddr = " 777 ";
+    if (N1Verdict(j, "", &box) != coopui::kPressFailed || box != want) Fail("t1647: a press whose look-up failed did not end at once with the approved words: '" + box + "'");
+    if (std::string(coopui::PressBoxTitle(j.mode)) != "CAN'T JOIN") Fail("t1647: the box's title");
+    j.dials = 12;
+    if (N1Verdict(j, "", &box) != coopui::kPressFailed || box != want) Fail("t1647: at the dial cap a failed look-up says '" + box + "'");
+    j.dials = 0; j.armed = 0;
+    if (N1Verdict(j, "", &box) != coopui::kPressWait) Fail("t1647: ended before the links were opened for this press");
+    j.armed = 1; j.typedAddr = "";
+    if (N1Verdict(j, "", &box) != coopui::kPressWait) Fail("t1647: a press with no typed address (a friend's game) ended on a look-up");
+    j.typedAddr = "777"; j.mode = 0;
+    if (N1Verdict(j, "", &box) != coopui::kPressWait) Fail("t1647: a HOST press ended on a look-up");
+    j.mode = 1; j.refusal = 3;
+    if (N1Verdict(j, "", &box) != coopui::kPressFailed || box != "This world is full.") Fail("t1647: a refusal in words lost to the look-up: '" + box + "'");
+    j.refusal = -1;
+    /* the look-up is fine and nobody answers, or only a later dial's look-up failed (lookupFailed stays 0): the old road and words */
+    j.lookupFailed = 0; j.dials = 1;
+    if (N1Verdict(j, "", &box) != coopui::kPressWait) Fail("t1647: a re-dial ended the press");
+    if (coopstore::TitleRedialDecide(1, 1, coopstore::kSockDownOrFailed, 1, 12, 1000u, 1000u, 5000u) != coopstore::kTitleRedialAgain) Fail("t1647: a re-dial that failed is not dialled again");
+    j.dials = 12;
+    if (N1Verdict(j, "", &box) != coopui::kPressFailed || box != coopui::kPressJoinNoAnswerText) Fail("t1647: no answer no longer says the host isn't responding: '" + box + "'");
+    /* what the player typed, shown safely */
+    if (coopui::PressTypedShown("\t a \"b\" c \r\n") != "a \"b\" c") Fail("t1647: quotes and spaces: '" + coopui::PressTypedShown("\t a \"b\" c \r\n") + "'");
+    if (coopui::PressTypedShown("a#b") != "a##b") Fail("t1647: a '#' would start a colour tag in the box");
+    if (coopui::PressTypedShown(std::string(32, 'x')) != std::string(32, 'x') || coopui::PressTypedShown(std::string(64, 'x')) != std::string(29, 'x') + "...") Fail("t1647: a long address is not cut to 32");
+    if (coopui::PressTypedShown(std::string(28, 'x') + "\xC3\xA9" + std::string(9, 'y')) != std::string(28, 'x') + "...") Fail("t1647: cut inside a UTF-8 character");
+    /* the wiring: only the arming's own dial of the typed address is kept; the title's and the world's re-dials never set it */
+    const std::string cfg = T313ReadFile("../coop-plugin/config.cpp"), st = T313ReadFile("../coop-plugin/store.cpp"), ui = T313ReadFile("../coop-plugin/ui.cpp"),
+                      net = T313ReadFile("../coop-plugin/net/enet_transport.cpp");
+    if (cfg.empty() || st.empty() || ui.empty() || net.empty()) { Fail("t1647: could not read the plugin's sources"); return; }
+    const std::string take = "if (door == coopjoin::kDoorTyped) g_joinLookupErr = StoreDialLookupError();";
+    const size_t arm = cfg.find(take), redial = cfg.find("    /* A JOINING GAME RINGS THE WORLD SERVER AGAIN UNTIL IT ANSWERS."), leave = cfg.find("void ConfigLeave(const char* why)\n{");
+    if (arm == std::string::npos || redial == std::string::npos || leave == std::string::npos || !(arm < redial && redial < leave)) Fail("t1647 wiring: the arming does not keep its dial's look-up");
+    else
+    {
+        if (cfg.find("g_joinLookupErr", redial) < leave || cfg.find("StoreDialLookupError", redial) != std::string::npos) Fail("t1647 wiring: a title re-dial touches the press's look-up");
+        const size_t clr = cfg.find("    g_joinLookupErr = 0;", leave), end = cfg.find("\n}", leave);
+        if (clr == std::string::npos || clr > end) Fail("t1647 wiring: leaving does not clear it");
+    }
+    if (st.find("{ g_storeDialLookupErr = g_link->LookupError(); if (!g_redialQuiet)") == std::string::npos) Fail("t1647 wiring: a failed dial does not keep its look-up");
+    if (net.find("lookupError_ = (e != 0) ? e : -1;") == std::string::npos) Fail("t1647 wiring: the transport does not say its look-up failed");
+    if (ui.find("p.lookupFailed    = ConfigJoinLookupError() != 0 ? 1 : 0;") == std::string::npos || ui.find("p.typedAddr       = g_pressTyped;") == std::string::npos) Fail("t1647 wiring: the press does not read it");
+}
 /* RESET WORLD on HOST GAME: the dialog's words in their two pieces and its tick box's label, the button's lit rule, the world
    buttons' rule while a reset runs, the dialog's title and layout (it fits at 1280x720 and 1920x1080 with a 48-character world name
    and the tick-box row), the status lines (a crash code too), the four world buttons' width, and the driver names that press the
@@ -4761,12 +4814,13 @@ void t_reset_world_panel()
                 if (coopui::NoticeLinesFor(labs[li], (Wr - kb.h - coopui::PanelGapOf(g.rowH)) / coopui::kPanelTextCharW) != 1)
                     Fail(std::string("reset: the tick box's label does not fit one line beside it: ") + labs[li] + what);
         }
-        /* T-1505: HOST GAME's five world buttons (NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD) in one row, one width:
-           each holds a 12-character caption (GAME OPTIONS, RENAME WORLD, DELETE WORLD - the longest) at the text estimate */
+        /* HOST GAME's six world buttons (NEW WORLD, GAME OPTIONS, SAVES, RENAME, RESET, DELETE - STOP WORLD in its place) in one row, one width:
+           each holds a 12-character caption (GAME OPTIONS - the longest) at the text estimate */
         const int gap = coopui::PanelGapOf(g.rowH);
         const int Wh = coopui::PanelLayoutInnerWIn(g, coopui::kLayHost);   /* T-1631: HOST GAME's own width */
-        for (int k = 0; k < 5; ++k)
-            if (coopui::PanelRowBtnAt(Wh, gap, 5, k).w < 12 * coopui::kPanelTextCharW) Fail("reset: a world button is narrower than RENAME WORLD at " + at);
+        for (int k = 0; k < 6; ++k)
+            if (coopui::PanelRowBtnAt(Wh, gap, 6, k).w < 12 * coopui::kPanelTextCharW)
+                Fail("reset: a world button is narrower than GAME OPTIONS at " + at + ": " + I(coopui::PanelRowBtnAt(Wh, gap, 6, k).w) + " px");
     }
     /* the driver: resetworld presses the button; resetcancel / resetok press the dialog's two only while they read CANCEL / RESET (the approved v3 confirm word) */
     const coopui::UiDriveName* rb = coopui::UiDriveFind("resetworld", coopui::kDriveButton);
@@ -5367,15 +5421,15 @@ void t_mmo2_overlay_roster()
     r[0].recChars.push_back("c");
     if (RosterResolve(&r, none, &rc) != 0 || r[0].apply != 1) Fail("mmo2: a new recruit passes");
     fixed.push_back("c");   /* c is in another squad of the save: the record would double him */
-    if (RosterResolve(&r, fixed, &rc) != 1 || r[0].apply || !r[0].duplicate || rc.duplicate != 1 || rc.conflict != 0) Fail("mmo2: a doubled person refuses (rosterDuplicate)");
-    r[0].apply = 1; r[0].duplicate = 0; r[0].recChars.clear(); r[0].recChars.push_back("a");   /* b moved to a squad the save does not have (or died) */
+    if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || r[0].dupSave != std::vector<std::string>(1, "c") || rc.dupSave != 1 || rc.conflict != 0) Fail("t1595: a doubled person refuses the newer record, or is not listed");
+    r[0].recChars.clear(); r[0].recChars.push_back("a");   /* b moved to a squad the save does not have (or died) */
     if (RosterResolve(&r, none, &rc) != 0 || !r[0].apply || r[0].conflict || rc.conflict != 0 || r[0].addBack.size() != 1 || r[0].addBack[0] != "b" || rc.addBack != 1)
         Fail("mmo2 (T-1062): a person in no squad with no left note is copied back and the record applies");
     r[0].recChars.push_back("b");
     fixed.clear(); fixed.push_back("b");   /* the save itself holds b twice */
-    if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || rc.duplicate != 0 || r[0].dupSave.size() != 1 || r[0].dupSave[0] != "b" || rc.dupSave != 1 || !r[0].addBack.empty())
+    if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || r[0].dupSave.size() != 1 || r[0].dupSave[0] != "b" || rc.dupSave != 1 || !r[0].addBack.empty())
         Fail("mmo2 (T-1062): a person the save already doubles keeps the record's copy and the record applies");
-    r[0].apply = 1; r[0].duplicate = 0; r[0].saveChars.clear();
+    r[0].saveChars.clear();
     if (RosterResolve(&r, none, &rc) != 0 || !r[0].apply || r[0].empty || rc.empty != 0) Fail("t1578 B1: a squad whose save version has no character (or is unreadable) is not laid over");
     {   /* T-1578 B1: the save has the squad (empty or unreadable there) and its record holds 'a', whom another squad of the save holds:
            'a' is stripped from that squad (T-802's road), then the record is laid - 'a' ends up only in the record's squad */
@@ -5388,7 +5442,7 @@ void t_mmo2_overlay_roster()
         RosterSquad y; y.key = "Y"; y.apply = 1; y.stripped = 1; y.saveChars = fq[0].chars; y.recChars.push_back("b");   /* Y's load copy without 'a' */
         q.push_back(y);
         RosterCounts qc;
-        if (RosterResolve(&q, std::vector<std::string>(), &qc) != 0 || !q[0].apply || !q[1].apply || qc.duplicate != 0 || qc.conflict != 0 || qc.empty != 0)
+        if (RosterResolve(&q, std::vector<std::string>(), &qc) != 0 || !q[0].apply || !q[1].apply || qc.conflict != 0 || qc.empty != 0)
             Fail("t1578 B1: after the strip the record is not laid");
         int holdsA = 0;
         for (size_t i = 0; i < q.size(); ++i) holdsA += (int)std::count(q[i].recChars.begin(), q[i].recChars.end(), std::string("a"));
@@ -5422,7 +5476,7 @@ void t_mmo2_overlay_roster()
                 Fail("t1578 re-check 2: an unsettled mover was copied back into a stripped copy");
         }
         /* T-1578 fold H1: the keeper refused after a drop -> the person stays in the older squad. B (seq 9) would keep p over A (seq 3),
-           but B is refused (z of its save version cannot be settled: noAdd); the next pass rebuilds A from its own list - p stays in A */
+           but B is refused (z of its save version cannot be copied back: noAdd); the next pass rebuilds A from its own list - p stays in A */
         {
             std::vector<RosterSquad> w(2);
             w[0].key = "A"; w[0].apply = 1; w[0].saveChars.push_back("a"); w[0].saveChars.push_back("p"); w[0].recChars = w[0].saveChars; w[0].seq = 3;
@@ -5433,8 +5487,7 @@ void t_mmo2_overlay_roster()
                 || std::count(w[0].recChars.begin(), w[0].recChars.end(), std::string("p")) != 1 || !w[0].addBack.empty())
                 Fail("t1578 fold H1: a person dropped for a keeper that was refused does not stay in the older squad");
         }
-        /* T-1578 fold M1: a late refusal re-runs the check with that record refused from the start (the older record's strip failed):
-           A loads its save version {a, p}; B's record would double p beyond the save - B is refused too; p loads once */
+        /* A is refused and loads its save version {a, p}; B's newer record holds p as well: B is laid all the same, p stands twice and is listed */
         {
             std::vector<RosterSquad> w(2);
             w[0].key = "A"; w[0].apply = 0; w[0].saveChars.push_back("a"); w[0].saveChars.push_back("p"); w[0].recChars = w[0].saveChars; w[0].seq = 3;
@@ -5448,7 +5501,7 @@ void t_mmo2_overlay_roster()
                 p += (int)std::count(v.begin(), v.end(), std::string("p"));
                 if (w[i].apply) p += (int)std::count(w[i].addBack.begin(), w[i].addBack.end(), std::string("p"));
             }
-            if (p != 1) Fail("t1578 fold M1: after a late refusal and the re-run a person loads twice or in no squad");
+            if (p != 2 || !w[1].apply || w[1].dupSave != std::vector<std::string>(1, "p")) Fail("t1595: a person of a refused squad's save version refuses the newer record that holds him, or is not listed");
         }
         /* T-1578 B1, a person two records hold (squads the save has): the later write (higher seq) keeps him, the older copy loses him */
         {
@@ -5458,7 +5511,7 @@ void t_mmo2_overlay_roster()
             RosterCounts wc;
             if (RosterResolve(&w, std::vector<std::string>(), &wc) != 0 || !w[0].apply || !w[1].apply || w[0].dropRec.size() != 1 || w[0].dropRec[0] != "p"
                 || std::count(w[0].recChars.begin(), w[0].recChars.end(), std::string("p")) != 0 || std::count(w[1].recChars.begin(), w[1].recChars.end(), std::string("p")) != 1
-                || !w[0].addBack.empty() || wc.duplicate != 0)
+                || !w[0].addBack.empty() || wc.dupSave != 0)
                 Fail("t1578 B1: of two records holding one person, the later write does not keep him alone");
             std::swap(w[0].seq, w[1].seq); w[0].recChars = w[0].saveChars; w[0].dropRec.clear(); w[1].recChars.clear(); w[1].recChars.push_back("b"); w[1].recChars.push_back("p"); w[1].dropRec.clear();
             if (RosterResolve(&w, std::vector<std::string>(), &wc) != 0 || w[1].dropRec.size() != 1 || w[0].dropRec.size() != 0) Fail("t1578 B1: the order is not the seq's");
@@ -5484,19 +5537,18 @@ void t_mmo2_overlay_roster()
     r[1].key = "Y"; r[1].apply = 1; r[1].saveChars.push_back("q"); r[1].recChars.push_back("z");
     if (RosterResolve(&r, none, &rc) != 0 || !r[0].apply || !r[1].apply || r[0].addBack.size() != 1 || r[0].addBack[0] != "a" || !r[1].addBack.empty())
         Fail("mmo2 (T-1062): a lost person is copied back - nothing refused");
-    /* one refusal at a time, to a fixed point: X doubles d (in another squad of the save) and is refused; X then loads its save
-       version, which holds m, and Y's record (which took m) would double him - refused next */
+    /* X holds d, whom another squad of the save holds too, and m moved from X to Y: both records are laid, d is listed, m stands once */
     r.assign(2, RosterSquad());
     r[0].key = "X"; r[0].apply = 1; r[0].saveChars.push_back("a"); r[0].saveChars.push_back("m"); r[0].recChars.push_back("a"); r[0].recChars.push_back("d");
     r[1].key = "Y"; r[1].apply = 1; r[1].saveChars.push_back("y"); r[1].recChars.push_back("y"); r[1].recChars.push_back("m");
     fixed.clear(); fixed.push_back("d");
-    if (RosterResolve(&r, fixed, &rc) != 2 || r[0].apply || r[1].apply || !r[0].duplicate || !r[1].duplicate || rc.duplicate != 2)
-        Fail("mmo2: one refusal at a time, to a fixed point");
+    if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || !r[1].apply || r[0].dupSave != std::vector<std::string>(1, "d") || !r[0].addBack.empty() || !r[1].dupSave.empty())
+        Fail("t1595: one doubled person takes his squad's record and the record of another squad with him");
 }
 
 /* T-802: one character out of a squad file, and the roster check's moved-after-the-save outcome (src/common/ownrec.h
    GdcSpans, GdcStripChar, RosterFindMoves, RosterResolve). */
-std::vector<std::string> T802V(const char* a, const char* b = 0, const char* c = 0)
+std::vector<std::string> T802V(const char* a, const char* b /* = 0 */, const char* c /* = 0 */)
 {
     std::vector<std::string> v;
     if (a) v.push_back(a);
@@ -5633,13 +5685,13 @@ void t_t802_moved_after_save()
     if (mv.size() != 1 || mv[0].cand != 0 || mv[0].from != 1 || mv[0].who != "r") Fail("t802: r moved from D into X");
     RosterCounts rc;
     std::vector<RosterSquad> today = r;
-    if (RosterResolve(&today, T802V("e", "r", "q"), &rc) != 1 || today[0].apply || !today[0].duplicate) Fail("t802: without the strip X is refused as before");
+    if (RosterResolve(&today, T802V("e", "r", "q"), &rc) != 0 || !today[0].apply || today[0].dupSave != T802V("r")) Fail("t1595: without the strip X's newer record is not laid, or r is not listed");
     RosterSquad d;
     d.key = "D"; d.apply = 1; d.stripped = 1; d.saveChars = T802V("r", "q"); d.recChars = T802V("q"); d.movedIn = T802V("r");
     r[0].movedIn = T802V("r"); r[0].movedFrom = T802V("D");
     r.push_back(d);
     const std::vector<std::string> fixed = T802V("e");
-    if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || !r[1].apply || rc.moved != 1 || rc.stripped != 1 || rc.duplicate != 0 || rc.conflict != 0)
+    if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || !r[1].apply || rc.moved != 1 || rc.stripped != 1 || rc.dupSave != 0 || rc.conflict != 0)
         Fail("t802: the record and the stripped squad are both applied (moved after the save)");
     else
     {
@@ -5648,17 +5700,17 @@ void t_t802_moved_after_save()
         for (size_t i = 0; i < r.size(); ++i) for (size_t k = 0; k < r[i].recChars.size(); ++k) ++n[r[i].recChars[k]];
         if (n.size() != 4 || n["a"] != 1 || n["r"] != 1 || n["q"] != 1 || n["e"] != 1) Fail("t802: nobody doubled, nobody lost");
     }
-    r[0].saveChars = T802V("a", "?X.platoon#1");   /* X refused for its own reason (a person with no hand lost - never copied back): the stripped squad goes with it */
+    r[0].saveChars = T802V("a", "?X.platoon#1");   /* X refused for its own reason (a person with no hand, whom nothing can copy back): the stripped squad goes with it */
     if (RosterResolve(&r, fixed, &rc) != 2 || r[0].apply || r[1].apply || rc.moved != 0 || rc.stripped != 0) Fail("t802: no strip stands without the record that took the person");
-    /* a person truly in two candidates' records: no move, still refused */
+    /* a person in two candidates' records: the newer one takes him (equal numbers: the key that sorts first), the other loses him */
     std::vector<RosterSquad> s2(2);
     s2[0].key = "X"; s2[0].apply = 1; s2[0].saveChars = T802V("a"); s2[0].recChars = T802V("a", "r");
     s2[1].key = "Y"; s2[1].apply = 1; s2[1].saveChars = T802V("y"); s2[1].recChars = T802V("y", "r");
     std::vector<RosterFixedSquad> fd(1);
     fd[0].key = "D"; fd[0].chars = T802V("r");
     RosterFindMoves(s2, fd, &mv);
-    if (!mv.empty()) Fail("t802: a person in two records is not a move");
-    if (RosterResolve(&s2, T802V("r"), &rc) != 2 || s2[0].apply || s2[1].apply) Fail("t802: a person in two records is still refused");
+    if (mv.size() != 1 || mv[0].cand != 0 || mv[0].from != 0) Fail("t1595: a person in two records is not moved into the newer one");
+    if (RosterResolve(&s2, T802V(0), &rc) != 0 || !s2[0].apply || !s2[1].apply || s2[1].dropRec != T802V("r") || !s2[0].dropRec.empty() || rc.dupSave != 0) Fail("t1595: a person in two records of one number does not end in one squad");
     /* in the candidate's own save version, in two squads of the save, or with no hand: no move */
     std::vector<RosterSquad> s1(1);
     s1[0].key = "X"; s1[0].apply = 1; s1[0].saveChars = T802V("a", "r"); s1[0].recChars = T802V("a", "r");
@@ -5773,17 +5825,19 @@ void t_t1062_settle_per_person()
        copy is left where it is (a serial + type match is not proven the same person) */
     r.assign(1, RosterSquad());
     r[0].key = "X"; r[0].apply = 1; r[0].saveChars = T802V("a", "b"); r[0].recChars = T802V("a", "b");
-    if (RosterResolve(&r, T802V("b", "q"), &rc, &left) != 0 || !r[0].apply || r[0].dupSave != T802V("b") || rc.dupSave != 1 || rc.duplicate != 0)
+    if (RosterResolve(&r, T802V("b", "q"), &rc, &left) != 0 || !r[0].apply || r[0].dupSave != T802V("b") || rc.dupSave != 1)
         Fail("t1062: a doubling the save holds - the record applies, nobody stripped");
-    /* a doubling the load would make (b joined X after the save and is still in another squad, no strip made) still refuses */
+    /* a doubling the load would make (b joined X after the save and is still in another squad, no strip made): the record is laid, b listed */
     r[0].saveChars = T802V("a");
-    if (RosterResolve(&r, T802V("b", "q"), &rc, &left) != 1 || r[0].apply || !r[0].duplicate || rc.duplicate != 1)
-        Fail("t1062: a doubling the load would make still refuses (never more copies than the save alone)");
-    /* not settled - refuses as before: a lost person with no hand, and one whose copy-back could not be made */
-    r[0].apply = 1; r[0].duplicate = 0; r[0].saveChars = T802V("a", "?X.platoon#1"); r[0].recChars = T802V("a");
-    if (RosterResolve(&r, T802V(0), &rc) != 1 || r[0].apply || !r[0].conflict) Fail("t1062: a lost person with no hand refuses as before");
-    r[0].apply = 1; r[0].conflict = 0; r[0].saveChars = T802V("a", "b"); r[0].noAdd = T802V("b");
-    if (RosterResolve(&r, T802V(0), &rc) != 1 || r[0].apply || !r[0].conflict || !r[0].addBack.empty()) Fail("t1062: a copy-back that could not be made refuses as before");
+    if (RosterResolve(&r, T802V("b", "q"), &rc, &left) != 0 || !r[0].apply || r[0].dupSave != T802V("b"))
+        Fail("t1595: a doubling the load would make refuses the newer record");
+    /* a person with no hand whom the record does not have, and one whose copy-back could not be made: nobody is lost - the squad is refused */
+    r[0].saveChars = T802V("a", "?X.platoon#1"); r[0].recChars = T802V("a");
+    if (RosterResolve(&r, T802V(0), &rc) != 1 || r[0].apply || !r[0].conflict || r[0].refusedFor != T802V("?X.platoon#1")) Fail("t1595: a person with no hand is left out of the load");
+    r[0].apply = 1; r[0].conflict = 0; r[0].saveChars = T802V("a", "b", "c"); r[0].noAdd = T802V("b");
+    if (RosterResolve(&r, T802V(0), &rc) != 1 || r[0].apply || !r[0].conflict || r[0].refusedFor != T802V("b")) Fail("t1595: a person whose copy-back could not be made is left out of the load");
+    r[0].apply = 1; r[0].conflict = 0;
+    if (RosterResolve(&r, T802V("b"), &rc) != 0 || !r[0].apply || r[0].addBack != T802V("c")) Fail("t1595: a failed copy-back refuses the squad though the person stands elsewhere");
     /* the copy-back: A back into the record's copy without him, from the save's file */
     const std::string A = HandId(11, 1), B = HandId(22, 1);
     std::vector<char> two = T802Squad(true, true, -1, false, true), onlyB, back, out;
@@ -6054,7 +6108,7 @@ void t_t802_fold2_strip_rules()
     a.who = "q";
     PendStripAdd(&v, a);
     if (!PendStripDropOne(&v, "D", "p") || v.size() != 1 || v[0].who != "q" || PendStripDropOne(&v, "D", "p")) Fail("t802 fold 2: one entry dropped, once");
-    /* a full list refuses the move (its record is refused as before), counted by the caller */
+    /* a full list refuses the move (he stays in his old squad too, the record that took him is laid), counted by the caller */
     v.clear();
     for (size_t i = 0; i < kPendStripCap; ++i)
     {
@@ -6258,11 +6312,12 @@ void t_t823_restore_roster()
     r.assign(2, RosterSquad());
     r[0].key = "C"; r[0].apply = 1; r[0].saveChars = T802V("c"); r[0].recChars = T802V("c", "b");
     r[1].key = "B"; r[1].apply = 1; r[1].restore = 1; r[1].recChars = T802V("b");
+    r[0].seq = 9; r[1].seq = 3;
     std::vector<RosterSquad> r2(r);
     std::swap(r2[0], r2[1]);
-    if (RosterResolve(&r, T802V("e"), &rc) != 1 || !r[0].apply || r[1].apply || !r[1].duplicate || rc.restored != 0)
+    if (RosterResolve(&r, T802V("e"), &rc) != 1 || !r[0].apply || r[1].apply || !r[1].empty || rc.restored != 0)
         Fail("t823 roster: a stale restore candidate is refused before the squad of the save");
-    if (RosterResolve(&r2, T802V("e"), &rc) != 1 || !r2[1].apply || r2[0].apply || !r2[0].duplicate)
+    if (RosterResolve(&r2, T802V("e"), &rc) != 1 || !r2[1].apply || r2[0].apply || !r2[0].empty)
         Fail("t823 roster: the stale restore candidate is refused whatever the order");
     /* without restore candidates the outcome is today's, case by case */
     r.assign(2, RosterSquad());
@@ -9664,4 +9719,132 @@ static void T1533rWiring()
 void t_t1533g_review_folds() { T1533rNoBlockDrop(); T1533rCatchUp(); T1533rRecordIds(); T1533rCarryTwoHolders(); T1533rGoneNotes(); T1533rSeatFloors(); T1533rWiring();
                               T1533rHolderChange(); T1533rSeatStart(); T1533rRecheckWiring(); T1533rCarryRecId(); }   /* re-check 2026-12-05 */
 
+/* ---- T-1302: a name with spaces typed without quotes (admintool.h ParseName, NameEnding) ---- */
+namespace {
+/* `rest` read with `ending` gives this pick, name, player and what follows */
+void NameReads(const char* rest, int ending, int pick, const char* name, const char* player, const char* after)
+{
+    admintool::Name n; std::string a;
+    const int r = admintool::ParseName(rest, &n, &a, ending);
+    if (r != admintool::kNameOk || n.pick != pick || n.name != name || n.player != player || a != after)
+        Fail(std::string("t1302 rule: [") + rest + "] read as [" + n.name + "] of [" + n.player + "] then [" + a + "]");
+}
+/* `line` goes up: this target, extra and flags */
+struct NameSent
+{
+    std::string target, extra; unsigned flags; float x, z; std::vector<std::string> lines;
+    NameSent() : flags(0), x(0.0f), z(0.0f) {}
+    bool Is(bool sent, const char* t, const char* e, unsigned f) const { return sent && target == t && extra == e && flags == f; }
+};
+}   /* namespace */
+void t_t1302_name_rule()
+{
+    using namespace admintool;
+    /* no ending: every word */
+    NameReads("Old Tam", kNameEndNone, kPickAny, "Old Tam", "", "");
+    NameReads("  Old Man Tam  ", kNameEndNone, kPickAny, "Old Man Tam", "", "");
+    NameReads("@Big Al", kNameEndNone, kPickPlayer, "Big Al", "", "");
+    NameReads("#Old Tam", kNameEndNone, kPickChar, "Old Tam", "", "");
+    NameReads("#Old Tam@Ana Bell", kNameEndNone, kPickChar, "Old Tam", "Ana Bell", "");
+    NameReads("#\"Old Tam\"@Ana Bell", kNameEndNone, kPickChar, "Old Tam", "Ana Bell", "");
+    NameReads("#Old Tam@\"Ana Bell\"", kNameEndNone, kPickChar, "Old Tam", "Ana Bell", "");
+    NameReads("Old Tam@Ana Bell", kNameEndNone, kPickAny, "Old Tam@Ana Bell", "", "");
+    /* the inner spaces stay as typed, as in quotes: SameName tells one space from two */
+    NameReads("Old  Tam", kNameEndNone, kPickAny, "Old  Tam", "", "");
+    NameReads("\"Old  Tam\"", kNameEndNone, kPickAny, "Old  Tam", "", "");
+    if (SameName("Old  Tam", "Old Tam") || !SameName("old tam", "Old Tam")) Fail("t1302 rule: SameName's spaces");
+    /* on / off */
+    NameReads("Old Tam on", kNameEndOnOff, kPickAny, "Old Tam", "", "on");
+    NameReads("Old Man Tam   OFF", kNameEndOnOff, kPickAny, "Old Man Tam", "", "OFF");
+    NameReads("Walk on off", kNameEndOnOff, kPickAny, "Walk on", "", "off");
+    NameReads("\"Walk on\" off", kNameEndOnOff, kPickAny, "Walk on", "", "off");
+    NameReads("#Old Tam@Ana Bell off", kNameEndOnOff, kPickChar, "Old Tam", "Ana Bell", "off");
+    NameReads("on", kNameEndOnOff, kPickAny, "on", "", "");
+    NameReads("Old Tam", kNameEndOnOff, kPickAny, "Old", "", "Tam");
+    /* two numbers */
+    NameReads("Old Tam -12450, 3210", kNameEndNumbers, kPickAny, "Old Tam", "", "-12450, 3210");
+    NameReads("Guard 2 5 6", kNameEndNumbers, kPickAny, "Guard 2", "", "5 6");
+    NameReads("Old Tam 5", kNameEndNumbers, kPickAny, "Old", "", "Tam 5");
+    NameReads("5 6", kNameEndNumbers, kPickAny, "5", "", "6");
+    /* a jail spot */
+    NameReads("Old Tam ASH", kNameEndJailSpot, kPickAny, "Old Tam", "", "ASH");
+    NameReads("Ash Walker", kNameEndJailSpot, kPickAny, "Ash Walker", "", "");
+    NameReads("ash", kNameEndJailSpot, kPickAny, "ash", "", "");
+    NameReads("@Fog Acid fog", kNameEndJailSpot, kPickPlayer, "Fog Acid", "", "fog");
+    /* the length limit counts the whole name */
+    Name n; std::string a;
+    const std::string n32 = std::string(15, 'a') + " " + std::string(16, 'b');
+    if (ParseName(n32, &n, &a) != kNameOk || n.name != n32 || ParseName(n32 + "b", &n, &a) != kNameTooLong) Fail("t1302 rule: 32 characters with a space");
+    if (ParseName(n32 + " on", &n, &a, kNameEndOnOff) != kNameOk || n.name != n32 || ParseName("#Old Tam@" + n32 + "b", &n, &a) != kNameTooLong) Fail("t1302 rule: the ending does not count, the player's name does");
+    /* no name */
+    if (ParseName("@ Big Al", &n, &a) != kNameNone || ParseName("# Old Tam", &n, &a) != kNameNone || ParseName("#Old Tam@", &n, &a) != kNameNone
+        || ParseName("#Old Tam@ Ana", &n, &a) != kNameNone || ParseName("#Old Tam@ on", &n, &a, kNameEndOnOff) != kNameNone || ParseName("   ", &n, &a, kNameEndNumbers) != kNameNone) Fail("t1302 rule: an empty name was taken");
+}
+void t_t1302_name_commands()
+{
+    using namespace admincmd;
+    NameSent s;
+    if (!s.Is(adminwords::WhereTyped("/where Ana Bell", &s.target, &s.flags, &s.lines), "Ana Bell", "", 0u)) Fail("t1302: /where, two words");
+    if (!s.Is(adminwords::WhereTyped("/where @Ana Bell Lee", &s.target, &s.flags, &s.lines), "Ana Bell Lee", "", kFlagPickPlayer)) Fail("t1302: /where @, three words");
+    const int heal[3] = { kVerbMedic, kVerbHeal, kVerbRestore };
+    for (int i = 0; i < 3; ++i)
+    {
+        const std::string w = VerbName(heal[i]);
+        if (!s.Is(adminwords::HealTyped(w + " Old Tam", heal[i], &s.target, &s.flags, &s.extra, &s.lines), "Old Tam", "", 0u)) Fail("t1302: " + w + ", two words");
+        if (!s.Is(adminwords::HealTyped(w + " Old Man Tam", heal[i], &s.target, &s.flags, &s.extra, &s.lines), "Old Man Tam", "", 0u)) Fail("t1302: " + w + ", three words");
+        if (!s.Is(adminwords::HealTyped(w + " all Ana Bell", heal[i], &s.target, &s.flags, &s.extra, &s.lines), "Ana Bell", "", kFlagAll)) Fail("t1302: " + w + " all, two words");
+        if (!s.Is(adminwords::HealTyped(w + " #Old Tam@Ana Bell", heal[i], &s.target, &s.flags, &s.extra, &s.lines), "Old Tam", "Ana Bell", kFlagPickChar)) Fail("t1302: " + w + " #name@player");
+    }
+    const int go[2] = { kVerbBring, kVerbGoto };
+    for (int i = 0; i < 2; ++i)
+    {
+        const std::string w = VerbName(go[i]);
+        if (!s.Is(adminwords::MoveTyped(w + " Old Tam", go[i], &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines), "Old Tam", "", 0u)) Fail("t1302: " + w + ", two words");
+        if (!s.Is(adminwords::MoveTyped(w + " @Old Man Tam", go[i], &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines), "Old Man Tam", "", kFlagPickPlayer)) Fail("t1302: " + w + " @, three words");
+        if (!s.Is(adminwords::MoveTyped(w + " Ruk 5 6", go[i], &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines), "Ruk 5 6", "", 0u)) Fail("t1302: " + w + " has no numbers of its own");
+    }
+    if (!s.Is(adminwords::MoveTyped("/tp Old Tam -12450, 3210", kVerbTp, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines), "Old Tam", "", 0u) || s.x != -12450.0f || s.z != 3210.0f) Fail("t1302: /tp, two words");
+    if (!s.Is(adminwords::MoveTyped("/tp #Old Man Tam@Ana Bell 40210.5 -8890", kVerbTp, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines), "Old Man Tam", "Ana Bell", kFlagPickChar) || s.x != 40210.5f || s.z != -8890.0f) Fail("t1302: /tp #name@player, three words");
+    if (!s.Is(adminwords::ReviveTyped("/revive Old Tam", &s.target, &s.flags, &s.extra, &s.lines), "Old Tam", "", 0u)) Fail("t1302: /revive, two words");
+    if (!s.Is(adminwords::ReviveTyped("/revive #Old Man Tam@Ana Bell", &s.target, &s.flags, &s.extra, &s.lines), "Old Man Tam", "Ana Bell", kFlagPickChar)) Fail("t1302: /revive #name@player, three words");
+    if (!s.Is(adminwords::GodTyped("/god Old Tam ON", &s.target, &s.flags, &s.extra, &s.lines), "Old Tam", "", kFlagGodOn)) Fail("t1302: /god on, two words");
+    if (!s.Is(adminwords::GodTyped("/god @Old Man Tam off", &s.target, &s.flags, &s.extra, &s.lines), "Old Man Tam", "", kFlagPickPlayer)) Fail("t1302: /god @ off, three words");
+    if (!s.Is(adminwords::GodTyped("/god \"Walk on\" off", &s.target, &s.flags, &s.extra, &s.lines), "Walk on", "", 0u)) Fail("t1302: /god of a quoted name that ends in on");
+    /* /jail: *extra stands for the spot */
+    if (adminwords::JailTyped("/jail Ana Bell", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailSend || !s.Is(true, "Ana Bell", "", 0u)) Fail("t1302: /jail, two words");
+    if (adminwords::JailTyped("/jail @Ana Bell Lee ASH", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailSend || !s.Is(true, "Ana Bell Lee", "ash", kFlagPickPlayer)) Fail("t1302: /jail @, three words and a spot");
+    if (adminwords::JailTyped("/jail Ash Walker", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailSend || !s.Is(true, "Ash Walker", "", 0u)) Fail("t1302: /jail of a name that starts with a spot's word");
+    if (adminwords::JailTyped("/jail \"Old Fog\"", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailSend || !s.Is(true, "Old Fog", "", 0u)) Fail("t1302: /jail of a quoted name that ends in a spot's word");
+    if (adminwords::JailTyped("/jail Ana swamp", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailSend || !s.Is(true, "Ana swamp", "", 0u)) Fail("t1302: /jail, a last word that is no spot is the name's");
+    /* /kick and /unban take every word; /ban's words after the first are its reason */
+    Cmd c;
+    if (Parse("/kick Ana Bell Lee", &c) != kParseOk || c.verb != kVerbKick || c.target != "Ana Bell Lee" || !c.extra.empty()) Fail("t1302: /kick, three words");
+    if (Parse("/unban  Big Al ", &c) != kParseOk || c.verb != kVerbUnban || c.target != "Big Al" || !c.extra.empty()) Fail("t1302: /unban, two words");
+    if (Parse("/ban Bob griefing the bar", &c) != kParseOk || c.verb != kVerbBan || c.target != "Bob" || c.extra != "griefing the bar") Fail("t1302: /ban's reason");
+    if (Parse("/kick \"Big Al\"", &c) != kParseOk || c.target != "Big Al" || Parse("/unban \"Big Al\" now", &c) != kParseExtra) Fail("t1302: /kick and /unban, quoted");
+}
+void t_t1302_name_refusals()
+{
+    using namespace admincmd;
+    NameSent s;
+    const std::string noClose = "The name's closing quote is missing.", tooLong = "That name is too long (32 characters at most).";
+    const std::string longName = std::string(16, 'a') + " " + std::string(16, 'b');
+    /* too long, a missing closing quote: the mistake, then the usage line */
+    if (adminwords::WhereTyped("/where " + longName, &s.target, &s.flags, &s.lines) || s.lines.size() != 2 || s.lines[0] != tooLong || s.lines[1] != adminwords::WhereUsageLine()) Fail("t1302 refused: a long name");
+    if (adminwords::GodTyped("/god " + longName + " on", &s.target, &s.flags, &s.extra, &s.lines) || s.lines.size() != 2 || s.lines[0] != tooLong || s.lines[1] != adminwords::GodUsageLine()) Fail("t1302 refused: a long name before on");
+    if (adminwords::MoveTyped("/tp \"Old Tam 5 6", kVerbTp, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines) || s.lines.size() != 2 || s.lines[0] != noClose || s.lines[1] != adminwords::MoveUsageLine(kVerbTp)) Fail("t1302 refused: /tp with an open quote");
+    if (adminwords::JailTyped("/jail \"Ana Bell ash", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailAnswered || s.lines.size() != 2 || s.lines[0] != noClose) Fail("t1302 refused: /jail with an open quote");
+    /* the ending the command needs is missing: the usage line alone, however many words were typed */
+    if (adminwords::GodTyped("/god Old Tam", &s.target, &s.flags, &s.extra, &s.lines) || s.lines.size() != 1 || s.lines[0] != adminwords::GodUsageLine()) Fail("t1302 refused: /god with no on / off");
+    if (adminwords::GodTyped("/god " + longName, &s.target, &s.flags, &s.extra, &s.lines) || s.lines.size() != 1) Fail("t1302 refused: /god with no on / off after many words");
+    if (adminwords::GodTyped("/god on", &s.target, &s.flags, &s.extra, &s.lines) || s.lines.size() != 1) Fail("t1302 refused: /god on alone");
+    if (adminwords::MoveTyped("/tp Old Tam 5", kVerbTp, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines) || s.lines.size() != 1 || s.lines[0] != adminwords::MoveUsageLine(kVerbTp)) Fail("t1302 refused: /tp with one number");
+    if (adminwords::MoveTyped("/tp Old Tam 5 6,", kVerbTp, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines) || adminwords::MoveTyped("/tp 5 6", kVerbTp, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines)) Fail("t1302 refused: /tp with a comma at the end, or with no name");
+    /* empty names, and the picks a command does not take */
+    if (adminwords::MoveTyped("/bring \"\"", kVerbBring, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines) || adminwords::MoveTyped("/goto @", kVerbGoto, &s.target, &s.flags, &s.extra, &s.x, &s.z, &s.lines) || s.lines.size() != 1) Fail("t1302 refused: an empty name");
+    if (adminwords::WhereTyped("/where #Old Tam", &s.target, &s.flags, &s.lines) || adminwords::ReviveTyped("/revive @Ana Bell", &s.target, &s.flags, &s.extra, &s.lines)
+        || adminwords::HealTyped("/heal all #Old Tam", kVerbHeal, &s.target, &s.flags, &s.extra, &s.lines) || adminwords::JailTyped("/jail #Old Tam ash", &s.target, &s.flags, &s.extra, &s.lines) != adminwords::kJailAnswered) Fail("t1302 refused: a pick the command does not take");
+    Cmd c;
+    if (Parse("/kick \"\"", &c) != kParseNeedsName || Parse("/unban   ", &c) != kParseNeedsName || Parse("/stop now", &c) != kParseExtra) Fail("t1302 refused: /kick, /unban and /stop");
+}
 }   /* namespace suite */

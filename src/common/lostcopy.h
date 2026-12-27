@@ -327,12 +327,14 @@ inline void LostLookApply(LostRow* r, int loadedHere, int action, int sent, int 
 inline int LostNoRoadFirst(const LostRow& r) { return r.noRoad ? 0 : 1; }
 /* A copy that has stayed back is trusted again: after kLostHereMovesReset MOVEs of its owner seen while it is HERE (the owner's
    own stream, not a clock), the visit's count and its came-back mark start again, so a real loss much later in the same stay is
-   asked for. Answers 1 when the count was reset. */
+   asked for. n: the MOVEs this one stands for (somebody who stands still is reported once a second, followplay::ReportsLeftOut).
+   Answers 1 when the count was reset. */
 const int kLostHereMovesReset = 600;
-inline int LostHereMoveSeen(LostRow* r)
+inline int LostHereMoveSeen(LostRow* r, int n = 1)
 {
-    if (r == 0 || r->state != kLcHere) return 0;
-    if (++r->hereMoves < kLostHereMovesReset) return 0;
+    if (r == 0 || r->state != kLcHere || n < 1) return 0;
+    r->hereMoves += n;
+    if (r->hereMoves < kLostHereMovesReset) return 0;
     r->hereMoves = 0; r->asksThisVisit = 0; r->noRoad = 0; r->backThisVisit = 0;
     return 1;
 }

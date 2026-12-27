@@ -407,14 +407,16 @@ inline std::string WorldTxtEarlierLine(const std::vector<std::string>& ids, long
     return "earlier\t" + list + "\t" + b + "\t" + (keptBuildings ? "kept-buildings" : "reset-buildings") + "\n";
 }
 /* THE KEEP CHOICE AND TIME OF EACH EARLIER ID: world.txt line 4, written beside line 3 by every reset:
-     resets<TAB><reset, unix seconds>:<kept|reset>,...
-   one entry per id of line 3, in its order: the reset that replaced that id - its time and whether it kept the players' buildings.
+     resets<TAB><reset, unix seconds>:<kept|reset|wentback>,...
+   one entry per id of line 3, in its order: the reset that replaced that id - its time and whether it kept the players' buildings;
+   "wentback" = no reset: the host loaded an earlier save of the world, which stands as it was saved, buildings and all (kept is true too),
+   and the time is the one that SAVE was made at, not the time of the load.
    A world.txt with line 3 and no line 4 this build can read gives each id "not kept" and time 0, but the last id: line 3's own time and
    choice are that id's reset. */
 struct WorldResetEntry
 {
-    std::string id; bool kept; long long at;
-    WorldResetEntry() : kept(false), at(0) {}
+    std::string id; bool kept, wentBack; long long at;
+    WorldResetEntry() : kept(false), wentBack(false), at(0) {}
 };
 /* Line n (0 = line 1) without its CR/LF. False = the text has no such line. */
 inline bool WorldTxtLineAt(const std::string& text, int n, std::string* line)
@@ -446,8 +448,8 @@ inline bool WorldTxtParseResets(const std::string& text, size_t count, std::vect
         const std::string::size_type colon = one.find(':');
         if (colon == std::string::npos || got.size() >= kWorldEarlierIdsMax) return false;
         const std::string when = one.substr(0, colon), how = one.substr(colon + 1);
-        if (when.empty() || when.size() > 18 || when.find_first_not_of("0123456789") != std::string::npos || (how != "kept" && how != "reset")) return false;
-        WorldResetEntry e; e.at = WorldDecimal(when); e.kept = (how == "kept");
+        if (when.empty() || when.size() > 18 || when.find_first_not_of("0123456789") != std::string::npos || (how != "kept" && how != "reset" && how != "wentback")) return false;
+        WorldResetEntry e; e.at = WorldDecimal(when); e.wentBack = (how == "wentback"); e.kept = (how == "kept" || e.wentBack);
         got.push_back(e);
         if (c == std::string::npos) break;
         from = c + 1;
@@ -462,7 +464,7 @@ inline std::string WorldTxtResetsLine(const std::vector<WorldResetEntry>& e)
     for (size_t i = 0; i < e.size(); ++i)
     {
         char b[32]; std::sprintf(b, "%lld", e[i].at < 0 ? 0LL : e[i].at);
-        s += (i == 0 ? std::string() : std::string(",")) + b + ":" + (e[i].kept ? "kept" : "reset");
+        s += (i == 0 ? std::string() : std::string(",")) + b + ":" + (e[i].wentBack ? "wentback" : e[i].kept ? "kept" : "reset");
     }
     return s + "\n";
 }
@@ -477,13 +479,38 @@ inline bool WorldTxtParseHistory(const std::string& text, std::vector<WorldReset
     for (size_t i = 0; i < ids.size(); ++i)
     {
         e[i].id = ids[i];
-        if (four) { e[i].kept = l4[i].kept; e[i].at = l4[i].at; }
+        if (four) { e[i].kept = l4[i].kept; e[i].wentBack = l4[i].wentBack; e[i].at = l4[i].at; }
         else if (i + 1 == ids.size()) { e[i].kept = kept3; e[i].at = at3; }
     }
     if (out != 0) *out = e;
     return true;
 }
-/* Is id one of the ids this world had before a reset (line 3)? */
+/* DID THE WORLD GO BACK SINCE savedId WAS ITS ID? list = its earlier ids, oldest first (WorldTxtParseHistory, or the WELCOME's rows). 1 = a
+   step from savedId onward to the id the world has now was the load of an earlier save, so what was saved under savedId may hold what the
+   world no longer knows. 0 = none was, or savedId is not in the list (the id the world has now, or another world's). */
+inline int WorldIdWentBack(const std::vector<WorldResetEntry>& list, const std::string& savedId)
+{
+    bool from = false;
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (!savedId.empty() && list[i].id == savedId) from = true;
+        if (from && list[i].wentBack) return 1;
+    }
+    return 0;
+}
+/* The time the save the world went back to was made (UTC, unix seconds), for a player whose own save carries savedId: the LAST load after it, as
+   that is the save the world stands on. 0 = the world did not go back since savedId. */
+inline long long WorldWentBackAt(const std::vector<WorldResetEntry>& list, const std::string& savedId)
+{
+    bool from = false; long long at = 0;
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (!savedId.empty() && list[i].id == savedId) from = true;
+        if (from && list[i].wentBack) at = list[i].at;
+    }
+    return at;
+}
+/* Is id one of the ids this world had before a reset or a load (line 3)? */
 inline bool WorldIdIsEarlier(const std::string& text, const std::string& id)
 {
     std::vector<std::string> ids;
@@ -500,8 +527,8 @@ inline const char* ResetTxtVerdictName(int v)
     return v == kResetTxtOk ? "ok" : v == kResetTxtUnreadable ? "world.txt unreadable" : v == kResetTxtBadNewId ? "the new id is not an id"
          : v == kResetTxtSameId ? "the new id is one the world has had" : "?";
 }
-inline int WorldTxtAfterReset(const std::string& text, const std::string& newId, long long resetUnix, bool keptBuildings, std::string* out,
-                              std::string* oldId)
+inline int WorldTxtAfterStep(const std::string& text, const std::string& newId, long long resetUnix, bool keptBuildings, bool wentBack, std::string* out,
+                             std::string* oldId)
 {
     if (!WorldTxtParse(text, 0, 0)) return kResetTxtUnreadable;
     if (!WorldIdOk(newId)) return kResetTxtBadNewId;
@@ -514,7 +541,7 @@ inline int WorldTxtAfterReset(const std::string& text, const std::string& newId,
     if (!cur.empty() && std::find(ids.begin(), ids.end(), cur) == ids.end())
     {
         ids.push_back(cur);
-        WorldResetEntry e; e.id = cur; e.kept = keptBuildings; e.at = resetUnix < 0 ? 0 : resetUnix;   /* this reset replaces cur */
+        WorldResetEntry e; e.id = cur; e.kept = keptBuildings; e.wentBack = wentBack; e.at = resetUnix < 0 ? 0 : resetUnix;   /* this step replaces cur */
         hist.push_back(e);
     }
     if (newId == cur || std::find(ids.begin(), ids.end(), newId) != ids.end()) return kResetTxtSameId;
@@ -524,6 +551,18 @@ inline int WorldTxtAfterReset(const std::string& text, const std::string& newId,
         *out = text.substr(0, text.find_first_of("\r\n")) + "\n" + WorldTxtIdLine(newId, false)
              + (ids.empty() ? std::string() : WorldTxtEarlierLine(ids, resetUnix, keptBuildings) + WorldTxtResetsLine(hist));
     return kResetTxtOk;
+}
+inline int WorldTxtAfterReset(const std::string& text, const std::string& newId, long long resetUnix, bool keptBuildings, std::string* out,
+                              std::string* oldId)
+{
+    return WorldTxtAfterStep(text, newId, resetUnix, keptBuildings, false, out, oldId);
+}
+/* WORLD.TXT AFTER AN EARLIER SAVE WAS LOADED: as after a reset, text = the world's own world.txt (never the save's: the ids it had since the
+   save stay listed), the step marked "wentback" with saveUnix, the time the loaded save was made. A world whose line 2 holds no id is refused (kResetTxtUnreadable). */
+inline int WorldTxtAfterWentBack(const std::string& text, const std::string& newId, long long saveUnix, std::string* out, std::string* oldId)
+{
+    if (!WorldTxtParseId(text, 0, 0)) return kResetTxtUnreadable;
+    return WorldTxtAfterStep(text, newId, saveUnix, true, true, out, oldId);
 }
 /* A line 3 that is there but is not a list of earlier ids WorldTxtParseEarlier can read: WorldTxtAfterReset drops it and starts the
    list again from the current id, so the reset says so. *line = that line, its CR/LF off. An empty or absent line 3 is not one. */
@@ -559,13 +598,16 @@ inline std::string WorldTxtRenamed(const std::string& text, const std::string& n
    renamed): a world folder whose world.txt names a world that is not this folder while no folder for that name is there (folders =
    every folder in the worlds top, as listed). Never a reset's or an import's own folder - <world>.resetting, <world>.importing,
    <world>.before-import-<time> (worldreset::kResetStagingSuffix, worldkeep) - nor a folder with a reset stage beside it (the reset's own
-   half-way, which ResetFinishStaging finishes). *newName = the name its world.txt holds: --rename-world on this folder finishes it. */
+   half-way, which ResetFinishStaging finishes). *newName = the name its world.txt holds: --rename-world on this folder finishes it. A
+   world moved away by a load that stopped between its two renames is found too: the same command finishes that load. */
 inline bool WorldRenameUnfinished(const std::string& folder, const std::string& worldTxt, const std::vector<std::string>& folders,
                                   std::string* newName)
 {
     std::string name;
     if (!WorldTxtParse(worldTxt, &name, 0) || !WorldNameOk(folder, 0) || WorldNamesCollide(name, folder)) return false;
     const std::string lf = coopcfg::CfgLower(folder), want = WorldFolderName(name);
+    const std::string loading = want + ".loading";   /* worldsave::kLoadingSuffix, a save of that world being loaded; another world may be called so */
+    if (lf == loading || lf.compare(0, loading.size() + 1, loading + "-") == 0) return false;
     const char* const stages[2] = { ".resetting", ".importing" };
     for (int k = 0; k < 2; ++k)
     {
