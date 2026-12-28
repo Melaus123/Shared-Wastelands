@@ -32,6 +32,9 @@ int CampFillHeld(void* town, char* holder, int holderCap);   // ANY THREAD (town
    detour_saveLevelData); End logs '[CAMP] camp keep: area save x.y: n camp pieces saved ...' when the area had any. MAIN THREAD (else no-ops). */
 void CampAreaSaveBegin();
 void CampAreaSaveEnd(void* content);
+#ifdef SW_DEV_BUILD
+void CampLinkPutBack(void* content);   // MAIN THREAD (store.cpp detour_saveLevelData, however the save ends): the lever camplink's changed town words are the standing pieces' own again, and one line says how many
+#endif
 // T-1429 camp note design (src/common/camplaid.h): the camp note inside each area file, the camp layer the world server names, and each
 // area's camp pieces record (camplaid.<sx>.<sy>)
 void CampNoteRead(const std::string& zoneId, int fileOk, int found, int unreadable, const std::vector<std::string>& keys, int onMain, const std::string& path);   // ANY THREAD (store.cpp CampNoteAfterLoad): a read of the area's file replaces its note

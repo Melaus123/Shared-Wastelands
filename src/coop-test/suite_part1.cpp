@@ -5485,6 +5485,7 @@ void t_rk1_addr_uses_all_call_only()
     if (AddrUsesAllCallOnly(allCall, 0) != 0 || AddrUsesAllCallOnly(0, 3) != 0) Fail("no registrations at all was taken as call-only");
 }
 
+static int ChgAsk(const unsigned char* want, const unsigned char* got, int use, int place, int fileRight, int outside, int* why, int nlive = 16, int atEntry = 1, int nbytes = 16);   /* below, at the changed rows */
 /* T-1447 (F1476 design A, re-check fold 2): src/common/addrhooked.h AddrForeignVerdict - another mod's jump is accepted
    only at the start of a game function (.pdata) for a row this mod does more than call, only when the jump leaves the game's
    image, and only for E9 / FF 25 rip-relative with the rest matching. The player's GdcLoad bytes (evidence/
@@ -5519,16 +5520,23 @@ void t_t1447_addr_hook_chain()
     if (AddrForeignVerdict(want, got, 16, 1, 2, 1, 1, &why) != kHookRefuse || why != kWhyRestDiffers) Fail("T-1447: a hooked row whose rest differs was accepted");
     Rk1Hex("E94B0193FF584154415541564157488D", got, 16);
     if (AddrForeignVerdict(want, got, 16, 1, 2, 1, 1, &why) != kHookRefuse) Fail("T-1447: a hooked row whose byte 5 differs was accepted");
-    /* FF 25 rip-relative (6 bytes) with the rest matching: accepted; FF 25 00000000 + address (14 bytes): refused, too long */
+    /* FF 25 rip-relative (6 bytes) with the rest matching: accepted, unless its pointer is too far for a hook's copy; FF 25 00000000 + address (14 bytes): refused, too long */
     Rk1Hex("488BC45556574154415541564157488D", want, 16);
     {
         unsigned char w2[16], g2[16];
         Rk1Hex("488BC45556574154415541564157488D", w2, 16);
-        Rk1Hex("FF251234567841544155415641574800", g2, 16);
+        Rk1Hex("FF251234560041544155415641574800", g2, 16);
         g2[15] = w2[15];
         for (int i = 6; i < 15; ++i) g2[i] = w2[i];
         if (AddrForeignJumpLen(g2, 16) != 6) Fail("T-1447: FF 25 rip-relative is not 6 bytes");
         if (AddrForeignVerdict(w2, g2, 16, 1, 2, 1, 1, &why) != kHookAccepted) Fail("T-1447: FF 25 rip-relative with the rest matching was not accepted");
+        for (int below = 0; below < 2; ++below)   /* the pointer over 1 GB above, and below: not for a hook, still for a call - with or without the game's file */
+        {
+            g2[2] = 0; g2[3] = 0; g2[4] = 0xFF; g2[5] = below == 0 ? 0x3F : 0xBF;
+            if (AddrForeignVerdict(w2, g2, 16, 1, 2, 1, 1, &why) != kHookRefuse || why != kWhyPointerFar) Fail("a far pointer with the rest matching was accepted for a hook");
+            if (ChgAsk(w2, g2, 2, kPlaceStart, 1, 1, &why) != kHookRefuse || why != kWhyPointerFar) Fail("a far pointer with the rest matching was accepted for a hook when the file was asked");
+            if (AddrForeignVerdict(w2, g2, 16, 1, 1, 0, 1, &why) != kHookAccepted) Fail("a far pointer with the rest matching was refused for a call");
+        }
         Rk1Hex("FF2500000000008000000100000041", g2, 15);
         g2[15] = w2[15];
         if (AddrForeignJumpLen(g2, 16) != 14) Fail("T-1447: FF 25 00000000 is not 14 bytes");
@@ -5579,7 +5587,7 @@ void t_t1476_sig_road_declared_use()
     int why = -1;
     Rk1Hex("48895C240848896C241048897C241841", want, 16);
     Rk1Hex("E91122334448896C241048897C241841", got, 16);
-    if (AddrGateUse(0) != 0 || AddrGateUse(1) != 1 || AddrGateUse(2) != 2) Fail("T-1476: the gate does not apply the declared use");
+    if (AddrGateUse(0) != 0 || AddrGateUse(1) != 1 || AddrGateUse(2) != 2 || AddrGateUse(3) != 3) Fail("T-1476: the gate does not apply the declared use");
     if (AddrGateUse(7) != 0 || AddrGateUse(-1) != 0) Fail("T-1476: an unknown use is not strict");
     /* signature road, a call-only row (SoundPostEvent, chat.cpp kAddrUseCallOnly), another mod's jump, the rest matching: accepted */
     if (AddrForeignVerdict(want, got, 16, 1, AddrGateUse(1), 0, 1, &why) != kHookAccepted || why != kWhyAccepted)
@@ -5609,6 +5617,246 @@ void t_t1476_sig_road_declared_use()
     /* T-1476 review: every refused required row is named, not only the first */
     if (a.find("ErrorLog(std::string(\"[ADDR] row refused: \")") == std::string::npos || a.find("more rows refused (the first ") == std::string::npos)
         Fail("addresses.cpp: the refused rows are not each named (T-1476 review)");
+}
+
+/* ANOTHER MOD'S CHANGE JUDGED BY THE GAME'S FILE (src/common/addrhooked.h AddrChange, the last input of AddrForeignVerdict). The
+   file holds the table's bytes and only the running game differs: at a function's start, or a small function outside the function
+   table, the jump's form decides, whatever the bytes after it are. Without that input every answer is the old one. */
+static int ChgAsk(const unsigned char* want, const unsigned char* got, int use, int place, int fileRight, int outside, int* why, int nlive, int atEntry, int nbytes)
+{
+    coopaddr::AddrChange c;
+    c.fileRight = fileRight; c.place = place; c.live = got; c.nlive = nlive; c.pointerNear = coopaddr::AddrPointerNear(got, nlive);
+    return coopaddr::AddrForeignVerdict(want, got, nbytes, atEntry, use, place == coopaddr::kPlaceStart ? 1 : 0, outside, why, &c);
+}
+void t_t1725_changed_row_verdict()
+{
+    using namespace coopaddr;
+    unsigned char want[16], got[5][16], bad[16];
+    int why = -1;
+    Rk1Hex("4056415541564883EC40488B81700300", want, 16);
+    Rk1Hex("E94B0193FF909041564883EC40488B81", got[0], 16);   /* E9 rel32, the cut instruction's rest filled */
+    Rk1Hex("FF25000000000080FA7FF87F00000300", got[1], 16);   /* FF 25 0 + 0x7FF87FFA8000 */
+    Rk1Hex("FF2510000000909090909090CCCCCCCC", got[2], 16);   /* FF 25 [rip+0x10] */
+    Rk1Hex("48B80080FA7FF87F0000FFE081700300", got[3], 16);   /* mov rax, address / jmp rax */
+    const int len[4] = { 5, 14, 6, 12 };
+    for (int k = 0; k < 4; ++k)
+    {
+        const std::string n = "changed row, shape " + I(k) + ": ";
+        if (AddrJumpWholeLen(got[k], 16) != len[k]) Fail(n + "its length is " + I(AddrJumpWholeLen(got[k], 16)));
+        for (int use = 1; use <= 2; ++use)
+        {
+            /* before: refused, and still refused when the file is not asked, differs or cannot be read - with the same reason */
+            int old = -1, w = -1;
+            if (AddrForeignVerdict(want, got[k], 16, 1, use, 1, 1, &old) != kHookRefuse) Fail(n + "the old answer is not a refusal");
+            if (ChgAsk(want, got[k], use, kPlaceStart, 0, 1, &w) != kHookRefuse || w != old) Fail(n + "a file that differs changed the answer");
+            if (ChgAsk(want, got[k], use, kPlaceStart, -1, 1, &w) != kHookRefuse || w != old) Fail(n + "an unread file changed the answer");
+            if (ChgAsk(want, got[k], use, kPlaceStart, 1, 1, &why) != kHookAccepted || why != kWhyAccepted) Fail(n + "refused at a function's start, use " + I(use) + ": " + AddrWhyText(why));
+            if (ChgAsk(want, got[k], use, kPlaceTiny, 1, 1, &why) != kHookAccepted) Fail(n + "refused at a small function, use " + I(use));
+            if (ChgAsk(want, got[k], use, kPlaceInside, 1, 1, &why) != kHookRefuse || why != kWhyNotFunction) Fail(n + "accepted at a patch site");
+            if (ChgAsk(want, got[k], use, kPlaceUnknown, 1, 1, &why) != kHookRefuse || why != kWhyNoPlace) Fail(n + "accepted without a function table");
+            if (ChgAsk(want, got[k], use, kPlaceStart, 1, 0, &why) != kHookRefuse || why != kWhyInImage) Fail(n + "a jump that stays inside the game was accepted");
+            if (ChgAsk(want, got[k], use, kPlaceStart, 1, 1, &why, 16, 0) != kHookRefuse || why != kWhyNotEntry) Fail(n + "a return address, a number or a class table was accepted");
+            if (ChgAsk(want, got[k], use, kPlaceStart, 1, 1, &why, len[k] - 1) != kHookRefuse || why != kWhyUnknownShape) Fail(n + "a jump cut short was accepted");
+        }
+        if (ChgAsk(want, got[k], 0, kPlaceStart, 1, 1, &why) != kHookRefuse || why != kWhyNoUse) Fail(n + "a row with no declared use was accepted");
+        if (ChgAsk(want, got[k], 2, kPlaceTiny, 1, 1, &why, 16, 1, 3) != kHookAccepted) Fail(n + "a small function's 3-byte row was refused");
+    }
+    /* any other form: a short jump, push/ret, a call, a plain changed byte, mov r11 / jmp r11 */
+    const char* const no[5] = { "EB0E415541564883EC40488B81700300", "6800112233C304240000000090909090", "E811223344564883EC40488B81700300",
+                                "4056415541564883EC40488B81700301", "49BB0080FA7FF87F000041FFE3700300" };
+    for (int k = 0; k < 5; ++k)
+    {
+        Rk1Hex(no[k], bad, 16);
+        if (ChgAsk(want, bad, 1, kPlaceStart, 1, 1, &why) != kHookRefuse || why != kWhyUnknownShape) Fail(std::string("changed row: an unknown form was accepted: ") + no[k]);
+        if (ChgAsk(want, bad, 2, kPlaceStart, 1, 1, &why) != kHookRefuse) Fail(std::string("changed row: an unknown form was accepted for a hook: ") + no[k]);
+    }
+    /* FF 25 [rip+d] reading its destination far away: called through, not hooked on */
+    Rk1Hex("FF250000FF3F909090909090CCCCCCCC", bad, 16);
+    if (AddrPointerNear(bad, 16) != 0 || AddrPointerNear(got[2], 16) != 1 || AddrPointerNear(got[0], 16) != 1) Fail("changed row: the pointer's nearness");
+    if (ChgAsk(want, bad, 2, kPlaceStart, 1, 1, &why) != kHookRefuse || why != kWhyPointerFar) Fail("changed row: a far pointer was accepted for a hook");
+    if (ChgAsk(want, bad, 1, kPlaceStart, 1, 1, &why) != kHookAccepted) Fail("changed row: a far pointer was refused for a call");
+    Rk1Hex("FF250000FFBF909090909090CCCCCCCC", bad, 16);
+    if (AddrPointerNear(bad, 16) != 0) Fail("changed row: a pointer far below counts as near");
+    if (ChgAsk(want, want, 2, kPlaceInside, 1, 0, &why) != kHookExact) Fail("changed row: matching bytes are not exact");
+    for (int w = kWhyAccepted; w <= kWhyCaller; ++w) if (std::string(AddrWhyText(w)) == "?") Fail("changed row: a reason has no text: " + I(w));
+}
+/* a function this mod knows by where its calls come from: any other mod's jump on it is refused, on every road; one such registration is enough */
+void t_t1725_caller_rows()
+{
+    using namespace coopaddr;
+    unsigned char want[16], got[16];
+    int why = -1;
+    Rk1Hex("405741544155415641574883EC3048C7", want, 16);
+    const char* const jump[5] = { "E94B0193FF4155415641574883EC3048"/*the rest changed*/, "FF25000000000080FA7FF87F000048C7", "FF2510000000909090909090CCCCCCCC",
+                                  "48B80080FA7FF87F0000FFE0EC3048C7", "E94B0193FF55415641574883EC3048C7"/*the rest as it was*/ };
+    for (int k = 0; k < 5; ++k)
+    {
+        Rk1Hex(jump[k], got, 16);
+        if (k == 4) for (int i = 5; i < 16; ++i) got[i] = want[i];
+        if (AddrForeignVerdict(want, got, 16, 1, 3, 1, 1, &why) != kHookRefuse || why != kWhyCaller) Fail("caller row: a jump was accepted, shape " + I(k));
+        if (ChgAsk(want, got, 3, kPlaceStart, 1, 1, &why) != kHookRefuse || why != kWhyCaller) Fail("caller row: a jump was accepted after the file was asked, shape " + I(k));
+    }
+    if (AddrForeignVerdict(want, want, 16, 1, 3, 1, 0, &why) != kHookExact) Fail("caller row: its own bytes are not exact");
+    const unsigned char u[3] = { kHookUseCallOnly, kHookUseCaller, 0 };
+    if (AddrUsesCombined(u, 1) != 1 || AddrUsesCombined(u, 2) != 3 || AddrUsesCombined(u, 3) != 3 || AddrUsesCombined(u + 1, 1) != 3 || AddrUsesCombined(u + 2, 1) != 2) Fail("caller row: the registrations' combined use");
+    if (AddrUsesAllCallOnly(u, 2) != 0) Fail("caller row: counts as call-only");
+    const std::string w = T313ReadFile("../coop-plugin/worldstate.cpp"), a = T313ReadFile("../coop-plugin/addresses.cpp");
+    if (w.find("kRaidMayStartRva_reg(\"RaidKind_mayStart\", &kRaidMayStartRva, coop::kAddrUseCaller);") == std::string::npos
+        || w.find("kRaidFindTargetRva_reg(\"RaidKind_findTarget\", &kRaidFindTargetRva, coop::kAddrUseCaller);") == std::string::npos) Fail("caller row: the two raid functions are not declared so");
+    if (a.find("use == kAddrUseCaller ? kHookUseCaller : 0);") == std::string::npos) Fail("caller row: the declared use is not kept");
+}
+/* our hook on top of another mod's jump: still there, erased by that mod, or something new above it */
+void t_t1725_hook_stays()
+{
+    using namespace coopaddr;
+    unsigned char game[16], before[16], ours[16], now[16];
+    Rk1Hex("4056415541564883EC40488B81700300", game, 16);
+    const char* const jump[4] = { "E94B0193FF564883EC40488B81700300", "FF25000000000080FA7FF87F00000300", "FF25000100009090EC40488B81700300", "48B80080FA7FF87F0000FFE081700300" };
+    const int own[4] = { 0, 1, 0, 1 };
+    for (int k = 0; k < 4; ++k)
+    {
+        const std::string n = "hook stays, shape " + I(k) + ": ";
+        Rk1Hex(jump[k], before, 16);
+        std::memcpy(ours, before, 16);
+        Rk1Hex("E978563402", ours, 5);
+        if (AddrJumpNeedsOwnWay(before, 16) != own[k]) Fail(n + "whether our own jump goes on to the other mod's code");
+        std::memcpy(now, ours, 16);
+        if (AddrHookNow(before, ours, now, 16, game, 16) != kHookOurs) Fail(n + "our jump was not seen");
+        now[15] ^= 0xFF;
+        if (AddrHookNow(before, ours, now, 16, game, 16) != kHookOurs) Fail(n + "a byte behind our jump decided");
+        if (AddrHookNow(before, ours, before, 16, game, 16) != kHookOldBack) Fail(n + "the other mod's jump back was not seen");
+        std::memcpy(now, before, 16); now[15] ^= 0xFF;
+        if (AddrHookNow(before, ours, now, 16, game, 16) != kHookOldBack) Fail(n + "a byte behind the other mod's jump decided");
+        if (AddrHookNow(before, ours, game, 16, game, 16) != kHookGameBack) Fail(n + "the game's bytes back were not seen");
+        if (AddrHookNow(before, ours, game, 14, game, 12) != kHookGameBack) Fail(n + "a shorter row's bytes back were not seen");
+        std::memcpy(now, game, 16); now[7] ^= 1;
+        if (AddrHookNow(before, ours, now, 16, game, 16) != kHookOther) Fail(n + "changed game bytes counted as the game's");
+        Rk1Hex("E911223344", now, 5);
+        if (AddrHookNow(before, ours, now, 16, game, 16) != kHookOther) Fail(n + "a new jump on top counted as ours gone");
+        if (AddrHookNow(before, ours, now, 4, game, 16) != kHookOther || AddrHookNow(0, ours, now, 16, game, 16) != kHookOther) Fail(n + "too little to tell");
+    }
+    Rk1Hex("FF2508000000909000800000010000AA", before, 16);   /* the pointer lies in the function's own bytes */
+    if (AddrJumpNeedsOwnWay(before, 16) != 1) Fail("hook stays: a pointer inside the function needs our own jump");
+    Rk1Hex("FF2540000000909000800000010000AA", before, 16);
+    if (AddrJumpNeedsOwnWay(before, 16) != 0 || AddrJumpNeedsOwnWay(game, 16) != 0) Fail("hook stays: our own jump where none is needed");
+    /* the file speaks only for the game it started */
+    if (AddrFileIsRunning(5, 9, 5, 9) != 1 || AddrFileIsRunning(5, 9, 6, 9) != 0 || AddrFileIsRunning(5, 9, 5, 8) != 0 || AddrFileIsRunning(0, 0, 0, 0) != 0) Fail("file: the running game's header against the file's");
+
+    const std::string a = T313ReadFile("../coop-plugin/addresses.cpp"), h = T313ReadFile("../coop-plugin/hooks.cpp"), u = T313ReadFile("../coop-plugin/ui.cpp"), c = T313ReadFile("../coop-plugin/coop.cpp");
+    const size_t np = std::string::npos;
+    const size_t cr = h.find("MH_CreateHookEx(ident, target, detour, original)"), wy = h.find("if (way != 0 && original != 0) *original = way;"), en = h.find("MH_EnableHookEx(ident, target)"), hk = h.find("AddrChainedHooked((unsigned long long)(uintptr_t)target);");
+    if (cr == np || wy == np || en == np || hk == np || !(cr < wy && wy < en && en < hk)) Fail("hook stays wiring: our own jump is not set before the hook is switched on");
+    const size_t fb = a.find("int FileBytes(std::ifstream* f,"), fr = a.find("FileIsRunning() == 0", fb == np ? 0 : fb);
+    if (fb == np || fr == np || fr - fb > 400) Fail("file wiring: a row is read from a file that may not be the running game's");
+    const size_t w0 = a.find("int AddrHookWatch(int atTitle, int atOnce)\n{"), w1 = w0 == np ? np : a.find("if (g_chained.empty()) return 0;", w0);
+    if (w0 == np || w1 == np || w1 - w0 > 120) Fail("hook stays wiring: a game with no other mod's jump reads something");
+    const size_t gate = u.find("static int PanelTitleLeftRefuses(int mode)\n{\n    if (coop::AddrHookWatch(1, 1) != 0)");
+    if (gate == np) Fail("hook stays wiring: a HOST or JOIN press does not look first");
+    const size_t t0 = c.find("static void detour_titleUpdate("), t1 = t0 == np ? np : c.find("\n    coop::UiHookLostTick();", t0), t2 = t0 == np ? np : c.find("\n    coop::ConfigTitleTick();", t0);
+    if (t1 == np || t2 == np || t1 > t2) Fail("hook stays wiring: the title opens the links before it looks");
+    const size_t m0 = c.find("static void detour_mainLoop("), m1 = m0 == np ? np : c.find("if (!titleRuns) coop::AddrHookWatch(0, 0);", m0);
+    if (m1 == np || m1 > c.find("orig_mainLoop(thisptr, time);", m0)) Fail("hook stays wiring: a running world does not look");
+    if (u.find("static bool UiMultiplayerOff() { return coop::AddrOk() == 0 || coop::AddrHookLost() != 0; }") == np || u.find("if (UiMultiplayerOff()) UiRefusedTipTick(gui, btn);") == np) Fail("hook stays wiring: the button is not greyed as on a refused game");
+}
+void t_t1729_off_by_mod()
+{
+    using namespace coopaddr;
+    if (AddrOffByMod(1, 1, 0, 0) != 1 || AddrOffByMod(3, 3, 0, 0) != 1) Fail("off by another mod: every refused row was changed by it");
+    if (AddrOffByMod(0, 0, 0, 0) != 0) Fail("off by another mod: nothing was refused");
+    if (AddrOffByMod(2, 1, 0, 0) != 0 || AddrOffByMod(1, 0, 0, 0) != 0) Fail("off by another mod: a row of the game's own file differs");
+    if (AddrOffByMod(1, 1, 1, 0) != 0 || AddrOffByMod(1, 1, 0, 1) != 0) Fail("off by another mod: the table does not fit this mod");
+    const std::string u = T313ReadFile("../coop-plugin/ui.cpp"), a = T313ReadFile("../coop-plugin/addresses.cpp");
+    const size_t np = std::string::npos;
+    if (u.find("= \"Multiplayer doesn't support this version of Kenshi.\";") == np || u.find("= \"Another mod is blocking multiplayer.\";") == np) Fail("off by another mod: the two notes' words");
+    if (u.find("{ return coop::AddrOffForMod() != 0 ? kRefuseTipTextMod : kRefuseTipText; }") == np || u.find("kRefuseTipName, kRefuseTipTextName, UiRefuseTipText());") == np) Fail("off by another mod: the note does not ask which");
+    if (a.find("int AddrOffForMod() { return (g_offByMod != 0 || AddrHookLost() != 0) ? 1 : 0; }") == np) Fail("off by another mod: an erased hook is not counted");
+}
+void t_t1725_place_and_file()
+{
+    using namespace coopaddr;
+    const AddrFuncSpan f[3] = { { 0x1000, 0x1040, 1 }, { 0x1050, 0x1100, 2 }, { 0x1100, 0x1200, 3 } };
+    unsigned int at = 9;
+    if (AddrPlaceIn(f, 3, 0x1000, &at) != kPlaceStart || at != 0 || AddrPlaceIn(f, 3, 0x1050, &at) != kPlaceStart || at != 1 || AddrPlaceIn(f, 3, 0x1100, &at) != kPlaceStart || at != 2)
+        Fail("place: a listed function's start");
+    if (AddrPlaceIn(f, 3, 0x1001, 0) != kPlaceInside || AddrPlaceIn(f, 3, 0x103F, 0) != kPlaceInside || AddrPlaceIn(f, 3, 0x11FF, &at) != kPlaceInside || at != 2) Fail("place: a patch site inside a listed function");
+    if (AddrPlaceIn(f, 3, 0x0FF0, 0) != kPlaceTiny || AddrPlaceIn(f, 3, 0x1040, 0) != kPlaceTiny || AddrPlaceIn(f, 3, 0x104F, 0) != kPlaceTiny || AddrPlaceIn(f, 3, 0x1200, 0) != kPlaceTiny) Fail("place: a small function between the listed ones");
+    if (AddrPlaceIn(0, 3, 0x1000, 0) != kPlaceUnknown || AddrPlaceIn(f, 0, 0x1000, 0) != kPlaceUnknown) Fail("place: no table");
+    /* a 64-bit executable's headers: two sections, .text 0x1000 at file 0x400 (0x600 stored), .rdata 0x3000 at 0xA00 (0x200 stored) */
+    std::vector<unsigned char> h(0x400, 0);
+    h[0] = 'M'; h[1] = 'Z'; h[0x3C] = 0x80;
+    h[0x80] = 'P'; h[0x81] = 'E'; h[0x86] = 2; h[0x94] = 0xF0; h[0x98] = 0x0B; h[0x99] = 0x02;
+    h[0x80 + 48 + 3] = 0x40; h[0x80 + 52] = 1;   /* the base 0x140000000 */
+    const unsigned int sec = 0x80 + 24 + 0xF0;
+    h[sec + 13] = 0x10; h[sec + 17] = 0x06; h[sec + 21] = 0x04;
+    h[sec + 40 + 13] = 0x30; h[sec + 40 + 17] = 0x02; h[sec + 40 + 21] = 0x0A;
+    unsigned long long off = 0, base = 0;
+    if (AddrFileOffset(&h[0], 0x400, 0x1010, 16, &off, &base) != 1 || off != 0x410 || base != 0x140000000ull) Fail("file: .text's place, or the base");
+    if (AddrFileOffset(&h[0], 0x400, 0x3008, 8, &off, 0) != 1 || off != 0xA08) Fail("file: .rdata's place");
+    if (AddrFileOffset(&h[0], 0x400, 0x15F8, 8, &off, 0) != 1 || AddrFileOffset(&h[0], 0x400, 0x15F9, 8, &off, 0) != 0 || AddrFileOffset(&h[0], 0x400, 0x2000, 8, &off, 0) != 0
+        || AddrFileOffset(&h[0], 0x400, 0x800, 8, &off, 0) != 0) Fail("file: bytes not stored in the file were given a place");
+    if (AddrFileOffset(&h[0], sec + 39, 0x1010, 16, &off, 0) != 0 || AddrFileOffset(0, 0x400, 0x1010, 16, &off, 0) != 0) Fail("file: cut headers were read");
+    h[0x99] = 1;
+    if (AddrFileOffset(&h[0], 0x400, 0x1010, 16, &off, 0) != 0) Fail("file: a 32-bit executable was read");
+}
+/* The gate and the features by text: the file is asked only after a row failed, each feature asks the stored answer, and no feature
+   compares a function's first bytes itself but the named ones, which read the game's own bytes. */
+void t_t1725_wiring()
+{
+    const std::string a = T313ReadFile("../coop-plugin/addresses.cpp"), st = T313ReadFile("../coop-plugin/store.cpp");
+    if (a.empty() || st.empty()) { Fail("changed row wiring: could not read the sources"); return; }
+    const size_t np = std::string::npos;
+    const size_t ve = a.find("int v = VerifyEntry(base, g_entries[i], use, &detail, &jumpNote);"), as = a.find("if (v == 0) v = byFile = AskFile(&exeFile, base, g_entries[i], use, jumpNote, &detail, &keep);");
+    const size_t us = a.find("g_rowUsable[i] = v != 0 ? 1 : 0;"), om = a.find("if (AddrOptionalMiss(&g_entries[i]) != 0)");
+    if (ve == np || as == np || us == np || om == np || !(ve < as && as < us && us < om)) Fail("changed row wiring: the file is not asked right after a failed row, before it is refused or missed");
+    if (a.find("AskFile(&") != as + 25 || a.find("AskFile(&", as + 26) != np) Fail("changed row wiring: the file is asked in another place too");
+    if (a.find("live[i] = VerifyEntry(base, ent[i], 0, &detail);") == np) Fail("changed row wiring: the report road is no longer strict");
+    /* the uses the start check would otherwise not know */
+    if (T313ReadFile("../coop-plugin/build.cpp").find("kBdUpdPhysRva_reg(\"UpdatePhysicalWithProgress\", &kBdUpdPhysRva, coop::kAddrUseCallOnly);") == np
+        || a.find("kPlayStumbleRva_reg(\"AnimationClass_playStumble\", &kPlayStumbleRva, kAddrUseCallOnly);") == np
+        || a.find("kPlayMoveByNameRva_reg(\"AnimClassBase_playMoveByName\", &kPlayMoveByNameRva, kAddrUseCallOnly);") == np) Fail("changed row wiring: a row's use is not declared");
+    /* the quit decoders read the game's own bytes, not another mod's jump */
+    const size_t rq = st.find("void ResolveQuitFlag()\n{"), vq = st.find("int VerifyQuitSite(uintptr_t rva,");
+    if (rq == np || st.find("coop::AddrGameCode(kQuitFlagSetterRva, p, (int)sizeof p)", rq) - rq > 200 || vq == np || st.find("coop::AddrGameCode(rva, p, (int)sizeof p)", vq) - vq > 400)
+        Fail("changed row wiring: the quit flag is not decoded from the game's own bytes");
+    /* every plugin file: a byte pattern of a function's first bytes stands only where its reason is named here */
+    static const char* const pat[8] = {
+        "sigConfirm", "sigTitleExit",   /* store.cpp VerifyQuitSite: the pattern belongs to the decode of the quit byte's address */
+        "kTownNearestHead", "kTeamTownNearestHead", "kBuyTdHead", "kHead",   /* a redirected call: the bytes name the function its call reaches */
+        "kCamSetHead", "kCrCritHead" };   /* a function with no address row of its own */
+    int seen = 0, asked = 0;
+    struct _finddata_t fd;
+    intptr_t h = _findfirst("..\\coop-plugin\\*.cpp", &fd);
+    if (h == -1) { Fail("changed row wiring: no plugin source found"); return; }
+    do
+    {
+        const std::string t = T313ReadFile((std::string("../coop-plugin/") + fd.name).c_str());
+        size_t p = 0;
+        while (p < t.size())
+        {
+            size_t e = t.find('\n', p);
+            if (e == np) e = t.size();
+            const std::string l = t.substr(p, e - p);
+            p = e + 1;
+            if (l.find("coop::AddrEntryUsable(k") != np) ++asked;
+            if (l.find("PrologueMatches(") != np || l.find("HeadMatches(") != np || l.find("memcmp(pre, sig") != np || l.find("memcmp(wpre, sig") != np)
+                Fail(std::string("changed row wiring: ") + fd.name + " compares a function's first bytes itself: " + l.substr(0, 160));
+            if (l.find("memcmp(") != np && l.find("Head,") != np && l.find("coop::AddrGameCode(") == np)
+                Fail(std::string("changed row wiring: ") + fd.name + " compares live first bytes: " + l.substr(0, 160));
+            const size_t u = l.find("const unsigned char ");
+            if (u == np) continue;
+            const size_t n0 = l.find_first_not_of(' ', u + 20), n1 = l.find('[', u);
+            if (n0 == np || n1 == np || n1 < n0) continue;
+            const std::string name = l.substr(n0, n1 - n0);
+            const bool first = name.compare(0, 3, "sig") == 0 || name.compare(0, 9, "kPrologue") == 0 || (name.size() > 4 && name.compare(name.size() - 4, 4, "Head") == 0);
+            if (!first) continue;
+            int ok = 0;
+            for (int k = 0; k < 8; ++k) if (name == pat[k]) ok = 1;
+            if (ok != 0) ++seen; else Fail(std::string("changed row wiring: ") + fd.name + " holds a new first-bytes pattern " + name + " - ask coop::AddrEntryUsable instead, or name the reason here");
+        }
+    } while (_findnext(h, &fd) == 0);
+    _findclose(h);
+    if (seen != 8) Fail("changed row wiring: " + I(seen) + " of the 8 named patterns found");
+    if (asked < 29) Fail("changed row wiring: only " + I(asked) + " lines ask the start check's stored answer");
 }
 
 void t_addr_signatures_resolve_every_kind_and_refuse_anything_less()
@@ -9732,9 +9980,9 @@ void t_t578_seat_wiring()
     if (cl.find("int PoseOperateJobNow(::Character* c)") == std::string::npos) Fail("t578 wiring: clothing.cpp's operate-job test");
     if (rp.find("if (PoseSeatHoldsCopy(uid)) { PoseSeatNoteSnapGated(); return 8; }") == std::string::npos)
         Fail("t578 wiring: the combat-close snap skips a seated copy");
-    if (se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 267;") == std::string::npos
-        || hovrec::kGameProtocol != 267u)
-        Fail("t578 wiring: the game-to-game protocol is not 267");
+    if (se.find("const unsigned int kProtocolVersion = 269;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 269;") == std::string::npos
+        || hovrec::kGameProtocol != 269u)
+        Fail("t578 wiring: the game-to-game protocol is not 269");
 }
 
 /* T-1494 (design C): body limits judged in game units - at m = 1 every limit is its written value; at m = 5 a 5x walk is a walk. */

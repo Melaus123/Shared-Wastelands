@@ -4042,7 +4042,7 @@ void t_t1401b_nearby_reply()
     if (cooplive::kInnerLogReply != 208u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerLogReply) || cooplive::LiveInnerAccepted(cooplive::kInnerLogReply)
         || cooplive::kInnerLogReply == cooplive::kInnerMapDots || cooplive::kInnerLogReply == cooplive::kInnerLogAsk || cooplive::kInnerLogReply == cooplive::kInnerLogPart)
         Fail("t1401b: LOG_REPLY is not inner type 208, the store layer's own");
-    if (hovrec::kGameProtocol != 267u) Fail("t1401b: the game-to-game protocol is not 267 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
+    if (hovrec::kGameProtocol != 269u) Fail("t1401b: the game-to-game protocol is not 269 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
     /* the queue: oldest first, at most 4, a slot waiting once */
     AskQueue q;
     AskWaiting w;
@@ -7103,6 +7103,526 @@ void t_pausemenu_save_game_row()
         if (p.panelHeight - p.resume != 344 - 285 || p.panelTop + p.panelHeight / 2 != 368 + 344 / 2) Fail(tag + "margin or centre moved");
         if (!pausemenu::Place(k, true, bug, host, true, mp, p.panelTop, p.panelHeight, &r) || !PmSame(p, r)) Fail(tag + "a second call moved something");
     }
+}
+/* ================= ROWS OF OTHER MODS ON THE PAUSE MENU (pausemenu.h MakeRoom) =================
+ * A model of the one menu with buttons another mod put on it, opened as ui.cpp opens it: read as it stands, then placed. Kenshi's rows and
+ * the mod's stand in the column left 25, width 150. */
+struct PmFButton { int left, width, top, height; bool on; pausemenu::ForeignPlace was; int set; };   /* was, set: as g_pmForeignWas */
+struct PmFMenu
+{
+    int top[pausemenu::kRows], rowHeight, panelTop, panelHeight;
+    bool seen[pausemenu::kRows];
+    std::vector<PmFButton> more;
+    pausemenu::KenshiRows k;
+    int kTop, counted;
+    bool ours, shown[3];
+};
+void PmFFresh(PmFMenu* m, const pausemenu::KenshiRows& k, int rowHeight, int panelTop)
+{
+    using namespace pausemenu;
+    for (int r = 0; r < kRows; ++r) { m->top[r] = 0; m->seen[r] = false; }
+    m->top[kRowNewGame] = k.newGame; m->top[kRowSaveGame] = k.saveGame; m->top[kRowLoadGame] = k.loadGame;
+    m->top[kRowOptions] = k.options; m->top[kRowExitGame] = k.exitGame; m->top[kRowResume] = k.resume;
+    m->seen[kRowNewGame] = m->seen[kRowSaveGame] = m->seen[kRowLoadGame] = m->seen[kRowOptions] = m->seen[kRowExitGame] = m->seen[kRowResume] = true;
+    m->rowHeight = rowHeight; m->panelTop = panelTop; m->panelHeight = k.panelHeight;
+    m->more.clear(); m->k = k; m->kTop = 0; m->counted = 0; m->ours = false;
+    for (int i = 0; i < 3; ++i) m->shown[i] = false;
+}
+void PmFAdd(PmFMenu* m, int top, int height, int left = 25, int width = 150)
+{
+    PmFButton b;
+    b.left = left; b.width = width; b.top = top; b.height = height; b.on = true;
+    b.was.row = pausemenu::kNotRecorded; b.was.away = 0; b.set = top;
+    m->more.push_back(b);
+}
+void PmFRead(const PmFMenu& m, pausemenu::MenuNow* now, std::vector<size_t>* rows)
+{
+    using namespace pausemenu;
+    MenuNowClear(now);
+    rows->clear();
+    for (int r = 0; r < kRows; ++r) { now->top[r] = m.top[r]; now->seen[r] = m.seen[r]; }
+    now->rowHeight = m.rowHeight; now->panelTop = m.panelTop; now->panelHeight = m.panelHeight;
+    const int pitch = m.ours ? m.k.saveGame - m.k.newGame : PitchNow(*now);
+    for (size_t i = 0; i < m.more.size(); ++i)
+    {
+        const PmFButton& b = m.more[i];
+        if (!b.on) continue;
+        if (IsForeignRow(25, 150, pitch, b.left, b.top, b.width, b.height))
+        {
+            now->foreignTop[now->foreigns] = b.top; now->foreignHeight[now->foreigns] = b.height;
+            ++now->foreigns;
+            rows->push_back(i);
+        }
+        else if (b.top >= 0 && b.top + b.height <= m.panelHeight && b.top + b.height > now->sideBottom) now->sideBottom = b.top + b.height;
+    }
+}
+enum { kPmFSingle = 0, kPmFHost = 1, kPmFJoiner = 2, kPmFOff = 3 };
+void PmFOpen(PmFMenu* m, int world)
+{
+    using namespace pausemenu;
+    const int step = OpenStep(world == kPmFOff, world == kPmFHost || world == kPmFJoiner, m->ours);
+    if (step == kLeave) return;
+    MenuNow now;
+    std::vector<size_t> rows;
+    PmFRead(*m, &now, &rows);
+    Placement p;
+    int f[kMaxForeign];
+    const bool block = world == kPmFHost || world == kPmFJoiner, host = world == kPmFHost;
+    if (step == kPutBack)
+    {
+        ForeignPlace was[kMaxForeign];
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            const PmFButton& b = m->more[rows[i]];
+            was[i] = b.was;
+            if (b.set != b.top) was[i].row = kNotRecorded;
+        }
+        if (!PlacePutBack(m->k, m->kTop, now, m->shown, was, &p, f)) { Fail("the model's put back refused"); return; }
+        for (int i = 0; i < 3; ++i) m->seen[kRowNewGame + i] = m->shown[i];
+        m->seen[kRowHosting] = m->seen[kRowSave] = m->seen[kRowMultiplayer] = m->seen[kRowBug] = false;
+        m->ours = false;
+    }
+    else
+    {
+        if (step == kRecordAndArrange)
+        {
+            m->k = RecordRows(now);
+            m->kTop = CentredTop(now.panelTop, now.panelHeight, m->k.panelHeight);
+            for (int i = 0; i < 3; ++i) m->shown[i] = m->seen[kRowNewGame + i];
+            int order[kMaxForeign];
+            ForeignPlace place[kMaxForeign];
+            ForeignPlaces(now, now.seen, order, place);
+            for (size_t i = 0; i < m->more.size(); ++i) m->more[i].was.row = kNotRecorded;
+            for (size_t i = 0; i < rows.size(); ++i) m->more[rows[i]].was = place[i];
+        }
+        m->ours = true;
+        if (!PlaceMenu(m->k, now, block, true, host, host, block, &p, f)) { Fail("the model's menu refused"); return; }
+        m->seen[kRowNewGame] = m->seen[kRowSaveGame] = m->seen[kRowLoadGame] = !block;
+        m->seen[kRowHosting] = m->seen[kRowSave] = host; m->seen[kRowMultiplayer] = block; m->seen[kRowBug] = true;
+        m->top[kRowHosting] = p.hosting; m->top[kRowSave] = p.save; m->top[kRowMultiplayer] = p.multiplayer; m->top[kRowBug] = p.bug;
+    }
+    m->top[kRowNewGame] = p.newGame; m->top[kRowSaveGame] = p.saveGame; m->top[kRowLoadGame] = p.loadGame;
+    m->top[kRowOptions] = p.options; m->top[kRowExitGame] = p.exitGame; m->top[kRowResume] = p.resume;
+    m->panelTop = p.panelTop; m->panelHeight = p.panelHeight;
+    for (size_t i = 0; i < rows.size(); ++i) m->more[rows[i]].top = m->more[rows[i]].set = f[i];
+    m->counted = now.foreigns;
+}
+std::string PmFSay(const PmFMenu& m)
+{
+    std::string s = "rows";
+    for (int r = 0; r < pausemenu::kRows; ++r) s += " " + (m.seen[r] ? I(m.top[r]) : std::string("-"));
+    s += " others";
+    for (size_t i = 0; i < m.more.size(); ++i) s += " " + I(m.more[i].top);
+    return s + " panel " + I(m.panelTop) + "/" + I(m.panelHeight);
+}
+void PmFWant(const PmFMenu& m, const std::string& want, const std::string& tag) { if (PmFSay(m) != want) Fail(tag + ": " + PmFSay(m) + " - wanted " + want); }
+/* every visible row inside the panel with Kenshi's margin, none over another */
+void PmFSound(const PmFMenu& m, const std::string& tag)
+{
+    std::vector<std::pair<int, int> > v;
+    for (int r = 0; r < pausemenu::kRows; ++r) if (m.seen[r]) v.push_back(std::make_pair(m.top[r], m.rowHeight));
+    for (size_t i = 0; i < m.more.size(); ++i) if (m.more[i].on && m.more[i].width > 74) v.push_back(std::make_pair(m.more[i].top, m.more[i].height));
+    std::sort(v.begin(), v.end());
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].first < 0 || v[i].first + v[i].second > m.panelHeight || (i > 0 && v[i].first < v[i - 1].first + v[i - 1].second)) { Fail(tag + ": a row over another or outside the panel: " + PmFSay(m)); return; }
+}
+/* With no foreign button every position is Place's own - every row combination, three screen heights, the panel anywhere, reopened or not. */
+void t_pausemenu_foreign_none_is_todays()
+{
+    using namespace pausemenu;
+    const int kLayout[3][8] = { { 15, 65, 115, 165, 215, 285, 344, 45 }, { 9, 43, 76, 109, 143, 189, 229, 29 }, { 20, 86, 153, 219, 286, 379, 458, 59 } };
+    for (int l = 0; l < 3; ++l)
+    {
+        const int* t = kLayout[l];
+        KenshiRows k;
+        k.newGame = t[0]; k.saveGame = t[1]; k.loadGame = t[2]; k.options = t[3]; k.exitGame = t[4]; k.resume = t[5]; k.panelHeight = t[6];
+        for (int c = 0; c < 32; ++c)
+            for (int at = -120; at <= 480; at += 100)
+                for (int h = t[6] - 80; h <= t[6] + 120; h += 25)
+                {
+                    PmFMenu m;
+                    PmFFresh(&m, k, t[7], at);
+                    m.panelHeight = h;
+                    MenuNow now;
+                    std::vector<size_t> rows;
+                    PmFRead(m, &now, &rows);
+                    Placement p, q;
+                    int f[kMaxForeign];
+                    if (!Place(k, (c & 1) != 0, (c & 2) != 0, (c & 4) != 0, (c & 8) != 0, (c & 16) != 0, at, h, &p)
+                        || !PlaceMenu(k, now, (c & 1) != 0, (c & 2) != 0, (c & 4) != 0, (c & 8) != 0, (c & 16) != 0, &q, f) || !PmSame(p, q))
+                    { Fail("layout " + I(l) + " case " + I(c) + ": not the placement without foreign rows"); return; }
+                    const KenshiRows w = RecordRows(now);
+                    if (w.newGame != k.newGame || w.saveGame != k.saveGame || w.loadGame != k.loadGame || w.options != k.options || w.exitGame != k.exitGame || w.resume != k.resume || w.panelHeight != h)
+                    { Fail("layout " + I(l) + ": the record is not the rows as they stand"); return; }
+                    const bool shown[3] = { true, true, true };
+                    if (!PlacePutBack(k, at, now, shown, 0, &q, f) || q.newGame != k.newGame || q.saveGame != k.saveGame || q.loadGame != k.loadGame || q.options != k.options
+                        || q.exitGame != k.exitGame || q.resume != k.resume || q.panelTop != at || q.panelHeight != k.panelHeight)
+                    { Fail("layout " + I(l) + ": the put back is not Kenshi's menu"); return; }
+                }
+    }
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFHost);
+    PmFWant(m, "rows 15 65 - - - 115 165 215 285 355 others panel 333/414", "host");
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 15 65 115 185 255 others panel 383/314", "joiner");
+    PmFOpen(&m, kPmFSingle);
+    PmFWant(m, "rows - - 15 65 115 165 - 215 - 285 others panel 368/344", "put back");
+}
+/* The reported case: the button comes one frame after the first arranging, below RESUME, and the panel grows for it. The next opening
+   moves nothing; a mod that does not grow the panel gets it grown when the button is counted. */
+void t_pausemenu_foreign_below_resume()
+{
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFHost);
+    PmFAdd(&m, 405, 45);
+    m.panelHeight = 464;
+    const std::string host = "rows 15 65 - - - 115 165 215 285 355 others 405 panel 333/464";
+    for (int i = 0; i < 4; ++i) { PmFOpen(&m, kPmFHost); PmFWant(m, host, "host, arranging " + I(i + 2)); }
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 305, 45);
+    m.panelHeight = 364;
+    const std::string joiner = "rows - - - - - 15 65 115 185 255 others 305 panel 383/364";
+    for (int i = 0; i < 4; ++i) { PmFOpen(&m, kPmFJoiner); PmFWant(m, joiner, "joiner, arranging " + I(i + 2)); }
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 305, 45);
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 15 65 115 185 255 others 305 panel 358/364", "a panel its mod did not grow");
+    m.more[0].on = false;   /* hidden by its mod: the menu closes up again */
+    PmFOpen(&m, kPmFJoiner);
+    if (m.panelTop != 383 || m.panelHeight != 314) Fail("a foreign row that went keeps its room: " + PmFSay(m));
+    /* a switched-off game's menu keeps every row of Kenshi's */
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFOff);
+    PmFAdd(&m, 405, 45);
+    PmFOpen(&m, kPmFOff); PmFOpen(&m, kPmFOff);
+    PmFWant(m, "rows - - 15 65 115 165 - 215 285 355 others 405 panel 308/464", "switched off");
+}
+/* Two foreign rows, one between ours: the rows below it one pitch down, order and distance kept, whether or not their mod moved ours. */
+void t_pausemenu_foreign_between_rows()
+{
+    using namespace pausemenu;
+    const std::string want = "rows - - - - - 15 65 115 235 305 others 165 355 panel 333/414";
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 165, 45); PmFAdd(&m, 305, 45);
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, want, "between");
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, want, "between, again");
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 355, 45); PmFAdd(&m, 165, 45);   /* its mod moved REPORT A BUG and RESUME down itself; the other order of creation */
+    m.top[kRowBug] = 235; m.top[kRowResume] = 305; m.panelTop = 333; m.panelHeight = 414;
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 15 65 115 235 305 others 355 165 panel 333/414", "their mod moved ours");
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 125, 45);   /* over EXIT GAME: one pitch below it */
+    PmFOpen(&m, kPmFJoiner);
+    if (m.more[0].top != 165 || m.top[kRowBug] != 235) Fail("an overlapping row: " + PmFSay(m));
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 5, 45);     /* above every row: it stands first */
+    PmFOpen(&m, kPmFJoiner); PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 65 115 165 235 305 others 15 panel 358/364", "above every row");
+}
+/* Foreign rows that stand there already when Kenshi's rows are recorded: the record is Kenshi's, their space is not in it, and the put back
+   gives the very menu it was - a button below a row that was hidden meanwhile goes back below it. */
+void t_pausemenu_foreign_before_record()
+{
+    using namespace pausemenu;
+    const int raw[6] = { 15, 65, 115, 165, 215, 285 };
+    const int kPlace[6][2] = { { 0, 65 }, { 1, 115 }, { 2, 165 }, { 3, 215 }, { 4, 265 }, { 5, 335 } };   /* below which row, and where */
+    for (int cw = 0; cw < 14; ++cw)
+    {
+        const int c = cw / 2, world = cw % 2 != 0 ? kPmFHost : kPmFJoiner;   /* c = 6: above NEW GAME */
+        PmFMenu m;
+        PmFFresh(&m, PmKenshi(), 45, 343);
+        const int below = c < 6 ? kPlace[c][0] : -1;
+        const int id[6] = { kRowNewGame, kRowSaveGame, kRowLoadGame, kRowOptions, kRowExitGame, kRowResume };
+        for (int i = 0; i < 6; ++i) m.top[id[i]] = raw[i] + (i > below ? 50 : 0);
+        PmFAdd(&m, c < 6 ? kPlace[c][1] : 15, 45);
+        m.panelHeight = 394;
+        const std::string before = PmFSay(m);
+        PmFOpen(&m, world);
+        const KenshiRows k = PmKenshi();
+        if (m.k.newGame != k.newGame || m.k.saveGame != k.saveGame || m.k.loadGame != k.loadGame || m.k.options != k.options || m.k.exitGame != k.exitGame || m.k.resume != k.resume
+            || m.k.panelHeight != k.panelHeight || m.kTop != 368)
+            Fail("case " + I(c) + ": the record holds a foreign row's space: " + I(m.k.newGame) + " " + I(m.k.saveGame) + " " + I(m.k.loadGame) + " " + I(m.k.options) + " " + I(m.k.exitGame)
+                 + " " + I(m.k.resume) + " panel " + I(m.kTop) + "/" + I(m.k.panelHeight));
+        PmFSound(m, "case " + I(c));
+        const std::string first = PmFSay(m);
+        PmFOpen(&m, world);
+        PmFWant(m, first, "case " + I(c) + ", again");
+        PmFOpen(&m, kPmFJoiner);   /* HOSTING gone, on the host's */
+        PmFOpen(&m, kPmFSingle);
+        PmFWant(m, before, "case " + I(c) + ", put back");
+        PmFOpen(&m, world);
+        PmFWant(m, first, "case " + I(c) + ", the next world");
+        PmFOpen(&m, kPmFSingle);
+        PmFWant(m, before, "case " + I(c) + ", put back a second time");
+    }
+    for (int moved = 0; moved < 2; ++moved)   /* below NEW GAME and below LOAD GAME, and one its mod adds in the world */
+    {
+        PmFMenu m;
+        PmFFresh(&m, PmKenshi(), 45, 318);
+        m.top[kRowSaveGame] = 115; m.top[kRowLoadGame] = 165; m.top[kRowOptions] = 265; m.top[kRowExitGame] = 315; m.top[kRowResume] = 385;
+        m.panelHeight = 444;
+        PmFAdd(&m, 65, 45); PmFAdd(&m, 215, 45);
+        PmFOpen(&m, kPmFHost);
+        PmFWant(m, "rows 115 165 - - - 215 265 315 385 455 others 15 65 panel 283/514", "two below hidden rows");
+        PmFAdd(&m, 509, 45);
+        PmFOpen(&m, kPmFHost);
+        if (moved != 0) m.more[0].top = 559;   /* its mod puts it elsewhere: where it stands counts */
+        PmFOpen(&m, kPmFSingle);
+        PmFWant(m, moved == 0 ? "rows - - 15 115 165 265 - 315 - 385 others 65 215 439 panel 291/498" : "rows - - 15 65 115 215 - 265 - 335 others 439 165 389 panel 291/498",
+                moved == 0 ? "each below its row again" : "one moved by its mod");
+    }
+    PmFMenu m;   /* a button in Kenshi's gap that moved nothing: the record is the rows as they stand */
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFAdd(&m, 262, 25);
+    PmFOpen(&m, kPmFJoiner);
+    if (m.k.resume != 285 || m.k.panelHeight != 344) Fail("a button in the gap changed the record");
+    PmFFresh(&m, PmKenshi(), 45, 368);   /* one that hangs out of the panel */
+    PmFAdd(&m, 335, 45);
+    PmFOpen(&m, kPmFJoiner);
+    if (m.k.resume != 285 || m.k.panelHeight != 344 || m.kTop != 368) Fail("a button outside the panel changed the record");
+}
+/* The host's world server stops while the menu is open: HOSTING and SAVE GAME go, the rows close up, foreign rows with them. */
+void t_pausemenu_foreign_hosting_leaves()
+{
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFHost);
+    PmFAdd(&m, 100, 45); PmFAdd(&m, 405, 45);   /* over SAVE GAME's lower edge: one pitch below it; and below RESUME */
+    PmFOpen(&m, kPmFHost);
+    PmFWant(m, "rows 15 65 - - - 165 215 265 335 405 others 115 455 panel 283/514", "host");
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 65 115 165 235 305 others 15 355 panel 333/414", "HOSTING gone");
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 65 115 165 235 305 others 15 355 panel 333/414", "HOSTING gone, again");
+}
+/* Single player after a multiplayer world: Kenshi's rows at Kenshi's places, the foreign rows on places of their own, then left alone. */
+void t_pausemenu_foreign_put_back()
+{
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFHost);
+    PmFAdd(&m, 405, 45);
+    m.panelHeight = 464;
+    PmFOpen(&m, kPmFHost);
+    PmFOpen(&m, kPmFSingle);
+    const std::string single = "rows - - 15 65 115 165 - 215 - 285 others 335 panel 343/394";
+    PmFWant(m, single, "below RESUME");
+    PmFOpen(&m, kPmFSingle);
+    PmFWant(m, single, "single player again");
+    PmFOpen(&m, kPmFHost);   /* the next world records Kenshi's rows, not the foreign row's space */
+    PmFWant(m, "rows 15 65 - - - 115 165 215 285 355 others 405 panel 308/464", "the next world");
+    PmFOpen(&m, kPmFSingle);
+    PmFWant(m, single, "put back a second time");
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 165, 45); PmFAdd(&m, 305, 45);
+    PmFOpen(&m, kPmFJoiner);
+    PmFOpen(&m, kPmFSingle);
+    PmFWant(m, "rows - - 15 65 115 165 - 215 - 335 others 265 385 panel 318/444", "one below EXIT GAME, one below RESUME");
+}
+/* What is no row is never moved: a side button, a narrow or a very high one; a side button that was inside the panel stays inside it. */
+void t_pausemenu_foreign_side_buttons()
+{
+    using namespace pausemenu;
+    if (!IsForeignRow(25, 150, 50, 25, 65, 150, 45) || !IsForeignRow(25, 150, 50, 60, 65, 75, 25) || !IsForeignRow(25, 150, 50, 0, 65, 200, 100)) Fail("a row is not told");
+    if (IsForeignRow(25, 150, 50, 60, 65, 74, 45) || IsForeignRow(25, 150, 50, 25, 65, 150, 24) || IsForeignRow(25, 150, 50, 25, 65, 150, 101)
+        || IsForeignRow(25, 150, 50, 176, 65, 100, 45) || IsForeignRow(25, 150, 50, -80, 65, 100, 45) || IsForeignRow(25, 150, 0, 25, 65, 150, 45))
+        Fail("a button beside the rows, too narrow, too low or too high is taken for a row");
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFAdd(&m, 300, 40, 176, 20); PmFAdd(&m, 600, 40, 176, 20);   /* one inside the panel, one outside it */
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 15 65 115 185 255 others 300 600 panel 370/340", "side buttons");
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 15 65 115 185 255 others 300 600 panel 370/340", "side buttons, again");
+    PmFOpen(&m, kPmFHost);
+    PmFWant(m, "rows 15 65 - - - 115 165 215 285 355 others 300 600 panel 333/414", "side buttons in a menu high enough");
+}
+/* A button far from the menu: parked above it or further down than any row reaches it stays where it is and the menu is as without it; one
+   below the panel by less is a row one pitch below the last, also one that was hidden while the rows above it closed up. */
+void t_pausemenu_foreign_far()
+{
+    using namespace pausemenu;
+    if (!IsForeignRow(25, 150, 50, 25, -44, 150, 45) || IsForeignRow(25, 150, 50, 25, -45, 150, 45) || !IsForeignRow(25, 150, 50, 25, 2100, 150, 45)
+        || IsForeignRow(25, 150, 50, 25, 2101, 150, 45)) Fail("a parked button is not told from a row");
+    const int kParked[3] = { 5000, -5000, -45 };
+    for (int i = 0; i < 3; ++i)
+        for (int early = 0; early < 2; ++early)
+        {
+            const std::string tag = "parked at " + I(kParked[i]) + ", early " + I(early), at = I(kParked[i]);
+            PmFMenu m;
+            PmFFresh(&m, PmKenshi(), 45, 368);
+            if (early == 0) PmFOpen(&m, kPmFJoiner);
+            PmFAdd(&m, kParked[i], 45);
+            for (int k = 0; k < 2; ++k) { PmFOpen(&m, kPmFJoiner); PmFWant(m, "rows - - - - - 15 65 115 185 255 others " + at + " panel 383/314", tag + ", joiner"); }
+            if (m.counted != 0) Fail(tag + ": counted as a row");
+            PmFOpen(&m, kPmFHost);
+            PmFWant(m, "rows 15 65 - - - 115 165 215 285 355 others " + at + " panel 333/414", tag + ", host");
+            PmFOpen(&m, kPmFSingle);
+            PmFWant(m, "rows - - 15 65 115 165 - 215 - 285 others " + at + " panel 368/344", tag + ", put back");
+        }
+    const std::string below = "rows - - - - - 15 65 115 185 255 others 305 panel 358/364";
+    PmFMenu m;
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFJoiner);
+    PmFAdd(&m, 900, 45);
+    for (int k = 0; k < 2; ++k) { PmFOpen(&m, kPmFJoiner); PmFWant(m, below, "below the panel"); }
+    PmFFresh(&m, PmKenshi(), 45, 368);
+    PmFOpen(&m, kPmFHost);
+    PmFAdd(&m, 409, 45);
+    PmFOpen(&m, kPmFHost);
+    PmFWant(m, "rows 15 65 - - - 115 165 215 285 355 others 409 panel 306/468", "host");
+    m.more[0].on = false;
+    PmFOpen(&m, kPmFJoiner);
+    m.more[0].on = true;
+    for (int k = 0; k < 2; ++k) { PmFOpen(&m, kPmFJoiner); PmFWant(m, below, "hidden while the rows closed up"); }
+    PmFAdd(&m, -44, 45);   /* partly inside: it stands first */
+    PmFOpen(&m, kPmFJoiner);
+    PmFWant(m, "rows - - - - - 65 115 165 235 305 others 355 15 panel 333/414", "partly above the panel");
+}
+/* The mod whose button is a way back to the main menu: one frame after the menu opened it puts that button 9 below RESUME and grows the panel
+   downward only, one frame later a second one (below the first, or below LOAD GAME's place), and each frame it checks that its buttons
+   are visible and wholly inside the panel. So they are after every step, whichever of the two mods made it. */
+bool PmFInside(const PmFMenu& m)
+{
+    for (size_t i = 0; i < m.more.size(); ++i)
+        if (!m.more[i].on || m.more[i].top < 0 || m.more[i].top + m.more[i].height > m.panelHeight) return false;
+    return true;
+}
+void t_pausemenu_foreign_checked_each_frame()
+{
+    using namespace pausemenu;
+    const int kLayout[3][9] = { { 9, 43, 76, 109, 143, 189, 229, 29, 720 }, { 15, 65, 115, 165, 215, 285, 344, 45, 1080 }, { 30, 130, 230, 330, 430, 570, 688, 90, 2160 } };
+    for (int c = 0; c < 12; ++c)
+    {
+        const int* t = kLayout[c / 4];
+        const int world = c % 2 != 0 ? kPmFHost : kPmFJoiner, second = c / 2 % 2, high = t[7], step = high + 9;
+        const std::string tag = I(t[8]) + "p " + (world == kPmFHost ? "host" : "joiner") + ", second button " + (second == 0 ? "below the first" : "below LOAD GAME's place");
+        KenshiRows k;
+        k.newGame = t[0]; k.saveGame = t[1]; k.loadGame = t[2]; k.options = t[3]; k.exitGame = t[4]; k.resume = t[5]; k.panelHeight = t[6];
+        PmFMenu m;
+        PmFFresh(&m, k, high, (t[8] - t[6]) / 2);
+        std::string settled;
+        for (int open = 0; open < 4; ++open)
+        {
+            PmFOpen(&m, world);
+            if (!PmFInside(m)) { Fail(tag + ", opening " + I(open) + ": outside once the menu is up: " + PmFSay(m)); return; }
+            for (int frame = 1; frame <= 3; ++frame)
+            {
+                const std::string at = tag + ", opening " + I(open) + ", frame " + I(frame);
+                if (frame <= 2 && (int)m.more.size() < frame)   /* the other mod's frame */
+                {
+                    const bool last = frame == 1 || second == 0;
+                    PmFAdd(&m, (frame == 1 ? m.top[kRowResume] : last ? m.more[0].top : m.top[kRowLoadGame]) + step, high);
+                    if (last) m.panelHeight += step;
+                    if (!PmFInside(m)) { Fail(at + ": outside when added: " + PmFSay(m)); return; }
+                }
+                MenuNow now;   /* the end of the frame: the foreign rows counted (UiPauseForeignWatch) */
+                std::vector<size_t> rows;
+                PmFRead(m, &now, &rows);
+                if (now.foreigns != m.counted) PmFOpen(&m, world);
+                if (!PmFInside(m)) { Fail(at + ": outside after the arranging: " + PmFSay(m)); return; }
+                PmFSound(m, at);
+            }
+            if (open == 0) settled = PmFSay(m);
+            PmFWant(m, settled, tag + ", opening " + I(open));
+        }
+        if (t[8] == 1080 && second == 0)
+            PmFWant(m, world == kPmFHost ? "rows 15 65 - - - 115 165 215 285 355 others 409 463 panel 333/522" : "rows - - - - - 15 65 115 185 255 others 309 363 panel 383/422", tag);
+        const int kNext[4] = { kPmFJoiner, kPmFSingle, kPmFSingle, world };   /* HOSTING leaves, single player, the next world */
+        for (int i = 0; i < 4; ++i)
+        {
+            PmFOpen(&m, kNext[i]);
+            if (!PmFInside(m)) { Fail(tag + ", then " + I(i) + ": outside: " + PmFSay(m)); return; }
+            PmFSound(m, tag + ", then " + I(i));
+        }
+    }
+}
+/* 1280x720: Kenshi's rows a pixel uneven; the button below RESUME, and the panel's top never above the screen's. */
+void t_pausemenu_foreign_720()
+{
+    pausemenu::KenshiRows k;
+    k.newGame = 9; k.saveGame = 43; k.loadGame = 76; k.options = 109; k.exitGame = 143; k.resume = 189; k.panelHeight = 229;
+    PmFMenu m;
+    PmFFresh(&m, k, 29, 245);
+    PmFOpen(&m, kPmFHost);
+    PmFWant(m, "rows 9 43 - - - 77 111 145 191 237 others panel 221/277", "720 host");
+    PmFAdd(&m, 271, 29);
+    m.panelHeight = 311;
+    for (int i = 0; i < 3; ++i) { PmFOpen(&m, kPmFHost); PmFWant(m, "rows 9 43 - - - 77 111 145 191 237 others 271 panel 221/311", "720 host with a foreign row"); }
+    PmFOpen(&m, kPmFSingle);
+    PmFWant(m, "rows - - 9 43 76 109 - 143 - 189 others 223 panel 228/263", "720 put back");
+    PmFFresh(&m, k, 29, 245);
+    PmFOpen(&m, kPmFHost);
+    for (int i = 0; i < 14; ++i) PmFAdd(&m, 271 + 34 * i, 29);
+    PmFOpen(&m, kPmFHost);
+    if (m.panelTop != 0 || m.panelHeight != 271 + 34 * 13 + 29 + 11) Fail("720: a panel higher than the screen: " + PmFSay(m));
+    const std::string full = PmFSay(m);
+    PmFOpen(&m, kPmFHost);
+    PmFWant(m, full, "720: a panel higher than the screen, again");
+}
+/* Two foreign rows anywhere, of any height a row can have: every arranging leaves each row clear of the others and inside the panel, and
+   the next one moves nothing - through host, HOSTING leaving, single player and the next world. */
+void t_pausemenu_foreign_twice_moves_nothing()
+{
+    const int kHigh[4] = { 25, 45, 63, 100 };
+    const int kWorld[5] = { kPmFHost, kPmFJoiner, kPmFSingle, kPmFOff, kPmFHost };
+    for (int early = 0; early < 2; ++early)   /* 1: they stand there before the mod's first change */
+        for (int a = 0; a <= 470; a += 9)
+            for (int b = a; b <= 470; b += 47)
+                for (int h = 0; h < 16; ++h)
+                {
+                    PmFMenu m;
+                    PmFFresh(&m, PmKenshi(), 45, 368);
+                    if (early == 0) PmFOpen(&m, kPmFHost);
+                    PmFAdd(&m, a, kHigh[h / 4]); PmFAdd(&m, b, kHigh[h % 4]);
+                    for (int w = 0; w < 5; ++w)
+                    {
+                        const std::string tag = "early " + I(early) + " at " + I(a) + "," + I(b) + " high " + I(kHigh[h / 4]) + "," + I(kHigh[h % 4]) + " world " + I(w);
+                        PmFOpen(&m, kWorld[w]);
+                        PmFSound(m, tag);
+                        if (m.more[0].top >= m.more[1].top) Fail(tag + ": the two changed places");
+                        if (kWorld[w] == kPmFSingle) continue;   /* left alone after the put back */
+                        const std::string first = PmFSay(m);
+                        PmFOpen(&m, kWorld[w]);
+                        if (PmFSay(m) != first) Fail(tag + ": the second arranging moved " + first + " to " + PmFSay(m));
+                    }
+                    if (g_thisFailed) return;
+                }
+}
+/* ui.cpp: the menu is read before anything on it changes; the open menu is watched by the number of foreign rows alone, in a world only. */
+void t_pausemenu_foreign_wiring()
+{
+    const std::string ui = T313ReadFile("../coop-plugin/ui.cpp");
+    const size_t b0 = ui.find("static int UiPauseArrangeBody(void* panel)\n{"), b1 = b0 == std::string::npos ? b0 : ui.find("\n}\n", b0);
+    const std::string b = b1 == std::string::npos ? std::string() : ui.substr(b0, b1 - b0);
+    const size_t read = b.find("UiPauseReadNow(pp, w, mine, &now, fw);"), hide = b.find("setVisible("), rec = b.find("g_pmKenshi = pausemenu::RecordRows(now);"), place = b.find("pausemenu::PlaceMenu(g_pmKenshi, now, ");
+    if (read == std::string::npos || hide == std::string::npos || rec == std::string::npos || place == std::string::npos || !(read < hide && hide < rec && rec < place))
+        Fail("the menu is not read before the arranging changes it");
+    const size_t p0 = ui.find("static int UiPausePutBackBody(MyGUI::Widget* root)\n{"), p1 = p0 == std::string::npos ? p0 : ui.find("\n}\n", p0);
+    const std::string p = p1 == std::string::npos ? std::string() : ui.substr(p0, p1 - p0);
+    if (p.find("UiPauseReadNow(pp, w, mine, &now, fw);") == std::string::npos || p.find("UiPauseReadNow(pp, w, mine, &now, fw);") > p.find("setVisible(")) Fail("the menu is not read before the put back changes it");
+    if (b.find("UiPauseForeignRecord(now, fw);") == std::string::npos || b.find("UiPauseForeignRecord(now, fw);") < rec || b.find("UiPauseForeignSet(now, fw, foreignTop);") == std::string::npos
+        || p.find("UiPauseForeignWasRead(now, fw, was);") == std::string::npos || p.find("now, shown, was, &back, foreignTop)") == std::string::npos)
+        Fail("the foreign rows' places before the first change are not recorded, or not used at the put back");
+    const size_t w0 = ui.find("static int UiPauseForeignCountBody()\n{"), w1 = w0 == std::string::npos ? w0 : ui.find("\nstatic int UiPauseResumeBody", w0);
+    const std::string w = w1 == std::string::npos ? std::string() : ui.substr(w0, w1 - w0);
+    if (w.empty() || w.find("findWidgetT") != std::string::npos || w.find("FindByLayoutSuffix") != std::string::npos || w.find("getTop") != std::string::npos
+        || w.find("if (rows == g_pmForeign) return;\n    UiPauseMenuArrange(panel);\n    g_pmForeign = rows;") == std::string::npos)
+        Fail("the open menu is not watched by the number of foreign rows alone");
+    if (ui.find("    if (g_hwAtTitle == 0) UiPauseForeignWatch();\n") == std::string::npos) Fail("the open menu's foreign rows are not watched in a world");
 }
 /* THE SAVES WINDOW'S WORDS: the approved sentences letter for letter; a save's time with the year only when it is another year's. */
 std::tm SvTime(int y, int mo, int d, int h, int mi)

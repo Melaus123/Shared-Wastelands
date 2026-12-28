@@ -26,6 +26,11 @@ void TownVerTick();                                     // MAIN THREAD, every fr
 std::string TownVerRaidCheck(const std::string& factionSid);   // T-1498 class fix, TEST-ONLY `raidcheck <faction id>`, MAIN THREAD: each raid kind's finder / score / start answers and its special leaders' world and own values ([TOWNOV] raidcheck lines); read only
 #endif
 std::string TownVerReportToken();                       // townOv[...] for the [WORLDGEN] REPORT line
+// THE TALKER (owner decision 2292): while the engine tests a dialogue line for another player's character `who` (speech.cpp LineTestEngine), a
+// world state's ally / enemy terms are judged by that player's faction `fac`. ANY THREAD, per thread: sets this thread's talker (0 = none:
+// this game's own player, as the engine has it) and returns the one before, which the caller puts back; *t must live until then.
+struct TvTalker { void* fac; void* who; };
+const TvTalker* TownVerTalkerSet(const TvTalker* t);
 // T-640 D1, MAIN THREAD (the towns2 walk): the engine's own version test, read-only, for each other version of a loaded town -
 // coopt2::kVaApplies (one would apply now) / kVaNone / kVaUnread (*why says why). *tested / *would: versions tested / that hold.
 int TownVerAskOthers(void* town, int* tested, int* would, const char** why);

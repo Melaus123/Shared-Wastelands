@@ -94,6 +94,8 @@
 //   upgrade|downgrade <sub> [wall|copy] vt+0x258 / vt+0x260 - the engine's own in-place upgrade (T-609 U) on a complete piece; a
 //                          downgrade also on an unfinished one (the Downgrade button's cancel of a started upgrade, T-1620).
 #include "build.h"
+#include "../common/housein.h"   /* kMoveTask */
+namespace coop { void HouseInOrderGiven(); }   /* replicate.cpp, MAIN THREAD: a Move order was just given ([HOUSEIN]) */
 #include "navlist.h"   /* T-1480: NavListTick, NavListModAsksInWindow */
 #include "../common/leverpick.h"   /* T-1218: TEST-ONLY picks by key - exactly one, or `#<k>` */
 #include "../common/rbset.h"   /* T-578: bldstate's user-list walk (the engine's set nodes, read only) */
@@ -122,6 +124,8 @@ static swlogbudget::Gate s_rlBuildL13075;   /* [BUILD] old placement judged */
 static swlogbudget::Gate s_rlBuildL5267;   /* [PIECECHECK] */
 static swlogbudget::Gate s_rlClLines;   /* [BUILD] copy list */
 static swlogbudget::Gate s_rlCpOldGuess;   /* [CAMP] old record */
+static swlogbudget::Gate s_rlCampAgain;   /* [CAMP] given-back piece */
+static swlogbudget::Gate s_rlCampPick;   /* [CAMP] outpost not given */
 static swlogbudget::Gate s_rlCtLines;   /* [TOWNSTORE] copy key */
 static swlogbudget::Gate s_rlEngRmOtherLines;   /* [BUILD] T-1372 an own */
 static swlogbudget::Gate s_rlFsLines;   /* [TOWNLINK] T-1427 floor store */
@@ -214,6 +218,7 @@ void PcaAreaLeftOwe(int c) { if (c >= 0 && c < 64 * 64) g_pcaLeftOwed[c] = 1; }
 #include "../common/keptwire.h"    /* KEPT: the players' kept pieces laid back into a reset world (and zonekeep.h) */
 #include "../common/townkeep.h"    /* TOWNS: the players' outposts carried into a reset world */
 #include "../common/baseshow.h"    /* T-811: SHOW - the teammates' outposts on the map */
+#include "../common/talktown.h"    /* the other players' outposts for the conversation conditions (BdTalkTownsPublish) */
 #include "../common/townstandin.h" /* a teammate's outpost in a save stays theirs when it is loaded */
 #include "../common/townmove.h"    /* T-924 fault 2: a teammate's outpost copy moved to the sent centre (the pure decision) */
 #include "../common/boxowner.h"    /* WorldNodeOf - a world resource node is nobody's piece */
@@ -221,6 +226,7 @@ void PcaAreaLeftOwe(int c) { if (c >= 0 && c < 64 * 64) g_pcaLeftOwed[c] = 1; }
 #include "../common/boxowner.h"    /* build1h: HouseOwnerOfNewPiece */
 #include "../common/ownrec.h"      /* mmo8a: pp.build rows (EncodeBuildRec / BuildRow) */
 #include "../common/piecerec.h"    /* each piece as one world-server record */
+#include "../common/camplaid.h"    /* CampPickNowhere / CampGiveBack / CampRecordMeets - a camp's piece and a player's told apart */
 #include "../common/pieceowner.h"  /* T-1391 fix A2: BuiltOwnerRestore / ScanMineOf - the stored piece's owner put back, the scan's 'mine' by the piece record */
 #include "../common/farmstatelog.h"   /* T-1361 LOG ONLY: the farm crop lines' own cap */
 #include "../common/placeinput.h"  /* a placement input height = live y less the ground height */
@@ -344,6 +350,12 @@ unsigned TlResolve(unsigned id) { return onebase::Resolve(g_tlMarks, id); }
 int TownGenRaidOnOutpost(unsigned int id);   /* towngen.h */
 void BdJoinedAtModels(void* b);   /* T-1724: below, with the outposts' links */
 unsigned TlRecordLinkOf(const std::string& key);                             /* below, with the outposts' show code */
+/* a camp's piece and a player's (beside CampPieceMake, at the end): MAIN THREAD */
+void* CampTownOwnerPod(void* town);                                          /* a town's faction (0 = no town or a fault) */
+int CampPickAsk(void* picked, int savedMark, int storedWhose, const float* pos);   /* 1 = the stored piece the engine's pick gives the player's outpost `picked` is a camp's: 'Nowhere' instead (camplaid::CampPickNowhere) */
+int CampRecordOver(void* b, const std::string& key, int removed, unsigned placement);   /* camplaid::CampRecordMeets for the standing piece b (0 = not looked for or not here); the rows (and the record) are ended by it */
+int CampTakenAgain(const std::string& key, const char* road);                /* 1 = the piece went back to its camp: no scan, saved row or write takes it for this player again (camplaid::CampMayTakeAgain) */
+void CampRelinkOwed(int sq);                                                 /* camp.cpp: the camps with pieces in this square (x * 64 + y) are passed again at the next tick */
 /* T-1427 fold 1 (owner request 2026-11-18: the shared record carries the builder's town, whatever it is): below, with the outposts */
 int BdBuildingTownFactPod(void* b, piecerec::PieceTownFact* f);   /* the town building b's own words name, as a record carries it */
 void* TlFactTownHere(const piecerec::PieceTownFact& f, const std::string& key);   /* this game's town for the world-town / 'Nowhere' fact of the piece `key` (0 = none here) */
@@ -378,6 +390,7 @@ static unsigned long long kBdGroupRangeRva = 0; static AddrReg kBdGroupRangeRva_
 static unsigned long long kBdCreateRva = 0;    static AddrReg kBdCreateRva_reg("CreateBuilding", &kBdCreateRva);               /* Steam_1.0.65 0x57C1E0 */
 static unsigned long long kBdProgressRva = 0;  static AddrReg kBdProgressRva_reg("AddConstructionProgress", &kBdProgressRva);  /* Steam_1.0.65 0x558B10 */
 static unsigned long long kBdDismantleRva = 0; static AddrReg kBdDismantleRva_reg("AddDismantleProgress", &kBdDismantleRva);   /* Steam_1.0.65 0x2A2820 */
+static unsigned long long kBdUpdPhysRva = 0;   static AddrReg kBdUpdPhysRva_reg("UpdatePhysicalWithProgress", &kBdUpdPhysRva, coop::kAddrUseCallOnly);   /* declares the use only: every reader takes the row by Rva(name) and calls it, none hooks or writes it */
 static unsigned long long kBdConfirmDismantleRva = 0; static AddrReg kBdConfirmDismantleRva_reg("BuildingConfirmDismantle", &kBdConfirmDismantleRva);   /* Steam_1.0.65 0x54F410, 1.0.68 0x54FEA0 - T-805 */
 static unsigned long long kBdEditorDeleteRva = 0; static AddrReg kBdEditorDeleteRva_reg("LevelEditorDeleteSelected", &kBdEditorDeleteRva);   /* Steam_1.0.65 0x776D60, 1.0.68 0x7778A0 - T-1372: (LevelEditor*, hand* selected) */
 static unsigned long long kBdEditorToggleRva = 0; static AddrReg kBdEditorToggleRva_reg("PlayerInterfaceToggleEditor", &kBdEditorToggleRva);   /* Steam_1.0.65 0x7F2B80, 1.0.68 0x7F3720 - T-1372 lever: (PlayerInterface*) */
@@ -495,6 +508,7 @@ const size_t kBOwnComplete = 0x160;    /* T-903 fold: Building complete, the pie
 const size_t kWorldFactory = 0x4A0;    /* GameWorld::objectFactory (RootObjectFactory*) */
 const size_t kBFloorNum = 0xA4;        /* the floor a piece stands on, an int (the load writes it from "floornum", 5520e0:52-54) */
 const size_t kBOutsideFurn = 0x240;    /* the 'outside furniture' byte: saved as bit 0 of "flags" (551890:171-176), read back by the load (5520e0:130) */
+const size_t kHouseInsideLoaded = 0x10;   /* of the inside: 0 until its parts are made (BdHostInsidePod) */
 const size_t kBInterior = 0x1F0;       /* build1-e: Building::myInterior (items.cpp kBldMyInterior) */
 const size_t kInteriorLayout = 0x30;   /* build1-e: the interior's layout = the commit's furnitureOf (answers-build1b R1) */
 const size_t kLayoutOwner = 0x90;      /* build1-e: Layout -> its building = createBuilding's isIndoorsOf override (57c1e0:232) */
@@ -1924,7 +1938,7 @@ unsigned int BdNewNonce()
     unsigned int x = (unsigned int)q.LowPart ^ ((unsigned int)q.HighPart * 0x85EBCA6Bu) ^ (::GetTickCount() * 0x9E3779B1u)
                    ^ ((++s_n) * 0xC2B2AE35u) ^ (::GetCurrentProcessId() << 16);
     x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;
-    return x != 0 ? x : 1u;
+    return (x != 0 && x != piecerec::kPrPlacementGivenBack) ? x : 1u;
 }
 
 /* build1-e: a furniture piece is added to its host's LAYOUT, not to the zone list ObjectByPositionKey walks (BED1), so it
@@ -5397,6 +5411,7 @@ void detour_order(void* pi, void* indoors, void* task, void* subject, void* shif
     }
     if (BdOnMain() != 0 && g_inOrderLever == 0) JobsOrderSay(pi, t, subject, ((unsigned char)(uintptr_t)shift) != 0 ? 1 : 0);   /* T-1429 (owner 1972) LOG ONLY: [JOBS] order */
     orig_order(pi, indoors, task, subject, shift, addDontClear, location);
+    if (t == housein::kMoveTask && BdOnMain() != 0) HouseInOrderGiven();
 }
 /* house2 (item 1): 0x7F4EF0 addJobSelectedCharacters - the Shift-queued job road: newPlayerTask 0x7F9AB0 and medicButton 0x7FA080 call it
    instead of 0x7F9280 while shift is held. The same rule as detour_order, once per call: a refused job is jobBlocked; a gated task
@@ -7267,6 +7282,45 @@ int BdBuildingAtPoint(float x, float y, float z, char* name, int nameCap, char* 
     if (keyCap > 0 && ObjectPositionKey(best, key, keyCap, "", 3, 1) == 0) key[0] = 0;
     return 1;
 }
+void BdHouseInsideRead(void* house, int* set, int* loaded)
+{
+    *set = *loaded = -1;
+    __try
+    {
+        const char* const in = *(const char* const*)((const char*)house + kBInterior);
+        *set = in != 0 ? 1 : 0;
+        *loaded = (in != 0 && *(void* const*)(in + kHouseInsideLoaded) != 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+int BdHouseAt(float x, float y, float z, void** house, float* box, std::string* name, std::string* key)
+{
+    *house = 0;
+    if (BdOnMain() == 0) return -1;
+    void* const* list = 0;
+    const int listed = ItBoxWalkForStuck(&list);
+    if (listed <= 0 || list == 0) return -1;
+    const int visit = (listed < kBdWallRowsVisited) ? listed : kBdWallRowsVisited;
+    const long long walkGen = BoxWalkGen();
+    float bestVol = 0.0f;
+    for (int i = 0; i < visit; ++i)
+    {
+        if (BoxWalkGen() != walkGen) { *house = 0; return -1; }   /* the list was made again during the walk: nothing from it is used */
+        float b[6];
+        int loading = 1, set = 0, loaded = 0;
+        if (list[i] == 0 || BdBoxPod(list[i], b, &loading) == 0 || swreportlog::WallInsideBox(b, x, y, z) == 0) continue;
+        BdHouseInsideRead(list[i], &set, &loaded);
+        const float vol = b[3] * b[4] * b[5];
+        if (set != 1 || (*house != 0 && vol >= bestVol)) continue;
+        *house = list[i]; bestVol = vol;
+        for (int k = 0; k < 6; ++k) box[k] = b[k];
+    }
+    if (*house == 0) return 0;
+    char t[160];
+    *name = ObjRecordNamePod(*house, t, (int)sizeof t) != 0 ? t : "";
+    *key = ObjectPositionKey(*house, t, (int)sizeof t, "", 3, 1) != 0 ? t : "";
+    return 1;
+}
 namespace {   /* the same unnamed namespace, reopened (T-1623) */
 /* T-1294 design A. MAIN THREAD, inside the mod's own writes (BdSelfScope). The engine's complete-now path for a piece the mod finishes:
    a wall first through its own vt+0x230 with coopbuild::kWallFinishAmount (finite, under 9999 - the amount the lever's `buildtest
@@ -8289,7 +8343,7 @@ int PieceRecRemoved(const std::string& key, unsigned int nonce, int reason, int 
     if (w == 0) return 0;
     w->removed = 1; w->rmNonce = nonce; w->rmReason = reason; w->holder = 0;
     w->rmOwner = ownerSlot;
-    if (ownerSlot < 0)
+    if (ownerSlot < 0 && nonce != piecerec::kPrPlacementGivenBack)   /* a piece given back to its camp was not taken down */
     {   /* this game's own piece (another player's stands here until its mark is stored); its number not known here: the one this player's record shows */
         const std::string id = piecerec::MakePieceRecId(key);
         std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
@@ -9638,6 +9692,7 @@ int PcrWriteOne(const std::string& id, PcrW& w, int slot)
     const int knowRecord = (haveKept != 0 || w.srv.have != 0) ? 1 : 0;
     const unsigned int baseGen = (w.srv.have != 0 && w.srv.gen > keptGen) ? w.srv.gen : keptGen;   /* the newest stored generation this game knows */
     if (w.event == piecerec::kPeSeed && w.removed == 0 && (knowRecord != 0 || w.haveSent != 0)) { ++g_pcrSeedHasRecord; w.marked = 0; return 0; }   /* the piece has a record: the seed pass writes nothing */
+    if (w.removed == 0 && (keptRemoved != 0 || haveKept == 0) && CampTakenAgain(w.key, "write") != 0) { w.marked = 0; return 0; }   /* the mark that gave the piece back to its camp is never written over */
     piecerec::PieceHeader h;
     piecerec::PieceBody b;
     h.writerSlot = slot;
@@ -9664,7 +9719,7 @@ int PcrWriteOne(const std::string& id, PcrW& w, int slot)
     {   /* a piece taken down here: its removal mark - this game's own, or (T-1615) another player's this game writes, naming its owner */
         if (knowRecord == 0 && w.haveSent == 0) { ++g_pcrRmNoRecord; w.marked = 0; return 0; }   /* no record stands on the world server to mark */
         h.flags = piecerec::kPrFlagRemoved; h.ownerSlot = piecerec::PieceRemovalOwner(w.rmOwner, slot); h.placement = w.rmNonce; b.reason = (unsigned int)w.rmReason;
-        if (w.rmOwner < 0) h.placement = piecerec::PieceMarkPlacement(PcrTookOf(id), w.fly, (haveKept != 0 && keptRemoved == 0 && kept->second.h.ownerSlot == slot) ? 1 : 0, haveKept != 0 ? kept->second.h.placement : 0u, w.rmNonce);
+        if (w.rmOwner < 0 && w.rmNonce != piecerec::kPrPlacementGivenBack) h.placement = piecerec::PieceMarkPlacement(PcrTookOf(id), w.fly, (haveKept != 0 && keptRemoved == 0 && kept->second.h.ownerSlot == slot) ? 1 : 0, haveKept != 0 ? kept->second.h.placement : 0u, w.rmNonce);
     }
     else if (ownRow != 0)
     {
@@ -15584,6 +15639,13 @@ static int BdCopyOneBody(BdPending& p, int* called)
 {
     const coopbuild::BuildMsg& m = p.m;
     char line[600];
+    if (m.nonce == 0u && CampTakenAgain(m.key, "placement") != 0)
+    {   /* the piece went back to its camp: nothing is made or taken on from the old placement */
+        CampRecordOver(0, m.key, 0, 0u);
+        if (p.restore != 0) p.rsOutcome = 3;
+        if (p.remake != 0) p.remakeOut = 3;
+        return 1;
+    }
     if (BdWallNotHouse(&p.m) != 0)
     {
         _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] copy key=%.63s: its placement names the wall %.63s as its house - made as a piece mounted on that wall", m.key.c_str(), m.mountKey.c_str());
@@ -15978,6 +16040,7 @@ static int BdCopyOneBody(BdPending& p, int* called)
         int lc = 0, ld = 0, lx = 0;
         BdReadState(live, &lp, &ln, &lc, &ld, &lx);
         if (ld != 0) return 0;   /* dismantled: freed next frame (answers R3) - look again then */
+        if (CampRecordOver(live, m.key, 0, m.nonce) != 0) { if (p.restore != 0) p.rsOutcome = 3; if (remake != 0) p.remakeOut = 3; return 1; }   /* a camp's piece in the camp's hands: never taken on as a player's */
         void* o = BdOwnerPod(live);
         if (p.restore != 0)   /* mmo8a: the save brought the piece in - nothing is made; another owner's piece at the key is refused */
         {
@@ -18811,6 +18874,7 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
     key[0] = 0;
     if (ObjectPositionKey(b, key, kKeyCap, "", 3, 1) == 0) { if (zoneScan != 0) ++g_zsSkipped; else ++g_scanNoKey; return 0; }
     const int lowered = BdTurretName(b, key, kKeyCap);   /* 1 = a turret the load set lower: from here on `key` is its name, not its body's key */
+    if (CampTakenAgain(std::string(key), zoneScan != 0 ? "ZONESCAN" : "ROSTER scan") != 0) { if (zoneScan != 0) ++g_zsSkipped; return 0; }   /* an older copy of the area brought it back as this player's: the camp's pass gives it back, no row is made */
     {   /* T-1391 fix A2 (F1807) + fold 1: a piece this game's faction owns live is this game's only when the piece record held here does
            not name another player (T2748: B's wall, re-owned by the engine's town rule, was registered here and its record rewritten as
            this game's own) - coopowner::ScanMineOf. Such a piece is never registered; an OWN row already at its key (a world an earlier
@@ -19386,10 +19450,9 @@ unsigned long long BdSaveMapHash(int k)
    save+0x68 is a hash map int -> state* (+0x18 bucket count, a power of two; +0x20 size; +0x38 buckets, each the link before its
    first node; node +0 next, +8 hash, +0x10 key, +0x18 the state); then that state's "owner faction ID" through the engine's own field
    lookup (0x6D150, createBuilding's own read at :292-294). 1 = read into out; 0 = none, too long or a fault. ANY THREAD: reads only. */
-int BdSavedOwnerOfCreate(void* save, char* out, int cap)
+void* BdSavedStateOfCreate(void* save)   /* that building state; 0 = none or a fault. ANY THREAD: reads only */
 {
-    out[0] = 0;
-    if (save == 0 || kBdRbSdataRva == 0 || cap < 2) return 0;
+    if (save == 0) return 0;
     __try
     {
         const char* m = (const char*)save + 0x68;
@@ -19409,7 +19472,18 @@ int BdSavedOwnerOfCreate(void* save, char* out, int cap)
             else if ((nh & (nb - 1)) != bk) break;
             n = *(const char* const*)n;
         }
-        if (st == 0) return 0;
+        return st;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int BdSavedOwnerOfCreate(void* save, char* out, int cap)
+{
+    out[0] = 0;
+    if (save == 0 || kBdRbSdataRva == 0 || cap < 2) return 0;
+    void* const st = BdSavedStateOfCreate(save);
+    if (st == 0) return 0;
+    __try
+    {
         const char* base = (const char*)::GetModuleHandleA(0);
         const char* node = (const char*)((BdRbSdataFn)(base + kBdRbSdataRva))((char*)st + 0x138, &g_rbOwnerKey);
         if (node == 0) return 0;
@@ -20040,6 +20114,7 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
     int lookFound = 0, lookNone = 0;
     void* ownLive = 0;   /* T-1335: an own piece standing at its key */
     void* recLive = 0;   /* T-1389: the piece the record meets (an own piece or a copy) */
+    void* markLive = 0;   /* the piece a removal mark meets where this game has no row of it */
     if ((own == 0 && copyRow != 0) || (own != 0 && ownRow != 0))
     {   /* a copy, or an own piece whose row outlived an unload: does it stand in the area as loaded now? */
         int fv = 0;
@@ -20053,6 +20128,16 @@ int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
         void* o = ObjectByPositionKey(key.c_str());
         const int v = ObjectByPositionKeyVerdict();
         lookFound = (o != 0 && v == kObjKeyFound) ? 1 : 0; lookNone = (v == kObjKeyNone) ? 1 : 0;
+        if (lookFound != 0) markLive = o;
+    }
+    if (const int cr = CampRecordOver(recLive != 0 ? recLive : markLive, key, removed, k.h.placement))
+    {   /* a camp's piece under a record that once named it a player's: nothing is laid, made or taken down */
+        g_pcaLookAgain.erase(id);
+        char cl[300];
+        _snprintf_s(cl, sizeof(cl), _TRUNCATE, "apply %.90s none owner=slot%d gen=%u - a camp's piece: %s", id.c_str(), k.h.ownerSlot, k.h.generation,
+                    cr == camplaid::kCrStands ? "its removal mark gives it back to the camp, left standing" : "the camp holds it, nothing of the record is laid and the record ends");
+        PcaSay(cl);
+        return 0;
     }
     const int present = piecerec::PieceApplyPresentLive(own, ownRow, copyRow, removed, lookFound, lookNone);
     if (present == 1 && recLive != 0 && removed == 0 && body != 0 && row != g_reg.end())
@@ -20291,6 +20376,7 @@ int PcaSavedRowGoes(const std::string& key, unsigned int rowPlacement, const cha
     if (RoleIsSingle()) return 0;
     std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
     if (k == g_pcrKept.end()) return 0;
+    if (rowPlacement == 0u && CampTakenAgain(key, where) != 0) { ++g_pcaPpDropped; return 1; }   /* given back to its camp */
     const int removed = (k->second.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0;
     const int me = StoreOwnSideSlot();
     if (coopowner::SavedRowOfOther(k->second.h.ownerSlot, removed, k->second.h.placement, rowPlacement, me, PcrInFlight(key)) == 0) return 0;
@@ -30749,7 +30835,8 @@ int BdTownPickInstall(uintptr_t base)
     uintptr_t body = target;
     if (BdTpReadPod(target, th, 5) == 0) { g_tpWhy = "the call's target could not be read"; return 0; }
     if (th[0] == 0xE9) { int r2 = 0; std::memcpy(&r2, th + 1, 4); body = target + 5 + (intptr_t)r2; }
-    if (BdTpReadPod(body, head, 11) == 0 || std::memcmp(head, kTownNearestHead, 11) != 0) { g_tpWhy = "the call's target is not the town list's nearest-town function (another mod?)"; return 0; }
+    /* the game's own bytes there (AddrGameCode): the function is only called, so another mod's hook on it changes nothing here */
+    if (coop::AddrGameCode((unsigned long long)(body - base), head, 11) == 0 || std::memcmp(head, kTownNearestHead, 11) != 0) { g_tpWhy = "the call's target is not the town list's nearest-town function (another mod?)"; return 0; }
     unsigned char* page = (unsigned char*)BdTpAllocNear(site);
     if (page == 0) { g_tpWhy = "no page for the jump within reach of the site"; return 0; }
     const long long nrel = (long long)((intptr_t)page - (intptr_t)(site + 5));
@@ -30858,7 +30945,8 @@ int BdBuyTdInstall(uintptr_t base)
     uintptr_t body = target;
     if (BdTpReadPod(target, th, 5) == 0) { g_btWhy = "the call's target could not be read"; return 0; }
     if (th[0] == 0xE9) { int r2 = 0; std::memcpy(&r2, th + 1, 4); body = target + 5 + (intptr_t)r2; }
-    if (BdTpReadPod(body, head, 11) == 0 || std::memcmp(head, kBuyTdHead, 11) != 0) { g_btWhy = "the call's target is not the interior's furniture teardown (another mod?)"; return 0; }
+    /* the game's own bytes there (AddrGameCode), as BdTownPickInstall; this function has no address row, its bytes name it */
+    if (coop::AddrGameCode((unsigned long long)(body - base), head, 11) == 0 || std::memcmp(head, kBuyTdHead, 11) != 0) { g_btWhy = "the call's target is not the interior's furniture teardown (another mod?)"; return 0; }
     unsigned char* page = (unsigned char*)BdTpAllocNear(site);
     if (page == 0) { g_btWhy = "no page for the jump within reach of the site"; return 0; }
     int r32 = 0;
@@ -32358,6 +32446,7 @@ int BdTownDestroyPod(void* t)
 {
     void* tl = BdTownListPtr();
     if (tl == 0 || t == 0 || kBdTownDestroyRva == 0) return 0;
+    BuildOutpostTownGone(t);   /* camp.cpp's hook on the call says it too, when it is laid */
     __try { ((BdTownDestroyFn)(uintptr_t)AddrAbs(kBdTownDestroyRva))(tl, t); return 1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
@@ -35780,6 +35869,60 @@ int BdShownIsRow(const baseshow::Shown& s, const baseshow::ShowRow& row)
     if (s.id != 0) return s.id == row.id ? 1 : 0;
     return keptwire::NearXZ(s.pos[0], s.pos[2], row.pos[0], row.pos[2], baseshow::kSameBaseRadius) ? 1 : 0;
 }
+/* the other players' outposts for the conversation conditions (common/talktown.h; speech.cpp TkTownCond asks from any thread): the rows the
+   SHOW apply laid, with the town that stands for each here. Whole tables are swapped in under the lock; one of another world is not used.
+   The held rows outlive a world (the next one's first apply lays them again), so g_ttWhole says whether they are this link's whole list. */
+std::vector<cooptalk::TalkTownRow> g_ttRows;   /* under g_ttCs, as g_ttGen and g_ttWhole */
+long g_ttGen = -1;
+int g_ttWhole = 0;
+CRITICAL_SECTION g_ttCs;
+volatile LONG g_ttInit = 0;
+/* MAIN THREAD, after an apply: each row's town is its shown base's (0 = none stands: its level still counts among its player's) */
+void BdTalkTownsPublish(const std::vector<baseshow::ShowRow>& rows, int mySlot, long gen)
+{
+    std::vector<cooptalk::TalkTownRow> t;
+    for (size_t r = 0; r < rows.size(); ++r)
+    {
+        if (rows[r].owner == mySlot) continue;
+        cooptalk::TalkTownRow e;
+        e.town = 0; e.owner = rows[r].owner; e.level = rows[r].level;
+        for (size_t i = 0; i < g_shown.size() && e.town == 0; ++i) if (BdShownIsRow(g_shown[i], rows[r])) e.town = BdShowTownByHand(g_shown[i].hand);
+        t.push_back(e);
+    }
+    const int whole = cooptalk::TalkTownsWhole(g_showRowsLink, StoreLinkGen(), baseshow::RemoveAllowed(g_showFlags) ? 0 : 1);
+    if (g_ttInit == 0) { ::InitializeCriticalSection(&g_ttCs); ::InterlockedExchange(&g_ttInit, 1); }
+    ::EnterCriticalSection(&g_ttCs);
+    g_ttRows.swap(t);
+    g_ttGen = gen;
+    g_ttWhole = whole;
+    ::LeaveCriticalSection(&g_ttCs);
+}
+int BuildOutpostLevelOf(const void* town, int owner)
+{
+    if (::InterlockedCompareExchange(&g_ttInit, 0, 0) == 0) return -1;
+    const long gen = StoreWorldGenNow();
+    ::EnterCriticalSection(&g_ttCs);
+    const int l = (g_ttGen == gen) ? cooptalk::TalkTownLevelOf(g_ttRows, town, owner) : -1;
+    ::LeaveCriticalSection(&g_ttCs);
+    return l;
+}
+int BuildBestOutpostLevel(int talker)
+{
+    if (::InterlockedCompareExchange(&g_ttInit, 0, 0) == 0) return cooptalk::kBestNotKnown;
+    const long gen = StoreWorldGenNow();
+    ::EnterCriticalSection(&g_ttCs);
+    const int l = cooptalk::TalkBestLevelOf(g_ttRows, (g_ttGen == gen) ? g_ttWhole : 0, talker, &TeamSameAnyThread);
+    ::LeaveCriticalSection(&g_ttCs);
+    return l;
+}
+/* ANY THREAD, before the engine's TownDestroy runs */
+void BuildOutpostTownGone(const void* town)
+{
+    if (::InterlockedCompareExchange(&g_ttInit, 0, 0) == 0) return;
+    ::EnterCriticalSection(&g_ttCs);
+    cooptalk::TalkTownForget(&g_ttRows, town);
+    ::LeaveCriticalSection(&g_ttCs);
+}
 std::set<unsigned> g_showJoinedOwed;   /* the joined outposts whose copy here had its pieces sent on already (this world, g_showJoinedGen) */
 long g_showJoinedGen = -1;
 void BdShowApply()
@@ -36174,6 +36317,7 @@ void BdShowApply()
         next.push_back(s);
     }
     g_shown.swap(next);
+    BdTalkTownsPublish(rows, mySlot, gen);
     if (g_showFounded != founded0 || g_showTaken != taken0 || g_showTakenUp != up0) g_showLinkDue = 1;   /* owner 936: the copies linked to a new / adopted town at the next drain */
     if (waiting > 0) g_showRetryAt = (now + (DWORD)baseshow::kShowRetryMs) | 1u;
     if (keysWait != 0)
@@ -36396,6 +36540,17 @@ void* BdAreaPickOwn(BdPickCap* c, const float* pos, int worldOnly, void* t, int 
     }
     return to;
 }
+/* the camp mark in a stored building's state: bit 2 of its "flags" word (0x551890 writes it, 0x5520E0 reads it back into +0x241), read from
+   the state's own whole-number map (+0x178, the form BdPartsMapNodePod walks). 1 set, 0 not, -1 no state, no word or a fault */
+int BdSavedCampMark(void* save)
+{
+    const char* const st = (const char*)BdSavedStateOfCreate(save);
+    if (st == 0) return -1;
+    int bad = 0, flags = 0;
+    const char* const node = BdPartsMapNodePod(st + 0x178, "flags", &bad);
+    if (node == 0 || bad != 0 || BdIntAt(node, 0x38, &flags) == 0) return -1;
+    return (flags & camplaid::kCampSavedFlag) != 0 ? 1 : 0;
+}
 void* detour_townAreaAt(void* list, const float* pos, char worldOnly)
 {
     const uintptr_t ret = (uintptr_t)_ReturnAddress();
@@ -36406,6 +36561,17 @@ void* detour_townAreaAt(void* list, const float* pos, char worldOnly)
     if (c == 0) return t;
     if (BdOnMain() == 0) { ::InterlockedIncrement(&g_areaPickOffMain); return t; }
     g_areaWildOnce = 0;
+    if (c->save != 0 && BdOwnerIsPlayerSide(CampTownOwnerPod(t)) != 0)
+    {   /* a stored piece whose own town is not here, on a spot an outpost covers: a camp's piece is no outpost's */
+        void* const nowhere = BdWildTownPod();
+        char stored[96];
+        const int whose = BdSavedOwnerOfCreate(c->save, stored, (int)sizeof stored) != 0 ? BdCreateWhose(c) : baseshow::kPickOther;   /* a stored owner that does not read may be a player's: the engine's answer stands */
+        if (nowhere != 0 && CampPickAsk(t, BdSavedCampMark(c->save), whose, pos) != 0)
+        {
+            if (g_hkTownWild == 1) g_areaWildOnce = 1; else ++g_areaPickLeft;   /* for a record with an inside the step after the pick would look for the nearest town */
+            return nowhere;
+        }
+    }
     if (g_shown.empty()) return t;
     const int idx = BdShowIndexOf(t);
     int wild = (idx < 0 && t == BdWildTownPod()) ? 1 : 0;
@@ -47812,6 +47978,276 @@ int CampPiecePlayerOwned(void* b)
     if (BdOwnerReadPod(b, &o) == 0) return 1;
     return BdOwnerIsPlayerSide(o);
 }
+/* A CAMP'S PIECE THE LOAD GAVE A PLAYER, GIVEN BACK (camplaid.h CampGiveBack, the rule and why). Each game puts its own standing copy right
+   at its own pass over the camp (camp.cpp RlArea), so nothing is sent for it; the piece's record is ended by the one game that may write
+   it (PcrWriterNow, the world server's own rule), and a game that still meets the old record lays nothing of it (CampRecordOver). */
+static volatile long g_cgOff = 0;   /* TEST-ONLY lever campgive (DEV build): 1 = nothing is given back and the engine's area pick stands; a give-back mark already written still counts */
+static long long g_cgPickNowhere = 0, g_cgOwnerFailed = 0, g_cgRowsEnded = 0, g_cgRecEnded = 0, g_cgRecOthers = 0, g_cgStands = 0, g_cgStale = 0, g_cgHeldOff = 0, g_cgCopyMarked = 0;
+struct CampFacts { int players, marked, top, inside; };
+static void CampFactsPod(void* b, CampFacts* f)
+{
+    void* o = 0;
+    f->players = BdOwnerReadPod(b, &o) == 0 ? -1 : BdOwnerIsPlayerSide(o);
+    f->top = BdBuildingTopLevelPod(b);
+    __try { f->marked = *((const unsigned char*)b + 0x241) != 0 ? 1 : 0; f->inside = *(void* const*)((const char*)b + kBInterior) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { f->marked = -1; f->inside = -1; }
+}
+static std::string CampLiveKeyOf(void* b)   /* b's own key as it stands; empty = it does not read */
+{
+    char k[kKeyCap];
+    k[0] = 0;
+    return (b != 0 && ObjectPositionKey(b, k, kKeyCap, "", 3, 1) != 0) ? std::string(k) : std::string();
+}
+/* 1 = something here knows the piece by a placement number: a player placed it */
+static int CampPlacedByPlayer(const std::string& key)
+{
+    const std::map<std::string, BdReg>::const_iterator r = g_reg.find(key);
+    if (r != g_reg.end() && r->second.nonce != 0u) return 1;
+    const std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+    if (k != g_pcrKept.end() && (k->second.h.flags & piecerec::kPrFlagRemoved) == 0 && k->second.h.placement != 0u) return 1;
+    const std::map<std::string, BdPending>::const_iterator h = g_pcaPpHeld.find(key);
+    if (h != g_pcaPpHeld.end() && h->second.m.nonce != 0u) return 1;
+    const std::map<std::string, unsigned int>::const_iterator s = g_placeNonceRestore.find(key);   /* a saved row's number its row has not taken yet */
+    if (s != g_placeNonceRestore.end() && s->second != 0u) return 1;
+    const std::map<std::string, BdCopyEnt>::const_iterator c = g_copyList.find(key);
+    return (c != g_copyList.end() && c->second.rec.nonce != 0u) ? 1 : 0;
+}
+/* 1 = the newest record of the piece held here is the mark that names a give-back */
+static int CampGivenBackAt(const std::string& key)
+{
+    const std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(piecerec::MakePieceRecId(key));
+    return (k != g_pcrKept.end() && piecerec::PieceGivenBack(k->second.h.flags, k->second.b.reason, k->second.h.placement) != 0) ? 1 : 0;
+}
+/* what the building search finds at the mark's key, for the piece whose own key is `live` (camplaid::CampMarkIsOf stands) */
+static int CampStandsAt(const std::string& mark, const std::string& live)
+{
+    void* const o = ObjectByPositionKey(mark.c_str());
+    const int v = ObjectByPositionKeyVerdict();
+    if (v == kObjKeyNone) return 0;
+    return (o != 0 && v == kObjKeyFound && poskey::KeysSamePiece(CampLiveKeyOf(o).c_str(), live.c_str()) != 0) ? 1 : -1;
+}
+/* the key of the give-back mark that is the piece's whose own key is `live`: its own, else the one camplaid::CampMarkIsOf names; empty = none */
+static std::string CampMarkKeyOf(const std::string& live)
+{
+    if (live.empty() || CampGivenBackAt(live) != 0) return live;
+    const std::string id = piecerec::MakePieceRecId(live);
+    int sx = 0, sy = 0;
+    std::string sid;
+    if (piecerec::PieceRecIdParse(id, &sx, &sy, &sid, 0, 0, 0) == 0) return std::string();
+    const std::map<std::string, BdReg>::const_iterator r = g_reg.find(live);
+    const int others = (r != g_reg.end() && (r->second.own == 0 || r->second.via == 3)) ? 1 : 0;
+    const int known = (others != 0 || g_pcrKept.find(id) != g_pcrKept.end() || g_pcaPpHeld.find(live) != g_pcaPpHeld.end() || CampPlacedByPlayer(live) != 0) ? 1 : 0;
+    if (known != 0) return std::string();
+    const std::map<std::string, std::string>::const_iterator a = g_liveAlias.find(live);
+    if (a != g_liveAlias.end() && CampGivenBackAt(a->second) != 0 && camplaid::CampMarkIsOf(live, a->second, 1, known, 1, CampStandsAt(a->second, live)) != 0) return a->second;
+    const std::string pre = "piece." + coopbrec::BrLongText((long)sx) + "." + coopbrec::BrLongText((long)sy) + "." + sid + ".";   /* the records of this template in this square */
+    std::string mark;
+    int inReach = 0;
+    for (std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.lower_bound(pre); k != g_pcrKept.end() && k->first.compare(0, pre.size(), pre) == 0; ++k)
+        if (piecerec::PieceGivenBack(k->second.h.flags, k->second.b.reason, k->second.h.placement) != 0
+            && camplaid::CampKeysNear(live, k->second.h.key, camplaid::kCampNearTenths, camplaid::kCampNearHighTenths) != 0) { mark = k->second.h.key; ++inReach; }
+    if (inReach == 0 || camplaid::CampMarkIsOf(live, mark, 0, known, inReach, inReach == 1 ? CampStandsAt(mark, live) : -1) == 0) return std::string();
+    return mark;
+}
+/* the key building b is filed under here: another key's row that names it, else its give-back mark's, else its own; empty = its key does not read */
+static std::string CampRowKeyOf(void* b)
+{
+    const std::string key = CampLiveKeyOf(b);
+    if (key.empty()) return key;
+    const std::map<std::string, BdReg>::const_iterator r = BdRowByLiveKey(key);
+    if (r != g_reg.end() && (r->first != key || r->second.nonce != 0u)) return r->first;
+    const std::string mark = CampMarkKeyOf(key);
+    return mark.empty() ? key : mark;
+}
+int CampTakenAgain(const std::string& key, const char* road)
+{
+    const std::string mark = CampMarkKeyOf(key);
+    if (mark.empty() || camplaid::CampMayTakeAgain(1, (CampPlacedByPlayer(key) != 0 || CampPlacedByPlayer(mark) != 0) ? 1 : 0) != 0) return 0;
+    ++g_cgHeldOff;
+    if (const int sw_qd = QuietLogDecide(&s_rlCampAgain, "[CAMP] given-back piece", 0, 0))
+    {
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[CAMP] given-back piece key=%.63s: not taken as a player's again (%s) - its record gives it back to its camp; heldOff=%lld", key.c_str(), road, g_cgHeldOff);
+        RateLogOut(sw_qd, std::string(line));
+    }
+    return 1;
+}
+/* this game's rows of the piece end: no REMOVE, no tombstone - the building stands */
+static void CampRowsEnd(const std::string& key)
+{
+    int n = 0, own = 0;
+    g_pendState.erase(key);   /* a state queued for a player's piece is not the camp's */
+    const std::map<std::string, BdReg>::iterator r = g_reg.find(key);
+    if (r != g_reg.end()) { if (r->second.own != 0 && r->second.via != 3) own = 1; g_reg.erase(r); n = 1; }
+    if (g_pcaPpHeld.erase(key) != 0) { own = 1; n = 1; }
+    if (own != 0) { coopown::BuildRetireNote(&g_ownRetireOwed, key, g_bdGen); BdOwnDirty(2); }
+    if (g_copyList.find(key) != g_copyList.end()) { BdCopyListRetire(key, "the piece is a camp's"); n = 1; }
+    g_cgRowsEnded += n;
+}
+/* the piece's live record (one with no placement number) ends: this game's own always, another player's only while this game is its writer */
+static void CampRecordEnd(const std::string& key)
+{
+    const std::string id = piecerec::MakePieceRecId(key);
+    const std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
+    const int me = StoreMySlot();
+    if (RoleIsSingle() || me < 0 || k == g_pcrKept.end() || (k->second.h.flags & piecerec::kPrFlagRemoved) != 0 || k->second.h.placement != 0u) return;
+    const std::map<std::string, PcrW>::const_iterator w = g_pcrW.find(id);
+    if (w != g_pcrW.end() && w->second.removed != 0 && (w->second.marked != 0 || !w->second.fly.empty())) return;   /* its mark is owed or under way */
+    const int owner = k->second.h.ownerSlot;
+    if (owner != me)
+    {
+        PcrW ask;
+        ask.key = key; ask.removed = 1; ask.rmOwner = owner;
+        if (PcrWriterNow(id, ask) == 0) { ++g_cgRecOthers; return; }   /* its writer's game ends it at its own pass */
+    }
+    if (PieceRecRemoved(key, piecerec::kPrPlacementGivenBack, (int)coopbuild::kBuildReasonReplaced, owner == me ? -1 : owner, 0) != 0) ++g_cgRecEnded;
+}
+int CampPickAsk(void* picked, int savedMark, int storedWhose, const float* pos)
+{
+    if (g_cgOff != 0 || RoleIsSingle() || camplaid::CampPickNowhere(savedMark, 1, storedWhose != baseshow::kPickWorld ? 1 : 0) == 0) return 0;
+    ++g_cgPickNowhere;
+    if (const int sw_qd = QuietLogDecide(&s_rlCampPick, "[CAMP] outpost not given", 0, 0))
+    {
+        char line[300];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[CAMP] outpost not given: a camp's piece of the area's file at (%.1f, %.1f) whose town link names no town here loads in 'Nowhere', not in '%.60s' which covers the spot; pickNowhere=%lld",
+                    pos[0], pos[2], BdTownName(picked).c_str(), g_cgPickNowhere);
+        RateLogOut(sw_qd, std::string(line));
+    }
+    return 1;
+}
+int CampRecordOver(void* b, const std::string& key, int removed, unsigned placement)
+{
+    if (removed == 0 && placement != 0u) return camplaid::kCrNone;   /* a placement a player made */
+    const std::string k(key);   /* the caller's may live in a row that ends below */
+    const int back = CampGivenBackAt(k);
+    if (back == 0 && (g_cgOff != 0 || b == 0 || removed != 0)) return camplaid::kCrNone;
+    int none = 0;
+    if (b == 0)
+    {
+        void* const o = ObjectByPositionKey(k.c_str());
+        const int v = ObjectByPositionKeyVerdict();
+        if (v == kObjKeyFound) b = o; else if (v == kObjKeyNone) none = 1;
+    }
+    CampFacts f;
+    f.players = f.marked = f.top = f.inside = -1;
+    if (b != 0) CampFactsPod(b, &f);
+    const int placed = CampPlacedByPlayer(k), held = camplaid::CampPieceHeld(f.players, f.marked, f.top, f.inside, placed);
+    const int cr = camplaid::CampRecordMeets(held, removed, back, placed);
+    if (cr == camplaid::kCrNone) return cr;
+    if (cr == camplaid::kCrEnds) { ++g_cgStale; CampRecordEnd(k); }
+    else
+    {
+        ++g_cgStands;
+        if (held == 0 && none == 0) CampRelinkOwed(PcrSecOfId(piecerec::MakePieceRecId(k)));   /* it stands as a player's here, or as a copy with no camp mark: the camp's pass makes it the camp's */
+        const std::string live = CampLiveKeyOf(b);
+        if (!live.empty() && live != k && CampMarkKeyOf(live) == k) CampRowsEnd(live);   /* a scan before the records came filed it under its own key, a rounding step off */
+    }
+    CampRowsEnd(k);
+    return cr;
+}
+/* camplaid::CampGiveBack for the standing piece b; campTown: this game's town of the camp; linkTown: the live town b's own words name (0 = none) */
+int CampGiveBackAsk(void* b, void* campTown, void* linkTown)
+{
+    if (g_cgOff != 0 || b == 0) return camplaid::kGbNone;
+    CampFacts f;
+    CampFactsPod(b, &f);
+    const int playersTown = BdOwnerIsPlayerSide(CampTownOwnerPod(linkTown));
+    if (f.players == 0 && playersTown == 0 && f.marked != 0) return camplaid::kGbNone;
+    void* const co = CampTownOwnerPod(campTown);
+    const std::string key = CampRowKeyOf(b);
+    return camplaid::CampGiveBack(f.players, playersTown, (co != 0 && BdOwnerIsPlayerSide(co) == 0) ? 1 : 0, f.marked, f.top, f.inside, key.empty() ? -1 : CampPlacedByPlayer(key),
+                                  key.empty() ? 0 : CampGivenBackAt(key));
+}
+/* 1 = the record of building b is the mark that names a give-back */
+int CampNamedGivenBack(void* b)
+{
+    const std::string key = CampRowKeyOf(b);
+    return (!key.empty() && CampGivenBackAt(key) != 0) ? 1 : 0;
+}
+/* buildpick::SwapChoices over the live faction's own lists, as createBuilding's pick reads them; -1 also on a fault */
+static int CampSwapChoicesPod(const void* fac, const void* gd, buildpick::U64* to, int cap)
+{
+    __try { return buildpick::SwapChoices((const char*)fac, (buildpick::U64)(uintptr_t)gd, to, cap); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* the records the camp maker lays for the camp template tpl: its "debris building" list (0x937570), and with the camp's town here every
+   record the town's faction puts in the place of one of those (the maker makes its pieces with that faction as the owner, 0x92F897, and
+   createBuilding asks it, 0x57CF0D). town 0: the list alone. -1 = the record, the list, the owner or its replacements do not read, or a
+   list is longer than the 64 this reads */
+int CampTemplateLays(const std::string& tpl, void* town, std::set<std::string>* out)
+{
+    out->clear();
+    void* const gd = tpl.empty() ? 0 : BdSidData(tpl);
+    if (gd == 0) return -1;
+    static char sids[kBdPartsMaxRefs][kBdPartsSidCap];   /* MAIN THREAD */
+    int nc = 0;
+    const int n = BdPartsRefSidsPod((const char*)gd, "debris building", sids, &nc);
+    if (n < 0 || nc < n) return -1;
+    for (int i = 0; i < nc; ++i) out->insert(std::string(sids[i]));
+    if (town == 0) return n;
+    void* const fac = CampTownOwnerPod(town);
+    if (fac == 0) { out->clear(); return -1; }
+    for (int i = 0; i < nc; ++i)
+    {
+        void* const from = BdSidData(std::string(sids[i]));
+        if (from == 0) continue;   /* a record this game's data does not have: none of it is laid, nothing replaces it */
+        buildpick::U64 to[kBdPartsMaxRefs];
+        const int k = CampSwapChoicesPod(fac, from, to, kBdPartsMaxRefs);
+        for (int j = 0; j < k; ++j)
+        {
+            char sid[kBdPartsSidCap];
+            sid[0] = 0;
+            if (to[j] != 0) BdStrPod((const char*)(size_t)to[j] + kGdStringId, sid, (int)sizeof sid);
+            if (sid[0] == 0) { out->clear(); return -1; }
+            out->insert(std::string(sid));
+        }
+        if (k < 0) { out->clear(); return -1; }
+    }
+    return n;
+}
+/* b is the camp's again: its owner, then its record and rows here, then its town (the rows are gone before the move, so the own-piece check
+   does not carry it back to the outpost). moveTown: 0 it is in its town, 1 to the camp's, 2 to 'Nowhere' (camplaid::kUnNowhere).
+   1 = done; 0 = the owner or the town did not take - asked again at the camp's next pass */
+static int CampMarkSetPod(void* b)
+{
+    __try { unsigned char* const m = (unsigned char*)b + 0x241; const int had = *m != 0 ? 1 : 0; *m = 1; return had; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+int CampGiveBackDo(void* b, void* campTown, int moveTown)
+{
+    void* const want = CampTownOwnerPod(campTown);
+    void* o = 0;
+    if (want == 0 || BdOwnerReadPod(b, &o) == 0) { ++g_cgOwnerFailed; return 0; }
+    const std::string live = CampLiveKeyOf(b), key = CampRowKeyOf(b);
+    if (o != want && BdOwnerSetBack(b, want, 0) == 0) { ++g_cgOwnerFailed; return 0; }
+    if (CampMarkSetPod(b) == 0) ++g_cgCopyMarked;   /* a copy built from the old record: marked as the camp maker marks its pieces, so the area's save keeps it */
+    if (!key.empty()) { CampRecordEnd(key); CampRowsEnd(key); }
+    if (!live.empty() && live != key) CampRowsEnd(live);
+    return (moveTown == 0 || BdBuildingSetTownPod(b, moveTown == 2 ? BdWildTownPod() : campTown, 0) == 1) ? 1 : 0;
+}
+std::string CampGiveBackCounts()
+{
+    char t[320];
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "campPieceOwner[pickNowhere,ownerFailed,rowsEnded,recordsEnded,recordsOfOthers,markStands,staleRecord,heldOff,copyMarked,off]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d",
+                g_cgPickNowhere, g_cgOwnerFailed, g_cgRowsEnded, g_cgRecEnded, g_cgRecOthers, g_cgStands, g_cgStale, g_cgHeldOff, g_cgCopyMarked, g_cgOff != 0 ? 1 : 0);
+    return std::string(t);
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever campgive (policy.h): set 0 = off (the load may give a camp's piece the outpost that covers it, and it stays the player's), 1 = on (normal), -1 = show */
+int CampGiveLever(int set)
+{
+    if (set == 0 || set == 1) ::InterlockedExchange(&g_cgOff, set == 0 ? 1 : 0);
+    const int on = (g_cgOff == 0) ? 1 : 0;
+    DebugLog(std::string("[CAMP] campgive ") + (on != 0 ? "on: a camp's piece never loads into an outpost, and one a player was given is given back (normal)" : "off: TEST-ONLY - a camp's piece loads into the outpost that covers it and stays the player's") + "; " + CampGiveBackCounts());
+    return on;
+}
+/* for the lever camplink (camp.cpp): five town words written to building b, nothing else (+0x1D8, as BdTownWordsCopyPod). 0 = a fault */
+int CampTownWordsPutPod(void* b, const int* w)
+{
+    __try { std::memcpy((char*)b + kBdTownHandWords, w, 20); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+#endif
 } // namespace coop
 
 /* T-1391 (F1653, the own-work check before an own area save is dropped): 1 = this piece record is marked for writing here - a change

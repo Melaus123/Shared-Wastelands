@@ -45,8 +45,14 @@
 #include "crime.h"   /* par20: BountyTestClearArm (crimetest bountyclear) */
 #include "addresses.h"      /* P8h: the three RVAs below come from the address table */
 #include "spawn.h"          /* FindSpawned / FindSpawnedUid */
+#include "townver.h"        /* TvTalker / TownVerTalkerSet - whose standing a dialogue line is tested by */
 #include "money.h"          /* T-478 step 5: MoneyHave - the seller's purse when the selling window opens */
 #include "store.h"          /* StoreMainThreadId */
+#include "build.h"          /* BuildOutpostLevelOf / BuildBestOutpostLevel */
+#include "policy.h"         /* PolicyOtherPlayerSlot */
+#include "team.h"           /* TeamSameAnyThread */
+#include "resurrect.h"      /* OwnLivingAndLimit */
+#include "items.h"          /* LeverNameUid (talktest cond) */
 #include "dlgsaid.h"        /* T-1516 design B: DlgSaidOffer - the line test's hook asks the world's said table first */
 #include "net/session.h"    /* IsUidMine, UidOwnedByPeer, SendSay */
 #include "net/transport.h"  /* TrafficReportTick */
@@ -63,6 +69,8 @@
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
 #include "ai_spike.h"   /* P26 stage 0 fold 1: EngineThreadNameOf - which engine thread the off-thread starts run on */
 #include "../common/talkwire.h"     /* P26 stages 1-3: MSG_TALK */
+#include "../common/townkeep.h"     /* kLevelMax (talktest cond) */
+#include "../common/talktown.h"     /* whose outposts and room the conditions are about */
 #include "../common/talkpart.h"     /* what a line does to a listener another game runs */
 #include "../common/talkcursor.h"   /* T-737: the talk cursor's decisions */
 #include "../common/prisonwire.h"   /* T-980: kPrisonFreed and the freeing's decisions */
@@ -159,6 +167,19 @@ int       g_sendEventHook = 0;        /* same states as g_sayHook */
 coopsay::SayMarkTable g_sayMarks;     /* MAIN THREAD only: which parked text the plugin handled, per Dialogue */
 volatile LONG g_sayApplying = 0;       /* set only around our own call in ApplyRemoteSay (main thread) */
 
+/* THE TELL (src/common/talkwire.h): the call of one of the engine's public functions this game is making only so that other mods listening
+   to it hear of a line. kind is set around that call (TkTellCall, MAIN THREAD); this mod's own hook of the function notes the arrival and
+   returns. Another thread's call, another line or another Dialogue is never taken for it. */
+const LONG kTellIdle = 0, kTellActions = 1, kTellSay = 2;
+struct TellNow { volatile LONG kind; void* dlg; void* line; DWORD tid; int arrived; };
+TellNow g_tellNow;   /* zero-initialised: idle */
+int TellArrived(LONG kind, void* dlg, void* line)
+{
+    if (g_tellNow.kind != kind || dlg != g_tellNow.dlg || line != g_tellNow.line || ::GetCurrentThreadId() != g_tellNow.tid) return 0;
+    ++g_tellNow.arrived;
+    return 1;
+}
+
 volatile LONG64 g_saySent               = 0;   /* MSG_SAY put on the wire for a character this game authors */
 volatile LONG64 g_sayTooLong            = 0;   /* an authored line longer than 512 bytes - said here, NOT sent */
 volatile LONG64 g_sayPassOffThread      = 0;   /* the engine's own call off the main thread, untouched */
@@ -251,6 +272,7 @@ void SaySend(unsigned int uid, const std::string& text, volatile LONG64* sentCou
 
 void detour_say(void* dlg, const std::string& text, void* line)
 {
+    if (TellArrived(kTellSay, dlg, line)) return;   /* a line only told to the mods that listen to this function: its bubble is shown already */
     const int applying = g_sayApplying != 0 ? 1 : 0;
     const int onMain = applying ? 1 : SayOnMainThread();
     unsigned int uid = 0;
@@ -1159,6 +1181,7 @@ volatile LONG g_tkGen = 0;   /* K2 safe points seen - the sweep's clock */
 struct TkConv { unsigned int convId, npcUid, targetUid, peer; void* me;
                 void* line; unsigned int seq; unsigned long sentTick; int ev;   /* P26 stage 4: the prompted line, PROMPTs sent, GetTickCount at the last one, the start's event */
                 int engineEnded;
+                void* ranLine;   /* the last line the applied answer ran here with no PROMPT after it (the reply, or the NPC's closing line): the END names it, 0 none */
                 int endClock; unsigned long endTick; };   /* P26s5 fold 5: endClock 1 = a held end waits for an ACT_RESULT since endTick (GetTickCount) - TkTimeouts' only clock (decision 229) */
                 /* P26s5 fold 3: 1 = the engine ended it inside the applied answer; this game's side stays open until that call returned (and a held closing-line part ran) - never ended again by us */
 const unsigned int kTkHeldEndWaitMs = 30000;   /* P26s5 fold 5 (decision 229): no ANSWER deadline any more; this bounds only a held end waiting for the other game's ACT_RESULT (TkTimeouts) */
@@ -1169,6 +1192,23 @@ std::vector<TkLater> g_tkEndLater;   /* A, MAIN THREAD: conversations to end at 
 
 struct TkMirror { int active; int answered; unsigned int peer, convId, npcUid, targetUid; void* dlg; void* me; int seen; };   /* seen: fold 1 M5 - the window has shown dlg */
 TkMirror g_tkMirror;                     /* B, MAIN THREAD: the one mirrored conversation (zero-initialised) */
+/* B, MAIN THREAD - what of the mirrored conversation the engine's public functions were told (THE TELL). State values: cooptalk::kTalkTell*. */
+struct TkTellBook
+{
+    unsigned int convId;
+    std::string replySid; int replyState;   /* this game's last ANSWER REPLY; waits until the NPC's game has applied it */
+    std::string closeSid; int closeState;   /* the closing line told after it, and what came of it */
+    std::string sayText; int haveText;      /* the NPC's last bubble text since that answer: the closing line's */
+    int closed;                             /* 1 = the mirrored window was closed before its closing line was told; the END is still to come */
+    int shownArrived;                       /* 1 = the line the window shows came through this mod's _doActions hook when it was said */
+    TkTellBook() : convId(0), replyState(cooptalk::kTalkTellNone), closeState(cooptalk::kTalkTellNone), haveText(0), closed(0), shownArrived(0) { }
+};
+TkTellBook g_tkTell;
+cooptalk::TalkTakenBook g_tkTaken;                       /* the lines another mod took over (TalkTellLateCall) */
+std::string g_tkTakenSid[cooptalk::kTalkTakenRows];      /* MAIN THREAD: their ids, for the log */
+long long g_tkTellLate = 0, g_tkTellSellHeld = 0, g_tkTellClosedFirst = 0;
+long long g_tkTellCalls = 0, g_tkTellReached = 0, g_tkTellTaken = 0, g_tkTellDropped = 0, g_tkTellFault = 0, g_tkTellHeldWindow = 0, g_tkTellHeldAct = 0,
+          g_tkActResTaken = 0;   /* A: ACT_RESULT TAKEN */
 void* volatile g_tkMirrorDlgAny = 0;     /* B: g_tkMirror.dlg for an any-thread compare */
 volatile LONG g_tkMirrorClosedOff = 0;   /* B: the mirrored conversation ended off the main thread */
 void* g_tkApplyDlg = 0;                  /* B, MAIN THREAD: set only around our own engine calls on the mirrored copy */
@@ -1643,6 +1683,13 @@ static std::vector<unsigned int> TkUnrunFor(unsigned int convId)
 /* A, MAIN THREAD: end THIS game's side of a forwarded (or not-forwarded) conversation. The mark is kept through the engine's
    endDialogue (so its setInDialog(false) leaves the window alone), then dropped; END goes to the peer when sendReason != 0 and
    the conversation had been forwarded. callEnd 0 = the engine has already ended it. */
+/* A, MAIN THREAD: the conversation's last line did not run (refused, not split, not sent, faulted) - its END names no line. */
+void TkRanForget(void* dlg)
+{
+    std::map<void*, TkConv>::iterator it = g_tkConvs.find(dlg);
+    if (it != g_tkConvs.end()) it->second.ranLine = 0;
+}
+
 /* T-478 step 3, A: counters for the bail line (43) - the conversation ended with END endsType 43 (sent / its line id unreadable) */
 long long g_t478BailEndSent = 0, g_t478BailEndNoLine = 0;
 long long g_t478SellEndSent = 0, g_t478SellEndNoLine = 0;   /* T-478 step 5, A: the same for the selling line (41) */
@@ -1669,7 +1716,8 @@ void TkEndOwn(void* dlg, void* me, int sendReason, const char* why, int callEnd,
         cooptalk::TalkMsg e;
         e.kind = cooptalk::kTalkEnd; e.convId = c.convId; e.npcUid = c.npcUid; e.targetUid = c.targetUid; e.reason = sendReason;
         e.endsType = endsType;   /* P25 step 5: the other game opens that window itself */
-        if (cooptalk::TalkEndCarriesLine(endsType)) e.lineSid = endsLine;   /* T-478 steps 3 / 5: the talker's game runs that line's case itself */
+        if (endsType != 0) e.lineSid = endsLine;   /* the talker's game runs that line's case itself (41 / 42 / 43 / 48), and tells other mods of the line */
+        else if (c.ranLine != 0 && (sendReason == cooptalk::kTalkEndAnswered || sendReason == cooptalk::kTalkEndEngine)) e.lineSid = TkLineSid(c.ranLine);   /* the closing line, or the last reply */
         e.unrun = TkUnrunFor(c.convId);   /* T-858: the paid lines this end leaves unrun - the other game refunds them */
         sent = net::SendTalk(e) ? 1 : 0;
         if (sent) ++g_tkEndSent;
@@ -1780,12 +1828,12 @@ int TkReadBytePod(const void* base, size_t off)
    without the flag one old conversation would keep the Dialogue busy for good. An unreadable flag counts as not busy (as before). */
 int TkDlgBusy(void* dlg) { return (TkReadBytePod(dlg, kDlgEnded) == 0 && (SayReadPtr(dlg, kDlgCurLine) != 0 || TkReadIntPod(dlg, kDlgConvEvent) != 0)) ? 1 : 0; }
 
-/* T-1379 (owner 1709 a): 1 = this NPC's own conversation keeps a player's talk out - TkDlgBusy's fields judged as the game's own
-   talk start judges them (cooptalk::TalkNpcConvBusy: an announcement, event 2, is talked over, not waited on). 0 for no Dialogue. */
+/* 1 = a player's talk runs on this Dialogue (cooptalk::TalkNpcConvBusy: event 1; a remark of the character's own is talked over, not
+   waited on, as the game's own talk start does). 0 for no Dialogue. */
 int TkNpcConvBusy(void* dlg)
 {
     if (dlg == 0) return 0;
-    return cooptalk::TalkNpcConvBusy(TkReadBytePod(dlg, kDlgEnded), TkReadIntPod(dlg, kDlgConvEvent), SayReadPtr(dlg, kDlgCurLine) != 0 ? 1 : 0);
+    return cooptalk::TalkNpcConvBusy(TkReadBytePod(dlg, kDlgEnded), TkReadIntPod(dlg, kDlgConvEvent));
 }
 
 /* P26s1 fold 1 H3 / M5: the Dialogue THIS game's one dialogue window shows now, 0 none; (void*)1 when the window's address is not
@@ -1839,9 +1887,11 @@ void TkOrderFinish(const TkOrderCtx* oc, void* dlg, void* who, void* ret)
 
 /* A, MAIN THREAD: the PROMPT for the conversation now on dlg. 1 built; 0 no current line (the engine already ended it); -1 a
    current line but no reply (or unreadable); -2 the line's string id is unreadable or too long; -3 (P26s1 fold 1 L6) a reply's
-   string id is longer than the wire allows - the other game could not name it back. */
-int TkBuildPrompt(void* dlg, const TkConv& c, int ev, cooptalk::TalkMsg* p)
+   string id is longer than the wire allows - the other game could not name it back. *listed = the replies the engine lists: more than
+   the PROMPT carries when the list is cut (TkRepliesCut says so once it is sent). */
+int TkBuildPrompt(void* dlg, const TkConv& c, int ev, cooptalk::TalkMsg* p, int* listed)
 {
+    *listed = 0;
     void* cur = SayReadPtr(dlg, kDlgCurLine);
     if (cur == 0) return 0;
     p->kind = cooptalk::kTalkPrompt; p->convId = c.convId; p->npcUid = c.npcUid; p->targetUid = c.targetUid;
@@ -1853,11 +1903,19 @@ int TkBuildPrompt(void* dlg, const TkConv& c, int ev, cooptalk::TalkMsg* p)
     const int n = TkReadStrVec(dlg, kDlgReplyBegin, kDlgReplyEnd, &p->replyIds, (int)cooptalk::kTalkMaxReplies, (int)cooptalk::kTalkMaxId, &over);
     if (n <= 0) return -1;
     if (over) return -3;   /* P26s1 fold 1 L6 */
+    *listed = n;
     TkReadStrVec(dlg, kDlgReplyTextBegin, kDlgReplyTextEnd, &p->replyTexts, (int)cooptalk::kTalkMaxReplies, (int)cooptalk::kTalkMaxText);
     while (p->replyTexts.size() < p->replyIds.size()) p->replyTexts.push_back(std::string());
     while (p->replyTexts.size() > p->replyIds.size()) p->replyTexts.pop_back();
     p->deadlineMs = 0;   /* P26s5 fold 5 (decision 229): no answer deadline - 0 = none (talkwire.h) */
     return 1;
+}
+
+/* A, MAIN THREAD: a sent PROMPT whose list was longer than the message carries. first = the talk's first line (TalkCutText). */
+void TkRepliesCut(const cooptalk::TalkMsg& p, int listed, int first)
+{
+    const std::string cut = cooptalk::TalkCutText((int)p.replyIds.size(), listed, first);
+    if (!cut.empty()) TkLog("[TALK] A conv=" + TkU(p.convId) + " line=" + p.lineSid + ": " + cut);
 }
 
 /* A, MAIN THREAD: after a start toward a peer's character - direct (right after the original returned) or from the ring (the
@@ -1903,12 +1961,12 @@ void TkAfterStart(void* dlg, void* who, int started, int ev, int mark, int creat
     std::memset(&c, 0, sizeof(c));
     c.npcUid = nuid; c.targetUid = tuid; c.peer = peer; c.me = me;
     cooptalk::TalkMsg p;
-    int built = 0;
+    int built = 0, listed = 0;
     if (why == 0)
     {
         c.convId = ++g_tkNextConv;
         if (c.convId == 0) c.convId = ++g_tkNextConv;
-        built = TkBuildPrompt(dlg, c, ev, &p);
+        built = TkBuildPrompt(dlg, c, ev, &p, &listed);
         if (built == 1 && dlg == g_p25StartDlg) p.reqId = g_p25ReqIdNow;   /* P25: the REQUEST this start answers */
         if (built == 0)
         {
@@ -1948,14 +2006,14 @@ void TkAfterStart(void* dlg, void* who, int started, int ev, int mark, int creat
     OwFwdAfterForward(dlg, me, nuid);   /* T-978 A forwarded: the NPC stops deciding while the other player's window shows it */
     if (oldTarget != 0 && oldTarget != c.targetUid) TkPurseTalkEnded(oldTarget);   /* after the new talk is in the table: the replaced target's purse */
     ++g_tkPromptSent;
-    std::string rs;
-    for (size_t k = 0; k < p.replyIds.size(); ++k) rs += (k ? " | " : "") + p.replyIds[k] + ":'" + p.replyTexts[k].substr(0, 60) + "'";
+    const std::string rs = cooptalk::TalkRepliesText(p.replyIds, p.replyTexts);
     char evs[8];
     std::sprintf(evs, "0x%X", (unsigned int)p.event);
     TkLog("[TALK] A PROMPT sent conv=" + TkU(c.convId) + " npc uid=" + TkU(nuid) + " '" + TkNameStr(me) + "' -> target uid="
           + TkU(tuid) + " '" + TkNameStr(who) + "' peer=" + TkU(peer) + " ev=" + evs + " line=" + p.lineSid + " replies="
           + TkI((long long)p.replyIds.size()) + " text='" + p.npcText.substr(0, 120) + "' [" + rs + "]" + (p.reqId != 0 ? " req=" + TkU(p.reqId) + " (the other player's own click)" : std::string(""))
           + " - this game's window kept shut; seq=1, no answer deadline");   /* P26s5 fold 5 */
+    TkRepliesCut(p, listed, 1);
 }
 
 /* A: a start the stage-0 ring carried to the safe point (MAIN THREAD). live = the NPC and the target passed the drain's checks. */
@@ -1988,12 +2046,18 @@ int TkMirrorLive(const TkMirror& m)
     return (m.dlg != 0 && m.me != 0 && FindSpawned(m.npcUid) == (::Character*)m.me && TkDialogueOf(m.me) == m.dlg) ? 1 : 0;
 }
 
+/* 1 = this conversation's window was closed before its closing line was told; its END is still to come */
+static int TkTellClosed(const TkMirror& mi) { return (g_tkTell.closed && g_tkTell.convId == mi.convId) ? 1 : 0; }
+
 /* B: the mirrored window ended outside our own calls - ANSWER CLOSED (always: P26s4 fold 1 M1). Off the main thread only a
-   flag is set; the safe point finishes it. */
-void TkMirrorClosed(void* dlg, const char* why)
+   flag is set; the safe point finishes it. A mirror whose window this mod closed itself before its closing line was told (TkTellClosed)
+   stays on record until the END, which opens the line's own window (trade, selling): the copy's Dialogue is free by then, and what it
+   does is no end of ours. Only a copy that left ends it (gone 1). */
+void TkMirrorClosed(void* dlg, const char* why, int gone = 0)
 {
     if (SayOnMainThread() == 0) { ::InterlockedExchange(&g_tkMirrorClosedOff, 1); return; }
     if (!g_tkMirror.active || dlg != g_tkMirror.dlg || dlg == g_tkApplyDlg) return;
+    if (!gone && TkTellClosed(g_tkMirror)) return;
     const TkMirror m = g_tkMirror;
     TkMirrorOff();
     g_tkClosedPeer = m.peer; g_tkClosedConv = m.convId;   /* P26s4 fold 1 M1: a later PROMPT naming it is answered CLOSED, never re-opened */
@@ -2044,7 +2108,14 @@ void TkMirrorAnswer(int index)
     }
     TkTalkerFill(&a, FindSpawned(g_tkMirror.npcUid));   /* T-898: the talker block, read now - the NPC's game judges the next line by it */
     const int sent = net::SendTalk(a) ? 1 : 0;
-    if (sent) { ++g_tkAnsSent; g_tkMirror.answered = 1; }
+    if (sent)
+    {
+        ++g_tkAnsSent; g_tkMirror.answered = 1;
+        TkTellBook tell;   /* told once the NPC's game has applied it (TkTellReply) */
+        tell.convId = a.convId; tell.replySid = a.replyId; tell.shownArrived = g_tkTell.shownArrived;
+        tell.replyState = a.replyId.empty() ? cooptalk::kTalkTellNone : cooptalk::kTalkTellWaits;
+        g_tkTell = tell;
+    }
     TkLog("[TALK] B ANSWER " + std::string(sent ? "sent" : "FAILED (link down)") + " conv=" + TkU(a.convId) + " index=" + TkI(index)
           + " id=" + a.replyId + " - the reply runs on the NPC's game; the window stays until its next line (PROMPT) or its END");
 }
@@ -2252,7 +2323,7 @@ void TalkLogClick(void* dlg, int index)
     if (g_talkLogWin.dlg == dlg && g_talkLogWin.n == w.n) { ++g_talkLogWin.clicks; g_talkLogWin.clickSince = 1; g_talkLogWin.lastMs = ::GetTickCount(); }
     TalkLogUnlock();
     std::vector<std::string> texts;
-    const int replies = TkReadStrVec(dlg, kDlgReplyTextBegin, kDlgReplyTextEnd, &texts, 16, 60);
+    const int replies = TkReadStrVec(dlg, kDlgReplyTextBegin, kDlgReplyTextEnd, &texts, (int)cooptalk::kTalkMaxReplies, 60);
     const std::string rt = (index >= 0 && (size_t)index < texts.size()) ? texts[(size_t)index] : std::string("?");
     TalkLogLine(talklog::ClickLine((long)w.n, TalkLogSince(w.openMs), index, replies, rt, TalkLogByMod(dlg), dlg == g_tkMirrorDlgAny ? 1 : 0,
                                    TalkLogPaused(), TalkLogMain()));
@@ -2841,7 +2912,7 @@ void detour_replyClicked(void* dlg, int index)
         return;
     }
     TalkLogClick(dlg, index);   /* T-978: the conversation window log (before the mirror check: its clicks are logged too) */
-    if (SayOnMainThread() != 0 && g_tkMirror.active && dlg == g_tkMirror.dlg && dlg != g_tkApplyDlg)
+    if (SayOnMainThread() != 0 && g_tkMirror.active && dlg == g_tkMirror.dlg && dlg != g_tkApplyDlg && !TkTellClosed(g_tkMirror))
     {
         TkMirrorAnswer(index);
         return;
@@ -3343,11 +3414,16 @@ int TkTalkerRankPod(const void* npc, int* out)
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+int g_tkRoomForced = -1;   /* TEST-ONLY `talktest room` (test builds): the room reported in place of the real one, -1 none. MAIN THREAD */
+
 /* THE TALKER'S GAME, MAIN THREAD: this game's own values for a talk step with the NPC copy npc - every key it can read now. */
 void TkTalkerFill(cooptalk::TalkMsg* m, const void* npc)
 {
     int rk = -1;
     if (TkTalkerRankPod(npc, &rk)) m->talker[cooptalk::kTalkerRank] = rk;
+    int living = 0, limit = 0;
+    const int limitRead = OwnLivingAndLimit(&living, &limit);
+    m->talker[cooptalk::kTalkerRoom] = cooptalk::TalkRoomOf(limitRead, limit, living, HiresUnderWay(), g_tkRoomForced);
 }
 
 /* MAIN THREAD: the talker uid's values from a message's block, read for faction fac. merge 0: the block replaces what is kept (an
@@ -3574,12 +3650,7 @@ std::string TkIdsMismatch(const std::vector<std::string>& here, const std::vecto
 {
     if (!QuietLogPass(&s_rlTkIdsLines, "[TALK] reply ids", 0, 0)) return std::string();
     ++g_tkIdsLogged;
-    std::string s = "; ids here [";
-    for (size_t k = 0; k < here.size(); ++k) { if (k) s += ","; s += here[k]; }
-    s += "] in the PROMPT [";
-    for (size_t k = 0; k < prompt.size(); ++k) { if (k) s += ","; s += prompt[k]; }
-    s += "]";
-    return s;
+    return "; ids here [" + cooptalk::TalkIdsText(here) + "] in the PROMPT [" + cooptalk::TalkIdsText(prompt) + "]";
 }
 
 /* P26s6: 1 = the Dialogue's speaker (+0x150) is a replicated character THIS game drives. ANY THREAD: one guarded read, the uid index
@@ -3704,10 +3775,12 @@ void* volatile g_tcSubTalker = 0;        /* ... the character actually talking (
 volatile LONG64 g_tcSubCondSwapped = 0;  /* conditions asked about the talker in place of the stand-in */
 
 /* T-1516 design B (owner 2039 a; F2447): THE LINE TEST 0x6784A0 (1.0.68 0x678F30; decomp_6784a0.txt) IS HOOKED IN EVERY BUILD. The
-   engine asks it whether a dialogue line may be offered (the reply lister 0x67F6A0, the line picker 0x679630 - any thread); the
-   detour asks dlgsaid.cpp DlgSaidOffer first, which refuses a limited line whose wait has not passed for its scope in this game's
+   engine asks it whether a dialogue line may be offered (the reply lister 0x67F6A0, the line picker 0x679630, the test after a player
+   conversation's start whether any reply passes and so the window opens 0x679070 - any thread); the detour asks dlgsaid.cpp
+   DlgSaidOffer first, which refuses a limited line whose wait has not passed for its scope in this game's
    copy of the world's said table (the engine's own said time +0x270 is kept at 'never'), then the engine's test decides as before
-   (in a DEV build through PROBE P213's log-only detour). */
+   (in a DEV build through PROBE P213's log-only detour). While this game lists the replies of a line another game's NPC says, the
+   sent reply list has the last word (TkForcedLineTest). */
 typedef bool (*LineTestFn)(void* line, void* dlg, void* listener, char flag);
 LineTestFn g_lineTestOrig = 0;
 int g_lineTestHook = 0;   /* 1 = hooked */
@@ -3996,15 +4069,186 @@ void P213Tick()
 // PROBE-END: P213
 #endif
 
-/* T-1516 design B: the line test's detour (ANY THREAD) - the world's said table first, then the engine's own test */
-bool detour_lineTest(void* line, void* dlg, void* listener, char flag)
+/* The other player's character whose standing a line of dlg is tested by (owner decision 2292), 0 none - this game's own player's then, as
+   the engine has it. It is the listener (in the caged-prisoner re-pick the character actually talking, not its stand-in), when it is
+   another player's character. Which game runs the speaker does not matter, nor a speaker with no uid: the talk is with the listener's
+   player, and on that player's own game, which mirrors the talk, the listener is this player's own character (0). One speaker does
+   matter: a character of this game's own player. "The player" in the remarks of one's own people is their own player, whoever they
+   speak to.
+   ANY THREAD: guarded reads, pointer compares. No C++ object. */
+static void* LineTestTalker(void* dlg, void* listener)
+{
+    if (g_tcSubTid != 0 && g_tcSubTid == ::GetCurrentThreadId())
+        listener = cooptalk::TalkCagedCondTarget(g_tcSubStandIn, g_tcSubTalker, listener);
+    if (dlg == 0 || !TkPeerTarget(listener)) return 0;
+    return IsPlayerFaction((::Faction*)TkFacOfPod(SayReadPtr(dlg, kDlgMe))) ? 0 : listener;
+}
+/* The engine's own line test (ANY THREAD). For its length a world state's ally / enemy terms are judged by the talker's faction
+   (LineTestTalker; townver.cpp TvOutsideIsTrue). Set at every call, to none too: a test inside another one never takes over the outer
+   one's talker, and the outer one's comes back at every exit. No C++ object. */
+static bool LineTestEngine(void* line, void* dlg, void* listener, char flag)
+{
+    coop::TvTalker t;
+    t.who = LineTestTalker(dlg, listener);
+    t.fac = t.who != 0 ? TkFacOfPod(t.who) : 0;
+    const coop::TvTalker* const prev = coop::TownVerTalkerSet(t.fac != 0 ? &t : 0);
+    bool r = false;
+    __try
+    {
+#ifdef SW_DEV_BUILD
+        r = detour_p213LineTest(line, dlg, listener, flag);   /* PROBE P213: passes straight through while its scope is closed */
+#else
+        r = g_lineTestOrig(line, dlg, listener, flag);
+#endif
+    }
+    __finally { coop::TownVerTalkerSet(prev); }
+    return r;
+}
+/* T-1516 design B: the world's said table first, then the engine's own test (ANY THREAD) */
+static bool LineTestAsked(void* line, void* dlg, void* listener, char flag)
 {
     if (!coop::DlgSaidOffer(line, dlg, listener)) return false;
-#ifdef SW_DEV_BUILD
-    return detour_p213LineTest(line, dlg, listener, flag);   /* PROBE P213: passes straight through while its scope is closed */
-#else
-    return g_lineTestOrig(line, dlg, listener, flag);
-#endif
+    return LineTestEngine(line, dlg, listener, flag);
+}
+
+/* THE SENT REPLY LIST (the talker's game, MAIN THREAD). The NPC's game decides which replies its line offers and sends their ids; the
+   copy here says the same line and the engine lists the replies by this game's own tests, a dice roll among them (the line's
+   chanceTemporary +0x23C is rolled at every test, decomp_6784a0), so the two lists can differ. While the mod runs the engine call that
+   says the mirrored line, the line test is answered from the PROMPT (the rules: talkwire.h TalkForcedReply, TalkFirstList):
+     kTkForceNext  a follow-up line: the sent list is the answer, inside the line's reply listing. The engine's test still runs first: for a
+                   reply a squad member gives, it turns the conversation's target (+0x158) and the window's portrait to them (0x670EA0).
+                   The temporary dice are thrown before that, so a reply passed here against lost dice can leave the portrait
+                   on the main talker.
+     kTkForceFirst the conversation's first line: this game's own tests pick and replies that were not sent are left out; a reply with dice and
+                   no condition goes by the sent list alone (the portrait: as above). Whether anything would be left must be known before
+                   the first answer, so the listing's first test asks every reply once, in the lister's order and through the hooked
+                   entry (another mod's hook has its say). Those answers are kept until the call ends: the lister gets them, and so does
+                   0x679070, which asks every reply again after the line is said and opens the window only if one passes.
+   In force only for the Dialogue, on the thread that set it and while the PROMPT's line is its current line; every other line test goes the
+   usual way. g_tkForceDlg is the any-thread compare (0 = off), written last when it goes on and first when it goes off. */
+const int kTkForceNext = 1, kTkForceFirst = 2;
+const int kTkForceKids = 128;                /* a line with more children is listed by this game's own tests */
+const size_t kTkForceLineKids = 0x1E8, kTkForceLineSpeaker = 0x31C;   /* DialogLineData: its children (count +8, array +0x10), its speaker (0 = the NPC) */
+const size_t kTkForceLineChance = 0x23C, kTkForceLineConds = 0x1F8;   /* its chanceTemporary (float), its condition count */
+struct TkForceState
+{
+    int mode; DWORD tid; void* line; const cooptalk::TalkMsg* m;
+    int changed;                             /* answers changed (kTkForceNext: in the last listing) */
+    unsigned int passed[cooptalk::kTalkPassedWords];   /* kTkForceNext: TalkForcedReply's bits */
+    int rolled, rolling, nKids;              /* kTkForceFirst: every child asked / being asked now, their count (-1: none kept) */
+    void* kids[kTkForceKids]; cooptalk::TalkFirstChild child[kTkForceKids];
+};
+static TkForceState g_tkForce;               /* zero-initialised */
+static void* volatile g_tkForceDlg = 0;
+
+static void TkForceOn(int mode, void* dlg, void* line, const cooptalk::TalkMsg* m)
+{
+    std::memset(&g_tkForce, 0, sizeof(g_tkForce));
+    g_tkForce.mode = mode; g_tkForce.tid = ::GetCurrentThreadId(); g_tkForce.line = line; g_tkForce.m = m;
+    ::InterlockedExchangePointer((PVOID volatile*)&g_tkForceDlg, dlg);
+}
+/* the answers changed; *diceLost (kTkForceFirst, may be 0) = TalkFirstDiceLost, -1 when no child was asked */
+static int TkForceOff(int* diceLost)
+{
+    ::InterlockedExchangePointer((PVOID volatile*)&g_tkForceDlg, 0);
+    const int changed = g_tkForce.changed;
+    if (diceLost != 0) *diceLost = g_tkForce.nKids > 0 ? cooptalk::TalkFirstDiceLost(g_tkForce.child, g_tkForce.nKids) : -1;
+    std::memset(&g_tkForce, 0, sizeof(g_tkForce));
+    return changed;
+}
+/* the forced Dialogue's reply listing starts (detour_s6ListReplies): a follow-up line's count begins; a first line's kept answers stay */
+static void TkForceListStart()
+{
+    TkForceState& f = g_tkForce;
+    if (f.tid != ::GetCurrentThreadId() || f.mode != kTkForceNext) return;
+    f.changed = 0; std::memset(f.passed, 0, sizeof(f.passed));
+}
+/* 1 = this thread is listing dlg's replies */
+static int TkForceListing(void* dlg)
+{
+    return (g_s6ListTls != TLS_OUT_OF_INDEXES && ::TlsGetValue(g_s6ListTls) == dlg) ? 1 : 0;
+}
+/* 1 = this test of the forced Dialogue is one the state has a say in (its address already matched) */
+static int TkForceHere(void* dlg)
+{
+    const TkForceState& f = g_tkForce;
+    if (f.tid != ::GetCurrentThreadId() || f.rolling) return 0;
+    if (f.line == 0 || SayReadPtr(dlg, kDlgCurLine) != f.line) return 0;
+    return (f.mode == kTkForceFirst || TkForceListing(dlg)) ? 1 : 0;
+}
+/* line's children into out: their count, -1 unreadable or more than cap. No C++ object. */
+static int TkForceKidsPod(const void* line, void** out, int cap)
+{
+    __try
+    {
+        const char* const c = *(const char* const*)((const char*)line + kTkForceLineKids);
+        if (c == 0) return 0;
+        const unsigned int n = *(const unsigned int*)(c + 8);
+        if (n > (unsigned int)cap) return -1;
+        void* const* const a = *(void* const* const*)(c + 0x10);
+        for (unsigned int i = 0; i < n; ++i) out[i] = a[i];
+        return (int)n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* a child's dice and conditions; unreadable = neither dice nor a dice reply. No C++ object. */
+static void TkForceDicePod(const void* line, cooptalk::TalkFirstChild* c)
+{
+    c->rolls = 0; c->dice = 0;
+    __try
+    {
+        const float chance = *(const float*)((const char*)line + kTkForceLineChance);
+        const int conds = *(const int*)((const char*)line + kTkForceLineConds);
+        c->rolls = cooptalk::TalkDiceRolled(chance);
+        c->dice = cooptalk::TalkDiceReply(chance, conds);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { c->rolls = 0; c->dice = 0; }
+}
+static void TkForceRoll(void* dlg, void* listener, char flag)
+{
+    TkForceState& f = g_tkForce;
+    f.rolled = 1;
+    f.nKids = TkForceKidsPod(f.line, f.kids, kTkForceKids);
+    const LineTestFn test = (LineTestFn)(g_base + (uintptr_t)kLineTestRva);   /* the hooked entry: comes back through detour_lineTest */
+    f.rolling = 1;
+    for (int k = 0; k < f.nKids; ++k)
+    {
+        cooptalk::TalkFirstChild& c = f.child[k];
+        c.engine = test(f.kids[k], dlg, listener, flag) ? 1 : 0;
+        char id[cooptalk::kTalkMaxId + 1];
+        const int n = TkLineSidPod(f.kids[k], id, (int)cooptalk::kTalkMaxId);
+        c.npc = TkReadIntPod(f.kids[k], kTkForceLineSpeaker) == 0 ? 1 : 0;
+        c.sent = cooptalk::TalkReplySent(f.m->replyIds, f.m->lineSid, id, n, c.npc);
+        TkForceDicePod(f.kids[k], &c);
+    }
+    f.rolling = 0;
+    f.changed = cooptalk::TalkFirstList(f.child, f.nKids);
+}
+static bool TkForcedLineTest(void* line, void* dlg, void* listener, char flag)
+{
+    TkForceState& f = g_tkForce;
+    if (f.mode == kTkForceFirst)
+    {
+        const int inListing = TkForceListing(dlg);
+        if (cooptalk::TalkFirstAsk(inListing, f.rolled, -1) == cooptalk::kTalkAskRoll) TkForceRoll(dlg, listener, flag);
+        const int k = cooptalk::TalkChildIndex(f.kids, f.nKids, line);
+        if (cooptalk::TalkFirstAsk(inListing, f.rolled, k) == cooptalk::kTalkAskKept) return f.child[k].answer != 0;
+        return LineTestAsked(line, dlg, listener, flag);
+    }
+    const bool offered = coop::DlgSaidOffer(line, dlg, listener);
+    const bool engine = LineTestEngine(line, dlg, listener, flag);
+    char id[cooptalk::kTalkMaxId + 1];
+    const int n = TkLineSidPod(line, id, (int)cooptalk::kTalkMaxId);
+    const bool pass = cooptalk::TalkForcedReply(f.m->replyIds, f.m->lineSid, id, n, TkReadIntPod(line, kTkForceLineSpeaker) == 0 ? 1 : 0, f.passed);
+    if (pass != (offered && engine)) ++f.changed;
+    return pass;
+}
+
+/* the line test's detour (ANY THREAD; one compare more than the usual way while no sent reply list is in force) */
+bool detour_lineTest(void* line, void* dlg, void* listener, char flag)
+{
+    if (dlg == g_tkForceDlg && dlg != 0 && TkForceHere(dlg)) return TkForcedLineTest(line, dlg, listener, flag);
+    return LineTestAsked(line, dlg, listener, flag);
 }
 /* once, from InstallTalkStarters (g_base is set) - every build */
 void LineTestInstall()
@@ -4248,11 +4492,12 @@ void P214Tick()
 #endif
 
 /* T-1145 (any thread): the listing detour - marks this thread as listing dlg's player replies for the call's length (nested: the outer
-   one comes back). No C++ object. */
+   one comes back); a follow-up line's sent reply list starts afresh (TkForceListStart). No C++ object. */
 void detour_s6ListReplies(void* dlg)
 {
     const DWORD slot = g_s6ListTls;
     if (slot == TLS_OUT_OF_INDEXES) { orig_s6ListReplies(dlg); return; }
+    if (dlg == g_tkForceDlg && dlg != 0) TkForceListStart();
     void* const prev = ::TlsGetValue(slot);
     ::TlsSetValue(slot, dlg);
     __try { orig_s6ListReplies(dlg); }
@@ -4296,6 +4541,136 @@ bool TkS6BountyCond(void* dlg, int val, void* target, void* convTarget, bool eng
     return ans;
 }
 
+/* The engine's average fighting skill of a character's stats object (1.0.65 0x884180: float f(const CharStats*); condition 0x4D asks it of
+   the character's +0x450) */
+unsigned long long kTkFightSkillRva = 0; static coop::AddrReg kTkFightSkillRva_reg("CharStatsFightSkillAverage", &kTkFightSkillRva);
+const size_t kTkChrStats = 0x450, kTkChrState = 0x1A0, kTkStateType = 0xDC;   /* Character: its stats, its state record and there the NPC type (675ec0:826-834) */
+const size_t kTkStateTown = 0x88, kTkTownKind = 0xD8, kTkFacPlayer = 0x250;   /* the state record (vt+0x70) -> the character's town; Town: its kind; Faction: its player */
+
+/* the town conditions 0x1F / 0x4B (whereabouts 0: the asked character's town, vt+0x70 -> +0x88) and 0x49 (1: the speaker's, vt+0x78 then
+   vt+0x268, its owner through the place itself) read, by the engine's own calls. 1 a town (*town, *fac its owner's faction, *kind,
+   *engineSays the faction is this game's player's), 0 none, -1 a fault. ANY THREAD: the engine makes the same calls in the same
+   check. No C++ object. */
+int TkCondTownPod(void* ch, int here, void** town, void** fac, int* kind, int* engineSays)
+{
+    typedef void* (*TkGetFn)(void* self);
+    *town = 0; *fac = 0; *kind = 0; *engineSays = 0;
+    if (ch == 0) return 0;
+    __try
+    {
+        void* place = 0;
+        if (here)
+        {
+            place = ((TkGetFn)((*(void***)ch)[0x78 / 8]))(ch);
+            if (place == 0) return 0;
+            *town = ((TkGetFn)((*(void***)place)[0x268 / 8]))(place);
+        }
+        else
+        {
+            const char* const st = (const char*)((TkGetFn)((*(void***)ch)[0x70 / 8]))(ch);
+            place = *(void* const*)(st + kTkStateTown);
+            *town = place;
+        }
+        if (*town == 0) return 0;
+        *fac = ((TkGetFn)((*(void***)place)[0x58 / 8]))(place);
+        if (*fac == 0) return -1;
+        *kind = *(const int*)((const char*)*town + kTkTownKind);
+        *engineSays = *(void* const*)((const char*)*fac + kTkFacPlayer) != 0 ? 1 : 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+/* the asked character's average fighting skill and NPC type, as condition 0x4D reads them. 1 both, 0 not (no row, or a fault). ANY THREAD. */
+int TkRecruitFactsPod(void* ch, float* skill, int* type)
+{
+    typedef float (*TkSkillFn)(void* stats);
+    *skill = 0.0f; *type = 0;
+    if (ch == 0 || kTkFightSkillRva == 0) return 0;
+    __try
+    {
+        void* const stats = *(void* const*)((const char*)ch + kTkChrStats);
+        const char* const st = *(const char* const*)((const char*)ch + kTkChrState);
+        if (stats == 0 || st == 0) return 0;
+        *type = *(const int*)(st + kTkStateType);
+        *skill = ((TkSkillFn)coop::AddrAbs(kTkFightSkillRva))(stats);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+volatile LONG64 g_tkTownAsked = 0, g_tkTownUnread = 0, g_tkTownDiffers[5] = { 0, 0, 0, 0, 0 };   /* by cooptalk::TalkTownCondIndex */
+
+/* The conditions about the player's outposts and room (common/talktown.h), answered for the player the line is about: another player when the
+   conversation is with their character (LineTestTalker), this game's own when they talk or listen, nobody in a talk between NPCs. A
+   teammate's outpost counts as the talker's own. Anything that does not read = the engine's answer. ANY THREAD: guarded reads, pointer
+   compares, the outposts' table behind its own lock, the talker block. No C++ object. */
+bool TkTownCond(int ix, void* dlg, int cond, int cmp, int val, void* target, void* convTarget, bool engine)
+{
+    const int me = MySlotForWire();
+    if (me < 0 || dlg == 0 || !StandInAnyAnyThread()) return engine;
+    ::InterlockedIncrement64(&g_tkTownAsked);
+    void* const speaker = SayReadPtr(dlg, kDlgMe);
+    void* const peer = LineTestTalker(dlg, convTarget);
+    const int talker = cooptalk::TalkTownTalker(peer != 0 ? 1 : 0, peer != 0 ? PolicyOtherPlayerSlot(TkFacOfPod(peer)) : -1,
+                                                IsPlayerFaction((::Faction*)TkFacOfPod(speaker)) ? 1 : 0,
+                                                IsPlayerFaction((::Faction*)TkFacOfPod(convTarget)) ? 1 : 0, me);
+    if (talker == cooptalk::kTalkerUnread) { ::InterlockedIncrement64(&g_tkTownUnread); return engine; }
+    bool ans = engine;
+    int owner = -1, level = -1, room = cooptalk::kTalkerAbsent;
+    if (cond == cooptalk::kCondRecruitable)
+    {
+        if (peer == 0) return engine;   /* this game's own player: the engine reads their room itself */
+        float skill = 0.0f;
+        int type = 0;
+        void* fac = 0;
+        if (!TkTalkerFind(FindSpawnedUid(peer), cooptalk::kTalkerRoom, &room, &fac)) room = cooptalk::kTalkerAbsent;
+        const int facts = TkRecruitFactsPod(target, &skill, &type);
+        if (!facts) ::InterlockedIncrement64(&g_tkTownUnread);
+        const bool listing = g_s6ListTls != TLS_OUT_OF_INDEXES && ::TlsGetValue(g_s6ListTls) == dlg;   /* this thread lists the player's replies for this talk */
+        ans = cooptalk::TalkRecruitCond(0 < val, facts, skill, type, room, listing, engine);
+    }
+    else if (cond == cooptalk::kCondBestTownLevel)
+    {
+        if (talker == cooptalk::kTalkerNobody) return engine;
+        level = BuildBestOutpostLevel(talker);
+        const int own = (talker == me || TeamSameAnyThread(talker, me)) ? 1 : 0;
+        const bool below = (own && cmp != 1 && cmp != 2) ? orig_s6CheckCond(dlg, cond, 1, val, target, convTarget) : false;
+        ans = cooptalk::TalkBestLevelCond(cmp, val, level, own, engine, below);
+    }
+    else
+    {
+        const int here = cond == cooptalk::kCondTownLevelHere ? 1 : 0;
+        void* town = 0;
+        void* fac = 0;
+        int kind = 0, engineSays = 0;
+        const int rd = TkCondTownPod(here ? speaker : target, here, &town, &fac, &kind, &engineSays);
+        if (rd < 0) ::InterlockedIncrement64(&g_tkTownUnread);
+        if (rd <= 0) return engine;
+        owner = engineSays ? me : PolicyOtherPlayerSlot(fac);
+        const int players = cooptalk::TalkTownIsPlayers(talker, owner, &TeamSameAnyThread);
+        if (here)
+        {
+            if (players && !engineSays) level = BuildOutpostLevelOf(town, owner);
+            ans = cooptalk::TalkTownLevelCond(cmp, val, engineSays, players, level, engine);
+        }
+        else ans = cooptalk::TalkTownKindCond(cond, 0 < val, engineSays, players, kind, engine);
+    }
+    if (ans != engine)
+    {   /* the first 20, then every 100th, per condition; DebugLog takes the log's own lock, so a line from any thread is safe */
+        const LONG64 n = ::InterlockedIncrement64(&g_tkTownDiffers[ix]);
+        if (n <= 20 || n % 100 == 0)
+        {
+            char b[320];
+            std::sprintf(b, "[TALK] outpost check (condition %d) npc uid=%u talker slot=%d cmp=%d val=%d townOwner=%d level=%d room=%d engine=%d answered=%d"
+                         " (the talker's own outposts and room; -1 = none or not known)", cond, FindSpawnedUid(speaker), talker, cmp, val, owner, level,
+                         room == cooptalk::kTalkerAbsent ? -1 : room, engine ? 1 : 0, ans ? 1 : 0);
+            DebugLog(b);
+        }
+    }
+    return ans;
+}
+
 /* P26s6 S6-1 (any thread, hot): the original runs with the engine's arguments, except inside the T-980 re-pick on this thread, where
    the stand-in listener is replaced by the character actually talking; two conditions asked by an NPC this game drives toward the
    other player's character are answered for that player: DC_IS_PLAYER (as for a player) and the money condition (by that player's
@@ -4327,7 +4702,9 @@ bool detour_s6CheckCond(void* dlg, int cond, int cmp, int val, void* target, voi
     else if (g_s6On)
     {   /* T-898: every other condition with a row - the other player's own value from the talker block */
         const int row = TkS6RowOf(cond);
+        const int town = cooptalk::TalkTownCondIndex(cond);   /* the player's outposts and room */
         if (row >= 0) out = TkS6TalkerCond(row, dlg, cmp, val, target, convTarget, r);
+        else if (town >= 0) out = TkTownCond(town, dlg, cond, cmp, val, target, convTarget, r);
     }
 #ifdef SW_DEV_BUILD
 // PROBE-START: P213
@@ -4645,6 +5022,7 @@ void ApplyRemoteSay(unsigned int uid, const std::string& text, unsigned int from
 {
     ::Character* c = FindSpawned(uid);
     if (c == 0 || !net::UidOwnedByPeer(uid, fromPeer)) { ::InterlockedIncrement64(&g_sayUnknownUid); return; }
+    if (g_tkMirror.active && uid == g_tkMirror.npcUid) { g_tkTell.sayText = text; g_tkTell.haveText = 1; }   /* the text a closing line is told with */
     void* dlg = SayReadPtr(c, kCharDialogue);
     if (dlg == 0 || SayPlausiblePtr(dlg) == 0 || SayReadPtr(dlg, kDlgMe) != (void*)c)
     {
@@ -5202,8 +5580,10 @@ static int TkApplyReplyPod(ReplyClickedFn fn, void* dlg, int index)
    Dialogue::sayLine 0x682F10 - the call triggerNextLine 0x683C90 makes for a local player (Read decomp_683c90) - under the apply
    flag, so the line's _doActions is skipped (A ran it). Its GUI branch (+0x190 set by the start, event +0x188 = 1) writes the text
    and the reply list into this game's window (Read decomp_682f10: setConversationReplyGUI, listPlayerReplies -> setResponesGUI):
-   the window updates in place and B may answer again. The copy is gone, the line does not resolve, or the engine ends it: ANSWER
-   SHOW_FAILED and the window closes. MAIN THREAD, K2 safe point. */
+   the window updates in place and B may answer again. The replies listed are the PROMPT's (TkForceOn); a list that still lacks some
+   of them (another mod's own test) is shown, since A finds the clicked reply by its id. The copy is gone, the line does not resolve,
+   the engine ends it, or the window lists a reply A did not send: ANSWER SHOW_FAILED and the window closes. MAIN THREAD, K2 safe
+   point. */
 static void TkApplyNextPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
 {
     ++g_tkNextRecv;
@@ -5225,13 +5605,15 @@ static void TkApplyNextPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
             if (line == 0) why = "the line " + m.lineSid + " has no dialogue line object here";
         }
     }
-    int called = 0, said = 0, replies = 0;
+    int called = 0, said = 0, replies = 0, forced = 0;
     void* cur = 0;
     if (why.empty())
     {
         g_tkApplyDlg = mi.dlg;
         g_tkApplyStart = 1;   /* TalkSkipDoActions: the line's _doActions ran on the NPC's game */
+        TkForceOn(kTkForceNext, mi.dlg, line, &m);
         called = TkSayLinePod((SayLineFn)(g_base + (uintptr_t)kDialogueSayLineRva), mi.dlg, line, &said);
+        forced = TkForceOff(0);   /* the call above returns on an engine fault too */
         g_tkApplyStart = 0;
         cur = SayReadPtr(mi.dlg, kDlgCurLine);
         replies = TalkReplyCount(mi.dlg);
@@ -5239,7 +5621,7 @@ static void TkApplyNextPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
         if (!called || !said || cur == 0 || replies <= 0 || ended != 0)
             why = "the engine did not say the line with replies (called=" + TkI(called) + " said=" + TkI(said) + " line="
                   + (cur != 0 ? "set" : "none") + " replies=" + TkI(replies) + " ended=" + TkI(ended) + ")";
-        else   /* P26s4 fold 1 M3: shown = this game's window shows the mirrored Dialogue with the PROMPT's reply ids */
+        else   /* P26s4 fold 1 M3: shown = this game's window shows the mirrored Dialogue with the PROMPT's reply ids, or some of them */
         {
             void* const win = TkWindowDlg();
             std::vector<std::string> nids;
@@ -5247,7 +5629,7 @@ static void TkApplyNextPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
             if (win != mi.dlg)
                 why = std::string("this game's dialogue window does not show the mirrored conversation after the line (")
                       + (win == 0 ? "no conversation" : "another conversation") + ")";
-            else if (nids != m.replyIds)
+            else if (!cooptalk::TalkListShowable(nids, m.replyIds))
                 why = "the window's reply ids are not the PROMPT's (" + TkI((long long)nids.size()) + " here, "
                       + TkI((long long)m.replyIds.size()) + " in the PROMPT" + TkIdsMismatch(nids, m.replyIds) + ")";
         }
@@ -5282,7 +5664,9 @@ static void TkApplyNextPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
     TkLog("[TALK] B next PROMPT shown conv=" + TkU(m.convId) + " line=" + m.lineSid + " sameLine=" + TkI(sameLine) + " replies=" + TkI(replies)
           + " (prompt " + TkI((long long)m.replyIds.size()) + ") idsMatch=" + TkI(idsMatch) + " text='" + m.npcText.substr(0, 120)
           + "' - the window updated in place; "
-          + (m.deadlineMs == 0 ? std::string("no answer deadline") : "answer due within " + TkU(m.deadlineMs / 1000) + " s"));   /* P26s5 fold 5 */
+          + (m.deadlineMs == 0 ? std::string("no answer deadline") : "answer due within " + TkU(m.deadlineMs / 1000) + " s")   /* P26s5 fold 5 */
+          + " forced=" + TkI(forced) + " missing=" + TkI(cooptalk::TalkIdsMissing(ids, m.replyIds))
+          + (idsMatch ? std::string() : TkIdsMismatch(ids, m.replyIds)));
 }
 
 /* T-719: B - the owner's PROMPT finds the NPC copy's Dialogue busy with a conversation of the copy's OWN (its event is not the player's
@@ -5310,7 +5694,25 @@ static int TkCopyOwnYield(const cooptalk::TalkMsg& m, void* dlg, int* tried)
     return 1;
 }
 
-/* B: the PROMPT - show the NPC copy's line to this game's own character in this game's own window, or answer why not. */
+static void TkTellReply(const TkMirror& mi, const cooptalk::TalkMsg& m, int checksOk);   /* below: THE TELL */
+static void TkTellShownNote(const cooptalk::TalkMsg& m);
+
+/* 1 = dlg's window is still to open: the engine put its window calls off (its 0x25C690 answered so) and runs them at the
+   Dialogue's next update - the ints at +0x80 .. +0x88 (setInDialog 0x673C10, Dialogue::update 0x684600). No C++ object. */
+static int TkShowQueuedPod(void* dlg)
+{
+    __try
+    {
+        const int* const b = *(const int* const*)((const char*)dlg + 0x80);
+        const int* const e = *(const int* const*)((const char*)dlg + 0x88);
+        if (b == 0 || e < b || e - b > 256) return 0;
+        return cooptalk::TalkShowQueued(b, (int)(e - b));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* B: the PROMPT - show the NPC copy's line to this game's own character in this game's own window, or answer why not. Shown = the window
+   shows the copy's Dialogue when the start returns, or its opening is queued (TkShowQueuedPod; TkSweep then sees it open). */
 static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
 {
     ++g_tkPromptRecv;
@@ -5356,7 +5758,16 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
     {
         if (cooplive::SamePlayer(g_tkMirror.peer, peer, coop::LinkPeerSlot()) && g_tkMirror.convId == m.convId)
         {
+            const TkMirror told = g_tkMirror;
+            TkTellReply(told, m, 1);   /* the answer was applied: other mods hear of the reply before the next line shows, as in single player */
+            if (!g_tkMirror.active || g_tkMirror.dlg != told.dlg || g_tkMirror.convId != told.convId)
+            {
+                TkLog("[TALK] B next PROMPT conv=" + TkU(m.convId) + " line=" + m.lineSid + " not shown: another mod closed the conversation when it was told of the reply");
+                return;
+            }
+            g_tkTell.shownArrived = 0;   /* the line's own way through the public function says it (TalkSkipDoActions) */
             TkApplyNextPrompt(m, peer);   /* P26 stage 4: the NPC's next line - the window updates in place */
+            TkTellShownNote(m);
             return;
         }
         res = cooptalk::kTalkAnsBusy; why = "another mirrored conversation is shown here";
@@ -5384,7 +5795,7 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
                   + ", event +0x188=" + TkI(TkReadIntPod(dlg, kDlgConvEvent)) + ")"
                   + (yieldTried ? " - ending the copy's own conversation did not free it" : "");
         }
-        else if ((tdlg = TkDialogueOf(tgt)) != 0 && TkDlgBusy(tdlg))
+        else if ((tdlg = TkDialogueOf(tgt)) != 0 && TkNpcConvBusy(tdlg))   /* a remark of its own does not keep the talk out */
         {
             res = cooptalk::kTalkAnsBusy;
             why = "the addressed character is already in a conversation here (currentLine " + std::string(SayReadPtr(tdlg, kDlgCurLine) != 0 ? "set" : "none")
@@ -5408,15 +5819,19 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
             if (line == 0) why = "the line " + m.lineSid + " has no dialogue line object here";
         }
     }
-    int called = 0, started = 0, replies = 0;
+    int called = 0, started = 0, replies = 0, forced = 0, diceLost = -1;
     void* cur = 0;
     if (why.empty())
     {
         const StartPlayerConvFn fn = (orig_startPlayerConv != 0) ? orig_startPlayerConv
                                    : (StartPlayerConvFn)(g_base + (uintptr_t)kDialogueStartPlayerConvRva);
+        g_tkTell = TkTellBook();   /* a new conversation: nothing told, its first line not arrived yet (TalkSkipDoActions) */
+        g_tkTaken.Forget(dlg, 0);
         g_tkApplyDlg = dlg;
         g_tkApplyStart = 1;
+        TkForceOn(kTkForceFirst, dlg, line, &m);
         called = TkStartPod(fn, dlg, tgt, line, &started);
+        forced = TkForceOff(&diceLost);   /* the call above returns on an engine fault too */
         g_tkApplyStart = 0;
         cur = SayReadPtr(dlg, kDlgCurLine);
         replies = TalkReplyCount(dlg);
@@ -5425,6 +5840,12 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
             if (cur != 0) TkEndPod(dlg);
             why = "the engine did not open the window (called=" + TkI(called) + " started=" + TkI(started) + " line="
                   + (cur != 0 ? "set" : "none") + " replies=" + TkI(replies) + ")";
+        }
+        else if (TkWindowDlg() != dlg && !TkShowQueuedPod(dlg))
+        {
+            const int closed = TkEndPod(dlg);
+            why = "the line was said with replies=" + TkI(replies) + " but this game's dialogue window did not open for it, and no opening is queued (endDialogue="
+                  + TkI(closed) + ")";
         }
         g_tkApplyDlg = 0;
     }
@@ -5442,6 +5863,7 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
     g_tkMirror.npcUid = m.npcUid; g_tkMirror.targetUid = m.targetUid; g_tkMirror.dlg = dlg; g_tkMirror.me = npc;
     g_tkMirror.seen = (TkWindowDlg() == dlg) ? 1 : 0;   /* P26s1 fold 1 M5 */
     ::InterlockedExchangePointer((PVOID volatile*)&g_tkMirrorDlgAny, dlg);
+    TkTellShownNote(m);
     std::vector<std::string> ids;
     TkReadStrVec(dlg, kDlgReplyBegin, kDlgReplyEnd, &ids, (int)cooptalk::kTalkMaxReplies, (int)cooptalk::kTalkMaxId);
     const int idsMatch = (ids == m.replyIds) ? 1 : 0;
@@ -5452,8 +5874,10 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
     ++g_tkShown;
     TkLog("[TALK] B PROMPT shown conv=" + TkU(m.convId) + " npc uid=" + TkU(m.npcUid) + " '" + TkNameStr(npc) + "' -> my uid="
           + TkU(m.targetUid) + " '" + TkNameStr(tgt) + "' line=" + m.lineSid + " sameLine=" + TkI(sameLine) + " replies=" + TkI(replies)
-          + " (prompt " + TkI((long long)m.replyIds.size()) + ") idsMatch=" + TkI(idsMatch) + (superset ? " superset=1 (the NPC's game listed a union, e.g. both bounty replies - this game's own list picks)" : "")
-          + " - this game's own dialogue window is open" + (idsMatch ? std::string() : TkIdsMismatch(ids, m.replyIds)));
+          + " (prompt " + TkI((long long)m.replyIds.size()) + ") idsMatch=" + TkI(idsMatch) + (!superset ? "" : (diceLost == 0 ? " superset=1 (the NPC's game listed a union, e.g. both bounty replies - this game's own list picks)"
+             : (diceLost > 0 ? " superset=1 (a reply with a chance of its own did not pass here)" : " superset=1")))
+          + " - this game's own dialogue window is open" + (g_tkMirror.seen ? "" : " (its opening is queued)") + " forced=" + TkI(forced) + " missing=" + TkI(cooptalk::TalkIdsMissing(ids, m.replyIds))
+          + (idsMatch ? std::string() : TkIdsMismatch(ids, m.replyIds)));
 }
 
 /* P26 stage 4: A, after replyClicked returned - the engine's next line goes out as the next PROMPT (same convId), or this side ends.
@@ -5465,6 +5889,7 @@ static void TkAfterApply(void* dlg, const TkConv& c, int called)
     if (!called)   /* P26s4 fold 1 L4: a fault is a fault, also after the conversation ended inside the call */
     {
         ++g_tkApplyFault;
+        TkRanForget(dlg);
         if (gone)
         {
             TkLogFail("[TALK] A conv=" + TkU(c.convId) + " seq=" + TkU(c.seq) + " replyClicked faulted (caught) after the conversation ended inside it (END already sent)");
@@ -5506,7 +5931,8 @@ static void TkAfterApply(void* dlg, const TkConv& c, int called)
     }
     const TkConv n = it->second;
     cooptalk::TalkMsg p;
-    const int built = TkBuildPrompt(dlg, n, n.ev, &p);
+    int listed = 0;
+    const int built = TkBuildPrompt(dlg, n, n.ev, &p, &listed);
     const char* why = 0;
     int reason = cooptalk::kTalkEndEngine;
     if (built == 0) why = "no next line after the reply";
@@ -5527,12 +5953,13 @@ static void TkAfterApply(void* dlg, const TkConv& c, int called)
     if (it == g_tkConvs.end() || it->second.convId != c.convId) return;
     it->second.line = SayReadPtr(dlg, kDlgCurLine);
     it->second.seq = c.seq + 1;
+    it->second.ranLine = 0;   /* the PROMPT says the answer was applied, and shows this line there */
     it->second.sentTick = ::GetTickCount();
     ++g_tkNextPrompt;
-    std::string rs;
-    for (size_t k = 0; k < p.replyIds.size(); ++k) rs += (k ? " | " : "") + p.replyIds[k] + ":'" + p.replyTexts[k].substr(0, 60) + "'";
+    const std::string rs = cooptalk::TalkRepliesText(p.replyIds, p.replyTexts);
     TkLog("[TALK] A next PROMPT sent conv=" + TkU(c.convId) + " seq=" + TkU(c.seq + 1) + " line=" + p.lineSid + " replies="
           + TkI((long long)p.replyIds.size()) + " text='" + p.npcText.substr(0, 120) + "' [" + rs + "] - no answer deadline");   /* P26s5 fold 5 */
+    TkRepliesCut(p, listed, 0);
 }
 
 /* A: the ANSWER. P26 stage 4: a REPLY is applied by the engine's own reply path on THIS game's conversation - Dialogue::replyClicked(int)
@@ -5852,6 +6279,221 @@ static void TkRefundOnEnd(const cooptalk::TalkMsg& m, unsigned int peer)
     TkRefundPay();
 }
 
+// ===========================================================================================
+// THE TELL (src/common/talkwire.h) - B, MAIN THREAD, the K2 safe point: a clicked reply, once the NPC's game has applied it, and a
+// closing line are told to the mods that listen to the engine's public conversation functions. Only the mirrored conversation of this
+// game's own character; what other characters say to each other is never told.
+// ===========================================================================================
+const size_t kLineNextLines = 0x1E8;   /* DialogLineData: the lines after it, 0 = none - sayLine ends a player's conversation on such a line (Read decomp_682f10:33) */
+
+/* Dialogue::say at its public entry. 1 returned, -1 faulted (caught). No C++ object (C2712). */
+static int TkTellSayPod(void* dlg, const std::string* text, void* line)
+{
+    __try { ((SayFn)(g_base + (uintptr_t)kDialogueSayRva))(dlg, *text, line); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+/* 1 = the player's conversation of dlg ends with this line, so no window shows it. No C++ object. */
+static int TkTellClosesPod(const void* dlg, const void* line)
+{
+    __try { return (*(const int*)((const char*)dlg + kDlgConvEvent) == 1 && *(void* const*)((const char*)line + kLineNextLines) == 0) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* the line another mod took over: its own later call of the function is refused */
+static void TkTakenNote(const TkMirror& mi, void* line)
+{
+    const int i = g_tkTaken.Remember(mi.dlg, line, mi.npcUid, mi.convId);
+    if (i >= 0) g_tkTakenSid[i] = TkLineSid(line);
+}
+
+/* One tell: the call, and whether it came to this mod's own hook (cooptalk::TalkTellVerdict). Not made without that hook - the engine's
+   function would run. */
+static int TkTellCall(LONG kind, const TkMirror& mi, void* line, const std::string* text)
+{
+    void* const dlg = mi.dlg;
+    if (kind == kTellActions ? HireDoActionsHookState() != 1 : (g_sayHook != 1 || kDialogueSayRva == 0 || g_base == 0)) return cooptalk::kTalkTellNone;
+    g_tellNow.dlg = dlg; g_tellNow.line = line; g_tellNow.tid = ::GetCurrentThreadId(); g_tellNow.arrived = 0;
+    ::InterlockedExchange(&g_tellNow.kind, kind);
+    const int ran = (kind == kTellActions) ? HireCallDoActionsEntry(dlg, line) : TkTellSayPod(dlg, text, line);
+    ::InterlockedExchange(&g_tellNow.kind, kTellIdle);
+    const int v = cooptalk::TalkTellVerdict(ran, g_tellNow.arrived);
+    if (ran != 0) ++g_tkTellCalls;
+    if (v == cooptalk::kTalkTellReached) ++g_tkTellReached;
+    else if (v == cooptalk::kTalkTellTaken) ++g_tkTellTaken;
+    else if (v == cooptalk::kTalkTellFault) ++g_tkTellFault;
+    if (kind == kTellActions) { if (v == cooptalk::kTalkTellTaken) TkTakenNote(mi, line); else g_tkTaken.Forget(dlg, line); }
+    return v;
+}
+
+/* After a PROMPT's line was shown: it passes the public function from the engine's own show; one that never came to this mod's hook was
+   taken over by another mod there. */
+static void TkTellShownNote(const cooptalk::TalkMsg& m)
+{
+    if (!g_tkMirror.active || g_tkMirror.convId != m.convId || g_tkTell.shownArrived || HireDoActionsHookState() != 1) return;
+    void* const line = SayReadPtr(g_tkMirror.dlg, kDlgCurLine);
+    if (line == 0 || TkLineSid(line) != m.lineSid) return;
+    TkTakenNote(g_tkMirror, line);
+    TkLog("[TALK] B conv=" + TkU(m.convId) + " shown line=" + m.lineSid + " actions reached=" + cooptalk::TalkTellName(cooptalk::kTalkTellTaken));
+}
+
+/* The late calls refused since the last safe point (TalkTellLateCall runs on any thread), one line for each line taken over. MAIN THREAD. */
+static void TkTellLateDrain()
+{
+    if (g_tkTaken.used == 0) return;
+    for (int i = 0; i < cooptalk::kTalkTakenRows; ++i)
+    {
+        const LONG n = ::InterlockedExchange(&g_tkTaken.r[i].calls, 0);
+        if (n == 0) continue;
+        g_tkTellLate += n;
+        TkLog("[TALK] B late call refused: line=" + g_tkTakenSid[i] + " npc uid=" + TkU(g_tkTaken.r[i].npcUid) + " conv=" + TkU(g_tkTaken.r[i].convId) + " calls=" + TkI(n)
+              + " - another mod took the line over and calls on only now; nothing of it runs here");
+    }
+}
+
+/* 1 = the mirrored conversation is live here with this game's own character in it: the only one ever told. */
+static int TkTellLive(const TkMirror& mi)
+{
+    ::Character* const own = FindSpawned(mi.targetUid);
+    return (TkMirrorLive(mi) && own != 0 && net::IsUidMine(mi.targetUid) && TkHandIs(mi.dlg, own)) ? 1 : 0;
+}
+
+/* After a tell: 1 = still the same open conversation with the same two characters. */
+static int TkTellStill(const TkMirror& mi, const void* own)
+{
+    return (g_tkMirror.active && g_tkMirror.convId == mi.convId && g_tkMirror.dlg == mi.dlg && (const void*)FindSpawned(mi.targetUid) == own && TkTellLive(mi)) ? 1 : 0;
+}
+
+/* 1 = the selling guard holds a line with 41 back (cooptalk::TalkTellSellHeld): no other mod is told of it. TkSellOpenLocal asks the same
+   question again at the END and says who is in the way. */
+static int TkTellSellHeldNow(const TkMirror& mi, const cooptalk::TalkMsg& m)
+{
+    ::Character* const npc = FindSpawned(mi.npcUid);
+    ::Character* const own = FindSpawned(mi.targetUid);
+    if (npc == 0 || own == 0 || !TkTellLive(mi)) return 0;   /* nothing is told then either */
+    unsigned int listed[kSellRowsCap];
+    int nListed = 0;
+    unsigned int firstOut = 0;
+    const Ogre::Vector3 at = npc->worldPosition();
+    const int notOwn = SellRowsNotOwnNear(own, at.x, at.z, listed, kSellRowsCap, &nListed, &firstOut);
+    if (!cooptalk::TalkTellSellHeld(1, notOwn)) return 0;
+    ++g_tkTellSellHeld;
+    TkLog("[TALK] B conv=" + TkU(m.convId) + " selling line=" + m.lineSid + " not told to other mods at " + cooptalk::TalkKindName(m.kind) + ": notOwnNear=" + TkI(notOwn)
+          + " (first uid " + TkU(firstOut) + ") - the whole selling window is refused here");
+    return 1;
+}
+
+/* this game's own line object of a line id, 0 none */
+static void* TkTellLineObj(const std::string& sid)
+{
+    if (sid.empty() || kDialogDataGetDataRva == 0 || g_base == 0 || coop::GameWorldPtr() == 0) return 0;
+    ::GameData* const gd = coop::GameWorldPtr()->gamedata.getData(sid);
+    return gd != 0 ? TkGetLinePod((DlgGetDataFn)(g_base + (uintptr_t)kDialogDataGetDataRva), gd) : 0;
+}
+
+/* The reply this game's player clicked, at a message of its conversation: kept waiting, told, or never told (cooptalk::TalkTellReplyStep).
+   checksOk 0: the reply's own ACT is refused here. */
+static void TkTellReply(const TkMirror& mi, const cooptalk::TalkMsg& m, int checksOk)
+{
+    if (g_tkTell.replyState != cooptalk::kTalkTellWaits || g_tkTell.convId != m.convId) return;
+    void* const line = TkTellLineObj(g_tkTell.replySid);
+    TkLineView v;
+    v.n = 0; v.nItems = 0; v.nRels = 0;
+    const int reads = (line != 0 && TkLineViewPod(line, &v) >= 0) ? 1 : 0;
+    const int namesReply = (m.lineSid == g_tkTell.replySid) ? 1 : 0;
+    int step = cooptalk::TalkTellReplyStep(g_tkTell.replyState, m.kind, namesReply, reads ? cooptalk::TalkLineSendsAct(v.types, v.n, v.nItems, v.nRels) : 1,
+                                           checksOk, m.reason, (!m.lineSid.empty() || m.endsType != 0) ? 1 : 0);
+    if (step == cooptalk::kTalkTellWaits) return;
+    const char* why = "the NPC's game did not apply it, or it was refused";
+    if (step == cooptalk::kTalkTellReached && (!reads || !TkTellLive(mi))) { step = cooptalk::kTalkTellDropped; why = "the line or the mirrored conversation is not here"; }
+    g_tkTell.replyState = step;   /* before the call: told once, whatever the call brings */
+    if (step == cooptalk::kTalkTellDropped)
+    {
+        ++g_tkTellDropped;
+        TkLog("[TALK] B conv=" + TkU(m.convId) + " reply line=" + g_tkTell.replySid + " not told to other mods at " + cooptalk::TalkKindName(m.kind) + ": " + why);
+        return;
+    }
+    g_tkTell.replyState = TkTellCall(kTellActions, mi, line, 0);
+    TkLog("[TALK] B conv=" + TkU(m.convId) + " told other mods at " + cooptalk::TalkKindName(m.kind) + ": reply line=" + g_tkTell.replySid + " actions reached="
+          + cooptalk::TalkTellName(g_tkTell.replyState));
+}
+
+/* the reply is the line the selling guard holds back: it is never told */
+static void TkTellDropReply(const cooptalk::TalkMsg& m)
+{
+    if (g_tkTell.replyState != cooptalk::kTalkTellWaits || g_tkTell.convId != m.convId || g_tkTell.replySid != m.lineSid) return;
+    g_tkTell.replyState = cooptalk::kTalkTellDropped;
+    ++g_tkTellDropped;
+}
+
+/* A closing line, in the engine's own order (Read decomp_682f10, 682e80): endDialogue, the line said (its bubble text), its actions. So a
+   window another mod opens at the line is not closed again by the conversation's end. The Dialogue stays usable after endDialogue: it
+   belongs to its character, and the call clears the event, the current line and the bubble but neither the speaker (+0x150) nor the target
+   (+0x158) (Read decomp_673da0); the line belongs to the game's data; the engine itself goes on with both. The mirror stays on record
+   (closed 1) until the END; what another mod ends inside a call is over already, no CLOSED goes out. What came of the actions. */
+static int TkTellClosing(const TkMirror& mi, const cooptalk::TalkMsg& m, void* line)
+{
+    if (line == 0 || !TkTellLive(mi))
+    {
+        ++g_tkTellDropped;
+        TkLog("[TALK] B conv=" + TkU(m.convId) + " closing line=" + m.lineSid + " not told to other mods at " + cooptalk::TalkKindName(m.kind) + ": "
+              + (line == 0 ? "the line is not in this game's data" : "the mirrored conversation is not here"));
+        return cooptalk::kTalkTellDropped;
+    }
+    const std::string text = g_tkTell.sayText;
+    const int haveText = g_tkTell.haveText;
+    g_tkTell.closeSid = m.lineSid; g_tkTell.closeState = cooptalk::kTalkTellDropped;   /* before the calls: told once */
+    void* const was = g_tkApplyDlg;
+    g_tkApplyDlg = mi.dlg;
+    if (!TkTellClosed(mi) && TkEndPod(mi.dlg)) { g_tkTell.convId = mi.convId; g_tkTell.closed = 1; ++g_tkTellClosedFirst; }
+    const int said = TkTellLive(mi) ? TkTellCall(kTellSay, mi, line, &text) : cooptalk::kTalkTellDropped;
+    const int acts = TkTellLive(mi) ? TkTellCall(kTellActions, mi, line, 0) : cooptalk::kTalkTellDropped;
+    g_tkApplyDlg = was;
+    g_tkTell.closeState = acts;
+    TkLog("[TALK] B conv=" + TkU(m.convId) + " told other mods at " + cooptalk::TalkKindName(m.kind) + ": closing line=" + m.lineSid + " windowClosedFirst=" + TkI(TkTellClosed(mi)) + " speech reached="
+          + cooptalk::TalkTellName(said) + (haveText ? " text='" + text.substr(0, 80) + "'" : std::string(" (no bubble text came: told with none)"))
+          + " actions reached=" + cooptalk::TalkTellName(acts));
+    return acts;
+}
+
+/* The line an ACT / END is about, told if it is due: its state (cooptalk::TalkTellRuns: may its effects or window run here). */
+static int TkTellLineState(const TkMirror& mi, const cooptalk::TalkMsg& m, void* line, int closes)
+{
+    const int isReply = (g_tkTell.convId == m.convId && !m.lineSid.empty() && m.lineSid == g_tkTell.replySid) ? 1 : 0;
+    const int shown = (line != 0 && SayReadPtr(mi.dlg, kDlgCurLine) == line) ? 1 : 0;
+    switch (cooptalk::TalkTellLineOf(m.lineSid.empty() ? 0 : 1, isReply, m.lineSid == g_tkTell.closeSid ? 1 : 0, shown, closes))
+    {
+    case cooptalk::kTalkTellLineReply:   TkTellReply(mi, m, 1); return g_tkTell.replyState;
+    case cooptalk::kTalkTellLineTold:    return g_tkTell.closeState;
+    case cooptalk::kTalkTellLineShown:   return g_tkTell.shownArrived ? cooptalk::kTalkTellReached : cooptalk::kTalkTellTaken;
+    case cooptalk::kTalkTellLineClosing: return TkTellClosing(mi, m, line);
+    default:
+        if (m.kind == cooptalk::kTalkAct)   /* never told twice: its window tells it */
+            TkLog("[TALK] B conv=" + TkU(m.convId) + " line=" + m.lineSid + " not told to other mods before its effects: a line with replies passes the public function when its window shows, after this ACT");
+        return cooptalk::kTalkTellNone;
+    }
+}
+
+/* At the END, before the mirror goes: the reply still waiting, then the line the END names - a line with 41 only when the selling guard
+   lets its window open. 1 = the engine's own window of that line (endsType) may open here. A conversation another mod ends inside the call is this game's own end already: no CLOSED goes out. */
+static int TkTellOnEnd(const TkMirror& mi, const cooptalk::TalkMsg& m)
+{
+    void* const was = g_tkApplyDlg;
+    g_tkApplyDlg = mi.dlg;
+    if (m.lineSid != g_tkTell.replySid) TkTellReply(mi, m, 1);
+    int state = cooptalk::kTalkTellNone;
+    if (m.endsType == 41 && TkTellSellHeldNow(mi, m)) TkTellDropReply(m);
+    else state = TkTellLineState(mi, m, TkTellLineObj(m.lineSid), cooptalk::TalkTellEndCloses(m.reason));
+    g_tkApplyDlg = was;
+    if (cooptalk::TalkTellRuns(state)) return 1;
+    if (m.endsType != 0)
+    {
+        ++g_tkTellHeldWindow;
+        TkLog("[TALK] B END endsType=" + TkI(m.endsType) + " conv=" + TkU(m.convId) + " line=" + m.lineSid + " - another mod took the line over: the game's own window does not open here");
+    }
+    return 0;
+}
+
 /* P26 stage 5: B - an ACT: the TARGET-side part of one line of the mirrored conversation, applied to this game's own character with
    the engine's own code - _doActions on THIS game's copy of the same line (looked up by its string id), viewed down to exactly the
    ACT's parts (TkRunViewPod side 1), on the NPC copy's Dialogue, whose conversation target is this game's character while the
@@ -5860,7 +6502,33 @@ static void TkRefundOnEnd(const cooptalk::TalkMsg& m, unsigned int peer)
    conversation with that character (NO_CONV), the line is not in this game's data (NO_LINE), its target-side part differs from the
    ACT's (LINE_DIFFERS), the line's TAKE_MONEY total - a hire's price - is more than this game's purse (NO_MONEY: the engine's own
    takeMoney would refuse silently while _doActions still says 'Paid'). Money and items are made only here (A never ran them), so
-   nothing is made twice; a refusal makes nothing. MAIN THREAD (the K2 drain). */
+   nothing is made twice; a refusal makes nothing. Other mods are told of a reply or a closing line after every check and before any effect
+   (THE TELL): one that takes it over leaves nothing to run here, and the answer is TAKEN; after the tell the conversation, the carried
+   person and the purse are checked again, since another mod's code ran. An NPC line with replies is not told here: its window comes with
+   the PROMPT after this ACT and tells it then, after its effects. MAIN THREAD (the K2 drain). */
+/* The checks that another mod's code can change (cooptalk::TalkActGate), read now: before the line is told and again after. carriedType: the
+   line's carried-person action, 0 none. */
+static void TkActGateNow(const cooptalk::TalkMsg& m, ::Character* tgt, int taken, int live, int take, int carriedType, int after, cooptalk::TalkMsg* r, std::string* why)
+{
+    const unsigned int carries = carriedType != 0 ? CarryingUidOf(m.targetUid) : 0u;
+    int money = 0;
+    const int reads = live ? TkPurseMoneyPod(tgt, &money) : 0;
+    const int g = cooptalk::TalkActGate(taken, live, carriedType != 0 ? 1 : 0, cooptalk::TalkCarriedApplyOk(m.carriedUid, carries), reads, take, money);
+    r->moneyBefore = (reads && g != cooptalk::kTalkActNoCarry) ? money : -1;   /* the money the line itself starts from */
+    if (g == cooptalk::kTalkActApplied) return;
+    r->result = g;
+    if (g == cooptalk::kTalkActTaken) return;
+    if (g == cooptalk::kTalkActNoConv) *why = "another mod closed the conversation when it was told of the line";
+    else if (g == cooptalk::kTalkActNoCarry)
+    {
+        r->detail = carriedType;
+        *why = "the NPC's game saw our character carry uid " + TkU(m.carriedUid) + ", here it carries " + (carries ? "uid " + TkU(carries) : std::string("nobody"));
+    }
+    else if (g == cooptalk::kTalkActNotHere) *why = "this game's purse does not read";
+    else { r->detail = 8; *why = "the line takes " + TkI(take) + " cats and this game's purse holds " + TkI(money); }
+    if (after) *why += " (after other mods were told of the line)";
+}
+
 static void TkApplyAct(const cooptalk::TalkMsg& m, unsigned int peer)
 {
     ++g_tkActRecv;
@@ -5879,6 +6547,12 @@ static void TkApplyAct(const cooptalk::TalkMsg& m, unsigned int peer)
     { r.result = cooptalk::kTalkActNoConv; why = "no mirrored window of that conversation is open here with that character"; }
     else if (HireDoActionsHookState() != 1 || kDialogDataGetDataRva == 0 || g_base == 0)
     { r.result = cooptalk::kTalkActNotHere; why = "hire.cpp's _doActions hook or DialogDataManager::getData is not available here"; }
+    const TkMirror told = g_tkMirror;
+    if (why.empty() && m.lineSid != g_tkTell.replySid)   /* another line's part: the NPC's game applied the reply before it */
+    {
+        TkTellReply(told, m, 1);
+        if (!TkTellStill(told, tgt)) { r.result = cooptalk::kTalkActNoConv; why = "another mod closed the conversation when it was told of the reply"; }
+    }
     if (why.empty())
     {
         ::GameData* gd = (coop::GameWorldPtr() != 0) ? coop::GameWorldPtr()->gamedata.getData(m.lineSid) : 0;
@@ -5932,26 +6606,24 @@ static void TkApplyAct(const cooptalk::TalkMsg& m, unsigned int peer)
                 { g_tkActView[nKeep++] = v.acts[i]; ++carriedEngine; }
             }
         }
-        int money = 0;
-        if (noCarry)
-        {
-            r.result = cooptalk::kTalkActNoCarry; r.detail = carriedType;
-            why = "the NPC's game saw our character carry uid " + TkU(m.carriedUid) + ", here it carries " + (ownCarried ? "uid " + TkU(ownCarried) : std::string("nobody"));
-        }
-        else if (!TkPurseMoneyPod(tgt, &money)) { r.result = cooptalk::kTalkActNotHere; why = "this game's purse does not read"; }
+        TkActGateNow(m, tgt, 0, 1, take, carriedType, 0, &r, &why);
+    }
+    int ran = 0, hired = 0, taken = 0;
+    std::string hireWhy;
+    if (why.empty() && (nKeep > 0 || v.nItems > 0 || v.nRels > 0 || hireType != 0 || carried > 0))   /* a line of unsupported parts alone is refused below, never told */
+    {
+        int sells = 0;
+        for (int i = 0; i < v.n; ++i) if (v.types[i] == 41) sells = 1;   /* its window comes with the END; other mods hear of the line here */
+        if (sells && TkTellSellHeldNow(told, m)) TkTellDropReply(m);
         else
         {
-            r.moneyBefore = money;
-            if (take > money)
-            {
-                r.result = cooptalk::kTalkActNoMoney; r.detail = 8;
-                why = "the line takes " + TkI(take) + " cats and this game's purse holds " + TkI(money);
-            }
+            taken = cooptalk::TalkTellRuns(TkTellLineState(told, m, line, TkTellClosesPod(dlg, line))) ? 0 : 1;
+            TkActGateNow(m, tgt, taken, TkTellStill(told, tgt), take, carriedType, 1, &r, &why);
+            if (taken) ++g_tkTellHeldAct;
+            if (r.result == cooptalk::kTalkActNoCarry) noCarry = 1;
         }
     }
-    int ran = 0, hired = 0;
-    std::string hireWhy;
-    if (why.empty())
+    if (why.empty() && !taken)
     {
         if (nKeep > 0 || v.nItems > 0 || v.nRels > 0)
         {
@@ -5999,15 +6671,16 @@ static void TkApplyAct(const cooptalk::TalkMsg& m, unsigned int peer)
             g_tkCarriedTalkerEngine += carriedEngine;
         }
     }
+    if (!why.empty() && m.lineSid == g_tkTell.replySid) TkTellReply(told, m, 0);   /* refused here: the reply is never told */
     if (noCarry) ++g_tkCarriedNoCarry;
     int after = 0;
     if (r.moneyBefore >= 0 && TkPurseMoneyPod(tgt, &after)) r.moneyAfter = after;
     if (npc != 0) TkTalkerFill(&r, npc);   /* T-898: the talker block after the act (the line's 35 runs here) */
-    const int parts = (ran == 1 ? (int)nKeep - carriedEngine + v.nItems + v.nRels : 0) + hired + (why.empty() ? carried : 0);
+    const int parts = (ran == 1 ? (int)nKeep - carriedEngine + v.nItems + v.nRels : 0) + hired + (why.empty() && !taken ? carried : 0);
     r.anyApplied = (ran == -1) ? cooptalk::kTalkAnyUnknown : (parts > 0 ? cooptalk::kTalkAnyYes : cooptalk::kTalkAnyNone);   /* P26s5 fold 1 */
     r.applied = parts > 255 ? 255 : parts;
     r.unsupported = unsupported > 255 ? 255 : unsupported;
-    if (r.result == cooptalk::kTalkActApplied) ++g_tkActApplied; else ++g_tkActRefused;
+    if (r.result == cooptalk::kTalkActApplied) ++g_tkActApplied; else if (!taken) ++g_tkActRefused;
     if (r.result == cooptalk::kTalkActFault) ++g_tkActFault;
     if (hired) ++g_tkActHires;
     g_tkActUnsupported += unsupported;
@@ -6024,11 +6697,12 @@ static void TkApplyAct(const cooptalk::TalkMsg& m, unsigned int peer)
           + "] items=[" + TkPairsStr(m.itemSids, m.itemValues) + "] rels=[" + TkPairsStr(m.relSids, m.relValues) + "] -> "
           + cooptalk::TalkActResultName(r.result) + (why.empty() ? std::string("") : " - " + why)
           + " applied=" + TkI(r.applied) + " unsupported=" + TkI(unsupported) + (firstUnsup ? " (first type " + TkI(firstUnsup) + ")" : std::string(""))
-          + " hire=" + TkI(hired) + (carried ? " carried person uid=" + TkU(ownCarried) + " handed to the NPC (engine case run here: "
+          + (taken ? " - another mod took the line over: none of it runs here, no money moves" : "")
+          + " hire=" + TkI(hired) + (carried && !taken ? " carried person uid=" + TkU(ownCarried) + " handed to the NPC (engine case run here: "
                                                + TkI(carriedEngine) + ")" : std::string(""))
           + " anyApplied=" + TkI(r.anyApplied) + " purse " + TkI(r.moneyBefore) + " -> " + TkI(r.moneyAfter)
           + " char=" + (tgt != 0 ? TkNameStr(tgt) : std::string("?")) + "; ACT_RESULT " + (sent ? "sent" : "NOT sent (link down)"));
-    if (r.result != cooptalk::kTalkActApplied)   /* P26s5 fold 1: this game's player is the one in the conversation */
+    if (!cooptalk::TalkActGoesOn(r.result))   /* P26s5 fold 1: this game's player is the one in the conversation */
         TkRefusalNotice(r.result, r.detail, "B: the other player's NPC's line " + m.lineSid + " was refused here");
 }
 
@@ -6087,10 +6761,12 @@ static int TkActResDropTake(const cooptalk::TalkMsg& m, unsigned int peer)
    P26s5 fold 1: the line's NPC-side part was HELD (TalkDeferTargetActs) until this answer. APPLIED runs it now through the engine's
    own _doActions (TkRunViewPod side 0) - and a line with TRADE / CHARACTER_EDITOR (1 / 11) then ends the conversation; ANY refusal
    runs none of it and ends the conversation on both games (END ENGINE): never an NPC half done (a bribe: no money taken, the guard
-   does not stand down either). A conversation already over when the answer comes runs nothing (logged). MAIN THREAD (K2 drain). */
+   does not stand down either). TAKEN (another mod on the talker's game took the line over) runs none of it and ends nothing: the
+   conversation goes on, and an end the engine itself made waiting runs. A conversation already over when the answer comes runs nothing
+   (logged). MAIN THREAD (K2 drain). */
 static void TkApplyActResult(const cooptalk::TalkMsg& m, unsigned int peer)
 {
-    if (m.result == cooptalk::kTalkActApplied) ++g_tkActResOk; else ++g_tkActResRefused;
+    if (m.result == cooptalk::kTalkActApplied) ++g_tkActResOk; else if (m.result == cooptalk::kTalkActTaken) ++g_tkActResTaken; else ++g_tkActResRefused;
     ::Character* copy = FindSpawned(m.targetUid);
     int here = -1;
     if (copy != 0 && !TkPurseMoneyPod(copy, &here)) here = -1;
@@ -6126,8 +6802,11 @@ static void TkApplyActResult(const cooptalk::TalkMsg& m, unsigned int peer)
     std::map<void*, TkConv>::iterator it = (hi >= 0) ? g_tkConvs.find(h.dlg) : g_tkConvs.end();
     const int live = (it != g_tkConvs.end() && it->second.convId == h.convId && cooplive::SamePlayer(it->second.peer, peer, coop::LinkPeerSlot()) && TkLiveOwner(h.dlg, h.me)) ? 1 : 0;
     const int applied = (m.result == cooptalk::kTalkActApplied) ? 1 : 0;
+    const int goesOn = cooptalk::TalkActGoesOn(m.result);   /* APPLIED or TAKEN */
     std::string what;
     if (hi < 0) what = "names no held line here (dropped at the cap, or the link was lost) - nothing runs";
+    else if (goesOn && !applied) what = std::string("another mod on the other game took the line over: its NPC-side part does not run here either")
+             + (live ? "; the conversation goes on" : " (the conversation is already over)");
     else if (!applied)
     {
         ++g_tkActHoldRefused;
@@ -6167,7 +6846,7 @@ static void TkApplyActResult(const cooptalk::TalkMsg& m, unsigned int peer)
     TkLog("[TALK] A ACT_RESULT seq=" + TkU(m.seq) + " conv=" + TkU(m.convId) + " from peer " + TkU(peer) + " " + cooptalk::TalkActResultName(m.result)
           + " detail=" + TkI(m.detail) + " applied=" + TkI(m.applied) + " anyApplied=" + TkI(m.anyApplied) + " unsupported=" + TkI(m.unsupported)
           + " their purse " + TkI(m.moneyBefore) + " -> " + TkI(m.moneyAfter) + "; the copy's purse here " + TkI(here) + " - " + what);
-    if (hi >= 0 && h.endHeld && (!live || !applied))   /* P26s5 fold 2 */
+    if (hi >= 0 && h.endHeld && (!live || !goesOn))   /* P26s5 fold 2 */
     {
         ++g_tkEndHeldNotRun;
         TkLog("[TALK] A conv=" + TkU(h.convId) + " ACT seq=" + TkU(h.seq) + " held end: " + (live
@@ -6175,19 +6854,24 @@ static void TkApplyActResult(const cooptalk::TalkMsg& m, unsigned int peer)
               : std::string("already taken by another end (the held end's 30 s ACT_RESULT clock, link loss, the NPC gone, a restart or an off-thread end) - nothing of the line ran")));
     }
     if (hi < 0 || !live) return;
-    if (!applied) { TkEndOwn(h.dlg, h.me, cooptalk::kTalkEndEngine, "the other game refused the line's target-side part", 1); return; }
+    if (!goesOn)
+    {
+        TkRanForget(h.dlg);   /* a refused line is not the END's */
+        TkEndOwn(h.dlg, h.me, cooptalk::kTalkEndEngine, "the other game refused the line's target-side part", 1);
+        return;
+    }
     /* P26s5 fold 4: endHeldRan is counted below, where the held end itself runs */
-    if (h.endsTalk && g_tkConvs.find(h.dlg) != g_tkConvs.end())   /* not already ended by the NPC part itself */
+    if (applied && h.endsTalk && g_tkConvs.find(h.dlg) != g_tkConvs.end())   /* not already ended by the NPC part itself */
     {
         ++g_tkActEndsTalk;   /* P25 step 5 (manager decision 2): the END carries the type - the other game opens its OWN window */
         TkEndOwn(h.dlg, h.me, cooptalk::kTalkEndEngine, "a TRADE / CHARACTER_EDITOR / BAIL / SELL SLAVES line ends the conversation (the other game opens that window)", 1, h.endsType,
-                 cooptalk::TalkEndCarriesLine(h.endsType) ? TkLineSid(h.line) : std::string());
+                 TkLineSid(h.line));
     }
     if (h.endHeld && g_tkConvs.find(h.dlg) != g_tkConvs.end())   /* P26s5 fold 2: not already ended by the NPC part or 1 / 11 */
     {
         ++g_tkEndHeldRan;   /* P26s5 fold 4 */
         if (h.endReason == cooptalk::kTalkEndAnswered) ++g_tkEndAnswered;
-        TkLog("[TALK] A conv=" + TkU(h.convId) + " ACT seq=" + TkU(h.seq) + " held NPC-side part ran - the held end runs now (END "
+        TkLog("[TALK] A conv=" + TkU(h.convId) + " ACT seq=" + TkU(h.seq) + (applied ? " held NPC-side part ran" : " line taken over on the other game, its held NPC-side part not run") + " - the held end runs now (END "
               + std::string(cooptalk::TalkEndName(h.endReason)) + "): single-player order, both halves then the end");
         TkEndOwn(h.dlg, h.me, h.endReason, h.endWhy != 0 ? h.endWhy : "the held end", 1);
     }
@@ -6491,16 +7175,18 @@ static void TkApplyEnd(const cooptalk::TalkMsg& m, unsigned int peer)
         return;
     }
     const TkMirror mi = g_tkMirror;
-    if (cooptalk::TalkEndsLocal(m.endsType) == cooptalk::kTalkLocalBail) TkBailOpenLocal(mi, m);   /* T-478 step 3: before the close */
-    if (cooptalk::TalkEndsLocal(m.endsType) == cooptalk::kTalkLocalSell) TkSellOpenLocal(mi, m);   /* T-478 step 5: before the close */
-    if (cooptalk::TalkEndsLocal(m.endsType) == cooptalk::kTalkLocalBuy) TkBuyOpenLocal(mi, m);     /* T-478 step 6: before the close */
+    const int ownWindow = TkTellOnEnd(mi, m);   /* other mods first; a line one of them took over opens no window of the game's here */
+    if (ownWindow && cooptalk::TalkEndsLocal(m.endsType) == cooptalk::kTalkLocalBail) TkBailOpenLocal(mi, m);   /* T-478 step 3: before the close */
+    if (ownWindow && cooptalk::TalkEndsLocal(m.endsType) == cooptalk::kTalkLocalSell) TkSellOpenLocal(mi, m);   /* T-478 step 5: before the close */
+    if (ownWindow && cooptalk::TalkEndsLocal(m.endsType) == cooptalk::kTalkLocalBuy) TkBuyOpenLocal(mi, m);     /* T-478 step 6: before the close */
     /* Review fold (MED): the end call below stays. Read: endDialogue (decomp_673da0) touches only the conversation's own state and
        its own +0x228 object; the bail window is a separate object the case builds and shows (67fad0:1043-1055) and keeps nowhere
-       in the conversation, so ending the conversation does not reach it. Closing first is not an option: the case reads the
-       conversation's target. Single player leaves the conversation open under the window (no end call); the run shows the rest. */
+       in the conversation, so ending the conversation does not reach it. Closing first is not an option for a
+       reply: single player leaves the conversation open under the window (no end call); the run shows the rest. A closing line's window
+       opens after the conversation ended, as in single player (TkTellClosing: endDialogue leaves the target the case reads). */
     TkMirrorOff();
-    int ended = 0;
-    if (FindSpawned(mi.npcUid) == (::Character*)mi.me && TkDialogueOf(mi.me) == mi.dlg)
+    int ended = TkTellClosed(mi);   /* a closing line's conversation ended before the line was told: not again, another mod's window may be open since */
+    if (!ended && FindSpawned(mi.npcUid) == (::Character*)mi.me && TkDialogueOf(mi.me) == mi.dlg)
     {
         g_tkApplyDlg = mi.dlg;
         ended = TkEndPod(mi.dlg);
@@ -6508,7 +7194,7 @@ static void TkApplyEnd(const cooptalk::TalkMsg& m, unsigned int peer)
     }
     ++g_tkEndRecv;
     TkLog("[TALK] B END " + std::string(cooptalk::TalkEndName(m.reason)) + " conv=" + TkU(m.convId) + " - window closed (endDialogue=" + TkI(ended) + ")");
-    if (m.endsType != 0) TkP25OpenLocal(mi, m.endsType);   /* P25 step 5: this game's own trade window / editor */
+    if (ownWindow && m.endsType != 0) TkP25OpenLocal(mi, m.endsType);   /* P25 step 5: this game's own trade window / editor */
 }
 
 /* T-980: the engine's own "down" for a talk start (Dialogue::sendEvent refuses event 1 for it, decomp_683f00; TkOrderGates reads the
@@ -6578,13 +7264,14 @@ static void TkApplyRequest(const cooptalk::TalkMsg& m, unsigned int peer)
     const int down = (npcOurs && (CrimeIsDead(npc) != 0 || TkKnockedOutOrDeadPod(npc) != 0)) ? 1 : 0;
     const int copyOk = (cp != 0 && cdlg != 0 && net::UidOwnedByPeer(m.targetUid, peer) && TkPeerTarget(cp)) ? 1 : 0;
     void* const win = TkWindowDlg();
-    /* T-1379 (owner 1709 a): the NPC's own conversation is judged as the game's own talk start judges it (cooptalk::TalkNpcConvBusy):
-       one it is only announcing (event 2, 0x683890:25) does not refuse the other player's talk - single player starts a player's
-       talk over it; a talk with a player or another NPC still does (T-978 B2). The window, the mark and the talker's copy as before. */
+    /* busy = a PLAYER is in a talk with the NPC (cooptalk::TalkNpcConvBusy, the window, the mark). A talk
+       of the talker's with another NPC is kept to one by the talker's own game (TkP25Drain, TkApplyPrompt). A
+       remark of the NPC's or the talker's own (an announcement, Beep's endless beeping while he follows) refuses nothing: single
+       player starts a player's talk over it. */
     const int npcInTalk = TkNpcConvBusy(dlg);
     const int winNpc = (dlg != 0 && win == dlg) ? 1 : 0;
     const int npcMarked = (dlg != 0 && TkMarkFind(dlg) >= 0) ? 1 : 0;
-    const int talkerInTalk = (cdlg != 0 && TkDlgBusy(cdlg)) ? 1 : 0;
+    const int talkerInTalk = TkNpcConvBusy(cdlg);
     const int busy = (npcInTalk || winNpc || npcMarked || talkerInTalk) ? 1 : 0;
     Ogre::Vector3 np, cq;
     float dist = -1.0f;
@@ -6613,6 +7300,7 @@ static void TkApplyRequest(const cooptalk::TalkMsg& m, unsigned int peer)
     int res = 0;
     TkPurseNote(m.targetUid, m.purse, peer);   /* the first line's money replies are judged by the talker's purse */
     TkTalkerNote(m.targetUid, m.talker, TkFacOfPod(FindSpawned(m.npcUid)), 0);   /* T-898: and its row conditions by the talker block */
+    CaptorTalkStarts(m.npcUid, m.targetUid);   /* any character of a player who caged this NPC is known as its captor when its lines are judged */
 #ifdef SW_DEV_BUILD
 // PROBE-START: P213
     const LONG p213n = P213PeerOpen(dlg);   /* the request's line pick traced as the other player's talk order (who=peer) */
@@ -7203,9 +7891,17 @@ static int TkJoinActFind(void* dlg, int act, void** hit, int* depth, int* search
 
 static int WgWindow(void** win, void** dlg);   /* the one dialogue window and the Dialogue it shows - with the window guard below */
 
+#ifdef SW_DEV_BUILD
+static void TtcRun();   /* talktest cond - beside its arm */
+static volatile LONG g_ttcPending = 0;
+#endif
+
 static void TkLeverDrain()
 {
     if (::InterlockedExchange(&g_ttdListPending, 0) != 0) TtdListLast();   /* T-1145 talktest replies */
+#ifdef SW_DEV_BUILD
+    if (::InterlockedExchange(&g_ttcPending, 0) != 0) TtcRun();
+#endif
     if (::InterlockedExchange(&g_tkLeverPending, 0) == 0) return;
     if (g_tkLeverMode == cooptalk::kTalkLeverStart) { TkLeverStart(); return; }
     /* answer / answer act / close act on the mirrored conversation while one is open; otherwise on the conversation this game's
@@ -7346,9 +8042,10 @@ static void TkSweep()
     if (!TkMirrorLive(g_tkMirror))
     {
         ++g_tkSweptMirror;
-        TkMirrorClosed(g_tkMirror.dlg, "the NPC copy is gone or its Dialogue moved (liveness sweep)");
+        TkMirrorClosed(g_tkMirror.dlg, "the NPC copy is gone or its Dialogue moved (liveness sweep)", 1);
         return;
     }
+    if (TkTellClosed(g_tkMirror)) return;   /* its window closed before its closing line was told: the END follows */
     void* w = TkWindowDlg();
     if (w == g_tkMirror.dlg) { g_tkMirror.seen = 1; return; }
     if (w == (void*)1 || (w == 0 && !g_tkMirror.seen)) return;   /* no window row / not shown yet (a queued show) */
@@ -7447,6 +8144,7 @@ static void TkSafePoint()
         }
     }
     if (::InterlockedExchange(&g_tkMirrorClosedOff, 0) != 0 && g_tkMirror.active) TkMirrorClosed(g_tkMirror.dlg, "an off-thread end");
+    TkTellLateDrain();
     TkSweep();   /* P26s1 fold 1 M2 / M5 */
     std::vector<TkIn> in;
     in.swap(g_tkInbound);
@@ -7579,9 +8277,14 @@ static std::string TkCountsString()
     _snprintf_s(td, sizeof(td), _TRUNCATE, " talkActResDrop[armed,dropped]=%d,%lld", g_tkActResDropArmed, g_tkActResDropped);
     std::string tr = " talkTalker[set,cleared,actMoved,putBack,lateSkipped,guessUndone]=" + TkI(g_tkTalkerSet) + "," + TkI(g_tkTalkerCleared) + "," + TkI(g_tkTalkerActMoved)
                    + "," + TkI(g_tkTalkerPutBack) + "," + TkI(g_tkTalkerLateSkipped) + "," + TkI(g_tkTalkerGuessUndone);   /* T-898 */
+    tr += " talkTell[calls,reached,taken,fault,notTold,windowHeld,actHeld,actTakenA,late,sellHeld,closedFirst]=" + TkI(g_tkTellCalls) + "," + TkI(g_tkTellReached) + "," + TkI(g_tkTellTaken) + "," + TkI(g_tkTellFault)
+        + "," + TkI(g_tkTellDropped) + "," + TkI(g_tkTellHeldWindow) + "," + TkI(g_tkTellHeldAct) + "," + TkI(g_tkActResTaken)
+        + "," + TkI(g_tkTellLate) + "," + TkI(g_tkTellSellHeld) + "," + TkI(g_tkTellClosedFirst);
     for (int i = 0; i < kTkS6RowCount; ++i)
         tr += std::string(" talkRow") + kTkS6Rows[i].name + "[answered,none,otherFaction,differs]=" + TkI((long long)g_s6RowAnswered[i]) + ","
               + TkI((long long)g_s6RowNone[i]) + "," + TkI((long long)g_s6RowOtherFac[i]) + "," + TkI((long long)g_s6RowDiffers[i]);
+    tr += " talkTown[asked,unread,outside,inside,levelHere,bestLevel,recruit]=" + TkI((long long)g_tkTownAsked) + "," + TkI((long long)g_tkTownUnread);
+    for (int i = 0; i < 5; ++i) tr += "," + TkI((long long)g_tkTownDiffers[i]);   /* the answers that differ from the engine's */
     return std::string(b) + f + g + s4 + s5 + s5f2 + car + s5f4 + s6 + tr + p25 + t478 + rf + td;
 }
 
@@ -7607,10 +8310,25 @@ void TalkNoteRecv(const cooptalk::TalkMsg& m, unsigned int fromPeer)
 
 void TalkNoteBad() { ++g_tkBad; }
 
+bool TalkTellArrived(void* dlg, void* line) { return TellArrived(kTellActions, dlg, line) != 0; }
+
+bool TalkTellLateCall(void* dlg, void* line)
+{
+    const int i = g_tkTaken.Find(dlg, line);
+    if (i < 0) return false;
+    if (SayOnMainThread() != 0 && g_tkApplyStart && dlg == g_tkApplyDlg) { g_tkTaken.Forget(dlg, line); return false; }   /* the line shows again: TalkSkipDoActions has it */
+    void* const me = SayReadPtr(dlg, kDlgMe);
+    const unsigned int uid = me != 0 ? FindSpawnedUid(me) : 0u;
+    if (!cooptalk::TalkTellLateRefused(1, 0, g_tkTaken.r[i].npcUid, uid, (uid != 0 && net::IsUidMineAnyThread(uid)) ? 1 : 0)) return false;
+    ::InterlockedIncrement(&g_tkTaken.r[i].calls);   /* logged at the next safe point (TkTellLateDrain) */
+    return true;
+}
+
 bool TalkSkipDoActions(void* dlg)
 {
     if (!g_tkApplyStart || dlg == 0 || dlg != g_tkApplyDlg || SayOnMainThread() == 0) return false;
     ++g_tkActsSkipped;
+    g_tkTell.shownArrived = 1;   /* no other mod took the shown line over */
     return true;
 }
 
@@ -7805,6 +8523,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
                 }
         return false;
     }
+    if (dlg == g_tkApplyA) it->second.ranLine = line;   /* inside the applied answer: the reply, then the NPC's next line */
     const TkConv c = it->second;
     TkLineView v;
     const int k = TkLineViewPod(line, &v);
@@ -7878,6 +8597,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
         g_tkActsDeferred += (long long)a.actTypes.size();
         TkLog("[TALK] A conv=" + TkU(c.convId) + " line=" + TkLineSid(line) + " HELD - " + why
               + ": none of the line's actions run on this game and the conversation ends (the router fails closed)");
+        TkRanForget(dlg);
         TkEndOwn(dlg, c.me, cooptalk::kTalkEndEngine, "a line the router could not split ends the conversation", 1);
         return true;
     }
@@ -7888,6 +8608,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
               + "] but the other player's character carries nobody on this game (uid " + TkU(c.targetUid) + ")"
               + ": none of the line's actions run on either game and the conversation ends");
         TkRefusalNotice(cooptalk::kTalkActNoCarry, wholeType, "A: a carried-person line while the other player's character carries nobody here");
+        TkRanForget(dlg);
         TkEndOwn(dlg, c.me, cooptalk::kTalkEndEngine, "a carried-person line (10 / 30 / 40) with nobody carried here ends the conversation", 1);
         return true;
     }
@@ -7904,7 +8625,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
         {
             ++g_tkActEndsTalk;   /* P25 step 5 (manager decision 2): the END carries the type - the other game opens its OWN window */
             TkEndOwn(dlg, c.me, cooptalk::kTalkEndEngine, "a TRADE / CHARACTER_EDITOR / BAIL / SELL SLAVES line ends the conversation (the other game opens that window)", 1, endsType,
-                     cooptalk::TalkEndCarriesLine(endsType) ? TkLineSid(line) : std::string());
+                     TkLineSid(line));
         }
         return true;
     }
@@ -7914,6 +8635,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
         ++g_tkActSendFail;
         TkLog("[TALK] A ACT seq=" + TkU(a.seq) + " conv=" + TkU(c.convId) + " line=" + a.lineSid
               + " NOT sent (link down): none of the line's actions run on either game and the conversation ends");
+        TkRanForget(dlg);
         TkEndOwn(dlg, c.me, cooptalk::kTalkEndEngine, "the line's ACT did not go out (link down)", 1);
         return true;
     }
@@ -8097,7 +8819,7 @@ std::string TalkPromptArm(const std::string& argIn)
     int mode = 0, idx = -1;
     unsigned int n = 0, t = 0;
     std::string sid;
-    const char* usage = "error talkprompt: usage talkprompt [npcUid|near|name:<Name>[#k]] [targetUid|near] [lineSid|auto] | talkprompt answer <0..9> | talkprompt answer act <type 0..255> | talkprompt joinact <type 0..255> | talkprompt close";
+    const char* usage = "error talkprompt: usage talkprompt [npcUid|near|name:<Name>[#k]] [targetUid|near] [lineSid|auto] | talkprompt answer <0..127> | talkprompt answer act <type 0..255> | talkprompt joinact <type 0..255> | talkprompt close";
     std::string arg = argIn, nmText, nmRest;
     const int nf = cooptalk::TalkPromptNameForm(argIn, &nmText, &nmRest);
     if (nf < 0) return usage;
@@ -9522,7 +10244,7 @@ std::string TalkTestCarrierArm(const std::string& arg)
 // condition toward the other player's character is answered from that player's purse). `talktest replies` logs it again for that
 // conversation (after a press).
 // ===========================================================================================
-const int kTtdCondCap = 8, kTtdKidCap = 24;
+const int kTtdCondCap = 8, kTtdKidCap = (int)cooptalk::kTalkMaxReplies;
 
 /* the line's conditions {key, compareBy, who, value} (+0x1F8 count, +0x200 array) into c[cap][4]; *n = the full count. 1 read. No
    C++ object. */
@@ -9692,6 +10414,78 @@ std::string TalkTestRepliesArm()
     DebugLog("[TALK] talktest replies ARMED for npc uid=" + TkU(g_ttdNpcUid) + " target uid=" + TkU(g_ttdTargetUid));
     return "ok talktest replies armed";
 }
+
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (test builds) `talktest cond <npcUid> <targetUid>`: the five conditions of common/talktown.h asked as a line of the NPC to that
+   character asks them - of the NPC itself (who 0) - through the hooked check and of the engine alone, in one line. A level is the value
+   the "equal" compare answers yes to: -1..townkeep::kLevelMax, "no" = none of them. Works with or without an open conversation; the
+   room comes from the talker block, which only an open one holds. */
+static unsigned int g_ttcNpc = 0, g_ttcTarget = 0;   /* MAIN THREAD */
+static int TtcAskPod(int hooked, void* dlg, int cond, int cmp, int val, void* me, void* target)   /* 1 / 0 the answer, -1 a fault, -2 no check. No C++ object. */
+{
+    if (orig_s6CheckCond == 0) return -2;
+    __try { return (hooked ? detour_s6CheckCond(dlg, cond, cmp, val, me, target) : orig_s6CheckCond(dlg, cond, cmp, val, me, target)) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static std::string TtcAnswers(int hooked, void* dlg, void* me, void* target)
+{
+    std::string o = "outside=" + TkI(TtcAskPod(hooked, dlg, cooptalk::kCondOutsidePlayerTown, 0, 1, me, target))
+                  + " inside=" + TkI(TtcAskPod(hooked, dlg, cooptalk::kCondInPlayerTown, 0, 1, me, target));
+    for (int c = 0; c < 2; ++c)
+    {
+        std::string at = "no";
+        for (int v = -1; v <= townkeep::kLevelMax && at == "no"; ++v)
+            if (TtcAskPod(hooked, dlg, c == 0 ? cooptalk::kCondTownLevelHere : cooptalk::kCondBestTownLevel, 0, v, me, target) == 1) at = TkI(v);
+        o += (c == 0 ? " levelHere=" : " bestLevel=") + at;
+    }
+    return o + " recruit=" + TkI(TtcAskPod(hooked, dlg, cooptalk::kCondRecruitable, 0, 1, me, target));
+}
+static void TtcRun()   /* MAIN THREAD (K2 safe point) */
+{
+    if (EngineWritesBlocked() || coop::GameWorldPtr() == 0) { DebugLog("[TALK] talktest cond skipped: no world"); return; }
+    ::Character* const npc = FindSpawned(g_ttcNpc);
+    ::Character* const tgt = FindSpawned(g_ttcTarget);
+    if (npc == 0 || SayPlausiblePtr(npc) == 0 || tgt == 0 || SayPlausiblePtr(tgt) == 0)
+    { DebugLog("[TALK] talktest cond skipped: npc uid=" + TkU(g_ttcNpc) + " or target uid=" + TkU(g_ttcTarget) + " is not here"); return; }
+    void* const dlg = TkDialogueOf(npc);
+    if (dlg == 0) { DebugLog("[TALK] talktest cond skipped: npc uid=" + TkU(g_ttcNpc) + " has no Dialogue"); return; }
+    void* town = 0; void* fac = 0; int kind = 0, mine = 0, room = 0; void* rf = 0;
+    const int rd = TkCondTownPod(npc, 0, &town, &fac, &kind, &mine);
+    const int slot = TkPeerTarget(tgt) ? PolicyOtherPlayerSlot(TkFacOfPod(tgt)) : IsPlayerFaction((::Faction*)TkFacOfPod(tgt)) ? MySlotForWire() : -1;
+    const int hasRoom = TkTalkerFind(g_ttcTarget, cooptalk::kTalkerRoom, &room, &rf);
+    DebugLog("[TALK] talktest cond npc uid=" + TkU(g_ttcNpc) + " target uid=" + TkU(g_ttcTarget) + " answered " + TtcAnswers(1, dlg, npc, tgt)
+             + " | engine " + TtcAnswers(0, dlg, npc, tgt) + " | target slot=" + TkI(slot) + " town=" + (rd == 1 ? "yes" : rd == 0 ? "none" : "unread")
+             + " kind=" + TkI(kind) + " owner=" + TkI(rd == 1 ? (mine ? MySlotForWire() : PolicyOtherPlayerSlot(fac)) : -1)
+             + " room=" + (hasRoom ? TkI(room) : std::string("notReported")));
+}
+/* MAIN THREAD (the command channel) */
+std::string TalkTestCondArm(const std::string& arg)
+{
+    unsigned int u[2] = { 0, 0 };
+    std::string w[2];
+    if (!coopsay::TalkTestCondParse(arg, u, w)) return "error talktest cond: usage talktest cond <npcUid> <targetUid>, each also made:<label>, name:<Name> or spawned:<Template>";
+    for (int i = 0; i < 2; ++i)
+    {
+        std::string label;
+        if (u[i] == 0 && LeverNameUid(w[i], &u[i], &label) != 1) { DebugLog("[TALK] talktest cond REFUSED: " + label); return "error talktest cond: " + label; }
+    }
+    g_ttcNpc = u[0]; g_ttcTarget = u[1];
+    ::InterlockedExchange(&g_ttcPending, 1);
+    return "ok talktest cond armed";
+}
+std::string TalkTestRoomSet(const std::string& arg)
+{
+    int n = -1;
+    if (!coopsay::TalkTestRoomParse(arg, &n)) return "error talktest room: usage talktest room <0..10000 | off>";
+    g_tkRoomForced = n;
+    int living = 0, limit = 0;
+    const int limitRead = OwnLivingAndLimit(&living, &limit);
+    const int real = cooptalk::TalkRoomOf(limitRead, limit, living, HiresUnderWay(), -1);
+    DebugLog("[TALK] talktest room: this game reports " + (n >= 0 ? "room for " + TkI(n) + " more character(s)" : std::string("its real room")) + " in its own player's talks from now on; the real room now: "
+             + (real == cooptalk::kTalkerAbsent ? std::string("unread") : TkI(real)) + " (limit " + TkI(limit) + ", living " + TkI(living) + ", hires under way " + TkI(HiresUnderWay()) + ")");
+    return "ok talktest room set";
+}
+#endif
 
 /* T-858 TEST-ONLY: `talktest actresultdrop` - on the NPC's game, the next ACT_RESULT for a paid line is thrown away once
    (TkActResDropTake). MAIN THREAD. */
@@ -11598,7 +12392,7 @@ static void OwEndLaterDrain()
 /* T-978 B2's queue (owner 1445 a; src/common/talkonewin.h): the newest talk refused while the window showed another conversation is
    sent again through the engine's own talk event (Dialogue::sendEvent(npc, player character, 1), as a walk-over's arrival sends it)
    once the window is empty - while both characters are here (re-found by their replicated ids; the NPC alive and conscious), the NPC
-   is still run by the game that ran it at the refusal, it is not in a conversation, and the window emptied under 30 s ago (review
+   is still run by the game that ran it at the refusal, it is not in a player's talk, and the window emptied under 30 s ago (review
    2026-11-03: the 30 s count from the window closing, so a conversation of any length waits); otherwise it waits, or is dropped. A
    walk-over's parked line is put back on the NPC's Dialogue first (sendEvent starts with it, as the refused start did), unless the
    engine parked a newer one. The engine's own checks (its distance gate) still apply. MAIN THREAD, at the K2 safe point (the AI
@@ -11614,7 +12408,7 @@ static void TalkOneWinDrain()
     const int npcHere = (npc != 0 && TkLiveChar(npc) && CrimeIsDead((::Character*)npc) == 0 && TkKnockedOutOrDeadPod(npc) == 0) ? 1 : 0;
     void* const ndlg = npcHere ? TkDialogueOf(npc) : 0;
     const int whoHere = (who != 0 && TkLiveChar(who) && CrimeIsDead((::Character*)who) == 0 && TkOrderIsMine(who)) ? 1 : 0;
-    const int busy = (ndlg != 0 && (TkNpcConvBusy(ndlg) || TkMarkFind(ndlg) >= 0)) ? 1 : 0;   /* T-1379: an announcement does not hold the re-send back */
+    const int busy = (ndlg != 0 && (TkNpcConvBusy(ndlg) || TkMarkFind(ndlg) >= 0)) ? 1 : 0;   /* a remark of the NPC's own does not hold the re-send back */
     const int same = talkonewin::OwnerSame(q.npcUid, q.npcMine, (q.npcUid != 0 && net::IsUidMine(q.npcUid)) ? 1 : 0);
     const int empty = (TkWindowDlg() == 0) ? 1 : 0;
     const unsigned int now = (unsigned int)::GetTickCount();
@@ -11822,6 +12616,118 @@ static void NpcSayDrain()
 }
 #endif
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever talkstand (DEV build): `talkstand log | swallow <action number> | late <action number> | spend <cats> | off` - a second hook laid over the entries of
+   Dialogue::_doActions and Dialogue::say, above this mod's own, where a mod loaded after this one sits. log: one line per main-thread call,
+   then the call goes on. swallow: the same, but a line whose only action is that number is not passed on. late: as swallow, and the
+   original is called kStandLateTicks safe points later (main thread, the Dialogue still its character's). spend: inside the next told line
+   that takes money (action 8) the cats are taken from this player, once, and the call goes on; a minus sign gives them. off: every call goes on, nothing
+   is logged (a hook is never taken off). The hooks are laid at the first use. */
+namespace {
+const LONG kStandOff = 0, kStandLog = 1, kStandSwallow = 2, kStandLate = 3, kStandSpend = 4;
+const int kStandLateTicks = 60;
+typedef void (*StandActsFn)(void* dlg, void* line, void* a3, void* a4);
+volatile LONG g_standMode = 0, g_standAct = 0;
+volatile LONG64 g_standOffMain = 0;
+StandActsFn g_standActsOrig = 0;
+SayFn g_standSayOrig = 0;
+int g_standActsHook = 0, g_standSayHook = 0;   /* 1 laid, -1 not */
+int g_standCats = 0;   /* MAIN THREAD: spend's amount, 0 = spent */
+struct StandHeld { void* dlg; void* line; void* a3; void* a4; void* me; int ticks; };
+StandHeld g_standHeld;   /* MAIN THREAD: late's one held-back call (ticks 0 = none) */
+
+int StandCallPod(const StandHeld* h)
+{
+    __try { g_standActsOrig(h->dlg, h->line, h->a3, h->a4); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+void StandActsLog(void* dlg, void* line, const int* t, int n, int take)
+{
+    std::string acts;
+    for (int i = 0; i < n; ++i) acts += (i ? "," : "") + TkI(t[i]);
+    void* const me = SayReadPtr(dlg, kDlgMe);
+    DebugLog("[TALK] talkstand (TEST-ONLY) actions: line=" + TkLineSid(line) + " speaker uid=" + TkU(me != 0 ? FindSpawnedUid(me) : 0u) + " acts=[" + acts + "] "
+             + (take ? "SWALLOWED - not passed on" : "passed on"));
+}
+
+void StandSpend(void* dlg, void* line, const int* t, int n)
+{
+    int pays = 0;
+    for (int i = 0; i < n; ++i) if (t[i] == 8) pays = 1;
+    if (g_standCats == 0 || !pays || g_tellNow.kind != kTellActions || g_tellNow.dlg != dlg || g_tellNow.line != line) return;
+    const int cats = g_standCats;
+    g_standCats = 0;
+    DebugLog("[TALK] talkstand (TEST-ONLY) spend: " + TkI(cats) + " cats taken inside the told line=" + TkLineSid(line) + " result=" + TkI(StoreMoneyPay(cats)));
+}
+
+void StandActs(void* dlg, void* line, void* a3, void* a4)
+{
+    const LONG mode = g_standMode;
+    if (mode != kStandOff)
+    {
+        int t[32], v[32], items = 0;
+        const int n = (line != 0) ? TkLineActsPod(line, t, v, 32, &items) : -1;
+        const int onMain = SayOnMainThread();
+        const int take = ((mode == kStandSwallow || (mode == kStandLate && onMain)) && n == 1 && t[0] == (int)g_standAct) ? 1 : 0;
+        if (onMain) StandActsLog(dlg, line, t, n, take); else ::InterlockedIncrement64(&g_standOffMain);
+        if (onMain && mode == kStandSpend) StandSpend(dlg, line, t, n);
+        if (take && mode == kStandLate)
+        {
+            g_standHeld.dlg = dlg; g_standHeld.line = line; g_standHeld.a3 = a3; g_standHeld.a4 = a4;
+            g_standHeld.me = SayReadPtr(dlg, kDlgMe); g_standHeld.ticks = kStandLateTicks;
+        }
+        if (take) return;
+    }
+    g_standActsOrig(dlg, line, a3, a4);
+}
+
+void StandSay(void* dlg, const std::string& text, void* line)
+{
+    if (g_standMode != kStandOff && SayOnMainThread())
+        DebugLog("[TALK] talkstand (TEST-ONLY) speech: line=" + (line != 0 ? TkLineSid(line) : std::string("none")) + " text='" + text.substr(0, 80) + "' passed on");
+    g_standSayOrig(dlg, text, line);
+}
+
+/* late's held-back call, at the safe point */
+void StandLateTick()
+{
+    if (g_standHeld.ticks == 0 || --g_standHeld.ticks != 0) return;
+    if (!TkLiveOwner(g_standHeld.dlg, g_standHeld.me)) { DebugLog("[TALK] talkstand (TEST-ONLY) late: not called on - the conversation's character is gone"); return; }
+    DebugLog("[TALK] talkstand (TEST-ONLY) late: line=" + TkLineSid(g_standHeld.line) + " passed on now, " + TkI(kStandLateTicks) + " safe points later");
+    if (StandCallPod(&g_standHeld) != 1) DebugLog("[TALK] talkstand (TEST-ONLY) late: the call faulted");
+}
+}   /* anonymous namespace */
+
+std::string TalkStandArm(const std::string& arg)
+{
+    const char* const usage = "error talkstand: usage talkstand log | swallow <action number> | late <action number> | spend <cats> | off";
+    LONG mode = kStandOff, act = 0;
+    int cats = 0;
+    const size_t sp = arg.find(' ');
+    const std::string word = arg.substr(0, sp), num = sp == std::string::npos ? std::string() : arg.substr(sp + 1);
+    if (word == "swallow" || word == "late" || word == "spend")
+    {
+        const std::string digits = (word == "spend" && !num.empty() && num[0] == '-') ? num.substr(1) : num;
+        if (digits.empty() || digits.size() > (word == "spend" ? 7u : 3u) || digits.find_first_not_of("0123456789") != std::string::npos) return usage;
+        if (word == "spend") { mode = kStandSpend; cats = std::atoi(num.c_str()); }
+        else { mode = word == "late" ? kStandLate : kStandSwallow; act = (LONG)std::atoi(num.c_str()); }
+    }
+    else if (arg == "log") mode = kStandLog;
+    else if (arg != "off") return usage;
+    if (mode != kStandOff && (g_sayHook != 1 || HireDoActionsHookState() != 1)) return "error talkstand: this mod's own hooks of the two functions are not installed";
+    if (mode != kStandOff && g_standActsHook == 0) g_standActsHook = HireStandInHook((void*)&StandActs, (void**)&g_standActsOrig) ? 1 : -1;
+    if (mode != kStandOff && g_standSayHook == 0)
+        g_standSayHook = (coop::AddHook((void*)(g_base + (uintptr_t)kDialogueSayRva), (void*)&StandSay, (void**)&g_standSayOrig) == coop::SUCCESS) ? 1 : -1;
+    g_standCats = cats;
+    ::InterlockedExchange(&g_standAct, act);
+    ::InterlockedExchange(&g_standMode, mode);
+    const std::string s = "talkstand " + arg + " actionsHook=" + TkI(g_standActsHook) + " speechHook=" + TkI(g_standSayHook) + " offMainCalls=" + TkI((long long)g_standOffMain);
+    DebugLog("[TALK] " + s + " (TEST-ONLY)");
+    return (mode != kStandOff && (g_standActsHook != 1 || g_standSayHook != 1)) ? "error " + s : "ok " + s;
+}
+#endif
+
 /* T-1379 TEST-ONLY lever `announce name <Name> [peer]` | `announce <uid> [peer]` (cooptalk::TalkAnnounceArgs): this game's own,
    living NPC within 3000 u of this game's first own player character starts an announcement through the campaign arrival task's own
    entry 0x684BD0 (row StealthKoFailAlert: Steam_1.0.65 0x684BD0, 1.0.68 0x685660 - crime.cpp / effect.cpp bind the same row; its
@@ -12021,6 +12927,7 @@ void TalkTestDrain()
     OwFrzDrain();   /* T-978 A: an off-main end road's ask, the link gone, the window moved on */
 #ifdef SW_DEV_BUILD
     NpcSayDrain();   /* T-978 TEST-ONLY npcsay: the armed line said before the hold's tick, so a forwarded or shown conversation's hold takes it at once */
+    StandLateTick();   /* TEST-ONLY talkstand late: the held-back call */
 #endif
     OwBubbleHoldTick();   /* T-978 BUBBLE: a bubble said before the window opened does not end its conversation */
     if (::InterlockedExchange(&g_talkTestPending, 0) == 0) return;

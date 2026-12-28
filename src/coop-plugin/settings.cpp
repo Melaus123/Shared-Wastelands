@@ -48,6 +48,9 @@
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls */
 #include "../common/modsenabled.h"   /* T-1375: kModsCfgMaxBytes, the mods.cfg read cap */
 #include "../common/modorder.h"   /* T-1375: PUT MY MODS IN THE WORLD'S ORDER - the reorder rule and its words */
+#include "../common/basefiles.h"   /* Kenshi's own four data files in the same-mods check */
+#include "../common/addrtable.h"   /* AddrReadPeHeader, AddrFingerprint: which executable stands in the game's folder */
+#include "../common/storemeta.h"   /* coopstore::Crc32 */
 #include "admin.h"   /* AdminNow: the rule-setter is an admin now */
 #include "ui.h"      /* T-1055: UiNewGameStartNote - the start name BEGIN committed, for the [WORLD] started line */
 #include "../common/hopchoice.h"   /* T-1522: Kenshi's 'Fast zone hopping' in multiplayer worlds - the hold and the player's choice */
@@ -141,41 +144,96 @@ std::string Join(const std::string& a, const std::string& b) { if (a.empty()) re
 int IsFile(const std::string& p) { if (p.empty()) return 0; const DWORD a = U8GetFileAttributes(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0; }
 int IsDir(const std::string& p) { if (p.empty()) return 0; const DWORD a = U8GetFileAttributes(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0; }
 
-unsigned int g_crcTab[256];
-int g_crcInit = 0;
-int FileCrc32(const std::string& path, unsigned int* crc)
+/* The checksum of a mod's row, of an open file: its SIZE and its first and last 64 KB. The main thread makes it while the link comes up,
+   where a full read of a large mod list froze it for seconds: identical on two PCs for identical files (unlike a modified time), and
+   bounded at 128 KB per file. */
+int RowCrcOf(HANDLE h, unsigned int* crc)
 {
-    if (!g_crcInit)
-    {
-        for (unsigned int i = 0; i < 256; ++i) { unsigned int c = i; for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1); g_crcTab[i] = c; }
-        g_crcInit = 1;
-    }
-    HANDLE h = U8CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, 0);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    /* review-settings1 (stall): NOT the whole file - the full read froze the main thread for seconds on a large mod list,
-       in the middle of the link-up. The fingerprint covers the file SIZE plus its first and last 64 KB: identical on two
-       PCs for identical files (unlike a modified time), and bounded at 128 KB per file. */
     std::vector<unsigned char> buf(1 << 16);
-    unsigned int c = 0xFFFFFFFFu;
-    DWORD got = 0;
-    int ok = 1;
-    LARGE_INTEGER sz; sz.QuadPart = 0;
-    if (!::GetFileSizeEx(h, &sz)) ok = 0;
-    for (int k = 0; ok && k < 8; ++k) { const unsigned char b = (unsigned char)(sz.QuadPart >> (8 * k)); c = g_crcTab[(c ^ b) & 0xFF] ^ (c >> 8); }
-    for (int part = 0; ok && part < 2; ++part)
+    coopmods::BaseCrc c;
+    LARGE_INTEGER sz, at; sz.QuadPart = 0; at.QuadPart = 0;
+    if (!::GetFileSizeEx(h, &sz) || !::SetFilePointerEx(h, at, 0, FILE_BEGIN)) return 0;
+    for (int k = 0; k < 8; ++k) { const unsigned char b = (unsigned char)(sz.QuadPart >> (8 * k)); c.Add(&b, 1); }
+    for (int part = 0; part < 2; ++part)
     {
+        DWORD got = 0;
         if (part == 1)
         {
             if (sz.QuadPart <= (LONGLONG)buf.size()) break;   /* the head already covered the whole file */
-            LARGE_INTEGER at; at.QuadPart = sz.QuadPart - (LONGLONG)buf.size();
-            if (!::SetFilePointerEx(h, at, 0, FILE_BEGIN)) { ok = 0; break; }
+            at.QuadPart = sz.QuadPart - (LONGLONG)buf.size();
+            if (!::SetFilePointerEx(h, at, 0, FILE_BEGIN)) return 0;
         }
-        if (!::ReadFile(h, &buf[0], (DWORD)buf.size(), &got, 0)) { ok = 0; break; }
-        for (DWORD i = 0; i < got; ++i) c = g_crcTab[(c ^ buf[i]) & 0xFF] ^ (c >> 8);
+        if (!::ReadFile(h, &buf[0], (DWORD)buf.size(), &got, 0)) return 0;
+        c.Add(&buf[0], got);
     }
+    *crc = c.Value();
+    return 1;
+}
+int FileCrc32(const std::string& path, unsigned int* crc)
+{
+    HANDLE h = U8CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    const int ok = RowCrcOf(h, crc);
     ::CloseHandle(h);
-    *crc = c ^ 0xFFFFFFFFu;
     return ok;
+}
+
+/* The CRC-32 and the size of a WHOLE open file, from its start; false = it could not be read to its end, or *stop was set. */
+bool WholeCrcOf(HANDLE h, coopmods::BaseFileSeen* out, volatile LONG* stop)
+{
+    std::vector<unsigned char> buf(1 << 20);
+    coopmods::BaseCrc crc;
+    LARGE_INTEGER sz; sz.QuadPart = 0;
+    if (!::GetFileSizeEx(h, &sz)) return false;
+    unsigned long long at = 0;
+    for (;;)
+    {
+        DWORD got = 0;
+        if ((stop != 0 && *stop != 0) || !::ReadFile(h, &buf[0], (DWORD)buf.size(), &got, 0)) return false;
+        if (got == 0) break;
+        crc.Add(&buf[0], got);
+        at += got;
+    }
+    if (at != (unsigned long long)sz.QuadPart) return false;
+    out->read = 1; out->crc = crc.Value(); out->size = at;
+    return true;
+}
+/* One of Kenshi's own files. Not shared for writing: a file that is being written (an update, a copy) is one that cannot be read now, never
+   a changed one. A program that only reads it, as the game does, is no hindrance. */
+bool FileCrcWhole(const std::string& path, coopmods::BaseFileSeen* out)
+{
+    *out = coopmods::BaseFileSeen();
+    HANDLE h = U8CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, 0);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool ok = WholeCrcOf(h, out, 0);
+    ::CloseHandle(h);
+    return ok;
+}
+/* A mod's file, both of its checksums from the one open file. It is open for seconds, so nobody is kept from it: an update or an editor's
+   save goes on, and the values of a file that changed meanwhile do not count (false). */
+bool ModFileCrcs(const std::string& path, coopmods::BaseFileSeen* whole, unsigned int* ofRow, volatile LONG* stop)
+{
+    HANDLE h = U8CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, 0);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz[2]; FILETIME wrote[2];
+    const bool ok = ::GetFileSizeEx(h, &sz[0]) && ::GetFileTime(h, 0, 0, &wrote[0]) && WholeCrcOf(h, whole, stop) && RowCrcOf(h, ofRow) != 0 && ::GetFileSizeEx(h, &sz[1]) && ::GetFileTime(h, 0, 0, &wrote[1]);
+    ::CloseHandle(h);
+    return ok && coopmods::ModFileUnchanged((unsigned long long)sz[0].QuadPart, ((unsigned long long)wrote[0].dwHighDateTime << 32) | wrote[0].dwLowDateTime,
+                                            (unsigned long long)sz[1].QuadPart, ((unsigned long long)wrote[1].dwHighDateTime << 32) | wrote[1].dwLowDateTime) != 0;
+}
+/* 1 = the file is Steam's Kenshi 1.0.68 executable (the four numbers of addrtable.h) */
+int IsSteam1068Exe(const std::string& path)
+{
+    HANDLE h = U8CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    std::vector<unsigned char> head(1 << 16);
+    DWORD got = 0;
+    LARGE_INTEGER sz; sz.QuadPart = 0;
+    const bool ok = ::GetFileSizeEx(h, &sz) && ::ReadFile(h, &head[0], (DWORD)head.size(), &got, 0) && got == (DWORD)head.size();
+    ::CloseHandle(h);
+    unsigned int tds = 0, soi = 0;
+    if (!ok || !coopaddr::AddrReadPeHeader(&head[0], head.size(), &tds, &soi)) return 0;
+    return coopaddr::AddrFingerprint(tds, soi, coopstore::Crc32(&head[0], head.size()), (unsigned int)(sz.QuadPart & 0xFFFFFFFF)) == coopmods::kExeSteam1068 ? 1 : 0;
 }
 
 int ReadText(const std::string& path, std::string* out)
@@ -238,7 +296,7 @@ struct Fp
 {
     int done;
     std::string hash;      /* 16 hex, or "unreadable" */
-    int n;                 /* active mods counted (base and co-op excluded); -1 unreadable */
+    int n;                 /* active mods counted (base files and co-op excluded); -1 unreadable */
     int plugins;           /* DLL rows from available mods' RE_Kenshi.json; -1 unreadable */
     std::string list;      /* first 20 active names, load order */
     std::vector<std::string> detail;   /* logged once, in full */
@@ -248,6 +306,182 @@ struct Fp
     std::vector<std::string> uncountedLower;   /* T-1375: the mods loaded but not counted (base game, our own), lower case - mods.cfg's set check */
 };
 Fp g_fp;   /* static storage: done starts 0; the rest is set by ComputeFingerprint before any use */
+
+/* ---- KENSHI'S OWN FOUR DATA FILES (basefiles.h): read whole, once, at this game's start - about 22 MB, which the game loads itself then.
+   A file that could not be read is tried again when the list is made (ComputeFingerprint). MAIN THREAD. ---- */
+std::string OrderDataDir();   /* <game>\data; defined below, same (anonymous) namespace */
+struct BaseFp
+{
+    int tried;
+    coopmods::BaseFileSeen seen[coopmods::kBaseFileCount];
+    std::string why;   /* why this game's originals are not known; "" = they are */
+    BaseFp() : tried(0) {}
+};
+BaseFp g_base;
+#ifdef SW_DEV_BUILD
+int g_baseTest = 0;   /* TEST-ONLY `basefiletest`: gamedata.base reads as 1 changed, 2 unreadable, 3 changed in a version whose originals are not known */
+#endif
+/* the files as they count now; returns whether this game's originals are known */
+int BaseFilesNow(coopmods::BaseFileSeen* out, std::string* why)
+{
+    for (size_t i = 0; i < coopmods::kBaseFileCount; ++i) out[i] = g_base.seen[i];
+    *why = g_base.why;
+#ifdef SW_DEV_BUILD
+    if (g_baseTest == 1 || g_baseTest == 3) { out[0].read = 1; out[0].crc = ~coopmods::kBaseFiles[0].crc; out[0].size = coopmods::kBaseFiles[0].size; }
+    if (g_baseTest == 2) out[0] = coopmods::BaseFileSeen();   /* as FileCrcWhole leaves a file it cannot read */
+    if (g_baseTest == 3) *why = coopmods::BaseFilesWhyUnknown("", 0);
+#endif
+    return why->empty() ? 1 : 0;
+}
+std::string BaseFilesLineNow()
+{
+    coopmods::BaseFileSeen seen[coopmods::kBaseFileCount];
+    std::string why;
+    BaseFilesNow(seen, &why);
+    return coopmods::BaseFilesLine(seen, why);
+}
+void BaseFilesRead()
+{
+    const int first = g_base.tried ? 0 : 1;
+    int asked = 0, got = 0;
+    const DWORD t0 = ::GetTickCount();
+    std::string dir;
+    for (size_t i = 0; i < coopmods::kBaseFileCount; ++i)
+    {
+        if (g_base.seen[i].read) continue;
+        if (asked++ == 0) dir = OrderDataDir();
+        if (!dir.empty() && FileCrcWhole(Join(dir, coopmods::kBaseFiles[i].name), &g_base.seen[i])) ++got;
+    }
+    if (first)
+    {
+        const std::string exe = AddrExeFingerprint(), game = DirName(dir);
+        const int beside = (exe == coopmods::kExeSteam1065 && !game.empty() && IsSteam1068Exe(Join(game, "kenshi_x64.exe"))) ? 1 : 0;
+        g_base.why = coopmods::BaseFilesWhyUnknown(exe, beside);
+        g_base.tried = 1;
+    }
+    if (first || got > 0) DebugLog(BaseFilesLineNow() + " - read in " + I((long long)(::GetTickCount() - t0)) + " ms");
+}
+
+/* ---- THE ACTIVE MODS' .mod FILES READ IN FULL (modlist.h ModList::whole), once, by a worker of low priority from the title screen on: a
+   large mod list is gigabytes, so the main thread never reads one whole and never waits for the worker. The main thread copies each mod's
+   name, version and file path; the worker knows nothing but that copy and writes only its own columns, which nobody reads before `done`. ---- */
+struct WholeJob
+{
+    std::vector<std::string> heads, paths;   /* "name|version", its file */
+    std::vector<unsigned int> crc, ofRow;    /* of the whole file; the row's own, made from the same open file */
+    std::vector<char> ok;                    /* 1 = read; 0 = it could not be: its mod is compared by its row alone */
+    unsigned long long bytes;
+    DWORD startMs, ms;
+    volatile LONG done, stop;
+    HANDLE thread;
+    int said;
+    WholeJob() : bytes(0), startMs(0), ms(0), done(0), stop(0), thread(0), said(0) {}
+};
+WholeJob* g_wholeJob = 0;   /* never freed: the worker may still hold it at the exit */
+#ifdef SW_DEV_BUILD
+std::string g_wholeTestMod;   /* TEST-ONLY `modwholetest differ <mod>`: that mod's whole-file value is another one */
+int g_wholeTestHold = 0;      /* TEST-ONLY `modwholetest hold`: the values count as not read yet */
+int g_wholeTestOld = 0;       /* TEST-ONLY `modwholetest old`: this game's list has the old form */
+WholeJob* g_wholeTestLoad = 0;   /* TEST-ONLY `modwholetest load`: Kenshi's own files read again and again by the same worker code */
+DWORD g_frameAt = 0, g_frameWorst = 0;   /* TEST-ONLY `modwholetest frames`: the longest time between two ticks since it was last asked */
+#endif
+DWORD WINAPI WholeMain(LPVOID p)
+{
+    WholeJob* j = (WholeJob*)p;
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);   /* the game's own reads and work go first */
+    for (size_t i = 0; i < j->paths.size() && j->stop == 0; ++i)
+    {
+        coopmods::BaseFileSeen s;
+        try { if (j->paths[i].empty() || !ModFileCrcs(j->paths[i], &s, &j->ofRow[i], &j->stop)) continue; }
+        catch (...) { continue; }   /* no memory for its buffer: a file that could not be read, never the end of the game */
+        j->crc[i] = s.crc; j->ok[i] = 1; j->bytes += s.size;
+    }
+    j->ms = ::GetTickCount() - j->startMs;
+    ::InterlockedExchange(&j->done, 1);
+    return 0;
+}
+void WholeRun(WholeJob* j)
+{
+    j->crc.resize(j->heads.size(), 0u); j->ofRow.resize(j->heads.size(), 0u); j->ok.resize(j->heads.size(), (char)0);
+    j->startMs = ::GetTickCount();
+    if (!j->heads.empty()) j->thread = ::CreateThread(0, 0, &WholeMain, j, 0, 0);
+    if (j->thread == 0) j->done = 1;   /* no mods, or no worker: nothing is said of any file */
+}
+void WholeEnd(WholeJob* j)
+{
+    if (j == 0 || j->thread == 0) return;
+    ::InterlockedExchange(&j->stop, 1);
+    const DWORD w = ::WaitForSingleObject(j->thread, 2000);   /* it looks before each megabyte */
+    DebugLog(std::string("[MODS] the worker that reads the mod files in full ") + (w == WAIT_OBJECT_0 ? "has ended" : "did NOT end in 2 s - the exit goes on"));
+    if (w == WAIT_OBJECT_0) { ::CloseHandle(j->thread); j->thread = 0; }
+}
+/* MAIN THREAD, each tick until the game's active mods are there to copy */
+void WholeStart()
+{
+    const unsigned long long gwRva = Rva("GameWorldGlobal");
+    if (gwRva == 0) return;
+    std::vector<void*> act(kMaxMods, (void*)0);
+    int total = -1;
+    if (!SafePtrLektor((const unsigned char*)(Base() + gwRva) + kGwActiveMods, &act[0], kMaxMods, &total) || total <= 0) return;   /* it always holds the base mods once it is filled */
+    WholeJob* j = new WholeJob();
+    ModPod m;
+    for (int i = 0; i < total && i < kMaxMods; ++i)
+    {
+        ReadMod(act[i], &m);
+        if (!m.ok || m.isBase == 1 || Lower(m.name) == swnames::kModNameLower) continue;   /* as ComputeFingerprint leaves them out */
+        j->heads.push_back(std::string(m.name) + "|" + I(m.version)); j->paths.push_back(ModFileOf(m));
+    }
+    g_wholeJob = j;
+    WholeRun(j);
+}
+int WholeReady()
+{
+#ifdef SW_DEV_BUILD
+    if (g_wholeTestHold != 0) return 0;
+#endif
+    return (g_wholeJob != 0 && ::InterlockedCompareExchange(&g_wholeJob->done, 0, 0) != 0) ? 1 : 0;
+}
+/* the values as rows of ModList::whole, beside the rows of the list; none while they are not all read */
+void WholeRows(const std::vector<std::string>& active, std::vector<std::string>* out)
+{
+    out->clear();
+    if (!WholeReady()) return;
+    const WholeJob& j = *g_wholeJob;
+    for (size_t i = 0; i < active.size(); ++i)
+    {
+        if (!coopmods::ModRowComparable(active[i])) continue;
+        const size_t k = std::find(j.heads.begin(), j.heads.end(), coopmods::ModRowHead(active[i])) - j.heads.begin();
+        if (k == j.heads.size() || !j.ok[k]) continue;
+        unsigned int crc = j.crc[k];
+#ifdef SW_DEV_BUILD
+        if (!g_wholeTestMod.empty() && Lower(coopmods::ModRowName(active[i])) == Lower(g_wholeTestMod)) crc = ~crc;
+#endif
+        const std::string row = coopmods::ModWholeRow(active[i], H32(j.ofRow[k]), H32(crc));   /* "": the file was another one when the row was made */
+        if (!row.empty() && row.size() <= coopmods::kModRowLenMax) out->push_back(row);   /* a longer one would be cut on its way */
+    }
+}
+/* MAIN THREAD, every frame */
+void WholeTick()
+{
+#ifdef SW_DEV_BUILD
+    const DWORD now = ::GetTickCount();
+    if (g_frameAt != 0 && now - g_frameAt > g_frameWorst) g_frameWorst = now - g_frameAt;
+    g_frameAt = now;
+    if (g_wholeTestLoad != 0 && g_wholeTestLoad->said == 0 && ::InterlockedCompareExchange(&g_wholeTestLoad->done, 0, 0) != 0)
+    {
+        g_wholeTestLoad->said = 1;
+        DebugLog("[MODS] TEST-ONLY load read in full: " + I((long long)(g_wholeTestLoad->bytes >> 10)) + " KB in " + I((long long)g_wholeTestLoad->ms) + " ms, beside the game");
+    }
+#endif
+    if (g_wholeJob == 0) { WholeStart(); return; }
+    WholeJob& j = *g_wholeJob;
+    if (j.said != 0 || ::InterlockedCompareExchange(&j.done, 0, 0) == 0) return;
+    j.said = 1;
+    size_t read = 0;
+    for (size_t i = 0; i < j.ok.size(); ++i) if (j.ok[i]) ++read; else DebugLog("[MODS] the mod file of " + j.heads[i] + " could not be read in full, or changed while it was read - that mod is compared by its size and its first and last 64 KB only");
+    if (j.thread != 0) { ::CloseHandle(j.thread); j.thread = 0; }
+    DebugLog("[MODS] mod files read in full: " + I((long long)read) + " of " + I((long long)j.heads.size()) + ", " + I((long long)(j.bytes >> 10)) + " KB in " + I((long long)j.ms) + " ms, beside the game");
+}
 
 void ComputeFingerprint()
 {
@@ -268,6 +502,11 @@ void ComputeFingerprint()
         g_fp.detail.push_back("[MODS] detail: GameWorld+0x528 activeMods unreadable");
         return;
     }
+    BaseFilesRead();
+    coopmods::BaseFileSeen baseSeen[coopmods::kBaseFileCount];
+    std::string baseWhy;
+    const int baseKnown = BaseFilesNow(baseSeen, &baseWhy);
+    const int baseChanged = coopmods::BaseFilesAdd(baseSeen, baseKnown, &canon, &g_fp.activeRows);   /* first, as the game loads them */
     int n = 0, skippedBase = 0, skippedCoop = 0, bad = 0;
     const int lim = total < kMaxMods ? total : kMaxMods;
     ModPod m;
@@ -402,7 +641,7 @@ void ComputeFingerprint()
     for (size_t i = 0; i < canon.size(); ++i) { h ^= (unsigned char)canon[i]; h *= 1099511628211ull; }
     char hb[24]; _snprintf_s(hb, sizeof hb, _TRUNCATE, "%016llx", h);
     g_fp.hash = hb;
-    g_fp.detail.push_back("[MODS] detail: activeTotal=" + I(total) + " counted=" + I(n) + " skippedBase=" + I(skippedBase)
+    g_fp.detail.push_back("[MODS] detail: activeTotal=" + I(total) + " counted=" + I(n) + " baseFilesChanged=" + I(baseChanged) + " skippedBase=" + I(skippedBase)
                           + " skippedCoop=" + I(skippedCoop) + " unreadable=" + I(bad) + " canonLen=" + I((long long)canon.size()));
     g_fp.done = (n > 0) ? 1 : 0;   /* review-settings1: an EMPTY list is 'not filled yet', never 'no mods' - tried again next time */
 }
@@ -1524,6 +1763,8 @@ void SettingsTick()
     const int linkEdge = StoreArrivalsSince(kArrServeSettings, &s_arrCursor, 0) > 0 ? 1 : 0;
     const int liveEdge = (live && !s_live) ? 1 : 0;
     s_link = link; s_live = live;
+    if (!g_base.tried) BaseFilesRead();   /* once, at this game's start: near the moment the game loaded them, and its line is in every log */
+    WholeTick();   /* the mods' files in full, by a worker: started at the title screen, long before a list is asked for */
     HopTick();   /* T-1522: from the HOST / JOIN press at the title, before the world's first areas load */
 #ifdef SW_DEV_BUILD
     MemTick(live);   /* T-1522: the [MEM] line */
@@ -1867,6 +2108,59 @@ std::string SettingsDumpCommand()
     return "ok settingsdump fingerprint=" + g_fp.hash + " n=" + I(g_fp.n);
 }
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (DEV build): basefiletest changed | unreadable | unknown | off - gamedata.base reads that way in this game's list from the next
+   time it is asked for (a join, HOST GAME's question) until `off`; no file is touched. MAIN THREAD. */
+std::string SettingsBaseFileTest(const std::string& arg)
+{
+    const int want = arg == "changed" ? 1 : arg == "unreadable" ? 2 : arg == "unknown" ? 3 : arg == "off" ? 0 : -1;
+    if (want < 0) return "error basefiletest usage: basefiletest changed|unreadable|unknown|off";
+    if (!g_base.tried) BaseFilesRead();
+    g_baseTest = want;
+    g_fp.done = 0;   /* the list is made again */
+    DebugLog(BaseFilesLineNow() + " - TEST-ONLY basefiletest " + arg);
+    return "ok basefiletest " + arg;
+}
+/* TEST-ONLY (DEV build), for the mod files read in full; no file is touched. MAIN THREAD.
+   modwholetest differ <mod name> - this game's value of that mod is another one from now on, as if its file were changed in the middle
+   modwholetest hold | go         - the values count as not read yet, and then as read: the greeting between the two goes without them
+   modwholetest old | new         - this game's list has the old form, and then today's: a YES on HOST GAME asked between the two writes an old list
+   modwholetest load <1..200>     - the worker's own code reads Kenshi's four data files that many times (22 MB each time)
+   modwholetest frames            - logs the longest time between two ticks since it was last asked
+   modwholetest off               - as in a player's build */
+std::string SettingsModWholeTest(const std::string& arg)
+{
+    std::string said = arg;
+    if (arg.compare(0, 7, "differ ") == 0 && arg.size() > 7)
+    {
+        g_wholeTestMod = arg.substr(7);
+        int there = 0;
+        for (size_t i = 0; g_wholeJob != 0 && i < g_wholeJob->heads.size(); ++i) if (Lower(coopmods::ModRowName(g_wholeJob->heads[i])) == Lower(g_wholeTestMod)) there = 1;
+        said += there ? "" : " (NO SUCH MOD is active here)";
+    }
+    else if (arg == "hold") g_wholeTestHold = 1;
+    else if (arg == "go") g_wholeTestHold = 0;
+    else if (arg == "old") g_wholeTestOld = 1;
+    else if (arg == "new") g_wholeTestOld = 0;
+    else if (arg == "off") { g_wholeTestHold = 0; g_wholeTestOld = 0; g_wholeTestMod.clear(); }
+    else if (arg.compare(0, 5, "load ") == 0)
+    {
+        const int rounds = std::atoi(arg.c_str() + 5);
+        const std::string dir = OrderDataDir();
+        if (rounds < 1 || rounds > 200 || dir.empty() || (g_wholeTestLoad != 0 && g_wholeTestLoad->said == 0)) return "error modwholetest load <1..200>, one at a time";
+        WholeJob* j = new WholeJob();
+        for (int r = 0; r < rounds; ++r) for (size_t i = 0; i < coopmods::kBaseFileCount; ++i) { j->heads.push_back("load"); j->paths.push_back(Join(dir, coopmods::kBaseFiles[i].name)); }
+        if (g_wholeTestLoad != 0) { if (g_wholeTestLoad->thread != 0) ::CloseHandle(g_wholeTestLoad->thread); delete g_wholeTestLoad; }
+        g_wholeTestLoad = j;
+        WholeRun(j);
+    }
+    else if (arg == "frames") { said += " worstFrameMs=" + I((long long)g_frameWorst) + " filesReadInFull=" + I(g_wholeJob != 0 ? (long long)g_wholeJob->done : 0); g_frameWorst = 0; }
+    else return "error modwholetest usage: modwholetest differ <mod name>|hold|go|old|new|load <n>|frames|off";
+    DebugLog("[MODS] TEST-ONLY modwholetest " + said);
+    return "ok modwholetest " + said;
+}
+#endif
+
 /* settings5 S5 (design section 4): the list the store HELLO carries - the fingerprint's own rows, so the notebook compares
    exactly what S1 hashed. MAIN THREAD (store.cpp PumpLink, at the link-up edge, i.e. at the title screen). */
 /* T-247 (owner 1699): the facts behind the list SettingsModList hands out (computed once, as the list is) */
@@ -1880,12 +2174,24 @@ int SettingsModListRead(coopmods::ModList* out)
     }
     *out = coopmods::ModList();
     out->known = g_fp.known; out->hash = g_fp.hash; out->active = g_fp.activeRows; out->plugins = g_fp.pluginRows;
+    WholeRows(g_fp.activeRows, &out->whole);
+#ifdef SW_DEV_BUILD
+    if (g_wholeTestOld != 0) { *out = coopmods::ModListModsOnly(*out); out->oldForm = 1; out->whole.clear(); }   /* as an earlier release's: no rows of Kenshi's own files */
+#endif
     return g_fp.known;
+}
+int SettingsModWholeReady() { return WholeReady(); }
+void SettingsModWholeStop()
+{
+    WholeEnd(g_wholeJob);
+#ifdef SW_DEV_BUILD
+    WholeEnd(g_wholeTestLoad);
+#endif
 }
 int SettingsModList(coopmods::ModList* out)
 {
     SettingsModListRead(out);
-    DebugLog("[MODS] sent to the notebook: fingerprint=" + g_fp.hash + " mods=" + I((long long)g_fp.activeRows.size())
+    DebugLog("[MODS] sent to the notebook: fingerprint=" + g_fp.hash + " mods=" + I((long long)coopmods::ModRowsCounted(g_fp.activeRows)) + " readInFull=" + I((long long)out->whole.size())
              + " plugins=" + I((long long)g_fp.pluginRows.size()) + " known=" + I(g_fp.known)
              + (ConfigModFingerprintSalt() != 0 ? std::string(" (TEST salt row included)") : std::string()));
     return g_fp.known;
@@ -1975,8 +2281,7 @@ int SettingsModsPutInWorldOrder(const coopmods::ModList& world)
     mine.known = g_fp.known; mine.hash = g_fp.hash; mine.active = g_fp.activeRows; mine.plugins = g_fp.pluginRows;
     if (!world.known || !coopmods::ModsOrderOnly(coopmods::ModListDiff(world, mine)))   /* the live check at the press: the same mods, another order */
         return OrderRefuse("this game's mods are not the world's mods in another order");
-    std::vector<std::string> names;
-    for (size_t i = 0; i < world.active.size(); ++i) names.push_back(coopmods::ModRowName(world.active[i]));
+    const std::vector<std::string> names = coopmods::ModsOrderNames(world.active);
     const std::string dir = OrderDataDir();
     if (dir.empty()) return OrderRefuse("data\\mods.cfg was not found beside the game's exe nor one folder up");
     const std::string cfgPath = dir + "\\mods.cfg", listPath = dir + "\\__mods.list";

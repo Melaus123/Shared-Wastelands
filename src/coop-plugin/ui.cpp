@@ -1436,6 +1436,13 @@ static void PanelIntro()
    list belongs to a press that is over. */
 static int PanelTitleLeftRefuses(int mode)
 {
+    if (coop::AddrHookWatch(1, 1) != 0)   /* another mod erased a hook of ours: nothing is started; the panel closes and the next tick greys the button (UiHookLostTick) */
+    {
+        ::InterlockedIncrement64(&g_panelArmRefused);
+        DebugLog(std::string("[UI] ") + (mode == 0 ? "HOST" : "JOIN") + " refused: a hook of this mod is gone (the [HOOK] line) - nothing was written or started");
+        ::InterlockedExchange(&g_panelWanted, 0);
+        return 1;
+    }
     if (titleleave::PressRefused(StoreLeftForTitle()) == 0) return 0;
     ::InterlockedIncrement64(&g_panelArmRefused);
     DebugLog(std::string("[UI] ") + (mode == 0 ? "HOST" : "JOIN") + " refused: this game went back to the title screen from a world - nothing was written or started");
@@ -3440,7 +3447,7 @@ static int ModsTitleAnswerUse(const std::string& folder)
         return 0;
     }
     DebugLog("[MODS] the world's list is written before its world server starts (YES on HOST GAME): folder '" + folder + "', by=" + by + " at=" + at + " ("
-             + coopui::PanelNum((long long)g_mtOwn.active.size()) + " mods, " + coopui::PanelNum((long long)g_mtOwn.plugins.size()) + " plugin DLLs)");
+             + coopui::PanelNum((long long)coopmods::ModRowsCounted(g_mtOwn.active)) + " mods, " + coopui::PanelNum((long long)g_mtOwn.plugins.size()) + " plugin DLLs)");
     return 1;
 }
 static int PanelStartNotebook(unsigned short port)
@@ -3975,8 +3982,36 @@ static void PanelKeepPickRefresh()
 
 static void PanelRenameFinishLook(const std::vector<coopworld::WorldFolderInput>& in);   /* T-1505 fold: below, beside RENAME WORLD */
 static std::string g_renameFinishFolder, g_renameFinishTo;   /* a rename that stopped half-way, waiting for its tick ("" = none) */
+/* One world folder's files as coopworld::WorldFolderPlayed asks for them; folders inside it do not count. */
+struct PanelWorldDisk
+{
+    std::string dir;
+    bool FileTime(const char* name, long long* t)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!U8GetFileAttributesEx((dir + "\\" + name).c_str(), GetFileExInfoStandard, &a) || (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+        *t = PanelUnixOf(a.ftLastWriteTime);
+        return true;
+    }
+    void ListAll(long long* newest, int* others)
+    {
+        U8FindData fe;
+        HANDLE g = U8FindFirstFile((dir + "\\*").c_str(), &fe);
+        if (g == INVALID_HANDLE_VALUE) return;
+        do
+        {
+            if ((fe.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+            if (coopcfg::CfgLower(std::string(fe.cFileName)) != "world.txt") ++*others;
+            const long long t = PanelUnixOf(fe.ftLastWriteTime);
+            if (t > *newest) *newest = t;
+        } while (U8FindNextFile(g, &fe));
+        ::FindClose(g);
+    }
+};
 static void PanelScanWorlds()
 {
+    const DWORD t0 = ::GetTickCount();
+    int listedInFull = 0;
     ::InterlockedIncrement64(&g_worldScans);
     const std::string top = StoreTopDir();
     std::vector<coopworld::WorldFolderInput> in;
@@ -3994,23 +4029,16 @@ static void PanelScanWorlds()
             w.folder = name;
             const std::string dir = top + "\\" + name;
             if (!PanelReadSmall(dir + "\\world.txt", &w.worldTxt)) w.worldTxt.clear();
-            long long newest = 0;
-            int others = 0;
-            U8FindData fe;
-            HANDLE g = U8FindFirstFile((dir + "\\*").c_str(), &fe);
-            if (g != INVALID_HANDLE_VALUE)
+            if (!w.worldTxt.empty())   /* without one it is not listed (BuildWorldTable) */
             {
-                do
-                {
-                    if ((fe.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-                    if (coopcfg::CfgLower(std::string(fe.cFileName)) != "world.txt") ++others;
-                    const long long t = PanelUnixOf(fe.ftLastWriteTime);
-                    if (t > newest) newest = t;
-                } while (U8FindNextFile(g, &fe));
-                ::FindClose(g);
+                PanelWorldDisk disk;
+                disk.dir = dir;
+                long long newest = 0;
+                int fresh = 0;
+                if (coopworld::WorldFolderPlayed(disk, &newest, &fresh)) ++listedInFull;
+                if (newest > 0) w.lastPlayed = coopui::PanelNum(newest);
+                freshByFolder[coopworld::WorldFolderName(name)] = fresh;
             }
-            if (newest > 0) w.lastPlayed = coopui::PanelNum(newest);
-            freshByFolder[coopworld::WorldFolderName(name)] = (others == 0) ? 1 : 0;
             in.push_back(w);
         } while (U8FindNextFile(h, &fd));
         ::FindClose(h);
@@ -4042,7 +4070,8 @@ static void PanelScanWorlds()
     for (size_t i = 0; i < skipped.size() && i < 4; ++i) sk += std::string(i ? "; " : "") + skipped[i];
     DebugLog("[UI] mp3: worlds listed in " + top + ": " + coopui::PanelNum((long long)g_worlds.size())
              + ", folders skipped " + coopui::PanelNum((long long)skipped.size()) + (sk.empty() ? std::string() : " (" + sk + ")")
-             + ", picked '" + g_worldSel + "'");
+             + ", picked '" + g_worldSel + "', in " + coopui::PanelNum((long long)(::GetTickCount() - t0)) + " ms, "
+             + coopui::PanelNum((long long)listedInFull) + " folder(s) listed in full");
 }
 
 static const coopworld::WorldRow* PanelPickedRow()
@@ -5842,6 +5871,7 @@ static int ModsTitleAskStart(const coopworld::WorldRow& r)
     if (f.startsServer != 0 && f.idKnown != 0)
     {
         ModsTitleRead(r.folder, &file);
+        file.list = coopmods::ModListAsked(file.list);   /* a list of the old form is asked about too when this game's own Kenshi files are changed */
         SettingsModListRead(&read);
         if (!coopmods::ModListAsSent(read, &own)) own = coopmods::ModList();
         f.held = file.held; f.haveList = file.have; f.tell = file.tell;
@@ -8542,6 +8572,33 @@ static void UiLatchPutBack()
 static const char* const kRefuseTipName     = "CoopRefusedTip";       /* 14 characters: no heap temporary per lookup */
 static const char* const kRefuseTipTextName = "CoopRefusedTipText";
 static const char* const kRefuseTipText     = "Multiplayer doesn't support this version of Kenshi.";   /* owner 98: EXACTLY these words */
+static const char* const kRefuseTipTextMod  = "Another mod is blocking multiplayer.";                  /* owner 2290 a: EXACTLY these words */
+static const char* UiRefuseTipText() { return coop::AddrOffForMod() != 0 ? kRefuseTipTextMod : kRefuseTipText; }
+/* The MULTIPLAYER button is greyed: the start check refused this game, or another mod erased a hook of ours since (UiHookLostTick). */
+static bool UiMultiplayerOff() { return coop::AddrOk() == 0 || coop::AddrHookLost() != 0; }
+
+/* see ui.h. A load the engine already has goes on - the watch in the world says it there. */
+static int g_hookLostShown = 0;
+void UiHookLostTick()
+{
+    if (coop::AddrHookWatch(1, 0) == 0) return;
+    if ((g_loadStage != 0 && coopui::LoadCancelAllowed(g_loadStage) == 0) || g_prepPhase == coopui::kPrepPosted) return;
+    const char* const why = "another mod erased a hook of this mod";
+    if (StoreLeftForTitle() == 0)   /* after a return to the title that road makes the leave */
+    {
+        if (g_loadStage != 0) LoadCancel(why);
+        else if (g_pressBusy != 0) PressCancel(why);
+        else if (ConfigRole() == kRoleHost && titleleave::StopsServer(g_nbProc != 0 ? 1 : 0, g_nbStartedKept) != 0) HostLeave(why);
+        else if (ConfigRole() != kRoleSingle) ConfigLeave(why);
+        g_prepPhase = coopui::kPrepNone;
+    }
+    ::InterlockedExchange(&g_panelWanted, 0);
+    if (g_hookLostShown != 0) return;
+    g_hookLostShown = 1;
+    ::InterlockedExchange(&g_uiBtnWired, 0);   /* the next tick takes the button down and builds it again, greyed */
+    DebugLog(std::string("[UI] the MULTIPLAYER button is greyed and not clickable from now on (hovering it shows the note '") + UiRefuseTipText()
+             + "'): " + why + " - see the [HOOK] line; the title screen's other buttons stay as they are");
+}
 static const int kHoverTipPadX = 10, kHoverTipPadY = 6;   /* the inset around a hover note's text */
 static const int kHoverTipDx = 18, kHoverTipDy = 22;      /* below-right of the pointer, clear of its arrow */
 static int  g_refuseTipUp    = 0;       /* 1 while the note is (believed) on screen - it is looked up only then */
@@ -8656,7 +8713,7 @@ static bool UiRefusedPointer(MyGUI::Widget* btn, MyGUI::IntPoint* at)
     *at = MyGUI::IntPoint(c.left + c.width / 2, c.top + c.height / 2);
     return true;
 }
-/* Every refusal-pump tick (UiTitleTickInner, AddrOk() == 0 only): up while hovered, down otherwise. */
+/* Every refusal-pump tick (UiTitleTickInner, UiMultiplayerOff only): up while hovered, down otherwise. */
 static void UiRefusedTipTick(MyGUI::Gui* gui, MyGUI::Widget* btn)
 {
     MyGUI::IntPoint m;
@@ -8667,7 +8724,7 @@ static void UiRefusedTipTick(MyGUI::Gui* gui, MyGUI::Widget* btn)
     if (tip == 0)
     {
         g_refuseTipUp = 0;
-        tip = UiHoverTipBuild(gui, parent, kRefuseTipName, kRefuseTipTextName, kRefuseTipText);
+        tip = UiHoverTipBuild(gui, parent, kRefuseTipName, kRefuseTipTextName, UiRefuseTipText());
         if (tip == 0)
         {
             if (++g_refuseTipFails == 3)
@@ -8688,7 +8745,7 @@ static void UiRefusedTipTick(MyGUI::Gui* gui, MyGUI::Widget* btn)
         if (!g_refuseTipLogged)
         {
             g_refuseTipLogged = true;
-            DebugLog(std::string("[UI] the refusal hover note is showing beside the greyed MULTIPLAYER button: '") + kRefuseTipText + "'");
+            DebugLog(std::string("[UI] the refusal hover note is showing beside the greyed MULTIPLAYER button: '") + UiRefuseTipText() + "'");
         }
     }
 }
@@ -9135,7 +9192,7 @@ static void UiCreateButton(MyGUI::Widget* parent, MyGUI::Widget* exitBtn)
        this executable is not the one every RVA was read from, the button that would start a session says so
        instead, and it does not accept clicks: an affordance that does nothing when pressed is a defect in this
        project, so the handler is not attached at all rather than attached and silently ignoring the press. */
-    if (coop::AddrOk() == 0)
+    if (UiMultiplayerOff())
     {
         /* ui98 (owner decision 98 = A): it reads MULTIPLAYER, as the enabled button and the game's own title buttons do, and
            is greyed by the skin's own "disabled" state (Kenshi_Button1Skin, data/gui/skins/kenshi_skins.xml: the same plate,
@@ -9172,9 +9229,10 @@ static void UiCreateButton(MyGUI::Widget* parent, MyGUI::Widget* exitBtn)
         {
             g_uiFirstCreateLogged = true;
             DebugLog(std::string("[UI] the MULTIPLAYER button is showing '") + kCaption
-                     + "' and is DISABLED (greyed, not clickable; hovering it shows the note '" + kRefuseTipText
-                     + "'): the address gate refused this executable (" + coop::AddrRefusalCaption()
-                     + "), so no part of this mod is installed. See the [ADDR] line at plugin start for the fingerprint and the reason.");
+                     + "' and is DISABLED (greyed, not clickable; hovering it shows the note '" + UiRefuseTipText()
+                     + "'): " + (coop::AddrOk() != 0 ? std::string("another mod erased a hook of this mod - see the [HOOK] line.")
+                       : "the address gate refused this executable (" + std::string(coop::AddrRefusalCaption())
+                         + "), so no part of this mod is installed. See the [ADDR] line at plugin start for the fingerprint and the reason."));
             /* ui98: the button's rectangle, in the same form as the healthy path's '[UI] created ... ours=' line, so the
                harness-side 'hover multiplayer' verb can find it on a refused build too. */
             std::stringstream rs;
@@ -9187,7 +9245,7 @@ static void UiCreateButton(MyGUI::Widget* parent, MyGUI::Widget* exitBtn)
            a live MyGUI widget tree, so nothing about it is a pure function and no test in coop_test.exe can
            reach it.  A RUN can.  A refused game creates this button ONCE; a second, third or fourth creation
            is the rebuild loop back again.  Logged once, with the count, and never again. */
-        if (made > 3 && !g_uiRefuseChurnLogged)
+        if (made > 3 && !g_uiRefuseChurnLogged && coop::AddrOk() == 0)
         {
             g_uiRefuseChurnLogged = true;
             std::stringstream cs;
@@ -9299,7 +9357,7 @@ static __declspec(noinline) void UiTitleTickInner()
         btn = 0;
     }
 
-    if (coop::AddrOk() == 0) UiRefusedTipTick(gui, btn);   /* ui98: the refused button's hover note - up while hovered, down otherwise */
+    if (UiMultiplayerOff()) UiRefusedTipTick(gui, btn);   /* ui98: the refused button's hover note - up while hovered, down otherwise */
 
     /* U2: the notebook's exit code is the NEGATIVE proof of design 2.2, and it is one Win32 call over a
        handle we own.  It runs before the action so a button pressed on this frame reads a fresh answer. */
@@ -12483,7 +12541,12 @@ static int UiMenuShowPod(uintptr_t fn, void* panel)
    from Kenshi's positions, so neither the order of the two calls nor a reopen moves anything twice. The buttons are found by
    layout suffix under the panel's own root (panel+8) only. MAIN THREAD (ESC, or `uimenu ingame`). Opens in a multiplayer world
    are counted; one line is logged each time the arrangement changes. The save / load / new-game refusals in store.cpp stand
-   behind this. */
+   behind this.
+   A BUTTON ANOTHER MOD PUT INTO THE ROWS (a foreign row, pausemenu.h IsForeignRow) keeps a place of its own (pausemenu.h MakeRoom), here
+   and when the mod's changes are taken back; other foreign buttons, texts and pictures are never moved. Such a mod may add its button
+   after this ran, so in a multiplayer world the foreign rows are counted each frame while the menu is open and the menu is arranged again
+   when their number has changed (UiPauseForeignWatch) - never because something stands elsewhere, so two mods cannot push each other's
+   rows about. In a switched-off game nothing counts them: such a button gets its place at the menu's next opening. */
 /* T-524 (owner 451 / 454) - HOSTING, THE TOP ROW OF THE HOST'S PAUSE MENU.  Made by the arranging below, once per menu, the
    size, skin and caption colour of OPTIONS; shown and enabled only while this game hosts the multiplayer world
    (HandSaveBlocked() and PanelHostingNow() - the title's own "this game hosts a world now" - read on every open, and again
@@ -12546,24 +12609,167 @@ static int g_pmReportOnly = 0;          /* T-1457: 1 = the switched-off game's r
    positions left where something else had moved them, 0..8). < 0: -3 the panel holds no widget, -1 a MyGUI throw, -2 a fault. */
 static const int kPmResLeft = 256, kPmResPutBack = 512;
 static const char* const kPmSuffix[6] = { "NewGameButton", "SaveGameButton", "LoadGameButton", "OptionsButton", "ExitGameButton", "ResumeButton" };
+static MyGUI::Widget* g_pmKnown[pausemenu::kRows] = { 0 };   /* the known rows as last looked up: compared with, never read through */
+static int g_pmOptLeft = 0, g_pmOptWidth = 0, g_pmPitch = 0; /* OPTIONS' column and the row pitch a foreign row is told by */
+static int g_pmForeign = 0;                   /* foreign rows on the menu as last arranged */
+static std::string g_pmForeignText;           /* the log line's part about them */
+static int g_arrangeForeignLogged = 0, g_arrangeForeignLines = 0;
+struct PmForeignWas { MyGUI::Widget* w; pausemenu::ForeignPlace place; int set; };
+static PmForeignWas g_pmForeignWas[pausemenu::kMaxForeign];   /* the foreign rows found before the mod's first change (w compared with, never read
+                                                 through), their places then, and the top the mod last gave each */
+static int g_pmForeignWasN = 0;
+static int g_pmWatchOff = 0;                  /* 1 = counting the foreign rows faulted: not counted again in this game */
 static int UiPauseStepNow()
 {
     const bool block = g_pmReportOnly != 0 ? false : HandSaveBlocked();   /* T-1457: a switched-off game is never in a multiplayer world */
     return pausemenu::OpenStep(g_pmReportOnly != 0, block, g_pmOurs != 0);
 }
+/* A child of the menu's panel: 1 = a foreign row, 2 = another visible foreign button, 0 = anything else (a known row, a text, a picture, hidden). */
+static int UiPauseChildKind(MyGUI::Widget* c)
+{
+    if (c == 0 || !c->getVisible() || c->castType<MyGUI::Button>(false) == 0) return 0;
+    for (int r = 0; r < pausemenu::kRows; ++r) if (c == g_pmKnown[r]) return 0;
+    return pausemenu::IsForeignRow(g_pmOptLeft, g_pmOptWidth, g_pmPitch, c->getLeft(), c->getTop(), c->getWidth(), c->getHeight()) ? 1 : 2;
+}
+/* The menu read as it stands, before anything on it changes: the known rows (w = Kenshi's six, mine = the mod's REPORT A BUG, HOSTING,
+   MULTIPLAYER and SAVE GAME, each 0 when it is not on this panel) and the foreign ones, with their widgets in fw. */
+static void UiPauseReadNow(MyGUI::Widget* pp, MyGUI::Widget* const* w, MyGUI::Widget* const* mine, pausemenu::MenuNow* now, MyGUI::Widget** fw)
+{
+    using namespace pausemenu;
+    MyGUI::Widget* const known[kRows] = { mine[1], mine[3], w[0], w[1], w[2], w[3], mine[2], w[4], mine[0], w[5] };
+    MenuNowClear(now);
+    for (int r = 0; r < kRows; ++r)
+    {
+        g_pmKnown[r] = known[r];
+        if (known[r] == 0) continue;
+        now->top[r] = known[r]->getTop();
+        now->seen[r] = known[r]->getVisible();
+    }
+    now->rowHeight = w[3]->getHeight();
+    now->panelTop = pp->getTop();
+    now->panelHeight = pp->getHeight();
+    g_pmOptLeft = w[3]->getLeft();
+    g_pmOptWidth = w[3]->getWidth();
+    g_pmPitch = g_pmPanel == pp ? g_pmKenshi.saveGame - g_pmKenshi.newGame : PitchNow(*now);
+    const size_t n = pp->getChildCount();
+    for (size_t i = 0; i < n; ++i)
+    {
+        MyGUI::Widget* c = pp->getChildAt(i);
+        const int kind = UiPauseChildKind(c);
+        if (kind == 1 && now->foreigns < kMaxForeign)
+        {
+            fw[now->foreigns] = c;
+            now->foreignTop[now->foreigns] = c->getTop();
+            now->foreignHeight[now->foreigns] = c->getHeight();
+            ++now->foreigns;
+        }
+        else if (kind == 2 && c->getAlign().isTop() && c->getTop() >= 0)   /* one aligned otherwise follows the panel's edge by itself */
+        {
+            const int bottom = c->getTop() + c->getHeight();
+            if (bottom <= now->panelHeight && bottom > now->sideBottom) now->sideBottom = bottom;
+        }
+    }
+    g_pmForeign = now->foreigns;
+}
+/* The mod's four buttons where they stand on this panel, in UiPauseReadNow's order; one that is not on it is 0. */
+static void UiPauseMineOn(MyGUI::Widget* pp, MyGUI::Widget* const* named, MyGUI::Widget** mine)
+{
+    for (int i = 0; i < 4; ++i) mine[i] = named[i] != 0 && named[i]->getParent() == pp ? named[i] : 0;
+}
+/* The foreign rows put where `top` says, their own height kept (one aligned to the panel's edge moved with it), and named for the log line. */
+static void UiPauseForeignApply(const pausemenu::MenuNow& now, MyGUI::Widget* const* fw, const int* top, int panelHeight)
+{
+    g_pmForeignText.clear();
+    if (now.foreigns == 0) return;
+    std::string s = "; rows of other mods kept on the menu: " + coopui::PanelNum((long long)now.foreigns) + " (";
+    for (int i = 0; i < now.foreigns; ++i)
+    {
+        const MyGUI::IntCoord c = fw[i]->getCoord();
+        if (c.height != now.foreignHeight[i]) fw[i]->setCoord(MyGUI::IntCoord(c.left, top[i], c.width, now.foreignHeight[i]));
+        else if (c.top != top[i]) fw[i]->setPosition(c.left, top[i]);
+        if (i < 6)
+            s += std::string(i != 0 ? ", " : "") + "'" + fw[i]->getName().substr(0, 64) + "' top " + coopui::PanelNum((long long)top[i]) + ", "
+                 + coopui::PanelNum((long long)now.foreignHeight[i]) + " tall";
+    }
+    if (now.foreigns > 6) s += ", ...";
+    g_pmForeignText = s + "), the menu " + coopui::PanelNum((long long)panelHeight) + " tall";
+}
+/* The foreign rows' places before the mod's first change, kept with their widgets (UiPauseArrangeBody, where Kenshi's rows are recorded). */
+static void UiPauseForeignRecord(const pausemenu::MenuNow& now, MyGUI::Widget* const* fw)
+{
+    int order[pausemenu::kMaxForeign];
+    pausemenu::ForeignPlace place[pausemenu::kMaxForeign];
+    pausemenu::ForeignPlaces(now, now.seen, order, place);
+    g_pmForeignWasN = now.foreigns;
+    for (int i = 0; i < now.foreigns; ++i)
+    {
+        g_pmForeignWas[i].w = fw[i];
+        g_pmForeignWas[i].place = place[i];
+        g_pmForeignWas[i].set = now.foreignTop[i];
+    }
+}
+/* The top an arranging gave each recorded foreign row. */
+static void UiPauseForeignSet(const pausemenu::MenuNow& now, MyGUI::Widget* const* fw, const int* top)
+{
+    for (int i = 0; i < now.foreigns; ++i)
+        for (int k = 0; k < g_pmForeignWasN; ++k) if (g_pmForeignWas[k].w == fw[i]) g_pmForeignWas[k].set = top[i];
+}
+/* The recorded places in now's order; a row whose top is not the one the last arranging gave it
+   has been moved by its own mod since: where it stands counts. An earlier move, arranged over since, does not. */
+static void UiPauseForeignWasRead(const pausemenu::MenuNow& now, MyGUI::Widget* const* fw, pausemenu::ForeignPlace* was)
+{
+    for (int i = 0; i < now.foreigns; ++i)
+    {
+        was[i].row = pausemenu::kNotRecorded;
+        was[i].away = 0;
+        for (int k = 0; k < g_pmForeignWasN; ++k)
+            if (g_pmForeignWas[k].w == fw[i] && g_pmForeignWas[k].set == now.foreignTop[i]) was[i] = g_pmForeignWas[k].place;
+    }
+}
 /* T-1666: the mod's changes taken back - the three rows shown, LOAD GAME enabled, every row's top and the panel's top and height as
    recorded, each only while it is still what the mod set (what another mod moved stays); the mod's four buttons hidden and
-   disabled. NEW GAME's and SAVE GAME's enabled state is the engine's: its show, which runs right after this, sets both. */
+   disabled. A menu that holds foreign rows is placed whole instead: Kenshi's rows as recorded with room for the foreign ones, each
+   under the row it stood under then.
+   NEW GAME's and SAVE GAME's enabled state is the engine's: its show, which runs right after this, sets both. */
 static int UiPausePutBackBody(MyGUI::Widget* root)
 {
     MyGUI::Widget* w[6];
     for (int i = 0; i < 6; ++i) w[i] = FindByLayoutSuffix(root, kPmSuffix[i], 0);
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    const char* const mineName[4] = { pausemenu::kBugButtonName, pausemenu::kHostingButtonName, pausemenu::kMultiplayerButtonName, pausemenu::kSaveButtonName };
+    MyGUI::Widget* named[4];
+    for (int i = 0; i < 4; ++i) named[i] = gui != 0 ? gui->findWidgetT(std::string(mineName[i]), false) : 0;
+    MyGUI::Widget* pp = FindByLayoutSuffix(root, "MainMenuPopupPanel", 0);
+    pausemenu::MenuNow now;   /* read before anything is shown, hidden or moved */
+    pausemenu::MenuNowClear(&now);
+    MyGUI::Widget* fw[pausemenu::kMaxForeign];
+    bool all = pp != 0 && pp == g_pmPanel && g_pmPlaced != 0;
+    for (int i = 0; i < 6 && all; ++i) all = w[i] != 0 && w[i]->getParent() == pp;
+    if (all)
+    {
+        MyGUI::Widget* mine[4];
+        UiPauseMineOn(pp, named, mine);
+        UiPauseReadNow(pp, w, mine, &now, fw);
+    }
     for (int i = 0; i < 3; ++i)
         if (w[i] != 0 && g_pmShown[i] != 0 && !w[i]->getVisible()) w[i]->setVisible(true);
     if (w[2] != 0 && g_pmLoadOn != 0 && !w[2]->getEnabled()) w[2]->setEnabled(true);
     int moved = 0;
-    MyGUI::Widget* pp = FindByLayoutSuffix(root, "MainMenuPopupPanel", 0);
-    if (pp != 0 && pp == g_pmPanel && g_pmPlaced != 0)
+    pausemenu::Placement back;
+    int foreignTop[pausemenu::kMaxForeign];
+    const bool shown[3] = { g_pmShown[0] != 0, g_pmShown[1] != 0, g_pmShown[2] != 0 };
+    pausemenu::ForeignPlace was[pausemenu::kMaxForeign];
+    UiPauseForeignWasRead(now, fw, was);
+    if (now.foreigns > 0 && pausemenu::PlacePutBack(g_pmKenshi, g_pmKenshiTop, now, shown, was, &back, foreignTop))
+    {
+        const int tops[6] = { back.newGame, back.saveGame, back.loadGame, back.options, back.exitGame, back.resume };
+        for (int i = 0; i < 6; ++i)
+            if (w[i]->getTop() != tops[i]) w[i]->setPosition(w[i]->getLeft(), tops[i]);
+        const MyGUI::IntCoord pc = pp->getCoord();
+        if (pc.top != back.panelTop || pc.height != back.panelHeight) pp->setCoord(MyGUI::IntCoord(pc.left, back.panelTop, pc.width, back.panelHeight));
+        UiPauseForeignApply(now, fw, foreignTop, back.panelHeight);
+    }
+    else if (pp != 0 && pp == g_pmPanel && g_pmPlaced != 0)
     {
         const pausemenu::KenshiRows& k = g_pmKenshi;
         const pausemenu::Placement& p = g_pmLast;
@@ -12577,18 +12783,19 @@ static int UiPausePutBackBody(MyGUI::Widget* root)
             if (to != now) w[i]->setPosition(w[i]->getLeft(), to);
         }
         const MyGUI::IntCoord pc = pp->getCoord();
-        const int top = pausemenu::PutBackTo(pc.top, p.panelTop, g_pmKenshiTop), height = pausemenu::PutBackTo(pc.height, p.panelHeight, k.panelHeight);
+        int top = pausemenu::PutBackTo(pc.top, p.panelTop, g_pmKenshiTop), height = pausemenu::PutBackTo(pc.height, p.panelHeight, k.panelHeight);
+        if (now.sideBottom > height)   /* another mod's side button added since stays inside the panel */
+        {
+            top = pausemenu::CentredTop(top, height, now.sideBottom);
+            if (top < 0) top = 0;
+            height = now.sideBottom;
+        }
         if (pc.top != p.panelTop) ++moved;
         if (pc.height != p.panelHeight) ++moved;
         if (top != pc.top || height != pc.height) pp->setCoord(MyGUI::IntCoord(pc.left, top, pc.width, height));
     }
-    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
-    const char* const mine[4] = { pausemenu::kBugButtonName, pausemenu::kHostingButtonName, pausemenu::kMultiplayerButtonName, pausemenu::kSaveButtonName };
     for (int i = 0; i < 4; ++i)
-    {
-        MyGUI::Widget* b = gui != 0 ? gui->findWidgetT(std::string(mine[i]), false) : 0;
-        if (b != 0) { b->setVisible(false); b->setEnabled(false); }
-    }
+        if (named[i] != 0) { named[i]->setVisible(false); named[i]->setEnabled(false); }
     g_pmOurs = 0;
     g_pmPanel = 0;
     g_pmPlaced = 0;
@@ -12600,16 +12807,36 @@ static int UiPauseArrangeBody(void* panel)
     if (step == pausemenu::kLeave) return kPmResLeft;   /* single player: not even a widget looked up */
     MyGUI::Widget* root = *(MyGUI::Widget**)((char*)panel + 8);
     if (root == 0) return -3;
+    g_pmForeign = 0;
+    g_pmForeignText.clear();
     if (step == pausemenu::kPutBack) return UiPausePutBackBody(root);
     const bool block = g_pmReportOnly == 0;   /* arranged = a multiplayer world, or a switched-off game */
     MyGUI::Widget* w[6];
     int found = 0;
     for (int i = 0; i < 6; ++i) w[i] = FindByLayoutSuffix(root, kPmSuffix[i], 0);
+    MyGUI::Widget* pp = FindByLayoutSuffix(root, "MainMenuPopupPanel", 0);
+    bool all = pp != 0;
+    for (int i = 0; i < 6 && all; ++i) all = w[i] != 0 && w[i]->getParent() == pp;
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    MyGUI::Widget* bug = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kBugButtonName), false) : 0;
+    MyGUI::Widget* hosting = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kHostingButtonName), false) : 0;
+    MyGUI::Widget* mp = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kMultiplayerButtonName), false) : 0;
+    MyGUI::Widget* save = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kSaveButtonName), false) : 0;
+    if (step == pausemenu::kRecordAndArrange) g_pmPanel = 0;   /* the positions are recorded below, before anything moves */
+    pausemenu::MenuNow now;   /* read before anything is hidden, shown or moved */
+    pausemenu::MenuNowClear(&now);
+    MyGUI::Widget* fw[pausemenu::kMaxForeign];
+    if (all)
+    {
+        MyGUI::Widget* const named[4] = { bug, hosting, mp, save };
+        MyGUI::Widget* mine[4];
+        UiPauseMineOn(pp, named, mine);
+        UiPauseReadNow(pp, w, mine, &now, fw);
+    }
     if (step == pausemenu::kRecordAndArrange)
     {
         for (int i = 0; i < 3; ++i) g_pmShown[i] = (w[i] == 0 || w[i]->getVisible()) ? 1 : 0;
         g_pmLoadOn = (w[2] == 0 || w[2]->getEnabled()) ? 1 : 0;
-        g_pmPanel = 0;   /* the positions are recorded below, before anything moves */
         g_pmPlaced = 0;
     }
     g_pmOurs = 1;   /* from here on the menu is changed */
@@ -12621,23 +12848,15 @@ static int UiPauseArrangeBody(void* panel)
         else w[i]->setVisible(true);
     }
     int r = (block ? 1 : 0) + 8 * found;
-    MyGUI::Widget* pp = FindByLayoutSuffix(root, "MainMenuPopupPanel", 0);
-    bool all = pp != 0;
-    for (int i = 0; i < 6 && all; ++i) all = w[i] != 0 && w[i]->getParent() == pp;
     if (!all) return r;
     if (g_pmPanel != pp)
     {
-        pausemenu::KenshiRows k;
-        k.newGame = w[0]->getTop(); k.saveGame = w[1]->getTop(); k.loadGame = w[2]->getTop();
-        k.options = w[3]->getTop(); k.exitGame = w[4]->getTop(); k.resume = w[5]->getTop();
-        k.panelHeight = pp->getHeight();
-        g_pmKenshi = k;
-        g_pmKenshiTop = pp->getTop();
+        g_pmKenshi = pausemenu::RecordRows(now);   /* without the space foreign rows take */
+        g_pmKenshiTop = pausemenu::CentredTop(now.panelTop, now.panelHeight, g_pmKenshi.panelHeight);
+        UiPauseForeignRecord(now, fw);
         g_pmPanel = pp;
         g_pmPlaced = 0;
     }
-    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
-    MyGUI::Widget* bug = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kBugButtonName), false) : 0;
     if (bug != 0 && bug->getParent() != pp) bug = 0;
     if (bug != 0)
     {
@@ -12645,27 +12864,27 @@ static int UiPauseArrangeBody(void* panel)
         if (!bug->getVisible()) bug->setVisible(true);   /* hidden by UiPausePutBackBody in a single-player world of this launch */
         if (!bug->getEnabled()) bug->setEnabled(true);
     }
-    MyGUI::Widget* hosting = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kHostingButtonName), false) : 0;
     if (hosting != 0 && hosting->getParent() != pp) { gui->destroyWidget(hosting); hosting = 0; }
     const bool hostRow = block && PanelHostingNow();
     if (hostRow && hosting == 0) hosting = UiPauseHostingMake(pp, w[3]);
     const bool hasHosting = hostRow && hosting != 0;
     if (hosting != 0 && !hasHosting) { hosting->setVisible(false); hosting->setEnabled(false); }
     /* SAVE GAME below HOSTING, on the hosting game's menu only, made once per menu */
-    MyGUI::Widget* save = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kSaveButtonName), false) : 0;
     if (save != 0 && save->getParent() != pp) { gui->destroyWidget(save); save = 0; }
     if (hostRow && save == 0) save = UiPauseSaveMake(pp, w[3]);
     const bool hasSave = hostRow && save != 0;
     if (save != 0 && !hasSave) { save->setVisible(false); save->setEnabled(false); }
     /* T-1153: MULTIPLAYER below OPTIONS in a multiplayer world, made once per menu */
-    MyGUI::Widget* mp = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kMultiplayerButtonName), false) : 0;
     if (mp != 0 && mp->getParent() != pp) { gui->destroyWidget(mp); mp = 0; }
     if (block && mp == 0) mp = UiPauseMpMake(pp, w[3]);
     const bool hasMp = block && mp != 0;
     if (mp != 0 && !hasMp) { mp->setVisible(false); mp->setEnabled(false); }
+    g_pmKnown[pausemenu::kRowBug] = bug; g_pmKnown[pausemenu::kRowHosting] = hosting;   /* those made just now too */
+    g_pmKnown[pausemenu::kRowSave] = save; g_pmKnown[pausemenu::kRowMultiplayer] = mp;
     const MyGUI::IntCoord pc = pp->getCoord();
     pausemenu::Placement p;
-    if (!pausemenu::Place(g_pmKenshi, block, bug != 0, hasHosting, hasSave, hasMp, pc.top, pc.height, &p))
+    int foreignTop[pausemenu::kMaxForeign];
+    if (!pausemenu::PlaceMenu(g_pmKenshi, now, block, bug != 0, hasHosting, hasSave, hasMp, &p, foreignTop))
     {
         if (hosting != 0) { hosting->setVisible(false); hosting->setEnabled(false); }   /* refused rows: HOSTING is not shown over OPTIONS */
         if (save != 0) { save->setVisible(false); save->setEnabled(false); }
@@ -12700,6 +12919,8 @@ static int UiPauseArrangeBody(void* panel)
         r += 64;
     }
     if (pc.top != p.panelTop || pc.height != p.panelHeight) pp->setCoord(MyGUI::IntCoord(pc.left, p.panelTop, pc.width, p.panelHeight));
+    UiPauseForeignApply(now, fw, foreignTop, p.panelHeight);
+    UiPauseForeignSet(now, fw, foreignTop);
     return r + 4;
 }
 static int UiPauseArrangeCatching(void* panel)
@@ -12715,8 +12936,11 @@ static int UiPauseArrangeGuarded(void* panel)
 }
 static void UiPauseArrangeLog(int r)
 {
-    if (r == g_arrangeLastLogged) return;
+    const int foreign = (r < 0 || r == kPmResLeft) ? g_arrangeForeignLogged : g_pmForeign;   /* not counted on those */
+    if (r == g_arrangeLastLogged && (foreign == g_arrangeForeignLogged || g_arrangeForeignLines >= 40)) return;
+    if (r == g_arrangeLastLogged) ++g_arrangeForeignLines;   /* a line only for the number of foreign rows: 40 a game */
     g_arrangeLastLogged = r;
+    g_arrangeForeignLogged = foreign;
     if (r < 0)
     {
         ErrorLog(std::string("[UI] pause menu arranging FAILED (") + (r == -3 ? "the panel holds no widget" : (r == -1 ? "a MyGUI throw" : "a fault"))
@@ -12731,7 +12955,7 @@ static void UiPauseArrangeLog(int r)
     if (r >= kPmResPutBack)
     {
         DebugLog("[UI] pause menu in single player after a multiplayer world: the mod's changes taken back and its buttons hidden ("
-                 + coopui::PanelNum((long long)(r - kPmResPutBack)) + " position(s) left where something else had moved them)");
+                 + coopui::PanelNum((long long)(r - kPmResPutBack)) + " position(s) left where something else had moved them)" + g_pmForeignText);
         return;
     }
     const bool block = (r & 1) != 0, bug = (r & 2) != 0, placed = (r & 4) != 0, hosting = (r & 32) != 0, mprow = (r & 64) != 0, saverow = (r & 128) != 0;
@@ -12746,13 +12970,18 @@ static void UiPauseArrangeLog(int r)
     if (block)
     {
         const std::string s = "[UI] pause menu in a multiplayer world: Kenshi's NEW GAME, SAVE GAME and LOAD GAME hidden and disabled (" + coopui::PanelNum((long long)found)
-                              + " of 3 found); " + where + " (hiddenOpens=" + coopui::PanelNum(g_hiddenOpens) + ")";
+                              + " of 3 found); " + where + " (hiddenOpens=" + coopui::PanelNum(g_hiddenOpens) + ")" + g_pmForeignText;
         if (found == 3 && placed) DebugLog(s);
         else ErrorLog(s + " - a button not found stays clickable; the save / load / new-game refusals still stand");
     }
     else
     {
-        const std::string s = "[UI] pause menu outside a multiplayer world: every button shown, Kenshi's rows where Kenshi put them; " + where;
+        const pausemenu::KenshiRows& k = g_pmKenshi;
+        const pausemenu::Placement& p = g_pmLast;
+        const bool lower = placed && (p.newGame != k.newGame || p.saveGame != k.saveGame || p.loadGame != k.loadGame || p.options != k.options || p.exitGame != k.exitGame
+                                      || p.resume != k.resume + (bug ? p.pitch + p.gap : 0));
+        const std::string s = std::string("[UI] pause menu outside a multiplayer world: every button shown, Kenshi's rows ")
+                              + (lower ? "lower than Kenshi put them, to make room for rows of other mods; " : "where Kenshi put them; ") + where + g_pmForeignText;
         if (placed) DebugLog(s); else ErrorLog(s);
     }
 }
@@ -12779,7 +13008,7 @@ static void* detour_pauseMenuShow(void* panel)
     return ret;
 }
 /* T-1457 (owner decision 1824, F1707): THE SWITCHED-OFF GAME'S PAUSE MENU - the engine's own show, then REPORT A BUG on its own row and
-   the menu arranged around it (Kenshi's rows where Kenshi put them: never a multiplayer world). Nothing else: no chat ESC, no pause
+   the menu arranged around it (Kenshi's rows where Kenshi put them, or lower for another mod's row: never a multiplayer world). Nothing else: no chat ESC, no pause
    vote, no hand-save count. */
 static void* detour_pauseMenuShowReportOnly(void* panel)
 {
@@ -12908,6 +13137,46 @@ static void UiPauseMenuRearrange()
     int fault = 0;
     void* panel = UiMenuGetPod(get, &fault);
     if (panel != 0 && UiMenuVisiblePod(panel) == 1) UiPauseMenuArrange(panel);
+}
+/* THE FOREIGN ROWS OF AN OPEN MENU COUNTED, every frame in a multiplayer world: another mod may add, show or hide its button after the arranging ran.
+   Only their number is looked at, no widget by name; when it has changed the menu is arranged again, once. MAIN THREAD. */
+static int UiPauseForeignCountBody()
+{
+    MyGUI::Widget* pp = g_pmPanel;
+    const size_t n = pp->getChildCount();
+    int rows = 0;
+    for (size_t i = 0; i < n; ++i) if (UiPauseChildKind(pp->getChildAt(i)) == 1) ++rows;
+    return rows < pausemenu::kMaxForeign ? rows : (int)pausemenu::kMaxForeign;
+}
+static int UiPauseForeignCountCatching()
+{
+    try { return UiPauseForeignCountBody(); }
+    catch (...) { return -1; }
+}
+// The SEH frame. No local object with a destructor may appear here, and none does.
+static int UiPauseForeignCountGuarded()
+{
+    __try { return UiPauseForeignCountCatching(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+static void UiPauseForeignWatch()
+{
+    if (g_pmPanel == 0 || g_pmPlaced == 0 || g_pmWatchOff != 0 || !pausemenu::StepArranges(UiPauseStepNow())) return;
+    const uintptr_t get = (uintptr_t)AddrAbs(kT228MenuGet);
+    if (get == 0) return;
+    int fault = 0;
+    void* panel = UiMenuGetPod(get, &fault);
+    if (panel == 0 || UiMenuVisiblePod(panel) != 1) return;
+    const int rows = UiPauseForeignCountGuarded();
+    if (rows < 0)
+    {
+        g_pmWatchOff = 1;
+        ErrorLog(std::string("[UI] counting the rows of other mods on the open pause menu failed (") + (rows == -1 ? "a MyGUI throw" : "a fault") + ") - not counted again in this game; each opening still arranges them");
+        return;
+    }
+    if (rows == g_pmForeign) return;
+    UiPauseMenuArrange(panel);
+    g_pmForeign = rows;   /* whatever the arranging came to, this number is dealt with */
 }
 /* THE PAUSE MENU CLOSED AS RESUME CLOSES IT: RESUME's own click fired, found under the menu's own root. 1 fired, 0 the menu is not open or
    has no RESUME that can be clicked, -1 a MyGUI throw, -2 a fault. At the end of the frame only, as an engine button's click is
@@ -13206,6 +13475,7 @@ static void UiHostingWorldTick(int atTitle)
         if (g_panelWorld != 0 && g_hwOff == 0) g_hwServerGone = 1;   /* the window closes inside its guarded frame first */
         else UiPauseMenuRearrange();
     }
+    if (g_hwAtTitle == 0) UiPauseForeignWatch();
     if (g_hwOff != 0)
     {
         if (::InterlockedExchange(&g_hostingAsk, 0) != 0) DebugLog("[UI] HOSTING pressed, but the HOSTING window is off after a fault this game - nothing opened");

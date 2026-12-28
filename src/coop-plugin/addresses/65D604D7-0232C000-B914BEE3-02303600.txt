@@ -12,7 +12,7 @@
 #         not found or not matching, ONLY that feature is off (its address 0) and the mod runs - logged '[ADDR] optional row ...'
 !fingerprint 65D604D7-0232C000-B914BEE3-02303600
 !version Steam_1.0.65
-!count 923
+!count 930
 AbstractMovementBase_pathGoal            code 0065DD40 0065DD40 8B81DC00000089028B81E00000008942
 AbstractMovementBase_headingVector        code 002AE000 002AE000 488D81D0000000C3CCCCCCCCCCCCCCCC
 AbstractMovementBase_orderMoveSpeed     code 003320D0 003320D0 83FA047403895120F3C3CCCCCCCCCCCC
@@ -384,7 +384,7 @@ AnimTaskTrainingDummy                          code 0035C180 0035C180 488BC45556
 PlayerInterfaceGlobal                          var  02133630 02133630 -
 PlayerInterfaceRecruit                         code 00693010 00693010 4C8BDC5741544155415641574883EC40
 ProcessKeys                                    code 007875C0 007875C0 488BC4554154415541564157488D6888
-ProcessKeysEnd                                 code 00787E64 00787E64 CCCCCCCCCCCCCCCCCCCCCCCC488BC456
+ProcessKeysEnd                                 code 00787E64 00787E64 CCCCCCCCCCCCCCCCCCCCCCCC
 ProductionOperate                              code 002986C0 002986C0 40534883EC4080B960010000000F297C
 QuitConfirm                                    code 00913050 00913050 83FA020F85880000004883EC6848C744
 QuitFlag                                       var  02132408 02132408 -
@@ -936,3 +936,10 @@ TutorialList_add                               code 00975B50 00975B50 4055565741
 TutorialList_remove                            code 00973000 00973000 4057415441554883EC3048C7442420FE optional:tips
 TutorialList_arrange                           code 00971000 00971000 48895C2410574883EC20488BF9488B89 optional:tips
 TutorialListGlobal                             var  02132778 02132778 - optional:tips
+PlatoonMemoryEntry                             code 005E7980 005E7980 48895C2410488974241848897C242055 optional:captor
+TalkVisitOwnerTest                             code 00680A3B 00680A3B 4883B850020000007439498B9F500100 optional:talkvisit
+TalkVisitTownCallRet                           ret  00680A7B 00680A76 E86A3A9CFF optional:talkvisit
+TownListNearestOfFaction                       code 00926CE0 00926CE0 48895C241848896C2420488954241056 optional:talkvisit
+CharStatsFightSkillAverage                     code 00884180 00884180 4C8D810C010000F3410F10000F2F8120 optional:talkrecruit
+FactionSetNodeNew                              code 005ACA70 005ACA70 40574883EC3048C7442420FEFFFFFF48 optional:mate-house-food
+FactionSetInsert                               code 003831B0 003831B0 48895C24104889742418574883EC3045 optional:mate-house-food

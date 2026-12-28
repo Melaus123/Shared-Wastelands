@@ -81,6 +81,7 @@ namespace coop { std::string ItemsKeeperRepairToken(); }   /* T-910: items.cpp (
 #include "farm.h"                          /* ReportFarm - the [FARM] / [MINE] totals go into the log a report packs */
 #include "net/session.h"                   /* SessionProtocolVersion */
 #include "../common/bugreport.h"
+#include "../common/havoklines.h"           /* the walking-map lines of Kenshi's own Havok.log */
 #include "../common/crashkeep.h"            /* the launches that did not quit normally, kept in the mod's crashes folder */
 #include "../common/titleart.h"          /* PlaceTitleNote */
 #include "../common/pausemenu.h"   /* T-514: REPORT A BUG's button name, shared with ui.cpp's arranging */
@@ -847,6 +848,34 @@ void RunJob(Job& j)
             }
             ::Sleep(50);
         }
+        /* Kenshi's own Havok.log: its walking-map lines of the player's area and the eight round it (common/havoklines.h), scrubbed by
+           the same PackLog; the game holds the file open, so it is read shared */
+        coopbug::LogPack havok;
+        std::string havokNote;
+        bool haveHavok = false;
+        if (!j.haveArea) havokNote = "no player character was seen in a world this launch, so no area to take lines of";
+        else
+        {
+            unsigned long long havokBytes = 0, havokUnseen = 0;
+            if (!ReadTail(GameFolder() + L"Havok.log", havoklines::kReadWindow, &raw, &havokBytes, &havokUnseen, 0))
+                havokNote = "Kenshi's Havok.log is not there or could not be read (Windows error " + Num((unsigned long long)::GetLastError()) + ")";
+            else
+            {
+                SYSTEMTIME ht;
+                char clock[16];
+                ::GetLocalTime(&ht);
+                _snprintf_s(clock, sizeof clock, _TRUNCATE, "%02d:%02d:%02d", (int)ht.wHour, (int)ht.wMinute, (int)ht.wSecond);
+                havoklines::Extract picked;
+                havoklines::Pick(raw, j.areaX, j.areaY, havoklines::kKeepBytes, &picked);
+                const std::string havokText = havoklines::FileText(picked, j.areaX, j.areaY, havokBytes, havokUnseen, clock);
+                havok.rawTotal = havokText.size();
+                if (!coopbug::PackLog(havokText, &havok, stop, &j.words)) return;
+                haveHavok = true;
+                DebugLog(std::string("[BUG] ") + havoklines::kFile + ": area " + NumI(j.areaX) + "," + NumI(j.areaY) + " and the eight round it, kept " + Num(picked.kept) + " of " + Num(picked.lines)
+                         + " lines of Kenshi's Havok.log; cut: older " + Num(picked.older) + ", file-loading lines " + Num(picked.files) + ", paths " + Num(picked.paths));
+            }
+            raw.clear();
+        }
         /* the budget (372) */
         std::vector<ZipPart> parts;
         const int launchOrder[3] = { (int)coopbug::kOrderThisLog, coopbug::EarlierLogOrder(1, crashLaunch), coopbug::EarlierLogOrder(2, crashLaunch) };
@@ -939,6 +968,11 @@ void RunJob(Job& j)
             ZipPart p = { area[i].zipName, coopbug::kOrderArea, &area[i].pack, 0, area[i].what, 0, 0, 0, area[i].serverCopy };
             parts.push_back(p);
         }
+        if (haveHavok)
+        {
+            ZipPart p = { havoklines::kFile, coopbug::kOrderKeptCrash, &havok, 0, "the walking-map lines of Kenshi's own Havok.log for the player's area and the eight round it" };
+            parts.push_back(p);
+        }
         /* T-910: every [KEEPER] line of this launch, kept in memory (coop_log.h LogKeeperLinesText); its IP addresses removed as a log's are; never cut */
         std::string keeperClean;
         coopbug::ScrubLog(j.keeperText, &j.words, &keeperClean);
@@ -955,6 +989,11 @@ void RunJob(Job& j)
             if (parts[k].order == coopbug::kOrderArea)
             {   /* T-1402: one compressed segment - whole or not at all */
                 bp[k] = areareport::AreaPart(coopbug::ZipEntryOverhead(parts[k].name), parts[k].pack->segs.empty() ? 0 : parts[k].pack->segs[0].bytes.size(), parts[k].areaServer);
+                continue;
+            }
+            if (parts[k].pack == &havok)
+            {
+                bp[k] = havoklines::Part(coopbug::ZipEntryOverhead(parts[k].name), havok.segs.empty() ? 0 : havok.segs[0].bytes.size());
                 continue;
             }
             if (parts[k].order == coopbug::kOrderKeptCrash)
@@ -1032,6 +1071,7 @@ void RunJob(Job& j)
         if (!haveCur) m += std::string(swnames::kLog) + ": this launch's mod log could not be read\r\n";
         if (!havePrev) m += std::string(swnames::kLogPrev) + ": there is no previous launch's mod log\r\n";
         if (!haveOlder) m += std::string(swnames::kLogPrev2) + ": there is no mod log from two launches ago\r\n";
+        if (!haveHavok) m += std::string(havoklines::kFile) + ": not made - " + havokNote + "\r\n";
         if (!haveCrash) m += "No Kenshi crash file from the last two launches.\r\n";
         /* one line per kept launch that did not quit normally */
         if (kept.empty()) m += std::string("No kept launch that did not quit normally (") + swcrashkeep::kFolder + "/).\r\n";

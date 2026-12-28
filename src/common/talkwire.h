@@ -11,9 +11,11 @@
  *     4 ACT, 5 ACT_RESULT - P26 stage 5 (protocol 103), below the END reasons
  *     6 REQUEST - P25 (protocol 109), below; P25 also appends u32 reqId to PROMPT and u32 reqId | u8 why | u8 endsType to END;
  *       T-478 step 3 (protocol 199) appends s16 lineSid to END after endsType, before T-858's optional unrun list (the line whose 43 BAIL
- *       the talker's game runs; empty otherwise)
+ *       the talker's game runs; what else it names: below)
  *     7 CURSOR_ASK, 8 CURSOR_ANSWER - T-737, the talk cursor (talkcursor.h), below REQUEST
  *     9 PART - what one line of a talk with no window does to its listener (talkpart.h), below CURSOR_ANSWER
+ *   END's lineSid (protocol 268): the line the END is about - the one whose action ended the conversation (endsType not 0), else the last
+ *     line the applied answer ran there with no PROMPT after it (THE TELL, below TalkHeldRunUnrun)
  *   T-898 (T898RANK): REQUEST, ANSWER, CURSOR_ASK and ACT_RESULT end with an optional TALKER BLOCK - the talker's own per-player
  *     values as its game reads them: u8 n (<= 16) | n x (u8 key | i32 value), keys kTalker* below (1 = its rank in the NPC's
  *     faction). Absent (an older sender) = no values, part of one = Trunc, a key this build does not know is skipped. No
@@ -46,7 +48,12 @@ const int kTalkEnd    = 3;
 
 const unsigned int kTalkMaxText    = 512;   /* bytes of an NPC text or a reply text */
 const unsigned int kTalkMaxId      = 128;   /* bytes of a line / reply string id */
-const unsigned int kTalkMaxReplies = 10;    /* replies in one PROMPT (the engine's own reply lektor starts at 10) */
+const unsigned int kTalkMaxReplies = 128;   /* replies in one PROMPT: the plain game's longest list has 9, a mod's list may be far longer. A
+                                               longer list goes as its first 128 (speech.cpp says so in the log; TalkCutText). The count is
+                                               one byte. A list of more than 256 replies does not go at all: both games read it as unreadable
+                                               (speech.cpp TkReadStrVec, TalkReplyCount) and the talk ends there. */
+const unsigned int kTalkPassedWords = (kTalkMaxReplies + 31u) / 32u;   /* TalkForcedReply's bits, one per reply */
+const unsigned int kTalkLogReplies = 12;    /* replies one log line names; the rest are counted */
 
 /* ANSWER results */
 const int kTalkAnsReply      = 0;   /* index + replyId: the reply the addressed player clicked */
@@ -102,6 +109,7 @@ const int kTalkActUnsupported  = 8;   /* every target-side part is one the route
 const int kTalkActHireNotAsked = 9;   /* the hire road did not send its request (already pending, link down, not that game's) */
 const int kTalkActNoCarry      = 10;  /* a carried-person line: the addressed character does not carry the ACT's carriedUid there */
 const int kTalkActOwnRan       = 11;  /* PART only: that game's own copy of the speaker ran this talk whole while the games had no road */
+const int kTalkActTaken        = 12;  /* another mod there took the line over (THE TELL): nothing of the line ran, on neither game, and the conversation goes on */
 
 /* THE PER-ACTION TABLE (P26 stage 5). Who runs each DialogActionEnum type (0 DA_NONE .. 58 DA_KNOCKOUT)
    of a line of a forwarded conversation, read from _doActions 0x67FAD0 (build/decomp_67fad0.txt; param_1 +0x150 = the NPC 'me',
@@ -395,22 +403,18 @@ inline int TalkP25RequestWhy(int on, int npcOurs, int npcDown, int copyOk, int b
     return 0;
 }
 
-/* T-1379 (owner 1709 a): A, a REQUEST's busy gate - "the NPC is in a conversation", decided from the fact the game's own talk start
-   uses. Single player: a player's Talk on an NPC that is announcing itself (its own event-2 conversation, e.g. a caravan leader's or
-   a priest's arrival speech, started by the campaign's arrival task 0x355710 -> 0x684CC0 -> 0x684BD0) is NOT refused: the start
-   (0x683890:25-30, 1.0.68 +0xA90) sees 'not ended (Dialogue +0x148 == 0) and event (+0x188) == 2', notes the announcement as
-   interrupted for the arrival task and starts the talk over it; sendEvent's refusal before it (0x683F00:25-30) runs only with no
-   current conversation. So a conversation whose event is 2 does not make the NPC busy for the other player's talk either - the
-   other player gets what single player gives. Any other live conversation (a player's talk, event 1; an NPC-to-NPC talk) still
-   does. Single player talks over those too (its start refuses none of them): refusing them is a two-player rule kept from T-978
-   B2 - one conversation per NPC across both games, so one player's talk never takes over a conversation the other player (or the
-   NPC's own game) is running - not something the engine does. ended: +0x148 (-1 unreadable, counted as not busy as before); ev: +0x188; hasLine: +0x198 non-zero. 1 = busy. */
+/* A, a REQUEST's busy gate - "a player is in a talk with this NPC", decided from the fact the game's own data names: event 1
+   (EV_PLAYER_TALK_TO_ME, set only by the player-talk start 0x683890) is the only conversation a player can answer. Every other event
+   is a remark: an announcement (2), what an NPC says on seeing somebody (3; Beep's is a loop with no end while he follows), lines at
+   another NPC. Single player starts a player's talk over all of them (0x683890 refuses none, and sendEvent's lead test 0x683F00:25-30
+   runs only with no current conversation), so none of them refuses the other player's talk. A player's talk does: one conversation
+   per NPC across the games; the window and the mark (TkApplyRequest) also cover a talk whose event was changed under it.
+   ended: +0x148 (-1 unreadable, counted as not busy); ev: +0x188. 1 = busy. */
+const int kTalkEvPlayer = 1;     /* EV_PLAYER_TALK_TO_ME */
 const int kTalkEvAnnounce = 2;   /* the NPC's own announcement event (0x684BD0 sends it with no listener) */
-inline int TalkNpcConvBusy(int ended, int ev, int hasLine)
+inline int TalkNpcConvBusy(int ended, int ev)
 {
-    if (ended != 0) return 0;
-    if (ev == kTalkEvAnnounce) return 0;   /* the game's own talk start interrupts it (0x683890:25) */
-    return (hasLine || ev != 0) ? 1 : 0;
+    return (ended == 0 && ev == kTalkEvPlayer) ? 1 : 0;
 }
 
 /* T-1379 sibling (B, the joiner's own game): a talk order on an NPC copy the OTHER game drives that the engine refused before
@@ -833,6 +837,165 @@ inline int TalkIdsSuperset(const std::vector<std::string>& here, const std::vect
     return j == here.size() ? 1 : 0;
 }
 
+/* THE SENT REPLY LIST ON THE TALKER'S GAME (speech.cpp TkForce*). The NPC's game sends the reply ids it listed; the talker's game lists
+   the same line's replies with its own tests, one of which is a dice roll (a line's "chance temporary"). The lister (0x67F6A0) tests
+   every child of the current line in order, then takes the passed ones in order: a player reply gives its own id, the first NPC child
+   gives the "[...]" button, whose id is the CURRENT line's own, and ends the list.
+
+   1 = this child's entry is in the sent list: a player reply's own id, an NPC child's button (curId). id is idLen bytes; an id that
+   does not read (idLen below 1) is not sent. */
+inline int TalkReplySent(const std::vector<std::string>& sent, const std::string& curId, const char* id, int idLen, int npcChild)
+{
+    for (size_t k = 0; k < sent.size(); ++k)
+    {
+        if (npcChild) { if (!curId.empty() && sent[k] == curId) return 1; }
+        else if (idLen > 0 && sent[k].size() == (size_t)idLen && std::memcmp(sent[k].data(), id, (size_t)idLen) == 0) return 1;
+    }
+    return 0;
+}
+
+/* A follow-up line: the answer the talker's game gives its lister for one child, asked in the children's order. A player reply passes when
+   its id was sent. An NPC child ends the list, so it passes only when the button was sent and every other sent id has passed
+   before it. passed = one bit per sent id, all 0 before a listing's first child. */
+inline bool TalkForcedReply(const std::vector<std::string>& sent, const std::string& curId, const char* id, int idLen, int npcChild,
+                            unsigned int (&passed)[kTalkPassedWords])
+{
+    if (!TalkReplySent(sent, curId, id, idLen, npcChild)) return false;
+    for (size_t k = 0; k < sent.size() && k < (size_t)kTalkMaxReplies; ++k)
+    {
+        const unsigned int bit = 1u << (k % 32);
+        if (npcChild) { if (sent[k] != curId && (passed[k / 32] & bit) == 0) return false; }
+        else if (sent[k].size() == (size_t)idLen && std::memcmp(sent[k].data(), id, (size_t)idLen) == 0) passed[k / 32] |= bit;
+    }
+    return true;
+}
+
+/* The dice of a line: the engine's test throws them for a "chance temporary" (+0x23C) below 99, at every test (decomp_6784a0; the 99 is
+   the constant it compares with). 1 = a reply only the dice and the line's fixed facts decide: no condition of its own (+0x1F8 = 0). */
+inline int TalkDiceRolled(float chance) { return chance < 99.0f ? 1 : 0; }
+inline int TalkDiceReply(float chance, int conds) { return (TalkDiceRolled(chance) && conds == 0) ? 1 : 0; }
+
+/* The first line: what the talker's game knows of one child of the line, and the answer its lister gets for it. */
+struct TalkFirstChild
+{
+    int engine;   /* this game's own test passed it */
+    int sent;     /* TalkReplySent */
+    int npc;      /* an NPC child (the button) */
+    int rolls;    /* TalkDiceRolled */
+    int dice;     /* TalkDiceReply */
+    int answer;   /* out */
+};
+/* The first line's answers. A child passes when this game's own test passed it and it was sent; the dice of a dice reply were thrown by the
+   NPC's game already, so there the sent list alone decides. An NPC child ends the list, so it passes only with no passing
+   player reply after it. When nothing would pass, this game's own answers stand. A child with conditions is never added (both bounty
+   replies are sent before the talker's purse is known, and this game's own conditions pick one). Returns how many answers were
+   changed. */
+inline int TalkFirstList(TalkFirstChild* c, int n)
+{
+    int kept = 0, later = 0, changed = 0;
+    for (int k = n - 1; k >= 0; --k)
+    {
+        c[k].answer = (c[k].sent && (!c[k].npc || !later) && (c[k].dice || c[k].engine != 0)) ? 1 : 0;
+        if (c[k].answer) { ++kept; if (!c[k].npc) later = 1; }
+    }
+    for (int k = 0; k < n; ++k)
+    {
+        if (kept == 0) c[k].answer = c[k].engine ? 1 : 0;
+        if (c[k].answer != (c[k].engine ? 1 : 0)) ++changed;
+    }
+    return changed;
+}
+/* The sent player replies the first line's answers leave out although dice are among their tests: they may be missing for a lost throw. */
+inline int TalkFirstDiceLost(const TalkFirstChild* c, int n)
+{
+    int lost = 0;
+    for (int k = 0; k < n; ++k) if (c[k].sent && !c[k].answer && c[k].rolls && !c[k].npc) ++lost;
+    return lost;
+}
+/* A line's place among the children, -1 none. By the line itself, not by turn: another mod's hook may refuse a child without asking this one. */
+inline int TalkChildIndex(void* const* kids, int n, const void* line)
+{
+    for (int k = 0; k < n; ++k) if (kids[k] == line) return k;
+    return -1;
+}
+/* The first line: how a test of one of the Dialogue's lines is answered while the line said is the PROMPT's. The first test of the
+   reply listing asks every child (Roll). From then on a child's test gets its kept answer, inside the listing and after it: the engine asks
+   the children once more to decide whether the window opens (0x679070). Anything else is tested the usual way. */
+const int kTalkAskUsual = 0, kTalkAskRoll = 1, kTalkAskKept = 2;
+inline int TalkFirstAsk(int inListing, int rolled, int child)
+{
+    if (!rolled) return inListing ? kTalkAskRoll : kTalkAskUsual;
+    return child >= 0 ? kTalkAskKept : kTalkAskUsual;
+}
+
+/* 1 = a Dialogue's window is still to open: its queue of put-off window calls (+0x80, run at its next update, decomp_684600) opens it (2)
+   and does not end or close it after that (1 the conversation's end, 3 the window's close). */
+inline int TalkShowQueued(const int* ops, int n)
+{
+    int show = 0;
+    for (int k = 0; k < n; ++k)
+    {
+        if (ops[k] == 2) show = 1;
+        else if (ops[k] == 1 || ops[k] == 3) show = 0;
+    }
+    return show;
+}
+
+/* 1 = the talker's window may show this list for a follow-up line: not empty, only sent ids, in the sent order. Replies may be missing
+   (another mod's own test said no here): the NPC's game finds a clicked reply by its id, not by its place. */
+inline int TalkListShowable(const std::vector<std::string>& here, const std::vector<std::string>& sent)
+{
+    if (here.empty()) return 0;
+    return (here == sent || TalkIdsSuperset(here, sent)) ? 1 : 0;
+}
+
+/* A log line's replies: `<id>:'<text>' | <id>:'<text>' ..`, the first kTalkLogReplies, then ` | +<n> more`. */
+inline std::string TalkRepliesText(const std::vector<std::string>& ids, const std::vector<std::string>& texts)
+{
+    std::string s;
+    for (size_t k = 0; k < ids.size() && k < (size_t)kTalkLogReplies; ++k)
+        s += (k ? " | " : "") + ids[k] + ":'" + (k < texts.size() ? texts[k].substr(0, 60) : std::string()) + "'";
+    if (ids.size() > (size_t)kTalkLogReplies)
+    {
+        char b[32];
+        std::sprintf(b, " | +%u more", (unsigned int)(ids.size() - (size_t)kTalkLogReplies));
+        s += b;
+    }
+    return s;
+}
+/* The same for ids alone: `<id>,<id>,..`, then `,+<n> more`. */
+inline std::string TalkIdsText(const std::vector<std::string>& ids)
+{
+    std::string s;
+    for (size_t k = 0; k < ids.size() && k < (size_t)kTalkLogReplies; ++k) s += (k ? "," : "") + ids[k];
+    if (ids.size() > (size_t)kTalkLogReplies)
+    {
+        char b[32];
+        std::sprintf(b, ",+%u more", (unsigned int)(ids.size() - (size_t)kTalkLogReplies));
+        s += b;
+    }
+    return s;
+}
+/* The words for a list the message could not carry whole, empty when it did: listed = the engine's list, sent = what went. first = the
+   talk's first line: a line with that many children is listed by the talker's own game (speech.cpp kTkForceKids), so its window may show
+   the replies that were not sent, and a click on one is found by its id; a follow-up line's window shows only what was sent. */
+inline std::string TalkCutText(int sent, int listed, int first)
+{
+    if (listed <= sent) return std::string();
+    char b[160];
+    std::sprintf(b, "%d of %d replies sent - %s", sent, listed,
+                 first ? "the other player's game lists this first line by its own tests" : "the other player's window shows the first ones only");
+    return b;
+}
+
+/* How many sent ids the talker's own list does not hold. */
+inline int TalkIdsMissing(const std::vector<std::string>& here, const std::vector<std::string>& sent)
+{
+    int n = 0;
+    for (size_t k = 0; k < sent.size(); ++k) if (std::find(here.begin(), here.end(), sent[k]) == here.end()) ++n;
+    return n;
+}
+
 /* The talker's purse after its game applies an ACT's actions {types, values} (speech.cpp TkApplyAct): that game refuses the whole
    ACT when the line's TAKE_MONEY (8) total - a hire's price included - is more than its purse (NO_MONEY: unchanged); otherwise
    TAKE_MONEY comes off and GIVE_MONEY (9) goes on. A TAKE_MONEY in a line with a hire (3 / 18) is the hire's price: it comes off
@@ -897,18 +1060,19 @@ const int kTalkDecodeTooShort = 1;  /* fewer than the 13 fixed bytes */
 const int kTalkDecodeBadKind  = 2;  /* kind is not 1..9 */
 const int kTalkDecodeTooLong  = 3;  /* a string's length field is over its cap */
 const int kTalkDecodeTrunc    = 4;  /* the payload ends inside a field */
-const int kTalkDecodeTooMany  = 5;  /* a PROMPT names more than 10 replies; an ACT more than 32 actions / 16 items / 16 relation effects */
+const int kTalkDecodeTooMany  = 5;  /* a PROMPT names more than kTalkMaxReplies replies; an ACT more than 32 actions / 16 items / 16 relation effects */
 const int kTalkDecodeBadValue = 6;  /* T-737: a CURSOR_ASK / CURSOR_ANSWER with askId 0 or no NPC / talker uid, or an answer over 3; a PART without its uids or numbers */
 
 /* T-898: THE TALKER BLOCK's keys - one per-player value the talker's game reads for itself, which the NPC's game answers a
    condition with (speech.cpp kTkS6Rows: one row per condition). A new value is a new key here and a row there. */
 const int kTalkerRank   = 1;    /* the talker's rank in the conversation NPC's faction (Faction +0x78 -> +0x10) - condition 10 */
+const int kTalkerRoom   = 2;    /* how many more characters the talker's player may have: the game's limit less their living ones and the hires under way - condition 0x4D (talktown.h) */
 const int kTalkerKeys   = 8;    /* keys 1..7 kept by this build; 0 unused */
 const int kTalkerAbsent = (int)0x80000000;   /* no value for that key */
 const unsigned int kTalkMaxTalker = 16;   /* entries one block may carry */
 
 /* T-898: a talker-block value after the talker's game applies an ACT - the key's own rule (the rank: TalkRankAfterAct); a key with no
-   rule, or no value (kTalkerAbsent), is returned as it is. */
+   rule (the room: the ACT_RESULT brings it anew), or no value (kTalkerAbsent), is returned as it is. */
 inline int TalkTalkerAfterAct(int key, int v, int purse, const std::vector<int>& types, const std::vector<int>& values)
 {
     if (v == kTalkerAbsent) return v;
@@ -1056,6 +1220,157 @@ inline int TalkHeldRunUnrun(int ran, unsigned int npcActs, int aiRef, int takeOr
     return (ran != 1 && takeOrders == 0 && TalkHoldMayListUnrun(npcActs, aiRef)) ? 1 : 0;
 }
 
+/* THE TELL. On the talker's game (B) the steps of a mirrored conversation do not pass the engine's public functions as they do in single
+   player: a clicked reply becomes an ANSWER, its effects and an END's own window run from a private copy of the line through this mod's
+   own way into the engine, and a line said after the last reply arrives as bubble text only. Other mods that listen to those functions
+   (Dialogue::_doActions, Dialogue::say) would never hear of them. So B calls the function's public entry once for such a line, with the
+   mirrored Dialogue and this game's own line object: other mods see the call, this mod's hook - the last to get it - notes that it came
+   and returns, and nothing of the line runs by the tell itself.
+     - it came (kTalkTellReached): the step then runs as it does without other mods;
+     - it did not come (kTalkTellTaken): another mod took the line over, as it may in single player by not calling on. Then nothing of the
+       line runs here: no effect, no money, no window of the engine's. Its own later call of the function for that line (it held the
+       call back) runs nothing either: the NPC's game was answered TAKEN and has gone on (TalkTakenBook, TalkTellLateRefused).
+   Order: a reply is told while its conversation is open. A closing line is told after the engine's endDialogue, as sayLine does it
+   (Read decomp_682f10: endDialogue, then 682e80: the speech, then the actions), so a window another mod opens at it stays.
+   Limits: an NPC line that has replies is told by its own window (the PROMPT), which comes after its ACT - after its effects here.
+   A mod that takes the same line over on the NPC's game (A) hides it from this mod there: no ACT and no window END names it, so it is
+   not told on B either.
+   The states of a line: none (nothing to tell), waits (the reply was sent, the NPC's game has not said it applied it), then one of the rest. */
+const int kTalkTellNone = 0, kTalkTellWaits = 1, kTalkTellReached = 2, kTalkTellTaken = 3, kTalkTellDropped = 4, kTalkTellFault = 5;
+inline const char* TalkTellName(int s)
+{
+    switch (s)
+    {
+    case kTalkTellWaits:   return "waits";
+    case kTalkTellReached: return "yes";
+    case kTalkTellTaken:   return "NO (another mod took the line over)";
+    case kTalkTellDropped: return "not told";
+    case kTalkTellFault:   return "unknown (the call faulted)";
+    default:               return "not called";
+    }
+}
+
+/* What a tell's call says: ran 1 the call returned, 0 it was not made, -1 it faulted (caught); reached: how often this mod's hook got it.
+   A fault before the hook is not a mod taking the line over: the step runs as without other mods. */
+inline int TalkTellVerdict(int ran, int reached)
+{
+    if (ran == 0) return kTalkTellNone;
+    if (reached > 0) return kTalkTellReached;
+    return ran == 1 ? kTalkTellTaken : kTalkTellFault;
+}
+
+/* 1 = the step's effects and the engine's own window run here. */
+inline int TalkTellRuns(int state) { return state == kTalkTellTaken ? 0 : 1; }
+
+/* 1 = the NPC's game sends an ACT for a line with these parts (the router's split, speech.cpp TalkDeferTargetActs). */
+inline int TalkLineSendsAct(const int* types, int n, int nItems, int nRels)
+{
+    if (nItems > 0 || nRels > 0) return 1;
+    for (int i = 0; i < n; ++i) if (TalkActSide(types[i]) != kTalkSideNpc && !TalkActEndsTalk(types[i])) return 1;
+    return 0;
+}
+
+/* B, a message of the conversation while a reply may wait to be told: kTalkTellWaits = keep waiting, kTalkTellReached = tell it now,
+   kTalkTellDropped = it is never told. The message is the NPC's game's word on the reply:
+     - ACT of the reply itself: applied there; told when every check of this game passed (checksOk: the line, the purse), else refused.
+     - ACT of another line, or the next PROMPT: the reply was applied before it. A reply that has an ACT of its own (sendsAct) gets here
+       only when that ACT never came: refused.
+     - END ANSWERED: applied, and the conversation ended in it. END ENGINE: only when it names a line or a window - an END ENGINE that
+       names nothing is the NPC attacked, gone or a refused line, and the answer may never have been applied. A reply with an ACT of its
+       own is never told by an END: that ACT was refused or never sent. Every other END: not applied. */
+inline int TalkTellReplyStep(int state, int kind, int namesReply, int sendsAct, int checksOk, int endReason, int endNames)
+{
+    if (state != kTalkTellWaits) return state;
+    if (kind == kTalkAct && namesReply) return checksOk ? kTalkTellReached : kTalkTellDropped;
+    if (kind == kTalkAct || kind == kTalkPrompt) return sendsAct ? kTalkTellDropped : kTalkTellReached;
+    if (kind != kTalkEnd) return state;
+    if (sendsAct) return kTalkTellDropped;
+    if (endReason == kTalkEndAnswered) return kTalkTellReached;
+    return (endReason == kTalkEndEngine && endNames) ? kTalkTellReached : kTalkTellDropped;
+}
+
+/* B, which line an ACT or an END is about. A shown line passed the public entries when this game's window said it; a closing line (the
+   conversation ends with it, no window ever shows it) is told once, by whichever message names it first. */
+const int kTalkTellLineNone = 0, kTalkTellLineReply = 1, kTalkTellLineTold = 2, kTalkTellLineShown = 3, kTalkTellLineClosing = 4;
+inline int TalkTellLineOf(int hasLine, int isReply, int toldBefore, int isShown, int closes)
+{
+    if (!hasLine) return kTalkTellLineNone;
+    if (isReply) return kTalkTellLineReply;
+    if (toldBefore) return kTalkTellLineTold;
+    if (isShown) return kTalkTellLineShown;
+    return closes ? kTalkTellLineClosing : kTalkTellLineNone;
+}
+/* the END's line is a closing one only when the NPC's game ran it: END ANSWERED / ENGINE */
+inline int TalkTellEndCloses(int endReason) { return (endReason == kTalkEndAnswered || endReason == kTalkEndEngine) ? 1 : 0; }
+
+/* B, the selling guard, asked before a line with 41 SELL SLAVES is told: 1 = it is not told. notOwnNear = the squad members near the slaver
+   that are not this game's own (-1 the squad does not read). The engine sells every ticked row, so the whole window is refused then
+   (TalkSellWindowOk), and another mod's window for the line must not be the way round it. */
+inline int TalkTellSellHeld(int hasSell, int notOwnNear) { return (hasSell && !TalkSellWindowOk(notOwnNear)) ? 1 : 0; }
+
+/* B, an ACT's last checks, asked before its line is told and again after: another mod's code ran in between and may have moved the
+   money, the carried person or the conversation. live: the conversation is still the same one, open, with the same two characters;
+   takes: the line hands a carried person over, carryOk: ours still carries that very person. kTalkActApplied = go on. */
+inline int TalkActGate(int taken, int live, int takes, int carryOk, int purseReads, int take, int money)
+{
+    if (taken) return kTalkActTaken;
+    if (!live) return kTalkActNoConv;
+    if (takes && !carryOk) return kTalkActNoCarry;
+    if (!purseReads) return kTalkActNotHere;
+    return take > money ? kTalkActNoMoney : kTalkActApplied;
+}
+
+/* B, the lines another mod took over, each until the line is told or shown again or its Dialogue starts another conversation. The end of
+   its own conversation does not drop it: a window line's conversation ends right at the tell, and the held-back call comes after that.
+   Written on the main thread only, read on any (the line is written last, cleared first). The oldest row gives way. */
+const int kTalkTakenRows = 16;
+struct TalkTakenRow { const void* volatile dlg; const void* volatile line; volatile unsigned int npcUid; volatile unsigned int convId; volatile long calls; };
+struct TalkTakenBook
+{
+    TalkTakenRow r[kTalkTakenRows];
+    volatile int used;   /* rows with a line: 0 = nothing to look for */
+    int next;
+    TalkTakenBook() : used(0), next(0)
+    {
+        for (int i = 0; i < kTalkTakenRows; ++i) { r[i].line = 0; r[i].dlg = 0; r[i].npcUid = 0; r[i].convId = 0; r[i].calls = 0; }
+    }
+    int Find(const void* dlg, const void* line) const
+    {
+        if (used == 0 || dlg == 0 || line == 0) return -1;
+        for (int i = 0; i < kTalkTakenRows; ++i) if (r[i].line == line && r[i].dlg == dlg) return i;
+        return -1;
+    }
+    void Drop(int i) { if (r[i].line != 0) { r[i].line = 0; --used; } }
+    void Forget(const void* dlg, const void* line)   /* line 0: every line of dlg */
+    {
+        for (int i = 0; i < kTalkTakenRows; ++i) if (r[i].line != 0 && r[i].dlg == dlg && (line == 0 || r[i].line == line)) Drop(i);
+    }
+    int Remember(const void* dlg, const void* line, unsigned int npcUid, unsigned int convId)
+    {
+        if (dlg == 0 || line == 0) return -1;
+        Forget(dlg, line);
+        const int i = next;
+        next = (next + 1) % kTalkTakenRows;
+        Drop(i);
+        r[i].dlg = dlg; r[i].npcUid = npcUid; r[i].convId = convId; r[i].calls = 0;
+        r[i].line = line;
+        ++used;
+        return i;
+    }
+};
+
+/* 1 = a call of the public function is another mod's late one and nothing of it runs. known: the book has this Dialogue and line; showing:
+   this mod shows the line right now; speakerUid / speakerMine: who speaks in that Dialogue at the call - a character this game has come
+   to run itself, or another one, says its lines as ever. */
+inline int TalkTellLateRefused(int known, int showing, unsigned int npcUid, unsigned int speakerUid, int speakerMine)
+{
+    return (known && !showing && npcUid != 0 && speakerUid == npcUid && !speakerMine) ? 1 : 0;
+}
+
+/* A, an ACT_RESULT: 1 = the conversation goes on after it (no refusal). TAKEN: the held NPC-side part does not run and the line ends
+   nothing - in single player the engine never got it either; an end the engine itself had made waiting runs. */
+inline int TalkActGoesOn(int result) { return (result == kTalkActApplied || result == kTalkActTaken) ? 1 : 0; }
+
 /* P26 stage 5: an ACT_RESULT's result as the log shows it */
 inline const char* TalkActResultName(int r)
 {
@@ -1073,6 +1388,7 @@ inline const char* TalkActResultName(int r)
     case kTalkActHireNotAsked: return "HIRE_NOT_ASKED";
     case kTalkActNoCarry:      return "NO_CARRY";
     case kTalkActOwnRan:       return "OWN_RAN";
+    case kTalkActTaken:        return "TAKEN";
     default:                   return "?";
     }
 }
@@ -1112,7 +1428,7 @@ inline void TalkPutTalker(std::vector<char>* b, const TalkMsg& m)
         if (m.talker[k] != kTalkerAbsent) { TalkPut8(b, (unsigned int)k); TalkPut32(b, (unsigned int)m.talker[k]); }
 }
 
-/* false (and nothing appended) when the kind is unknown, a string is over its cap, a PROMPT has more than 10 replies, or its
+/* false (and nothing appended) when the kind is unknown, a string is over its cap, a PROMPT has more than kTalkMaxReplies replies, or its
    id and text lists differ in length. */
 inline bool EncodeTalk(std::vector<char>* out, const TalkMsg& m)
 {
@@ -1408,7 +1724,7 @@ inline int DecodeTalk(const char* p, size_t n, TalkMsg* m)
 
 /* THE talkprompt LEVER (TEST-ONLY, speech.cpp): the argument shapes. */
 const int kTalkLeverStart  = 0;   /* talkprompt [npcUid|near|name:<Name>[#k]] [targetUid|near] [lineSid|auto] (name: TalkPromptNameForm) */
-const int kTalkLeverAnswer = 1;   /* talkprompt answer <0..9> */
+const int kTalkLeverAnswer = 1;   /* talkprompt answer <0..127> */
 const int kTalkLeverClose  = 2;   /* talkprompt close */
 const int kTalkLeverAnswerAct = 3;   /* talkprompt answer act <type 0..255>: *index carries the dialogue action type */
 const int kTalkLeverJoinAct = 4;   /* talkprompt joinact <type 0..255>: *index carries the dialogue action type */
@@ -1485,9 +1801,16 @@ inline int TalkPromptParse(const std::string& arg, int* mode, unsigned int* npcU
     }
     if (!tok.empty() && tok[0] == "answer")
     {
-        if (tok.size() != 2 || tok[1].size() != 1 || tok[1][0] < '0' || tok[1][0] > '9') return 0;
+        if (tok.size() != 2 || tok[1].empty() || tok[1].size() > 3) return 0;
+        int v = 0;
+        for (size_t k = 0; k < tok[1].size(); ++k)
+        {
+            if (tok[1][k] < '0' || tok[1][k] > '9') return 0;
+            v = v * 10 + (tok[1][k] - '0');
+        }
+        if (v >= (int)kTalkMaxReplies) return 0;
         *mode = kTalkLeverAnswer;
-        *index = tok[1][0] - '0';
+        *index = v;
         return 1;
     }
     if (!tok.empty() && tok[0] == "close")

@@ -21,6 +21,8 @@
 //    here refuses on an unknown uid rather than assuming a counterpart exists.
 
 #include "replicate.h"
+#include "housein.h"   /* the [HOUSEIN] lines */
+#include "wayout.h"    /* WayOutHeldNow */
 #include "addresses.h"   /* P8h: kXxxRva below is filled from the address table, not hard-coded */
 #include "worldsync.h"   // H030: AnnouncedToPeer
 #include "playerfaction.h"   // E25: PeerFaction - whose copies are the OTHER PLAYER's own characters
@@ -6680,6 +6682,7 @@ static std::string StuckReportPart()
 {
     std::string t = " stuck[checks,lines,capped,boxOnly,freed,attached,noList]=" + N2(g_stuckChecks) + "," + N2(g_stuckLines);
     t += "," + N2(g_stuckCapped) + "," + N2(g_stuckBoxOnly) + "," + N2(g_stuckFreed) + "," + N2(g_stuckAttached) + "," + N2(g_stuckNoList);
+    t += " " + HouseInCounts();
     return t;
 }
 static void StuckWatch(unsigned int uid, ::Character* c)
@@ -6722,6 +6725,10 @@ static void StuckWatch(unsigned int uid, ::Character* c)
     else if (d == swreportlog::kStuckLogBoxOnly) { ++g_stuckBoxOnly; RateLogOut(kLogGateRecord, line); }   /* review fold 2: recorded, not written */
     else { ++g_stuckCapped; RateLogOut(kLogGateRecord, line); }
 }
+
+static void HouseInSoonFrame();
+void HouseInOrderGiven();
+static void HouseInWatch(unsigned int uid, ::Character* c);   // the [HOUSEIN] lines, defined behind IkHandBuilding
 
 void ApplyRemoteIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority, const aiplan::Plan* plan, unsigned int giver)
 {
@@ -6841,6 +6848,7 @@ bool InjectOrder(::Character* puppet, int taskType, ::Character* subject, const 
     hand none;   // an EMPTY handle for subject-less orders (Move order) - the M2b TASK path's own convention
     const hand& target = PlausibleObj(subject) ? subject->getHandle() : none;
     orders->issueOrder((TaskType)taskType, target, loc, true, false);
+    if (taskType == housein::kMoveTask) HouseInOrderGiven();
     PulseCharacterQuiet(puppet);   // exactly one decision pass, then gated again
     return true;
 }
@@ -7297,6 +7305,7 @@ void ReplicateTick()
     DrainOffThreadDespawns();   // T-304 (2): this game's off-thread destroys are announced here, before the reclaim frees their rows
     RehandleTick();   // copies whose engine handle changed: refused rows finished and booked lost, missed owner deaths applied
     if ((g_tick % 30) == 0) MirrorReclaimDestroyed();
+    HouseInSoonFrame();
 
     // T-573: this frame's stopped state, read live from the engine (its pause flag or a zero speed multiplier - the P039
     // rule); while stopped no copy is judged, placed or driven (copyjudge.h).
@@ -7388,6 +7397,7 @@ void ReplicateTick()
         if (!MirrorSlot(i, &uid, &c)) continue;
         if (!net::IsUidMine(uid)) continue;      // commitment 3: never stream what we do not own
         if (fullPass) StuckWatch(uid, c);       // T-1633 (a): the [STUCK] line - this game's own player characters, announced or not
+        if (fullPass) HouseInWatch(uid, c);
         if (!AnnouncedToPeer(uid)) continue;    // H030: never announced into the peer's world (M-A step 2) - nothing there to drive
         const bool moving = i < kMaxSentSamples && g_lastSent[i].uid == uid && g_lastSent[i].sampleVerdict == followplay::kSampleMoving;
         const bool stopOwed = !fullPass && !moving && i < kMaxSentSamples && FollowOwnArmed(uid);
@@ -8204,6 +8214,55 @@ static int IkHandBuilding(void* ch, void** bldOut)
         return kIkInBld;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return kIkWhereFault; }
+}
+/* THE [HOUSEIN] LINES (housein.cpp; the rules are common/housein.h): one look at a character this game holds - only a player character of
+   this game's own faction - on the 12-frame send pass, and in the three frames after a Move order was given, so that an order the engine
+   drops at once is seen too. The running order is the first of its order list; its place is the task's own, or the movement's goal when
+   the task has none. Reads only. MAIN THREAD. */
+static int g_houseInSoon = 0;
+void HouseInOrderGiven() { g_houseInSoon = 3; }   // MAIN THREAD: the player's order hook (build.cpp detour_order) and InjectOrder
+static void HouseInWatch(unsigned int uid, ::Character* c)
+{
+    if (uid == 0 || !PlausibleObj(c) || IsRetiredObject(c) || FollowOwnPlayerPod(c) != 1) return;
+    housein::Look l;
+    std::memset(&l, 0, sizeof l);
+    Ogre::Vector3 pos;
+    const char* const ts = PlanOrdersOf(c);
+    if (ts == 0 || !SafeReadPosition(c, &pos)) return;
+    l.now = (unsigned int)::GetTickCount();
+    l.pos[0] = pos.x; l.pos[1] = pos.y; l.pos[2] = pos.z;
+    l.stopped = g_simHeld ? 1 : 0;
+    PlanRaw first;
+    std::memset(&first, 0, sizeof first);
+    int seen = 0;
+    const int got = PlanQueueRaw(ts, &first, 1, &seen);
+    l.order = got < 0 ? housein::kOrderUnread : (got == 0 ? housein::kOrderNone : (first.type == housein::kMoveTask ? housein::kOrderMove : housein::kOrderOther));
+    CharMovement* const mv = c->movement;
+    if (l.order == housein::kOrderMove)
+    {
+        if (first.x == 0.0f && first.y == 0.0f && first.z == 0.0f && !(PlausibleObj(mv) && ReadDestination(mv, &first.x, &first.y, &first.z))) l.order = housein::kOrderUnread;
+        l.goal[0] = first.x; l.goal[1] = first.y; l.goal[2] = first.z;
+    }
+    l.unfit = WayOutHeldNow(c) != 0 ? 1 : 0;
+    int state = 0, status = 0;
+    float apos[3];
+    l.landed = (ReadWalkEnd(c, &state, &status, l.end, apos) == 1 && state == followplay::kWalkStateLanded && status == followplay::kWalkStatusLanded) ? 1 : 0;
+    void* building = 0;
+    const int where = IkHandBuilding(c, &building);
+    HouseInLook(uid, c, &l, where == kIkInBld ? building : 0, where != kIkWhereFault ? 1 : 0, PlausibleObj(mv) ? SafePathFailed(mv) : -1);
+}
+
+static void HouseInSoonFrame()   /* every frame: the looks after a Move order */
+{
+    if (g_houseInSoon <= 0) return;
+    --g_houseInSoon;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int uid = 0;
+        Character* c = 0;
+        if (MirrorSlot(i, &uid, &c) && net::IsUidMine(uid)) HouseInWatch(uid, c);
+    }
 }
 /* P25 fold 2: the second half - the engine's own skip test (vt+0x330) and the inside at +0x1F0. kIkInBld fills *inOut. */
 static int IkBuildingInterior(void* bld, void** inOut)

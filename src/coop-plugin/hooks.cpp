@@ -74,9 +74,9 @@ namespace coop
         }
         /* T-1447 (F1476 design A): a row where the gate accepted ANOTHER MOD'S jump.
            The live bytes are read again first: the jump still there and the rest unchanged, or the hook is refused. Then
-           our MinHook hooks on top as usual - it copies the leading E9 into our trampoline as an absolute jump to its real
-           target (third_party/minhook/src/trampoline.c:200-229), so the call runs our detour -> our trampoline -> the other
-           mod's relay -> its detour -> the game.
+           our MinHook hooks on top as usual, and the call runs our detour -> our trampoline -> the other mod's code -> the game. The
+           trampoline is MinHook's copy of the other mod's jump, or a whole jump of our own where that copy would keep reading the
+           function's bytes (AddrChainedWayOn below; the forms: src/common/addrhooked.h AddrChange).
            A "hooks, may chain" row is any row at a game function's start (src/common/addrhooked.h AddrForeignVerdict).
            NEVER UNHOOK such a hook (and this mod unhooks nothing - no MH_DisableHook / MH_RemoveHook / MH_Uninitialize
            outside the library): multihook's disable reads the E9 at the target and, when its relay is not ours, treats the
@@ -115,6 +115,8 @@ namespace coop
             LogFailure("create", status, target);
             return FAIL;
         }
+        void* const way = AddrChainedWayOn((unsigned long long)(uintptr_t)target);
+        if (way != 0 && original != 0) *original = way;   /* before the hook is on: nobody calls through it yet */
         status = MH_EnableHookEx(ident, target);
         if (status != MH_OK)
         {
@@ -123,7 +125,7 @@ namespace coop
             return FAIL;
         }
         ::InterlockedIncrement(&g_installed);
-        AddrChainedHooked((unsigned long long)(uintptr_t)target);   /* T-1447: a chained row now carries OUR jump - a later AddHook there re-checks against it */
+        AddrChainedHooked((unsigned long long)(uintptr_t)target);   /* a chained row now carries OUR jump: a later AddHook there re-checks against it, and AddrHookWatch looks whether it stays */
         return SUCCESS;
     }
 

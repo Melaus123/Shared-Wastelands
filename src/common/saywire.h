@@ -531,6 +531,40 @@ inline int TalkTestDialogueParse(const std::string& arg, std::string* sid, unsig
     return 1;
 }
 
+/* TEST-ONLY `talktest cond <npcUid> <targetUid>` - arg is the whole talktest argument; each a uid (non-zero) or one word made:<label>,
+   name:<Name> or spawned:<Template> (then its word is kept for items.cpp LeverNameUid and its uid is 0). 1 parsed, 0 malformed
+   (outputs 0 and empty). */
+inline int TalkTestCondParse(const std::string& arg, unsigned int* uids, std::string* words)
+{
+    uids[0] = uids[1] = 0; words[0].clear(); words[1].clear();
+    std::string tok[4];
+    if (TalkSplit(arg, tok, 4) != 3 || tok[0] != "cond") return 0;
+    unsigned int u[2] = { 0, 0 };
+    std::string w[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        const std::string& t = tok[i + 1];
+        unsigned long long v = 0;
+        if (TalkParseNumber(t, &v)) { if (v == 0 || v > 0xFFFFFFFFull) return 0; u[i] = (unsigned int)v; }
+        else if ((t.compare(0, 5, "made:") == 0 && t.size() > 5) || (t.compare(0, 5, "name:") == 0 && t.size() > 5) || (t.compare(0, 8, "spawned:") == 0 && t.size() > 8)) w[i] = t;
+        else return 0;
+    }
+    for (int i = 0; i < 2; ++i) { uids[i] = u[i]; words[i] = w[i]; }
+    return 1;
+}
+/* TEST-ONLY `talktest room <0..10000 | off>` - *n = the number, -1 for off. 1 parsed, 0 malformed (*n = -1). */
+inline int TalkTestRoomParse(const std::string& arg, int* n)
+{
+    *n = -1;
+    std::string tok[3];
+    unsigned long long v = 0;
+    if (TalkSplit(arg, tok, 3) != 2 || tok[0] != "room") return 0;
+    if (tok[1] == "off") return 1;
+    if (!TalkParseNumber(tok[1], &v) || v > 10000) return 0;
+    *n = (int)v;
+    return 1;
+}
+
 const int kLeverBountyMaxAmount = 1000000;
 /* `crimetest bountyset <personName> <lawNpcName> <amount>` - arg is what follows `bountyset`: two name tokens, then the amount
    1..kLeverBountyMaxAmount (decimal or 0x hex). 1 parsed, 0 malformed. */

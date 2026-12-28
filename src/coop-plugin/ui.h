@@ -13,6 +13,9 @@ namespace coop {
 // one lookup by exact name and nothing else once the button exists. Never call it from any other
 // thread - MyGUI is not thread-safe and the title pump is the menu-time main thread (P005).
 void UiTitleTick();
+/* TITLE PUMP, before the links are opened: when a hook of this mod on top of another mod's jump was erased (addresses.h AddrHookWatch),
+   MULTIPLAYER ends for this run: what is hosted, joined or prepared is left, the panel closes and the button is greyed, as on a refused game. */
+void UiHookLostTick();
 // T-220: the live TitleScreen, noted by detour_titleUpdate each title frame BEFORE the command channel runs - the TEST-ONLY
 // `uiclick escape` makes the engine's ESC-arm call (TitleScreen::closeTheOtherBits) with it. Title pump only.
 void UiTitleScreenNote(void* title);

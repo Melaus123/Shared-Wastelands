@@ -40,6 +40,7 @@
 #include "addresses.h" /* crash2: AddrReg (the createBody guard's row) */
 #include "store.h"     /* crash2: StoreMainThreadId (the createBody guard skips on the main thread only) */
 #include "../common/blindlines.h"   /* which events get a line (log only) */
+#include "../common/bodymatch.h"  /* does the body drawn fit the race and sex on record (log only) */
 #include "../common/copybody.h"   /* crash2: the pure skip rule */
 #include "../common/firsthold.h"  /* T-1449 attempt 2: the first-build hold's book */
 #include "../common/humantest.h"  /* T-293: the human class rule */
@@ -102,6 +103,7 @@ void CharParityKitDropped(unsigned int uid, int busy);   /* T-1463 (items.cpp, d
 void CharParityKitApplied(unsigned int uid, int ok);     /* T-1463 (items.cpp, declared in items.h) */
 void ItemLookNoteRebuild(void* app, unsigned int uid, const char* cls, long long msSinceFirstBuild, int sexRace);   /* T-1449 attempt 2 diagnostic (items.cpp, declared in items.h) */
 int ItemAttHeldPod(void* app, int* withModel, int* withCloth);   /* T-1449 attempt 3 (items.cpp, declared in items.h) */
+int ObjRecordNamePod(const void* obj, char* out, int cap);   /* an object's record name (items.cpp, declared in items.h) */
 
 namespace {
 
@@ -1183,6 +1185,17 @@ static bool FirstPreBuildNow(unsigned int uid, ::Character* c)
     return false;
 }
 
+// The body check (log only), defined below.
+static void BodyMatchAsk(unsigned int uid);
+static void BodyMatchMade(unsigned int uid);
+static void BodyMatchForget(unsigned int uid);
+static void BodyMatchForgetAll();
+static void BodyMatchLookSeen(unsigned int uid, const RecordCopy& rec);
+static void BodyMatchLookOn(unsigned int uid, ::Character* c, const RecordCopy& rec, bool built);
+static void BodyMatchLookSent(unsigned int uid, ::Character* c, const RecordCopy& rec);
+static void BodyMatchTick();
+static std::map<unsigned int, DWORD> g_bmAsked;   // uid -> when asked: waits for its body to stand
+
 // MAIN THREAD. T-293 fold 2 (F3-b): the copy is gone - its guard marks go with it.
 static void CopyBodyForgetUid(unsigned int uid)
 {
@@ -1192,6 +1205,7 @@ static void CopyBodyForgetUid(unsigned int uid)
     CopyBodyHeldRemove(uid);
     FirstHoldForget(uid);   // T-1449 attempt 2: the first-build mark goes with the copy
     g_fhBuilt.erase(uid);   // T-1449 attempt 2 diagnostic: its first-build note too
+    BodyMatchForget(uid);
 }
 
 /* LOG ONLY, MAIN THREAD: the copies whose body was rebuilt while they lay knocked out - uid -> when. AppearanceTick looks at each for
@@ -1208,6 +1222,7 @@ static void CopyBodyForgetAll()
     g_copyBodyModQueued.clear();   // the mod's queued-rebuild marks describe the old world's bodies
     FirstHoldForgetAll();   // T-1449 attempt 2: the first-build marks describe the old world's copies
     g_fhBuilt.clear();      // T-1449 attempt 2 diagnostic: and its first-build notes
+    BodyMatchForgetAll();
     g_koRebuilt.clear();
     for (int i = 0; i < kCopyBodyHeldSlots; ++i) ::InterlockedExchange(&g_copyBodyHeldUid[i], 0);
 }
@@ -1580,6 +1595,7 @@ static bool AnimalBodyMustWait(void* app, int human)
             firsthold::SinceBuilt(g_fhBuilt, r.uid, now, &sinceFirst, &sexRace);
             ItemLookNoteRebuild(app, r.uid, cls, sinceFirst, sexRace);
         }
+        if (human != 0) BodyMatchAsk(r.uid);   // LOG ONLY: the body this call starts is read once it stands
         if (modMarked) g_copyBodyModQueued.erase(mk);   // the rebuild the mod queued runs now
         if (!inEpisode)
         {
@@ -2120,6 +2136,7 @@ void QueueRemoteRecord(unsigned int uid, const RecordCopy& rec)
 {
     g_pendingRemote[uid] = rec;
     ++g_c.queued;
+    BodyMatchLookSeen(uid, rec);
 }
 
 // T-1449 attempt 2. OWNER: the games that made a copy of uid from its SPAWN hold its first build for the look and kit - when the look
@@ -2165,6 +2182,7 @@ void FirstBuildHoldBegin(unsigned int uid, ::Character* c)
     if (m == 0 || ::GetCurrentThreadId() != (DWORD)m) { ++g_fhOffMain; return; }
     if (uid == 0 || c == 0 || net::IsUidMine(uid)) return;
     CopyBodyWorldCheck();   // first, so a mark placed early in a new world is not wiped by the guard's first check of that world
+    BodyMatchMade(uid);
     int e = 0, e2 = 0, cr = 0;
     if (PreBuildPod(c, &e, &e2, &cr) != 1 || e != 0 || e2 != 0 || cr != 0)
     {
@@ -2910,6 +2928,7 @@ static bool SendOwnLook(unsigned int uid, const RecordCopy& rec, int cause)
     ::Character* c = FindSpawned(uid);
     if (c != 0 && P10PlayerPod(c) == 1) g_lookSentPrint[uid] = LookPrintOf(rec);   // the book holds player characters only
     else g_lookSentPrint.erase(uid);
+    if (c != 0 && P10PlayerPod(c) == 1) BodyMatchLookSent(uid, c, rec);
     if (cause >= 0 && cause < cooplookchg::kCauseCount) ++g_lookSendBy[cause];
     return true;
 }
@@ -3062,18 +3081,77 @@ std::string LookTestLever(unsigned int uid, bool restore, bool quiet)
     return std::string((sent || quiet) ? "ok " : "error ") + verb + " " + line;
 }
 
+#ifdef SW_DEV_BUILD
+static std::string DrawnBodyMesh(void* app);   // the body check's reading, below
+// The mesh drawn as c's body now, asked of its entity (AppearanceString's body= is the look's own choice of file). 'none' = no entity.
+static std::string DrawnBodyWords(::Character* c)
+{
+    void* app = GetAppearance(c);
+    if (app == 0) return "UNREADABLE";
+    if (*(void**)((char*)app + kAppearanceEntOff) == 0) return "none";
+    const std::string name = DrawnBodyMesh(app);
+    return name.empty() ? std::string("UNREADABLE") : name;
+}
+#endif
+
+// The words of one `looktest show` line: the character's look as this game shows it, read now.
+static std::string LookTestShowWords(unsigned int uid, ::Character* c)
+{
+    RecordCopy rec;
+    const std::string keys = CaptureAppearanceRecord(c, &rec) ? LookTestKeysLine(rec) : std::string(" leverKeys=UNREADABLE");
+    return "uid=" + S((long long)uid) + " mine=" + S((long long)(net::IsUidMine(uid) ? 1 : 0)) + " "
+        + AppearanceString(c) + keys + " down=" + S((long long)CopyDownedPod(c));
+}
+
 // looktest show <uid> - the same lever's read half, on any game: the character's look as this game shows it, read now.
 std::string LookTestShow(unsigned int uid)
 {
     ::Character* c = FindSpawned(uid);
     if (c == 0) return "error looktest show: no character with uid " + S((long long)uid) + " on this game";
-    RecordCopy rec;
-    const std::string keys = CaptureAppearanceRecord(c, &rec) ? LookTestKeysLine(rec) : std::string(" leverKeys=UNREADABLE");
-    const std::string line = "uid=" + S((long long)uid) + " mine=" + S((long long)(net::IsUidMine(uid) ? 1 : 0)) + " "
-        + AppearanceString(c) + keys + " down=" + S((long long)CopyDownedPod(c));
+    const std::string line = LookTestShowWords(uid, c);
     DebugLog("[LOOK] looktest show " + line);
     return "ok looktest show " + line;
 }
+
+#ifdef SW_DEV_BUILD
+// looktest show near <radius> - the same read for every character with a uid within <radius> world units (horizontal) of the watched
+// character, or of this game's first own living one: one looktest show line each, nearest first, its shown name, its template's name and the mesh drawn
+// at the end, and a closing line with the number shown and the number past the cap. Reads only.
+std::string LookTestShowNear(float radius)
+{
+    static const size_t kShowMax = 24;
+    if (!(radius >= 1.0f && radius <= 5000.0f)) return "error looktest show near: the radius must be 1..5000";
+    ::Character* anchor = SpawnFirstPlayerCharacter();
+    Ogre::Vector3 at;
+    if (anchor == 0 || !SafeReadPosition(anchor, &at)) return "error looktest show near: no own character with a readable position";
+    std::multimap<float, unsigned int> near_;   // squared distance -> uid
+    long long unread = 0;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0; float d = 0.0f;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || c == 0) continue;
+        if (!P10DistSq(c, at, &d)) { ++unread; continue; }
+        if (d <= radius * radius) near_.insert(std::make_pair(d, u));
+    }
+    size_t shown = 0;
+    for (std::multimap<float, unsigned int>::const_iterator it = near_.begin(); it != near_.end() && shown < kShowMax; ++it)
+    {
+        ::Character* c = FindSpawned(it->second);
+        if (c == 0) continue;
+        std::string name;
+        if (!NameOf(c, &name)) name = "?";
+        char tmpl[128];
+        if (ObjRecordNamePod(c, tmpl, (int)sizeof tmpl) != 1) { tmpl[0] = '?'; tmpl[1] = 0; }
+        DebugLog("[LOOK] looktest show " + LookTestShowWords(it->second, c) + " name='" + name + "' template='" + tmpl + "' drawn='" + DrawnBodyWords(c) + "'");
+        ++shown;
+    }
+    const std::string sum = "looktest near " + P10F(radius) + ": " + S((long long)shown) + " shown, " + S((long long)(near_.size() - shown)) + " left out"
+        + (unread != 0 ? " (" + S(unread) + " more on this game with no readable position)" : std::string());
+    DebugLog("[LOOK] " + sum);
+    return "ok " + sum;
+}
+#endif
 
 static void LookTestTick()
 {
@@ -3377,6 +3455,7 @@ void AppearanceTick()
     P10LeverTick();   // P10 TEST-ONLY lever: returns at once unless `bodydown` armed it
     CopyBodyWorldCheck();   // T-293 fold 2 (F3-b): a world load clears the createBody guard's maps
     KoRebuildTick();   // LOG ONLY: returns at once unless a knocked-out copy's body was just rebuilt
+    if (!g_bmAsked.empty()) BodyMatchTick();   // LOG ONLY: the bodies built or rebuilt since are read once they stand
     KoSelfTick();     // P11 fold 1 TEST-ONLY lever: returns at once unless a `koself` call is being checked
     LookTestTick();   // TEST-ONLY lever: returns at once unless a `looktest` own apply waits
     OwnLookTick();    // T-556: returns at once unless a brought-back character's record waits for its body
@@ -3477,6 +3556,7 @@ void AppearanceTick()
                 const bool okPre = ApplyAppearanceRecord(c, it->second, false);
                 if (okPre) { ++g_c.applied; g_appearanceDone[uid] = true; g_copyLookApplied[uid] = true; }
                 else ++g_c.applyFailed;
+                if (okPre) BodyMatchLookOn(uid, c, it->second, false);
                 coop::SpawnDeathNoteLookApplied(uid, okPre);
                 if (okPre && sexRaceRoad == firsthold::kSexRaceBefore)
                 {
@@ -3581,6 +3661,7 @@ void AppearanceTick()
             CopyBodyNoteModApply(uid, c);   // held as a copy's even if the uid becomes this game's own first
             if (ok) { ++g_c.applied; g_appearanceDone[uid] = true; g_copyLookApplied[uid] = true; }
             else    ++g_c.applyFailed;
+            if (ok) BodyMatchLookOn(uid, c, it->second, true);
             // T-1556: a later look for a copy that already took one (its owner changed it after its first send) goes on here, in
             // place; one that changes the copy's sex or race re-attaches its items once its rebuild has run (LookChangeReattachTick)
             if (ok && !lookFirst) ++g_lookLaterApplies;
@@ -4002,6 +4083,269 @@ static long long DownedWaitOwnerKoNow(const std::map<unsigned int, bool>& waitin
     return n;
 }
 
+// THE BODY CHECK (src/common/bodymatch.h; LOG ONLY, both builds, nothing is repaired): is a player's person drawn with the body of the
+// race and sex this game holds for them? Asked (BodyMatchAsk) when the engine's human createBody runs (the first build and every
+// rebuild, whatever queued it), when a look is put on a built copy, and when this game sends an own person's look. The engine builds
+// the body later than each of these (0x538590, a deferred step), so the uid waits in g_bmAsked and is read ONCE, when its body stands
+// built with no rebuild pending; only the uids asked about are looked at, four times a second, and a person who is not a player's
+// leaves at the first look. A copy of another player's person and this game's own people are checked alike.
+// The race and sex on record are followed beside it, from the first look on (bodymatch::RecordStep). MAIN THREAD.
+static ::GameData* GroundRacePod(::Character* c);   // below
+struct BodyMatchRow
+{
+    bool made, look, player;          // made: the copy was seen being made; look: a look came (own: was sent); player: a player's person
+    DWORD madeAt, lookAt;
+    std::string lookRace;             // the race id that look names
+    int lookFemale;
+    bodymatch::SayState say;
+    bodymatch::RecordSeen rec;
+    std::string fellSaid;             // the look race / race held a "not the look's" line was written for
+    BodyMatchRow() : made(false), look(false), player(false), madeAt(0), lookAt(0), lookFemale(-1) {}
+};
+static std::map<unsigned int, BodyMatchRow> g_bmRows;    // a copy a look came for, or an own person whose look was sent or body checked
+static bodymatch::Counts g_bm;
+static unsigned int g_bmLinesWrong = 0, g_bmLinesRighted = 0, g_bmLinesRec = 0, g_bmLinesRecOthers = 0;
+
+static void BodyMatchAsk(unsigned int uid) { if (uid != 0) g_bmAsked[uid] = ::GetTickCount(); }
+
+// A copy was just made from a SPAWN.
+static void BodyMatchMade(unsigned int uid)
+{
+    BodyMatchRow& r = g_bmRows[uid];
+    r.made = true; r.madeAt = ::GetTickCount();
+}
+
+// The copy is gone. A player's person keeps what their last look said, so a look that brings them back as another race or sex is seen.
+static void BodyMatchForget(unsigned int uid)
+{
+    g_bmAsked.erase(uid);
+    std::map<unsigned int, BodyMatchRow>::iterator r = g_bmRows.find(uid);
+    if (r == g_bmRows.end()) return;
+    if (!r->second.player) { g_bmRows.erase(r); return; }
+    r->second.made = false;
+    r->second.say = bodymatch::SayState();
+}
+static void BodyMatchForgetAll() { g_bmRows.clear(); g_bmAsked.clear(); }
+
+// The race a look names, as the engine takes it (0x5378D0): the first entry of its 'race' reference list, "" = none.
+static std::string LookRaceSid(const RecordCopy& rec)
+{
+    std::string str;
+    std::vector<std::string> sids;
+    RecRaceOf(rec, &str, &sids);
+    return sids.empty() ? std::string() : sids[0];
+}
+static void BodyMatchLookSeen(unsigned int uid, const RecordCopy& rec)   // a look came for a copy, or an own one was sent
+{
+    BodyMatchRow& r = g_bmRows[uid];
+    r.look = true; r.lookAt = ::GetTickCount();
+    r.lookRace = LookRaceSid(rec);
+    r.lookFemale = RecFemale(rec) == 1 ? 1 : 0;   // no field: the engine reads it as false
+}
+
+typedef const void* (*OgreEntityMeshFn)(const void*);            // Ogre::Entity::getMesh: the address of the entity's mesh pointer
+typedef const std::string* (*OgreResourceNameFn)(const void*);   // Ogre::Resource::getName: the address of the name
+// The file name of the mesh an Ogre entity draws, into out. SEH, no C++ objects (C2712). 1 = read.
+static int DrawnMeshNamePod(OgreEntityMeshFn meshOf, OgreResourceNameFn nameOf, const void* ent, char* out, int cap)
+{
+    out[0] = 0;
+    __try
+    {
+        const void* const* held = (const void* const*)meshOf(ent);
+        if (held == 0 || !ObjInModule(*held, kOgreModule)) return 0;
+        const std::string* name = nameOf(*held);
+        if (name == 0 || name->size() == 0 || name->size() >= (size_t)cap) return 0;
+        std::memcpy(out, name->c_str(), name->size() + 1);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return 0; }
+}
+// The mesh drawn as this appearance's body now, asked of its entity (+0x100 is the look's own choice of file). "" = none or unreadable.
+static std::string DrawnBodyMesh(void* app)
+{
+    static bool s_tried = false;
+    static OgreEntityMeshFn s_meshOf = 0;
+    static OgreResourceNameFn s_nameOf = 0;
+    if (!s_tried)
+    {
+        s_tried = true;
+        HMODULE h = ::GetModuleHandleA(kOgreModule);
+        if (h != 0)
+        {
+            s_meshOf = (OgreEntityMeshFn)::GetProcAddress(h, "?getMesh@Entity@Ogre@@QEBAAEBV?$SharedPtr@VMesh@Ogre@@@2@XZ");
+            s_nameOf = (OgreResourceNameFn)::GetProcAddress(h,
+                "?getName@Resource@Ogre@@UEBAAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ");
+        }
+        if (s_meshOf == 0 || s_nameOf == 0)
+            DebugLog("[LOOKRES] body check: the engine's mesh name cannot be asked (an export is missing) - every body counts as unknownMesh");
+    }
+    void* ent = *(void**)((char*)app + kAppearanceEntOff);
+    char name[160];
+    if (s_meshOf == 0 || s_nameOf == 0 || !ObjInModule(ent, kOgreModule)) return std::string();
+    return DrawnMeshNamePod(s_meshOf, s_nameOf, ent, name, (int)sizeof name) == 1 ? std::string(name) : std::string();
+}
+
+// One file field of a race record ("male mesh" / "female mesh"), walked, nothing inserted. 1 = read. No C++ object here (C2712).
+static int RaceFilePod(const ::GameData* gd, const char* field, char* out, int cap)
+{
+    out[0] = 0;
+    if (gd == 0) return 0;
+    const size_t len = std::strlen(field);
+    __try
+    {
+        for (GameHashMap<std::string, std::string>::type::const_iterator it = gd->fileFields.begin(); it != gd->fileFields.end(); ++it)
+        {
+            if (it->first.size() != len || std::memcmp(it->first.c_str(), field, len) != 0) continue;
+            if (it->second.size() >= (size_t)cap) return 0;
+            std::memcpy(out, it->second.c_str(), it->second.size() + 1);
+            return 1;
+        }
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return 0; }
+}
+
+static bool BodyMatchPlayers(::Character* c, bool mine) { return (mine ? P10PlayerPod(c) : CopyPlayerSidePod(c)) == 1; }
+
+static void BodyMatchFacts(unsigned int uid, ::Character* c, bool mine, const BodyMatchRow& r, const std::string& raceId, bodymatch::Facts* f)
+{
+    const DWORD now = ::GetTickCount();
+    f->uid = uid;
+    f->own = mine;
+    f->whose = !BodyMatchPlayers(c, mine) ? "not a player's" : (mine ? "this game's own" : "another player's");
+    if (!NameOf(c, &f->name)) f->name = "?";
+    char tmpl[128];
+    f->tmpl = ObjRecordNamePod(c, tmpl, (int)sizeof tmpl) == 1 ? tmpl : "?";
+    f->raceName = GroundRaceName(c);
+    f->raceId = raceId;
+    f->female = AppFemalePod(c);
+    f->madeMs = r.made ? (long long)(DWORD)(now - r.madeAt) : -1;
+    f->lookMs = r.look ? (long long)(DWORD)(now - r.lookAt) : -1;
+    f->lookRace = r.lookRace;
+    f->lookFemale = r.lookFemale;
+    f->lookWaits = !mine && g_pendingRemote.find(uid) != g_pendingRemote.end();
+}
+
+// The race and sex this game holds for uid now, against the last seen: one line when they changed, one when they are not what the look
+// just put on or sent (`look`, 0 = none) names. road = how it came about.
+static void BodyMatchRecord(unsigned int uid, ::Character* c, const RecordCopy* look, const char* road)
+{
+    void* app = GetAppearance(c);
+    char sid[128];
+    if (app == 0 || HumanClassOf(app) != coophuman::kHumanYes || KapiRaceSidOf(c, sid, (int)sizeof sid) != 1) return;
+    const std::string race(sid);
+    const bool mine = net::IsUidMine(uid);
+    BodyMatchRow& r = g_bmRows[uid];
+    r.player = BodyMatchPlayers(c, mine);
+    const std::string wasRace = r.rec.race;
+    const int wasFemale = r.rec.female;
+    const bool changed = bodymatch::RecordStep(&r.rec, race, AppFemalePod(c)) == 1;
+    bool fell = false;
+    std::string lookRace;
+    if (look != 0)
+    {
+        lookRace = LookRaceSid(*look);
+        const std::string key = bodymatch::FellBack(lookRace, race) ? lookRace + "|" + race : std::string();
+        fell = !key.empty() && key != r.fellSaid;
+        r.fellSaid = key;
+    }
+    if (!changed && !fell) return;
+    bodymatch::Facts f;
+    BodyMatchFacts(uid, c, mine, r, race, &f);
+    unsigned int* const lines = r.player ? &g_bmLinesRec : &g_bmLinesRecOthers;
+    const unsigned int cap = r.player ? bodymatch::kLineCap : bodymatch::kLineCapOthers;
+    if (changed)
+    {
+        ++g_bm.recordChanges;
+        if (*lines < cap) { ++*lines; DebugLog(bodymatch::RecordLine(f, wasRace, wasFemale, road, *lines, cap)); }
+    }
+    if (fell)
+    {
+        ++g_bm.fellBack;
+        if (*lines < cap) { ++*lines; DebugLog(bodymatch::FellBackLine(f, lookRace, road, *lines, cap)); }
+    }
+}
+
+// A look was put on a copy. built = the copy had a body (before the first build the createBody call itself asks the check).
+static void BodyMatchLookOn(unsigned int uid, ::Character* c, const RecordCopy& rec, bool built)
+{
+    BodyMatchRecord(uid, c, &rec, "a look that came");
+    if (built) BodyMatchAsk(uid);
+}
+// This game sent an own player character's look.
+static void BodyMatchLookSent(unsigned int uid, ::Character* c, const RecordCopy& rec)
+{
+    BodyMatchLookSeen(uid, rec);
+    BodyMatchRecord(uid, c, &rec, "the look this game sent");
+    BodyMatchAsk(uid);
+}
+
+static void BodyMatchCheck(unsigned int uid, ::Character* c, bool mine)
+{
+    void* app = GetAppearance(c);
+    if (app == 0 || HumanClassOf(app) != coophuman::kHumanYes) return;   // an animal: its bodies are not named by this rule
+    ++g_bm.checked;
+    // a change no look says: a copy only, once its look is on (before that it holds its template's roll). An own person's is judged at
+    // each send of their look - in the character editor every try rebuilds the body, and only what is kept is sent.
+    if (!mine && g_copyLookApplied.find(uid) != g_copyLookApplied.end()) BodyMatchRecord(uid, c, 0, "no look - found at a body check");
+    char sid[128], male[260], female[260];
+    if (KapiRaceSidOf(c, sid, (int)sizeof sid) != 1) sid[0] = 0;
+    const ::GameData* const race = GroundRacePod(c);
+    RaceFilePod(race, "male mesh", male, (int)sizeof male);
+    RaceFilePod(race, "female mesh", female, (int)sizeof female);
+    const std::string drawn = DrawnBodyMesh(app), raceId(sid);
+    const int sex = AppFemalePod(c);
+    int what = 0;
+    const int v = bodymatch::Judge(drawn, raceId, sex, male, female, &what);
+    if (v == bodymatch::kCannotTell) { ++g_bm.unknownMesh; return; }
+    BodyMatchRow& r = g_bmRows[uid];
+    r.player = true;
+    const int say = bodymatch::SayStep(&r.say, v, drawn, raceId, sex);
+    if (say == bodymatch::kSayNothing) return;
+    const bool wrong = (say == bodymatch::kSayWrong);
+    if (wrong) ++g_bm.wrong; else ++g_bm.righted;
+    unsigned int* const lines = wrong ? &g_bmLinesWrong : &g_bmLinesRighted;
+    if (*lines >= (unsigned int)bodymatch::kLineCap) return;
+    ++*lines;
+    bodymatch::Facts f;
+    BodyMatchFacts(uid, c, mine, r, raceId, &f);
+    f.maleFile = male; f.femaleFile = female; f.drawn = drawn;
+    DebugLog(wrong ? bodymatch::WrongLine(f, what, *lines) : bodymatch::RightedLine(f, *lines));
+}
+
+// The uids asked about whose body stands now are read, once each.
+static void BodyMatchTick()
+{
+    static DWORD s_last = 0;
+    const DWORD now = ::GetTickCount();
+    if ((DWORD)(now - s_last) < (DWORD)bodymatch::kLookGapMs) return;
+    s_last = now;
+    std::map<unsigned int, DWORD>::iterator it = g_bmAsked.begin();
+    while (it != g_bmAsked.end())
+    {
+        const unsigned int uid = it->first;
+        ::Character* c = FindSpawned(uid);
+        const bool mine = net::IsUidMine(uid);
+        if (c == 0 || !BodyMatchPlayers(c, mine)) { g_bmAsked.erase(it++); continue; }
+        if (!AppearanceSettled(c) || !CharacterBuilt(c, 0) || CreateBodyPendingPod(c) != 0)
+        {
+            if ((DWORD)(now - it->second) < (DWORD)bodymatch::kGiveUpMs) { ++it; continue; }
+            ++g_bm.gaveUp;   // asked again when its next build runs
+            g_bmAsked.erase(it++);
+            continue;
+        }
+        g_bmAsked.erase(it++);
+        BodyMatchCheck(uid, c, mine);
+    }
+}
+static std::string BodyMatchToken()
+{
+    long wrongNow = 0;
+    for (std::map<unsigned int, BodyMatchRow>::const_iterator it = g_bmRows.begin(); it != g_bmRows.end(); ++it)
+        if (!it->second.say.said.empty()) ++wrongNow;
+    return bodymatch::CountsToken(g_bm, wrongNow, (long)g_bmAsked.size());
+}
+
 void ReportAppearanceCounters()
 {
     SW_DEVLOG("[LOOKRES] REPORT watched=" + S(g_c.watched)
@@ -4114,6 +4458,7 @@ void ReportAppearanceCounters()
         fl += firsthold::SexRaceToken(b);   // T-1449 attempt 3: sex / race looks before the first build
         fl += " lookSexRaceAfterBuild[applies,firstLook,lines]=" + S((long long)g_lookSexAfterBuild) + "," + S((long long)g_lookSexAfterBuildFirst)
             + "," + S((long long)g_lookSexAfterBuildLines);
+        fl += BodyMatchToken();
         DebugLog(fl);
     }
     // PROBE-START: P091 - report line

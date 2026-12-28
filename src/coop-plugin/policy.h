@@ -140,6 +140,9 @@ long long PolicyGroupTownHits(const char** why);
 // StandInSlotAnyPod; the team from this game's copy of the team table, TeamSameAnyThread); -1 for any other faction, this game's
 // own, or while this game's player is in no team. ANY THREAD.
 int PolicyTeammateSlot(void* faction);
+// The slot of another player whose faction `faction` is (their stand-in here, or the coop-p<n> faction a save carries); -1 for any other
+// faction and for this game's own. ANY THREAD.
+int PolicyOtherPlayerSlot(void* faction);
 // T-923 review LOW 6: 1 = notebook slot `slot` (a SHOW row's owner) is this game's player's CURRENT teammate (the team table), 0 = not.
 int PolicyTeammateSlotIsMate(int slot);
 // T-923: this game's current teammates' factions (the cells PolicyTeammateFactions keeps, each checked again with
@@ -208,6 +211,16 @@ int PolicyMoneyFreeBox(void* building, void** fac);   // the building's half of 
 // miner's faction, as single player), 1 = on (normal), -1 = show. One [MINE] claimskip line; returns 1 while the skip acts.
 // Defined in build.cpp. MAIN THREAD.
 int ClaimSkipLever(int set);
+// TEST-ONLY lever campgive (DEV build): 0 = off (the load may give a camp's piece the outpost that covers it, and a piece a player was
+// given stays so), 1 = on (normal), -1 = show. One [CAMP] campgive line; returns 1 while both act. Defined in build.cpp. MAIN THREAD.
+int CampGiveLever(int set);
+// TEST-ONLY lever camplink (DEV build): 1 = on (each area save writes its camp pieces with a town link no game here has, as another
+// game's numbering leaves it; the standing pieces keep theirs), 0 = off (normal), -1 = show. One [CAMP] camplink line, and one per area
+// saved. Defined in camp.cpp. MAIN THREAD.
+int CampLinkLever(int set);
+// TEST-ONLY lever camplist (DEV build): n > 0 = a camp's piece list this game writes is cut at n, and a list of n counts as cut; 0 = off
+// (normal), -1 = show. One [CAMP] camplist line; returns the limit. Defined in camp.cpp. MAIN THREAD.
+int CampListLever(int cap);
 #endif
 
 }

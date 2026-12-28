@@ -334,21 +334,14 @@ inline std::string HolderTail(const HolderGap& g, double arrivalSec)
    The check (row GetFoodCheck: 1.0.65 0x59B140, 1.0.68 0x59BBD0, decomp_59b140.txt) answers a FLOAT (xorps xmm0 / movss xmm0 then
    ret, Confirmed from its bytes); 0.0 is its no. Its own roads to 0.0 (Read): the eater's record (+0x18) has no town (+0x88) -
    :16-19; the town's faction (vt+0x58) is not the eater's and the town's test (vt+0x2C0) says no - :34-39; a town state test
-   (vt+0x2F0) - :46; else the answer of its tail call (vt+0xC8, not decompiled here). policy.cpp's hook (detour_FoodCheck) calls the
-   check first and returns its answer unchanged; on a 0.0 for a hungry player's character (its faction holds a player interface, +0x250)
+   (vt+0x2F0) - :46; else the answer of its tail call (vt+0xC8, not decompiled here). policy.cpp's hook (detour_FoodCheck) returns the
+   check's answer unchanged; on a 0.0 for a hungry player's character (its faction holds a player interface, +0x250)
    it queues a fixed-size note; the main thread writes the line. */
-/* the check's first 16 bytes, the same in 1.0.65 and 1.0.68 (both tables' GetFoodCheck rows): the hook goes in only on these */
-const unsigned char kFoodCheckHead[16] = { 0x48, 0x89, 0x6C, 0x24, 0x20, 0x56, 0x41, 0x54, 0x41, 0x55, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B };
-inline int FoodHeadMatches(const unsigned char* b)
-{
-    if (b == 0) return 0;
-    for (int i = 0; i < 16; ++i) if (b[i] != kFoodCheckHead[i]) return 0;
-    return 1;
-}
-enum { kFoodNone = 0, kFoodNoTown = 1, kFoodOtherTown = 2, kFoodLaterNo = 3, kFoodOutsideRadius = 4 };
+enum { kFoodNone = 0, kFoodNoTown = 1, kFoodOtherTown = 2, kFoodLaterNo = 3, kFoodOutsideRadius = 4,
+       kFoodTownTook = 5 };   /* kFoodTownTook: no refusal - a town took this player's faction (FoodTownTookLine) */
 /* ANY THREAD, from the hook's reads. answerZero: the check answered 0.0; eaterPlayer: 1 = the eater's faction is a player's (-1
    unread, 0 not: never noted); haveTown: the eater's record names a town; townOwnOrMate: the town's faction is the eater's own or a
-   teammate's (the gate-2 cells). kFoodLaterNo: hungry, in its own or a teammate's town, and the check still said no - the town state
+   teammate's (the gate-2 cells), or the eater's faction is in the town's set. kFoodLaterNo: hungry, in such a town, and the check still said no - the town state
    test :46 or the tail's answer (the hunger need 0x5972A0 and what follows it; not told apart here) */
 inline int FoodRefusalReason(int answerZero, int eaterPlayer, int haveTown, int townOwnOrMate)
 {
@@ -430,6 +423,12 @@ inline std::string FoodLine(unsigned int uid, int reason, const std::string& tow
                     + "," + Tenths(y) + "," + Tenths(z);
     if (reason == kFoodOutsideRadius) s += " nearest='" + nearest + "' dist=" + (nearestDist >= 0.0 ? Tenths(nearestDist) : std::string("unread"));
     return s + " (the game's 'Getting food' check said no; log only)";
+}
+/* an NPC town took this player's faction because their character (uid) stands in a teammate's house there (teamstub.h MateHouseTownStep) */
+inline std::string FoodTownTookLine(unsigned int uid, const std::string& town, const std::string& townFaction, const std::string& houseFaction)
+{
+    return "[FOOD] town='" + town + "' townFaction='" + townFaction + "' now counts this player's faction among its own: uid=" + Dec((long long)uid)
+           + " stands in a teammate's house there, houseFaction='" + houseFaction + "' (they may eat in this town, as the house's owner may)";
 }
 
 }   /* namespace swreportlog */

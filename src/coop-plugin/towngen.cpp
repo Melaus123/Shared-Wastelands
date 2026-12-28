@@ -15,6 +15,7 @@
 #include <set>
 #include <map>
 #include <cmath>
+#include <limits>
 #include <vector>
 #include <string>
 #include <cstring>
@@ -7352,8 +7353,8 @@ static int RrRecSend(const std::string& id, RrRecRow& R, int owner, const std::s
    +0x80, also called by the borrower's campaign road (store.cpp BorrowCampStart). So every hook fires only for campaign objects; a
    campaign this game did not start or adopt (a borrowed one - StoreRaidCampBorrowed - or one not yet checked) has no row in g_rcCamp
    and nothing is written for it.
-   THE START: skipped (the engine's start returns 0, as for a start with no raiders' town) only while a live record of another campaign
-   holds (raiding faction, target town) - the busy test of every road that starts a raid (the engine's own war-manager roll, the
+   THE START: skipped (the engine's start returns 0, as for a start with no raiders' town) only while a live or waiting record of another
+   campaign holds (raiding faction, target town) - a queued entry's start only for its own kind, or while it waits its turn (RcWaitsFor) - the busy test of every road that starts a raid (the engine's own war-manager roll, the
    stand-in roller, the lever). Review fold A: before the world server's records are all in the start GOES with no record (the engine
    moved its 6 h timer already, decomp_9ca440:180-185 - a skip would lose the raid) and the records-in check below claims it. A
    campaign's first write is its claim; a claim the world server refuses removes the campaign through the engine's own removal.
@@ -7431,22 +7432,21 @@ static int RcOutpostTargeted(unsigned int id)
 }
 /* THE BUSY TESTS (step 4): a live or WAITING record (T-1555 queued campaigns: RcBusy) of these raiders holds this target town - record name tsid, key tkey, owner slot towner
    (raidcamprec.h RcSameTarget, the world server's claim asks the same) - not `except` / this owner's base */
-/* promotingMe (T-1555 queued campaigns review fold M1): this game's slot when the start is the promotion of its own queued entry - the
-   records this game writes then do not refuse it (raidcamprec.h RcHoldsStart, as the world server's claim); -1 for any other start */
-static int RcHeldLive(const std::string& fsid, const std::string& tsid, const std::string& tkey, int towner, const std::string& except, int promotingMe = -1)
+static int RcStarterPresent(int slot);                /* below */
+/* now in game hours; NaN without a clock (raidcamprec.h RcPromoteWaits then does not wait) */
+static double RcNowOrNan() { double now = 0.0; return RrNowPod(&now) == 1 ? now : std::numeric_limits<double>::quiet_NaN(); }
+/* promo (T-1555 queued campaigns review fold M1): this game's waiting record when the start is the promotion of its queued entry - the
+   records this game writes then do not refuse it, and another game's of another kind only while the entry waits for it (raidcamprec.h
+   RcHoldsStart); 0 for any other start */
+static int RcHeldLive(const std::string& fsid, const std::string& tsid, const std::string& tkey, int towner, const std::string& except, const raidcamprec::RaidCampRec* promo)
 {
-    for (std::map<std::string, RcRow>::const_iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
-    {
-        const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
-        if (it->first != except && v != 0 && raidcamprec::RcBusy(*v) != 0
-            && raidcamprec::RcSameTarget(v->faction, v->target, RcKeyNow(v->targetKey), v->targetOwner, fsid, tsid, RcKeyNow(tkey), towner) != 0)
-        {
-            raidcamprec::RaidCampRec now(*v);
-            now.targetKey = RcKeyNow(v->targetKey);
-            if (raidcamprec::RcHoldsStart(now, fsid, tsid, RcKeyNow(tkey), towner, promotingMe) != 0) return 1;
-        }
-    }
-    return 0;
+    return raidcamprec::RcStartHeld(g_rcRec, fsid, tsid, tkey, towner, except, promo, coop::MySlotForWire(), RcNowOrNan(), &RcKeyNow, &RcStarterPresent);
+}
+/* the record a queued entry due now waits for (raidcamprec.h RcPromoteWaits), empty = none: its start is held, not refused - the engine
+   deletes an entry after 100 refused starts (decomp_9ca440:155-157), and with it what a player paid for */
+static std::string RcWaitsFor(const raidcamprec::RaidCampRec& w, double entryDue, double now)
+{
+    return raidcamprec::RcWaitsForOf(g_rcRec, w, entryDue, coop::MySlotForWire(), now, &RcKeyNow, &RcStarterPresent);
 }
 /* a target town's key (raidcamprec.h THE TARGET'S KEY) from its record name tsid, its owner slot and what BdTownReadPod read (position,
    handle words): a player's town by its outpost id (empty while this game knows none for it), any other town by its placed-town key.
@@ -7802,6 +7802,15 @@ static int RqFieldsOf(void* wm, const RqEnt& e, RqFields* f)
     f->due = raidcamprec::RcTimeOk(e.due) ? e.due : 0.0;
     return 1;
 }
+/* the town a handle's words name, by the key its raid records carry (RqTownKeyOf); empty when no such town stands here or its key is not
+   known. towngen.h, MAIN THREAD */
+std::string TownGenKeyOfWords(const int* words)
+{
+    void* t = 0; std::string sid, key; int owner = -1;
+    if (words == 0 || BdTownOfWordsPod(words, &t) < 2 || RqTownKeyOf(t, &sid, &key, &owner, 0, 0) == 0) return std::string();
+    return key;
+}
+int TownGenRaidTargetSlots(int* out, int cap) { return raidcamprec::RcLiveTargetSlots(g_rcRec, out, cap); }   /* towngen.h */
 static std::string RqH(double h) { char b[48]; _snprintf(b, 47, "%.4f", h); b[47] = 0; return std::string(b); }
 static std::string RqWhere(const RqFields& f) { return f.fsid + " -> " + f.tsid + " key=" + (f.tkey.empty() ? std::string("none") : f.tkey) + " owner=" + N((long long)f.towner) + " home=" + (f.hkey.empty() ? std::string("none") : f.hkey); }
 /* the entry taken out of its war manager's list and freed; one line */
@@ -7853,6 +7862,8 @@ static void RqTake(void* wm, const RqEnt& e, const char* road)
     if (me < 0 || RqFieldsOf(wm, e, &f) == 0) { ++g_rqUnread; g_rqEnt[e.p] = row; return; }   /* tracked with no record: never asked again */
     std::string exact, mine; int exPh = -1, exMe = 0, heldOther = 0;
     const unsigned int qserial = raidcamprec::RcQueueSerial(f.kind, f.tkey.empty() ? f.tsid : f.tkey, f.hkey);
+    raidcamprec::RaidCampRec asked;   /* the entry as the world server's claim would see it */
+    asked.writerSlot = me; asked.faction = f.fsid; asked.kind = f.kind; asked.target = f.tsid; asked.targetKey = RcKeyNow(f.tkey); asked.targetOwner = f.towner; asked.phase = raidcamprec::kPhWaiting;
     for (std::map<std::string, RcRow>::const_iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
     {
         const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
@@ -7860,7 +7871,8 @@ static void RqTake(void* wm, const RqEnt& e, const char* road)
         const int same = raidcamprec::RcSameQueue(*v, f.fsid, f.kind, f.tsid, f.tkey, f.towner);
         if (same != 0 && raidcamprec::RcQueueEntryMatches(*v, qserial, e.due) != 0 && exact.empty()) { exact = it->first; exPh = v->phase; exMe = v->writerSlot == me ? 1 : 0; continue; }   /* review fold M3: the serial, and the id's due <= the entry's due <= the record's (push-backs move it later) */
         if (raidcamprec::RcPromoteMatch(*v, me, f.fsid, f.kind, f.tsid, f.tkey, f.towner) != 0 && mine.empty()) { mine = it->first; continue; }
-        if (raidcamprec::RcBusy(*v) != 0 && v->writerSlot != me && raidcamprec::RcSameTarget(v->faction, v->target, RcKeyNow(v->targetKey), v->targetOwner, f.fsid, f.tsid, RcKeyNow(f.tkey), f.towner) != 0) heldOther = 1;
+        raidcamprec::RaidCampRec now(*v); now.targetKey = RcKeyNow(v->targetKey);
+        if (raidcamprec::RcClaimHolds(now, asked) != 0) heldOther = 1;
     }
     const int d = raidcamprec::RcWaitLocalDecide(exact.empty() ? 0 : 1, exPh, exMe, mine.empty() ? 0 : 1, heldOther);
     if (d == raidcamprec::kWlDrop)
@@ -7868,7 +7880,7 @@ static void RqTake(void* wm, const RqEnt& e, const char* road)
         const int queued = std::strcmp(road, "queue") == 0 ? 1 : 0;
         const std::string why = !exact.empty() ? (exPh == raidcamprec::kPhWaiting ? "its record " + exact + " is written by another game"
                                                   : exPh == raidcamprec::kPhOver ? "its record " + exact + " is over" : "its record " + exact + " is a started campaign's")
-                                               : std::string("another game's waiting or live raid campaign of these raiders holds this town");
+                                               : std::string("another game's waiting or live campaign of these raiders and this kind holds this town");
         if (queued != 0) ++g_rqRefused;
         RqDrop(wm, e.p, queued != 0 ? "[RAIDREC] refused queue" : "[RAIDREC] local entry dropped",
                std::string(queued != 0 ? "[RAIDREC] refused queue " : "[RAIDREC] local entry dropped ") + RqWhere(f) + " due=" + RqH(e.due) + " (" + road + ") - " + why + " - the engine's waiting entry taken out");
@@ -8085,19 +8097,27 @@ static void RqQueueDetour(void* wm, void* target, void* tmplGd, float delayMin, 
         if (had == 0 && g_rqEnt.find(a[i].p) == g_rqEnt.end()) RqTake(wm, a[i], "queue");
     }
 }
-/* THE HELD DRAIN (raidcamprec.h RcDrainHold): the entries held - every one (kHoldAll) or those tracked under a waiting record
-   (kHoldTracked) - get their due pushed out by kRqHoldPush for one update; n held (into held[]) */
+/* THE HELD DRAIN (raidcamprec.h RcDrainHold): the entries held - every one (kHoldAll), those tracked under a waiting record
+   (kHoldTracked), or with no such hold (kHoldNone) those whose turn has not come (RcWaitsFor) - get their due pushed out by kRqHoldPush
+   for one update; n held (into held[]) */
 static int RqHoldPod(void* wm, RqEnt* held, int cap, int mode)
 {
     RqEnt all[kRqMax];
-    const int n = mode != raidcamprec::kHoldNone ? RqListPod(wm, all, kRqMax) : 0;
+    const int n = raidcamprec::RcHoldLooks(mode, g_rqEnt.empty() ? 0 : 1) != 0 ? RqListPod(wm, all, kRqMax) : 0;
+    const double now = mode == raidcamprec::kHoldNone && n > 0 ? RcNowOrNan() : 0.0;
     int k = 0;
     for (int i = 0; i < n && k < cap; ++i)
     {
-        if (mode == raidcamprec::kHoldTracked)
+        const std::map<void*, RqRow>::const_iterator t = g_rqEnt.find(all[i].p);
+        const int tracked = (t != g_rqEnt.end() && !t->second.id.empty() && RqSameEnt(all[i], t->second) != 0) ? 1 : 0;
+        const raidcamprec::RaidCampRec* w = (mode == raidcamprec::kHoldNone && tracked != 0) ? RcViewOf(t->second.id) : 0;
+        const std::string first = w != 0 ? RcWaitsFor(*w, all[i].due, now) : std::string();
+        if (raidcamprec::RcHoldEntry(mode, tracked, first.empty() ? 0 : 1) == 0) continue;
+        if (!first.empty())
         {
-            std::map<void*, RqRow>::const_iterator t = g_rqEnt.find(all[i].p);
-            if (t == g_rqEnt.end() || t->second.id.empty() || RqSameEnt(all[i], t->second) == 0) continue;
+            static swlogbudget::Gate s_g;
+            RcLog(s_g, "[RAIDREC] waits its turn", "waits its turn", t->second.id, w, "- another game's campaign of these raiders is at that town (" + first + "); it starts when that one is over, its game has left, or "
+                  + N((long long)raidcamprec::kRcPromoteWaitHours) + " game hours after its due");
         }
         held[k++] = all[i];
         RqSetDuePod(all[i].p, all[i].due + kRqHoldPush);
@@ -8135,7 +8155,7 @@ static void RqUpdateAround(void* wm)
 {
     RqEnt held[kRqMax]; int nheld = 0;
     const int mode = RqHoldNow();
-    if (mode != raidcamprec::kHoldNone) { nheld = RqHoldPod(wm, held, kRqMax, mode); if (nheld > 0) ++g_rqHeldUpdates; }
+    if (g_rcOn != 0 && orig_rqQueue != 0) { nheld = RqHoldPod(wm, held, kRqMax, mode); if (nheld > 0) ++g_rqHeldUpdates; }
     g_rrInUpdate = 1;
     orig_rrWarUpdate(wm);
     g_rrInUpdate = 0;
@@ -8159,7 +8179,7 @@ static void* RcStartDetour(void* wm, void* target, void* kind, void* origin)
     void* qEntry = 0;   /* T-1555 queued campaigns: this start drains this game's tracked waiting entry - claimed under its record's id, which never refuses it */
     const std::string qid = tread != 0 ? RqPromoteId(wm, kind, th, fsid, ts, tkey, towner, &qEntry) : std::string();
     const int recordsIn = (StoreRecordsAllInQuiet() != 0 || !qid.empty()) ? 1 : 0;
-    const int d = raidcamprec::RcStartDecide(recordsIn, recordsIn != 0 ? RcHeldLive(fsid, ts, tkey, towner, qid, qid.empty() ? -1 : me) : 0);   /* review fold M1: a promotion is not refused by this game's own records */
+    const int d = raidcamprec::RcStartDecide(recordsIn, recordsIn != 0 ? RcHeldLive(fsid, ts, tkey, towner, qid, qid.empty() ? 0 : RcViewOf(qid)) : 0);   /* review fold M1: a promotion is not refused by this game's own records */
     if (d == raidcamprec::kStHeld)
     {
         ++g_rcStartsSkipped;

@@ -6,7 +6,8 @@
  *
  *   uid u32 | kind u8 | len u8 (0..kPrisonMaxKey) + cage key | len u8 (0..kPrisonMaxKey) + outer key
  *   | kPrisonIn only (P11 f3, protocol 101): u8 sentence - the ARRESTING game's verdict (0 none, 1 sentence, 2 unknown: the
- *   owner reads its own bounty)
+ *   owner reads its own bounty), then (game-to-game protocol 269) u32 captorUid: the character that put him in the cage there, as the
+ *   engine's own memory write named it (captormem.h); 0 not known. A message without those four bytes reads as 0.
  *
  * kind kPrisonIn (arrest2, guard's game -> owner): the cage key is required. arrest3 (session 57): kPrisonRelease (guard's
  * game -> owner: this engine let its copy out - a guard's release), kPrisonRefused (owner -> guard's game: the owner could
@@ -157,8 +158,9 @@ struct PrisonMsg
     unsigned char freedLeft;  /* kPrisonFreed only (T-1296, protocol 228): 1 the freer's copy left its cage after the event (absent: 0) */
     unsigned int ownerOld;    /* kPrisonOwnerAsk only: the copy's owner when its engine changed it (the cage key: that owner's squad) */
     unsigned int ownerNew;    /* kPrisonOwnerAsk only: the owner that engine set */
+    unsigned int captorUid;   /* kPrisonIn only (protocol 269): who caged the copy on the sender's game (0, or `uid` itself: not known) */
     PrisonMsg() : uid(0), kind(0), sentence(2), permanent(0), lockFlags(0), lockLevel(0), slaveFrom(0), slaveWant(0), freerUid(0), joinNo(0),
-                  freedLocks(0), freedLeft(0), ownerOld(0), ownerNew(0)
+                  freedLocks(0), freedLeft(0), ownerOld(0), ownerNew(0), captorUid(0)
     { pos[0] = 0.0f; pos[1] = 0.0f; pos[2] = 0.0f; }
 };
 
@@ -193,7 +195,7 @@ inline bool EncodePrison(std::vector<char>* b, const PrisonMsg& m)
     if (m.kind == kPrisonFreed && ((m.freedLocks & ~kFreedLocksAll) != 0 || m.freedLeft > 1)) return false;
     if (m.kind == kPrisonOwnerAsk && (!PrisonOwnerAskOk(m.uid, m.ownerOld, m.ownerNew) || !m.outerKey.empty())) return false;
     const size_t at = b->size();
-    b->resize(at + 4 + 1 + 1 + m.cageKey.size() + 1 + m.outerKey.size() + (m.kind == kPrisonIn ? 1 : 0) + (m.kind == kPrisonBedIn ? 12 : 0)
+    b->resize(at + 4 + 1 + 1 + m.cageKey.size() + 1 + m.outerKey.size() + (m.kind == kPrisonIn ? 5 : 0) + (m.kind == kPrisonBedIn ? 12 : 0)
               + (m.kind == kPrisonBedRefused ? 1 : 0) + (PrisonIsLockKind(m.kind) ? 5 : 0) + (m.kind == kPrisonSlaveAsk ? 2 : 0)
               + (PrisonCarriesFreer(m.kind) ? 4 : 0) + (m.kind == kPrisonJoinNo ? 1 : 0) + (m.kind == kPrisonFreed ? 2 : 0)
               + (m.kind == kPrisonOwnerAsk ? 8 : 0));
@@ -204,7 +206,12 @@ inline bool EncodePrison(std::vector<char>* b, const PrisonMsg& m)
     std::memcpy(p, m.cageKey.data(), m.cageKey.size()); p += m.cageKey.size();
     *p++ = (char)m.outerKey.size();
     if (!m.outerKey.empty()) std::memcpy(p, m.outerKey.data(), m.outerKey.size());
-    if (m.kind == kPrisonIn) p[m.outerKey.size()] = (char)m.sentence;   /* P11 f3 */
+    if (m.kind == kPrisonIn)
+    {
+        const unsigned int captor = m.captorUid == m.uid ? 0u : m.captorUid;
+        p[m.outerKey.size()] = (char)m.sentence;   /* P11 f3 */
+        std::memcpy(p + m.outerKey.size() + 1, &captor, 4);
+    }
     if (m.kind == kPrisonBedIn) std::memcpy(p + m.outerKey.size(), m.pos, 12);   /* x, y, z after the outer key */
     if (m.kind == kPrisonBedRefused) p[m.outerKey.size()] = (char)m.permanent;
     if (PrisonIsLockKind(m.kind)) { p[m.outerKey.size()] = (char)m.lockFlags; std::memcpy(p + m.outerKey.size() + 1, &m.lockLevel, 4); }
@@ -245,6 +252,12 @@ inline int DecodePrison(const char* p, size_t size, PrisonMsg* out)
         if (size - off < 1) return kPrisonDecodeTooShort;
         m.sentence = (unsigned char)p[off];
         if (m.sentence > kPrisonSentenceUnknown) return kPrisonDecodeBadSentence;
+        if (size - off > 1)   /* who caged him there; an older game's message ends with the verdict */
+        {
+            if (size - off < 5) return kPrisonDecodeTooShort;
+            std::memcpy(&m.captorUid, p + off + 1, 4);
+            if (m.captorUid == m.uid) m.captorUid = 0;   /* nobody cages himself: not known, and the caging still stands */
+        }
     }
     if (m.kind == kPrisonBedIn)   /* the copy's position after the put-down */
     {

@@ -55,6 +55,13 @@ std::string OutpostTestCommand(const std::string& arg);   // OUTPOSTS, TEST-ONLY
 void BuildTownsMapEvent();                               // T-1158 step 6 review MED-2, MAIN THREAD (store.cpp KeptRecordSweepTick, each applied area map): released pieces held for another writer owe their area's own-piece check
 void BuildTownsNote(const char* p, size_t n);            // OUTPOSTS, MAIN THREAD (store.cpp): a TOWNS LIST from the world server - the kept outposts and their pieces' keys
 void BuildShowNote(const char* p, size_t n);             // T-811, MAIN THREAD (store.cpp): a SHOW from the world server - the teammates' outposts, shown at the next drain
+// ANY THREAD - the other players' outposts of this world as the world server last listed them (build.cpp BdTalkTownsPublish): the size level
+// of `town` (a town pointer, compared only) when it is player slot owner's outpost, -1 not listed; and the best level among the outposts
+// that count for player slot talker - their own and their teammates' -, -1 none, cooptalk::kBestNotKnown while that list is not here whole. BuildOutpostTownGone: a town is
+// being destroyed (its address may be another town's next).
+int BuildOutpostLevelOf(const void* town, int owner);
+int BuildBestOutpostLevel(int talker);
+void BuildOutpostTownGone(const void* town);
 void BuildShowBeforeSave(int onMainThread);              // T-811 (store.cpp saveGame pre-hook): counts the bases founded here still standing at the save (no engine write)
 std::string BuildDiscoveredText(long long* guardN);      // T-1047 step 5 fold 1, MAIN THREAD (store.cpp, a save request): the outposts this player discovered in this save, as the file beside it holds them (baseshow kDiscoveredFile); *guardN: the save take-outs noted so far
 int BuildDiscoveredGuard(long long guardN0, std::string* text);   // T-1047 step 5 fold 1, MAIN THREAD (store.cpp, the save landed): 1 = a save take-out was noted since guardN0 - *text the set as it noted it
@@ -68,6 +75,11 @@ std::string BuildKeptListCommand();                  // KEPT, TEST-ONLY, MAIN TH
 std::string StandInCommand(const std::string& arg);     // TEST-ONLY, MAIN THREAD: `standin <slot> [read]` - make (or take into the table) / read back that player's stand-in and the loaded buildings it owns
 std::string BuildGiveCommand(const std::string& arg);   // TEST-ONLY, MAIN THREAD: `buildgive <key-substring|nearest> <slot>` - give a loaded building to that player's faction; T-608 T1389: `buildgive counter=<full box key> <slot>` - one shop counter only
 std::string BuyHouseCommand(const std::string& arg);   /* P18 fold 1: TEST LEVER `buyhouse <buildingKey|nearest> [cats=<n>]` / `buyhouse show <buildingKey|last>` */
+/* MAIN THREAD, plain guarded reads (housein.cpp): the loaded house - a building with an inside, the smallest whose box holds the place -
+   with its box (middle, half size), record name and position key. 1 found, 0 none, -1 no list. *house is for this frame only */
+int BdHouseAt(float x, float y, float z, void** house, float* box, std::string* name, std::string* key);
+/* its inside: *set 1 = it has one, *loaded 1 = its parts are made; -1 = unread */
+void BdHouseInsideRead(void* house, int* set, int* loaded);
 int BuildRecordedOwnerSlot(const char* key);          // build1h, MAIN THREAD: the owner slot the build registry recorded for the piece at this P7n key (own rows: my slot); -1 none                       // MAIN THREAD, read-only: `buildlist` - the registry with live values
 int  BuildMadeHere(const char* key, double* placedSince);   // MAIN THREAD: 1 = this game placed the piece at this key itself in the world now loaded and it is still its own; *placedSince = the area's "loaded since" stamp at the placement
 int  BuildRowPendingFor(void* building);              // MAIN THREAD: another game's PLACE or STATE (a copy, or an owner change such as a purchase) for this piece still waits here - 1 yes, 0 no, -1 key unreadable

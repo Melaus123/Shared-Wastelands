@@ -5444,8 +5444,8 @@ int CameraTrackTypePod(unsigned int* type)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
-/* 1 = the engine's setter called; 0 = no PlayerInterface / no FocusCameraOn row; 2 = the setter's first bytes are not the expected
-   ones (another exe or another mod) - not called; -1 = a fault */
+/* 1 = the engine's setter called; 0 = no PlayerInterface / no FocusCameraOn row; 2 = the game's own first bytes there (addresses.h
+   AddrGameCode; the setter has no address row) are not the expected ones - not called; -1 = a fault */
 int CameraTurnPod(const float* q, float zoom)
 {
     __try
@@ -5453,7 +5453,8 @@ int CameraTurnPod(const float* q, float zoom)
         void* pi = CamPlayerInterface();
         if (pi == 0 || kHoFocusCameraOnRva == 0) return 0;
         const unsigned char* fn = (const unsigned char*)(uintptr_t)(coop::AddrAbs(kHoFocusCameraOnRva) + 0x10);
-        for (int i = 0; i < (int)sizeof(kCamSetHead); ++i) if (fn[i] != kCamSetHead[i]) return 2;
+        unsigned char head[sizeof(kCamSetHead)];
+        if (coop::AddrGameCode(kHoFocusCameraOnRva + 0x10, head, (int)sizeof(head)) == 0 || std::memcmp(head, kCamSetHead, sizeof(head)) != 0) return 2;
         ((CamSetFn)fn)(pi, q, zoom);
         return 1;
     }

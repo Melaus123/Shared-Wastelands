@@ -1084,6 +1084,10 @@ const char* const kRecFormerKey = "mp former members";
 /* the person holder field (src/common/personholder.h Stamp): present only in a squad record with a member who has a holder row or an
    unanswered transfer, or with a kept copy of somebody who left */
 const char* const kRecHolderKey = "mp holder";
+/* THE SQUAD'S CAPTORS (captormem.h Encode): one string field of the squad record (type 0x1E) naming, by world slot, the players that
+   the squad's people remember as their captor - put in at each write of the record and taken out after it, as the uid list is. The
+   engine writes no string field of this name, so a record without it says nothing. */
+const char* const kRecCaptorsKey = "mp captors";
 /* T-1429 s10 (F1433, design A): THE RECORD'S SQUAD SETTINGS - six fields a group's record carries in its squad record (type 0x1E) under
    the ENGINE'S OWN keys and kinds, read LIVE off the group (Platoon) at the record's write and taken out after it as its money is
    (recsettings.h). The state record store.cpp CreateUnknownSquad builds from a record's squad record (StateMake22 copies every field)
@@ -1189,10 +1193,12 @@ struct GdcRecSpan
     std::string              former;
     bool                     hasHolder;   /* the record holds the string field kRecHolderKey - holder its text */
     std::string              holder;
+    bool                     hasCaptors;   /* the record holds the string field kRecCaptorsKey - captors its text */
+    std::string              captors;
     std::string              uidKeep;
     size_t                   uidKeepAt;   /* the offset of the field's value (its int32 length, then its bytes) */
     size_t                   handSAt, handIAt;   /* T-1629 TEST-ONLY lever squadrec plant: the offsets of the record's own "handleS" / "handleI" values (0 = not there) */
-    GdcRecSpan() : hasUidKeep(false), uidKeepAt(0), handSAt(0), handIAt(0), hasSlaves(false), hasHomeTown(false), hasHomeCamp(false), hasHomePlace(false), hasThief(false), hasFormer(false), hasHolder(false), from(0), to(0), instCountAt(0), charCountAt(0), type(0), charCount(0), hasCharCount(false), fields(0), lists(0), hasMoney(false), money(0), dead(-1), hasAnchor(false), hasAnchorSpot(false)
+    GdcRecSpan() : hasUidKeep(false), uidKeepAt(0), handSAt(0), handIAt(0), hasSlaves(false), hasHomeTown(false), hasHomeCamp(false), hasHomePlace(false), hasThief(false), hasFormer(false), hasHolder(false), hasCaptors(false), from(0), to(0), instCountAt(0), charCountAt(0), type(0), charCount(0), hasCharCount(false), fields(0), lists(0), hasMoney(false), money(0), dead(-1), hasAnchor(false), hasAnchorSpot(false)
     { anchor[0] = anchor[1] = anchor[2] = 0.0f; anchorSpot[0] = anchorSpot[1] = anchorSpot[2] = 0.0f; }
 };
 /* T-1385: three little-endian floats at p (a vector field's value) */
@@ -1257,6 +1263,7 @@ inline bool GdcSpans(const char* data, size_t n, size_t* recsEnd, std::vector<Gd
                     else if (m == 5 && s.type == 0x24 && k == "name" && !c.bad) GdcStr(&c, &s.charName);
                     else if (m == 5 && k == kRecFormerKey && !c.bad) { GdcStr(&c, &s.former); if (!c.bad) s.hasFormer = true; }   /* the squad's former members (uidkeep.h FormerForWrite) */
                     else if (m == 5 && k == kRecHolderKey && !c.bad) { GdcStr(&c, &s.holder); if (!c.bad) s.hasHolder = true; }   /* who its members belong to (personholder.h) */
+                    else if (m == 5 && k == kRecCaptorsKey && !c.bad) { GdcStr(&c, &s.captors); if (!c.bad) s.hasCaptors = true; }   /* the players its people remember as their captor (captormem.h) */
                     else GdcStr(&c, 0);
                     continue;
                 }
@@ -1612,11 +1619,13 @@ inline int RecordAnchorOf(const char* data, size_t n, float* a, float* spot)
 }
 /* T-1429 s17: the members' identity numbers a record file carries - kRecUidKeepCarried (*text the field's text, uidkeep::Decode's
    input), kRecUidKeepNone (no such field: an older record, or one written with nobody numbered; *text empty), kRecUidKeepUnread (the bytes
-   do not parse, or not exactly one squad record) */
+   do not parse, or not exactly one squad record). *captors, when asked for: the captors' text beside it (kRecCaptorsKey; "" none, whatever
+   the answer about the list) */
 const int kRecUidKeepUnread = -1, kRecUidKeepNone = 0, kRecUidKeepCarried = 1;
-inline int RecordUidKeepOf(const char* data, size_t n, std::string* text)
+inline int RecordUidKeepOf(const char* data, size_t n, std::string* text, std::string* captors = 0)
 {
     text->clear();
+    if (captors != 0) captors->clear();
     std::vector<GdcRecSpan> rs;
     size_t end = 0;
     if (!data || !GdcSpans(data, n, &end, &rs)) return kRecUidKeepUnread;
@@ -1624,6 +1633,7 @@ inline int RecordUidKeepOf(const char* data, size_t n, std::string* text)
     int squads = 0;
     for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x1E) { ++squads; at = i; }
     if (squads != 1) return kRecUidKeepUnread;
+    if (captors != 0) *captors = rs[at].captors;
     if (!rs[at].hasUidKeep) return kRecUidKeepNone;
     *text = rs[at].uidKeep;
     return kRecUidKeepCarried;
@@ -1828,7 +1838,7 @@ inline int RecordSettingsOf(const char* data, size_t n, RecSettings* out)
 inline int RecKnownFields(const GdcRecSpan& s, bool listToo)
 {
     return 1 + (s.hasMoney ? 1 : 0) + (s.hasAnchor ? 1 : 0) + (s.hasAnchorSpot ? 1 : 0) + RecSetCount(s.set.has) + ((listToo && s.hasUidKeep) ? 1 : 0)
-         + (s.hasFormer ? 1 : 0) + (s.hasHolder ? 1 : 0) + (s.hasSlaves ? 1 : 0) + (s.hasHomeTown ? 1 : 0) + (s.hasHomeCamp ? 1 : 0) + (s.hasHomePlace ? 1 : 0) + (s.hasThief ? 1 : 0);
+         + (s.hasFormer ? 1 : 0) + (s.hasHolder ? 1 : 0) + (s.hasCaptors ? 1 : 0) + (s.hasSlaves ? 1 : 0) + (s.hasHomeTown ? 1 : 0) + (s.hasHomeCamp ? 1 : 0) + (s.hasHomePlace ? 1 : 0) + (s.hasThief ? 1 : 0);
 }
 inline const char* RecordSettingsWord(int k) { return k == kRecSetCarried ? "carried" : k == kRecSetAbsent ? "absent" : k == kRecSetUnread ? "unread" : "?"; }
 inline int GdcStripChar(const char* data, size_t n, const std::string& whoIn, std::vector<char>* out, bool listStays = false, bool twin = false)   /* listStays: the squad record may carry the members' list (kRecUidKeepKey) - the caller has written it without the person (RecordMemberOut, GdcStripMember) */

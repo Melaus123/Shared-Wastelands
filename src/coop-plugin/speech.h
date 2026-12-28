@@ -47,6 +47,12 @@ std::string TalkTestPeerArm(const std::string& arg);   /* `talktest nearestpeer 
    next K2 safe point through the engine's own Dialogue::say (detour_say then sends it as MSG_SAY, as any line of this game's NPC).
    Text default 'Test line.', at most 200 characters. [TALK] T-978 npcsay lines. MAIN THREAD (speech.cpp). */
 std::string NpcSayArm(const std::string& arg);
+/* TEST-ONLY lever talkstand (DEV build): `talkstand log | swallow <action number> | late <action number> | spend <cats> | off` - a second
+   hook over the entries of Dialogue::_doActions and Dialogue::say, standing in for another mod: log writes one line per call and calls on;
+   swallow also does not call on for a line whose only action is that number; late does the same and calls on some frames later; spend takes
+   the cats inside the next told line that takes money (once) and calls on; off only calls on. MAIN THREAD (speech.cpp). */
+std::string TalkStandArm(const std::string& arg);
+int HireStandInHook(void* detour, void** orig);   /* hire.cpp: the _doActions half of it */
 #endif
 void TalkTestDrain();
 std::string TalkCountsString();
@@ -123,6 +129,13 @@ std::string TalkTestNameArm(const std::string& arg);
    logged with its conditions' answers; `talktest replies` - the same listing for that conversation now (speech.cpp). */
 std::string TalkTestDialogueArm(const std::string& arg);
 std::string TalkTestRepliesArm();
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY: `talktest cond <npcUid> <targetUid>` - the five conditions about the talking player's outposts and room (common/talktown.h) asked
+   for that NPC and that character at the next safe point, the engine's own answers beside the mod's; `talktest room <0..10000 | off>` -
+   the room this game reports for its own player in a talk (speech.cpp). */
+std::string TalkTestCondArm(const std::string& arg);
+std::string TalkTestRoomSet(const std::string& arg);
+#endif
 std::string TalkTestCarrierArm(const std::string& arg);   /* T-858 TEST-ONLY: `talktest nearestcarrier <act> <targetUid> [event] [copy | mine]` (speech.cpp) */
 std::string TalkActResultDropArm();   /* T-858 TEST-ONLY: `talktest actresultdrop` - the next paid line's ACT_RESULT dropped once on the NPC's game (speech.cpp) */
 
@@ -139,6 +152,12 @@ const unsigned int kTalkAllPeers = 0xFFFFFFFFu;
 /* P26s1 fold 1 M3: hire.cpp's Dialogue::_doActions hook state (1 installed) - B shows a PROMPT only with it (the line's actions
    are skipped through it; without it they would run a second time). Defined in hire.cpp, namespace coop. */
 int HireDoActionsHookState();
+/* hire.cpp detour_doActions, its FIRST statement, ANY THREAD: true = this call is this game's own tell of a line (speech.cpp THE TELL, made so
+   that other mods listening to Dialogue::_doActions hear of it) - it is noted as arrived and nothing of the line runs. */
+bool TalkTellArrived(void* dlg, void* line);
+/* the same hook's SECOND statement, ANY THREAD: true = a line another mod took over when it was told, called on only now - refused (logged at
+   the next safe point), nothing of it runs. */
+bool TalkTellLateCall(void* dlg, void* line);
 int HireBuyConfirmHookState();   /* T-478 step 6 (hire.cpp): 1 = the slave and animal buying confirms are hooked and their reads are here */
 bool TalkSkipDoActions(void* dlg);
 /* P26 stage 4: hire.cpp detour_doActions (MAIN THREAD) - true = a line of a conversation this game forwards to the other player
@@ -180,6 +199,7 @@ int HireCallDoActions(void* dlg, void* line);
    clicked reply's line. 1 ran, 0 not available, -1 faulted. MAIN THREAD. */
 int HireCallDoActionsEntry(void* dlg, void* line);
 int HireForTalk(unsigned int npcUid, unsigned int hirerUid, int price, int joinType, std::string* why);
+int HiresUnderWay();   /* hire.cpp, MAIN THREAD: the people this game asked another game to hire and has no answer for yet */
 std::string TalkPromptArm(const std::string& arg);
 
 /* T-737 - the talk cursor of an NPC another game drives (speech.cpp 'TALK CURSOR'). TalkCursorInstall: its two hooks (InstallSpeech).

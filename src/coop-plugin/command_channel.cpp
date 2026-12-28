@@ -99,6 +99,7 @@ namespace coop { int ItemsTradeCursorBusy(); int ItemsTradeCloseInventory(void* 
 #include "wayout.h"   /* WayOutTick; WayOutTest - the TEST-ONLY waytest lever */
 #include "ping.h"     /* T-1393: PingTestCommand - the TEST-ONLY pingtest lever */
 #include "limittest.h"   /* TEST-ONLY: the `limittest` command */
+#include "modinput.h"    /* TEST-ONLY: the `modkeys` command */
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls - PathNextToDll's answer is UTF-8 */
 
 #include <fstream>
@@ -496,6 +497,9 @@ void ReportEverything()
     coop::ReportParity();  /* par1: [PARITY] REPORT and [ITEMS] REPORT */
     coop::ReportGround();  /* inv5 phase 1: [GROUND] REPORT */
     coop::ReportFontGuard();   /* T-730: the [FONTGUARD] line - texts with no font answered */
+#ifdef SW_DEV_BUILD
+    coop::ModInputReport();    /* TEST-ONLY: the [MODKEYS] counts, once `modkeys` was used */
+#endif
 
     // P025/F200 - the world population, not just our own spawns. Added HERE rather than behind
     // a new verb for the reason this function exists at all: a probe reachable from only one
@@ -1155,11 +1159,28 @@ void CommandChannelTick()
         SaveAtLoadArmCmd(arg);
         finished = true;
     }
-    else if (verb == "handkey")   /* owner 204 TEST-ONLY: handkey save|load - what F5 / F9 do (F010: the harness cannot press a key) */
+    else if (verb == "handkey")   /* owner 204 TEST-ONLY: handkey save|load - what F5 / F9 do (F010: the harness cannot press a key); handkey import <save folder> (DEV build) */
     {
         std::string which;
         is >> which;
-        if (which != "save" && which != "load") { DebugLog("[cmd] malformed: 'handkey' requires save or load"); WriteStatus("error handkey bad-arg " + which); }
+        if (which == "import")   /* handkey import <save folder>: the request Kenshi's import window posts (another mod may open it in a world) */
+        {
+#ifdef SW_DEV_BUILD
+            std::string save;
+            std::getline(is, save);
+            while (!save.empty() && (save[0] == ' ' || save[0] == '\t')) save.erase(0, 1);
+            while (!save.empty() && (save[save.size() - 1] == ' ' || save[save.size() - 1] == '\r')) save.erase(save.size() - 1);
+            const int r = !coop::GameplayRunning() ? -5 : coop::StoreHandImport(SaveManager::getSingleton(), save);
+            const char* const why = r == 1 ? "posted - the save-request pump decides it" : r == 0 ? "not posted: a save request is pending" : r == -1 ? "FAILED: SaveManager::getSingleton() is null"
+                                    : r == -2 ? "not posted: the SaveManager::load hook is not installed" : r == -3 ? "FAILED: the request could not be posted"
+                                    : r == -4 ? "not posted: that save folder has no quick.save" : "not posted: no world is running";
+            DebugLog("[cmd] handkey import '" + save + "': " + why);
+            WriteStatus(std::string(r == 1 ? "ok handkey import " : "error handkey import ") + save);
+#else
+            WriteStatus("error handkey import: TEST-ONLY lever - the test build only");
+#endif
+        }
+        else if (which != "save" && which != "load") { DebugLog("[cmd] malformed: 'handkey' requires save, load or import <save folder>"); WriteStatus("error handkey bad-arg " + which); }
         else if (!coop::GameplayRunning()) { DebugLog("[cmd] handkey " + which + " not sent: no world is running (the keys act in a world)"); WriteStatus("error handkey no-world " + which); }
         else
         {
@@ -1866,6 +1887,18 @@ void CommandChannelTick()
     {
         std::string rest; std::getline(is, rest);
         WriteStatus(coop::BdTurretSplitLever(Trim(rest)));
+        finished = true;
+    }
+    else if (verb == "basefiletest")   /* TEST-ONLY (DEV build): basefiletest changed|unreadable|unknown|off - gamedata.base reads that way in this game's mod list; no file is touched (settings.cpp SettingsBaseFileTest) */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::SettingsBaseFileTest(Trim(rest)));
+        finished = true;
+    }
+    else if (verb == "modwholetest")   /* TEST-ONLY (DEV build): modwholetest differ <mod name>|hold|go|old|new|load <n>|frames|off - how this game's mod files read in full count in its mod list; no file is touched (settings.cpp SettingsModWholeTest) */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::SettingsModWholeTest(Trim(rest)));
         finished = true;
     }
     else if (verb == "modverclaim")   /* T-1578 T3473 TEST-ONLY (DEV build): modverclaim <major.minor.patch> | off - this game's HELLO names that mod version, through restarts, until off (store.cpp StoreModVerClaimLever) */
@@ -3631,6 +3664,13 @@ void CommandChannelTick()
         if (byDialogue) WriteStatus(coop::TalkTestDialogueArm(ta));
         else if (ta == "replies") WriteStatus(coop::TalkTestRepliesArm());
         else if (ta == "actresultdrop") WriteStatus(coop::TalkActResultDropArm());
+#ifdef SW_DEV_BUILD
+        /* `talktest cond <npcUid> <targetUid>` / `talktest room <0..10000 | off>` (speech.cpp TalkTestCondArm, TalkTestRoomSet) */
+        else if (ta.compare(0, 5, "cond ") == 0) WriteStatus(coop::TalkTestCondArm(ta));
+        else if (ta.compare(0, 5, "room ") == 0) WriteStatus(coop::TalkTestRoomSet(ta));
+#else
+        else if (ta.compare(0, 5, "cond ") == 0 || ta.compare(0, 5, "room ") == 0) WriteStatus("error talktest cond / room: TEST-ONLY levers - the test build only");
+#endif
         else if (byCarrier) WriteStatus(coop::TalkTestCarrierArm(ta));
         else WriteStatus(byPeer ? coop::TalkTestPeerArm(ta) : (byName ? coop::TalkTestNameArm(ta) : coop::TalkTestArm(ta)));
         finished = true;
@@ -3660,7 +3700,7 @@ void CommandChannelTick()
     }
     else if (verb == "talkprompt")
     {
-        /* talkprompt [npcUid|near|name:<Name>[#k]] [targetUid|near] [lineSid|auto] | talkprompt answer <0..9> | talkprompt close   - TEST-ONLY
+        /* talkprompt [npcUid|near|name:<Name>[#k]] [targetUid|near] [lineSid|auto] | talkprompt answer <0..127> | talkprompt close   - TEST-ONLY
            lever (P26 stages 1-3, speech.cpp): at the K2 safe point the engine's own Dialogue::startPlayerConversation 0x683890 is
            called THROUGH its hook (the stage-2 intercept) for an NPC this game owns toward the other player's character (a copy
            here); on the addressed game `answer k` clicks reply k of the mirrored window through the engine's replyClicked entry
@@ -5025,6 +5065,16 @@ void CommandChannelTick()
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::SneakTestCommand(Trim(arg))); finished = true;
     }
+#ifdef SW_DEV_BUILD
+    else if (verb == "memtest")
+    {
+        // memtest <person> <about> <tag>   - TEST-ONLY: the engine's long-term memory of <person> (run by this game) gets the tag about
+        // <about>: 5 captor, 4 thief, 3 freed me. Both are uid | name:<N> | made:<label>. crime.cpp MemTestCommand.
+        // memtest <person> <about> show  - what <person>'s squad remembers of <about>, its players' entries and its record's (MemShowCommand).
+        std::string p, q, w; is >> p >> q >> w;
+        WriteStatus(w == "show" ? coop::MemShowCommand(p, q) : coop::MemTestCommand(p, q, (int)strtol(w.c_str(), 0, 10))); finished = true;
+    }
+#endif
     else if (verb == "koself")
     {
         // koself <uid> [seconds]  - P11 fold 1 TEST-ONLY lever (appearance.cpp KoSelfLever): on the game that DRIVES <uid>,
@@ -5193,16 +5243,19 @@ void CommandChannelTick()
         // looktest restore <uid>  - on the owner: the original value back, sent the same way.
         // looktest quiet <uid>  - T-1556: on the owner, the same change and own apply with NOTHING sent (the other games not told).
         // looktest show <uid>  - the read half, any game: the character's look as this game shows it, read now.
-        std::string first; unsigned int uid = 0;
+        // looktest show near <radius>  - that line for every character with a uid within <radius> units of the watched character.
+        std::string first, who; unsigned int uid = 0; float radius = 0.0f;
         is >> first;
         const bool show = (first == "show");
         const bool restore = (first == "restore");
         const bool quiet = (first == "quiet");
-        if (show || restore || quiet) is >> uid;
+        if (show) { is >> who; uid = (unsigned int)std::strtoul(who.c_str(), 0, 10); }
+        else if (restore || quiet) is >> uid;
         else uid = (unsigned int)std::strtoul(first.c_str(), 0, 10);
-        if (uid == 0)
+        if (show && who == "near" && (is >> radius)) WriteStatus(coop::LookTestShowNear(radius));
+        else if (uid == 0)
         {
-            DebugLog("[cmd] usage: looktest <uid> | looktest restore <uid> | looktest quiet <uid> | looktest show <uid>");
+            DebugLog("[cmd] usage: looktest <uid> | looktest restore <uid> | looktest quiet <uid> | looktest show <uid> | looktest show near <radius>");
             WriteStatus("error looktest usage");
         }
         else WriteStatus(show ? coop::LookTestShow(uid) : coop::LookTestLever(uid, restore, quiet));
@@ -5527,6 +5580,16 @@ void CommandChannelTick()
         WriteStatus(r);
         finished = true;
     }
+    else if (verb == "modkeys")
+    {
+        /* TEST-ONLY lever (DEV build): modkeys <dll> front on|off | <KEY> tap|down|up|<ms 1..60000> | aim <uid|name:..|spawned:..|made:..> |
+           aim at <x> <y> | aim off | show | off - another mod's plugin in this game, and it alone, sees this game's window in front and the
+           keys pressed here, while the window stays behind the others (modinput.cpp; the words: common/modinput.h). [MODKEYS] lines: what
+           was replaced, how often each function was asked, how often each key was answered as down. */
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::ModInputCommand(Trim(rest)));
+        finished = true;
+    }
     else if (verb == "camturn")
     {
         /* TEST-ONLY lever (DEV build), T-890: camturn [<yaw>] [yaw <deg>] [pitch <deg>] [dist <d>] | camturn show - the camera's facing,
@@ -5681,6 +5744,66 @@ void CommandChannelTick()
         }
         finished = true;
     }
+    else if (verb == "campgive")
+    {
+        /* TEST-ONLY lever (DEV build): campgive off | on | show - off = a camp's piece loads into the outpost that covers it and stays the
+           player's (so a run can make one); on = it loads outside every outpost and a taken one is given back to its camp (the default). One [CAMP] campgive line each (build.cpp CampGiveLever). */
+        std::string a;
+        is >> a;
+        if (a == "off" || a == "on" || a == "show")
+        {
+            const int on = coop::CampGiveLever(a == "off" ? 0 : (a == "on" ? 1 : -1));
+            WriteStatus(std::string("ok campgive ") + (on == 1 ? "on" : "off"));
+        }
+        else
+        {
+            DebugLog("[CAMP] campgive refused: usage campgive off | on | show");
+            WriteStatus("error campgive: usage campgive off | on | show");
+        }
+        finished = true;
+    }
+    else if (verb == "camplink")
+    {
+        /* TEST-ONLY lever (DEV build): camplink foreign on | off | show - on = every area this game saves carries its camp pieces with a
+           town link no game here has, as a copy from another game's numbering does; the standing pieces are unchanged. Off at every start.
+           One [CAMP] camplink line, and one per area saved with the number of pieces (camp.cpp CampLinkLever, CampLinkPutBack). */
+        std::string what, a;
+        is >> what >> a;
+        if (what == "foreign" && (a == "off" || a == "on" || a == "show"))
+        {
+            const int on = coop::CampLinkLever(a == "off" ? 0 : (a == "on" ? 1 : -1));
+            WriteStatus(std::string("ok camplink foreign ") + (on == 1 ? "on" : "off"));
+        }
+        else
+        {
+            DebugLog("[CAMP] camplink refused: usage camplink foreign on | off | show");
+            WriteStatus("error camplink: usage camplink foreign on | off | show");
+        }
+        finished = true;
+    }
+    else if (verb == "camplist")
+    {
+        /* TEST-ONLY lever (DEV build): camplist cap <1..256> | off | show - a camp's piece list this game writes is cut at that many pieces,
+           as 0.5.2 cut it at 64, and a list of that many counts as cut (camp.cpp CampListLever). Set it before the camp is laid, on every
+           game that is to know the list as cut. Off at every start. */
+        std::string what;
+        int cap = 0;
+        is >> what;
+        const int ok = what == "off" || what == "show" || (what == "cap" && (is >> cap) && cap >= 1 && cap <= 256);
+        if (ok != 0)
+        {
+            const int now = coop::CampListLever(what == "show" ? -1 : cap);
+            std::ostringstream s;
+            if (now > 0) s << "ok camplist cap " << now; else s << "ok camplist off";
+            WriteStatus(s.str());
+        }
+        else
+        {
+            DebugLog("[CAMP] camplist refused: usage camplist cap <1..256> | off | show");
+            WriteStatus("error camplist: usage camplist cap <1..256> | off | show");
+        }
+        finished = true;
+    }
     else if (verb == "npcsay")
     {
         /* T-978 TEST-ONLY lever npcsay (DEV build, owner 1463 a): npcsay <Name>[#k] [| <text>] - the NPC of that name this game
@@ -5689,6 +5812,14 @@ void CommandChannelTick()
            game that holds the NPC as a copy. [TALK] T-978 npcsay lines (speech.cpp NpcSayArm / NpcSayDrain). */
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::NpcSayArm(Trim(arg)));
+        finished = true;
+    }
+    else if (verb == "talkstand")
+    {
+        /* TEST-ONLY lever talkstand (DEV build): talkstand log | swallow <action number> | late <action number> | spend <cats> | off - a second hook over the game's two public
+           conversation functions, standing in for another mod that listens to them (speech.cpp TalkStandArm). */
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::TalkStandArm(Trim(arg)));
         finished = true;
     }
     else if (verb == "npcmoney")

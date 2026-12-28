@@ -135,6 +135,8 @@ std::string RaidNowLever(const std::string& rest);
    faction queued at the player's base through the engine's own queue 0x9C8540, as the dialogue queues one; one [RAID] raidqueue line.
    Answers the status text. */
 std::string RaidQueueLever(const std::string& rest);
+std::string TownGenKeyOfWords(const int* words);   /* MAIN THREAD: the key raid records name the town of these five handle words by ("outpost:<id>" for a player's); empty: no such town here, or no key known */
+int TownGenRaidTargetSlots(int* out, int cap);   /* MAIN THREAD: the slots of the players whose towns a live raid campaign goes to, each once - whichever game writes its record */
 int TownGenRaidOnOutpost(unsigned int id);   /* T-1724, MAIN THREAD: 1 = a raid under way or waiting is aimed at the outpost of this id (build.cpp TlJoinedRetire keeps its town until it is over) */
 /* PROBE-START: P385 */
 void P385StateSay(const std::string& tag, int all);   /* DEV build only, MAIN THREAD: one [LAIR] state line per camp or den of this game (all 0: only one with squads or in a loaded area), then the totals. Read only */

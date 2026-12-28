@@ -18,6 +18,7 @@
 #include "spawn.h"          /* T-1309: FindSpawnedUid - the unlock job's actor's uid (lock-free, any thread) */
 #include "playerfaction.h"  /* T-1309: IsPlayerFaction, IsStandInFaction, StandInSlotOf - the actor's faction (any thread) */
 #include "policy.h"         /* T-1309: PolicyTeammateSlot - a teammate's faction (any thread) */
+#include "../common/housein.h"   /* DoorsOfHouse */
 #include "../common/wayout.h"   /* the locked doors that hold a character in (DoorsLockedIn) */
 #include "../common/doorsense.h"   /* the door step's sensing-list guard: the site check, the stub and its REPORT part - PURE */
 #include "game/GameWorld.h"   /* `doortest gone` (DEV): this game's loaded characters, activeCharacters() */
@@ -59,7 +60,7 @@ namespace {
 /* ============================ THE ENGINE, ALL OF IT IN ONE BLOCK ============================
    Every RVA and every offset below is build/read-doors.md's, and every prologue was read out of
    build/bin/kenshi_x64.exe for THIS build rather than taken from a header (F530: header RVAs are
-   wrong for this binary).  A prologue that does not match at install means the address is not the
+   wrong for this binary).  A row the start check did not accept (addresses.h AddrEntryUsable) means the address is not the
    function this file believes it is, and the hook is REFUSED with a line that says so (F038). */
 unsigned long long kDoorSenseReadRva = 0; static coop::AddrReg kDoorSenseReadRva_reg("DoorSenseHandRead", &kDoorSenseReadRva);   /* Steam_1.0.65 0x33D6D5, 1.0.68 0x33D735 - a patch site, not a function: the door helper's read of a sensed character (common/doorsense.h) */
 unsigned long long kSetDoorOpenAmountRva = 0; static coop::AddrReg kSetDoorOpenAmountRva_reg("SetDoorOpenAmount", &kSetDoorOpenAmountRva);   /* P8h: the address table fills this. Steam_1.0.65 0x298CD0 */   /* the funnel: the only writer of +0x37C; node + physics + navmesh */
@@ -115,14 +116,6 @@ const size_t kBldDoorsStuff = 0x1C8;   /* Building** stuff, stride 8 */
    claiming more doors than this is refused whole rather than read. */
 const int kDoorArrayMax = 256;
 
-const unsigned char kPrologueFunnel[8]    = { 0x40, 0x56, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83 };
-const unsigned char kPrologueOpenDoor[8]  = { 0x48, 0x83, 0xEC, 0x48, 0x83, 0xB9, 0x80, 0x03 };
-const unsigned char kPrologueCloseDoor[8] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8B };
-const unsigned char kPrologueSetState[8]  = { 0x33, 0xC0, 0x83, 0xFA, 0x01, 0x89, 0x91, 0x80 };
-const unsigned char kPrologueLockDoor[8]   = { 0x83, 0xB9, 0x80, 0x03, 0x00, 0x00, 0x00, 0x75 };
-const unsigned char kPrologueUnlockDoor[8] = { 0x48, 0x8B, 0x81, 0x70, 0x03, 0x00, 0x00, 0xC6 };
-const unsigned char kPrologueLockButton[8] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83 };
-const unsigned char kPrologueUpdateGateCode[9] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9 };
 
 typedef void          (*SetDoorOpenAmountFn)(void* door, float amount, unsigned char force);
 typedef unsigned char (*OpenCloseDoorFn)(void* door);
@@ -139,7 +132,7 @@ SetDoorStateFn      g_setDoorState = 0;   /* CALLED, never hooked - the applier 
 LockDoorFn          orig_lockDoor = 0;
 LockButtonFn        orig_lockButton = 0;
 /* THE ENGINE ENTRY POINTS THE APPLIER CALLS (g_lockButton: the doortest lever only), each set only when its
-   prologue matched at install.  They
+   row the start check accepted.  They
    are the ENTRIES and not the trampolines, so a call goes through this file's own detour exactly as an
    engine caller's would, and the row records what the call did (as this game's own write). */
 OpenCloseDoorFn     g_playOpen = 0;
@@ -152,7 +145,7 @@ uintptr_t           g_base = 0;
 
 bool  g_on = true;
 int   g_hooked = 0;            /* how many of the five detours armed */
-int   g_setterOk = 0;          /* the applier's prologue matched */
+int   g_setterOk = 0;          /* the start check accepted the applier's row */
 DWORD g_mainThread = 0;
 
 /* ============================ THE COUNTERS ============================
@@ -173,7 +166,7 @@ long long g_doorRetUnreadable = 0;           /* _ReturnAddress landed outside th
 long long g_doorLinesSuppressed = 0;         /* P060 lines over the budget */
 long long g_doorPublishNotHolder = 0;        /* a local change on a door this game does not hold - not published */
 long long g_doorPublishNoLink = 0;           /* a change with no session link to send it on */
-long long g_doorApplyNoSetter = 0;           /* an arriving state could not be applied: setDoorState's prologue did not match at install */
+long long g_doorApplyNoSetter = 0;           /* an arriving state could not be applied: the start check did not accept setDoorState's row */
 long long g_doorApplyBlocked = 0;            /* EngineWritesBlocked() at the drain - nothing is written and the next tick tries again */
 long long g_doorApplyUnresolved = 0;         /* a holder state whose key names no door this game has seen */
 long long g_doorApplyIneffective = 0;        /* the write was made and the state did not change (lesson 14) */
@@ -214,7 +207,7 @@ long long g_doorLockSetLocked = 0;           /* the applier's direct write DoorL
 long long g_doorLockIneffective = 0;         /* a lock write that left the lock word unchanged */
 long long g_doorLockGaveUp = 0;              /* rows that stopped being lock-corrected after kDoorLockGiveUpN ineffective visits */
 long long g_doorLockNoLockObject = 0;        /* lock disagreements on a door with no DoorLock - once per event */
-long long g_doorLockNoCall = 0;              /* lock disagreements needing lockDoor / unlockDoor whose prologue did not match - once per event */
+long long g_doorLockNoCall = 0;              /* lock disagreements needing lockDoor / unlockDoor whose row the start check did not accept - once per event */
 long long g_doorLockUnseenLocal = 0;         /* a live lock word no detour saw and this game did not write - its own world's, reported or adopted */
 long long g_doorPlayLandReported = 0;        /* played swings that landed with a change of this game's own inside them - reported at the landing */
 long long g_doorRowRecycled = 0;             /* a registry row whose key no longer rebuilds - freed, never written */
@@ -628,16 +621,6 @@ int DoorOwnerListsPod(void* building, void* door)
    and nothing else (principle 1: the recurring check is the tick, this is only the window). */
 unsigned long GetCurrentTickMs() { return (unsigned long)::GetTickCount(); }
 
-int PrologueMatches(uintptr_t rva, const unsigned char* want, int n)
-{
-    __try
-    {
-        const unsigned char* p = (const unsigned char*)(g_base + rva);
-        for (int i = 0; i < n; ++i) if (p[i] != want[i]) return 0;
-        return 1;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-}
 void ApplySetterPodInner(void* door, int state)
 {
     __try { g_setDoorState(door, state); }
@@ -1256,8 +1239,6 @@ void NoteDoor(void* door, uintptr_t retRva, const char* where, int ours)
 unsigned long long kDoorOpenActRva = 0; static coop::AddrReg kDoorOpenActRva_reg("DoorOpenTaskAction", &kDoorOpenActRva);   /* Steam_1.0.65 0x336FC0, 1.0.68 0x337000 */
 unsigned long long kDoorOpenLockActRva = 0; static coop::AddrReg kDoorOpenLockActRva_reg("DoorOpenLockTestTaskAction", &kDoorOpenLockActRva);   /* Steam_1.0.65 0x3370B0, 1.0.68 0x3370F0 */
 unsigned long long kDoorOpenButtonRet = 0; static coop::AddrReg kDoorOpenButtonRet_reg("DoorOpenButtonOpenRet", &kDoorOpenButtonRet);   /* ret: Steam_1.0.65 0x5465B7, 1.0.68 0x547047 */
-const unsigned char kPrologueDoorOpenAct[8] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83 };
-const unsigned char kPrologueDoorOpenLockAct[8] = { 0x40, 0x56, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79 };
 enum { kOpenerNone = 0, kOpenerMine = 1, kOpenerOther = 2 };
 DWORD g_doorOpenerTls = TLS_OUT_OF_INDEXES;   /* TlsAlloc, not __declspec(thread): this DLL is loaded after the process started */
 volatile LONG64 g_doorOpenActMine = 0, g_doorOpenActOther = 0;
@@ -1386,7 +1367,6 @@ int DoorTaskEndPod(void* who)
    step is not run at all: no swing, no crime, no damage. DoorTaskEndPod ends the bash itself; an Open order above it stays, so the
    character waits at the door and goes in once it is unlocked. Asked at every step, so by the setting at that moment. ANY THREAD. */
 unsigned long long kBashStepRva = 0; static coop::AddrReg kBashStepRva_reg("BashDoorTaskStep", &kBashStepRva);   /* Steam_1.0.65 0x348BB0, 1.0.68 0x348C10 */
-const unsigned char kPrologueBashStep[8] = { 0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41 };
 DoorOpenActFn orig_bashStep = 0;
 void detour_bashStep(void* task, void* who)
 {
@@ -1840,7 +1820,7 @@ int DoorTakePending(DoorHeldRow* h)
    resolves it TERMINALLY - a report left pending on a path that books nothing is a report the
    `received` identity cannot account for, and re-deciding it next tick on the same unusable row would
    have booked it twice or never.  Which bucket, and why, per exit:
-     - the applier was REFUSED at install (its prologue did not match) - that is true for the whole
+     - the applier was REFUSED at install (the start check did not accept its row) - that is true for the whole
        run, so the report can never be adopted here: rowUnusable;
      - the row gave up after three corrections that did not take - the engine is refusing our writes
        on this door, so adopting a state we cannot write is a claim we cannot keep: rowUnusable;
@@ -4496,7 +4476,6 @@ void DoorsRecRuinAfter(void* building, int ruined)
    use the same routine and are left to their own roads (coopdoor::LockPickedRule); T-1061: every other lock it opened is handed to
    items.cpp (BoxLockPickNote), which takes a box's and leaves a cage's (the prisoner road) and shackles' (no box). */
 unsigned long long kLockPickTickRva = 0; static coop::AddrReg kLockPickTickRva_reg("LockPickTick", &kLockPickTickRva);   /* Steam_1.0.65 0x297E10, 1.0.68 0x297E50 */
-const unsigned char kPrologueLockPick[8] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0xF3, 0x0F };
 const size_t kLockOwner = 0x08;   /* DoorLock+0x08: the object the lock belongs to (0x297E10 calls its vt+0x228 on success) */
 typedef unsigned char (*LockPickTickFn)(void* lock, float skillDiff, float amount);
 LockPickTickFn orig_lockPickTick = 0;
@@ -4570,7 +4549,6 @@ static unsigned long long kUjHandleResRva = 0; static coop::AddrReg kUjHandleRes
 static unsigned long long kUjHandleTabRva = 0; static coop::AddrReg kUjHandleTabRva_reg("CraftSelectionGlobal", &kUjHandleTabRva);   /* var: Steam_1.0.65 0x2132F50, the table the step hands 0x9F8050 */
 static unsigned long long kUjHandCharRva = 0; static coop::AddrReg kUjHandCharRva_reg("Hand_asCharacter", &kUjHandCharRva);   /* Steam_1.0.65 0x7974F0 */
 static unsigned long long kUjHandBldRva = 0; static coop::AddrReg kUjHandBldRva_reg("HandGetBuilding", &kUjHandBldRva);   /* Steam_1.0.65 0x791D70 */
-const unsigned char kPrologueUnlockJob[8] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C };
 const size_t kUjTaskRef = 0x10, kUjTaskRefKind = 0x18, kUjTaskProgress = 0x80, kUjCharHand = 0x300, kUjVtGetDoorLock = 0x400;
 const size_t kUjCtxWorker = 0x48;   /* T-1309: the step's 2nd argument vt+0x48 = the character running the task (decomp_33d3c0; build.cpp kHjCtxWorker) */
 typedef void (*UnlockJobStepFn)(void* task, void* who);
@@ -4812,30 +4790,31 @@ void InstallDoors()
     DebugLog(std::string("[DOOR] sensing-list guard (the door step skips a character that left the world): ") + doorsense::StateWord(g_dsState) + " - " + g_dsWhy);
 
     /* THE APPLIER IS VERIFIED BEFORE IT IS EVER CALLED.  It is not hooked, so nothing else would
-       ever notice a wrong address: 29 bytes that write +0x380 and tail-jump into the funnel. */
-    g_setterOk = PrologueMatches(kSetDoorStateRva, kPrologueSetState, 8);
+       ever notice a wrong address: 29 bytes that write +0x380 and tail-jump into the funnel.
+       Here and below the start check's stored answer for the row is asked (addresses.h AddrEntryUsable), never the live
+       first bytes: another mod's hook the check accepted, or this mod's own, may stand there. */
+    g_setterOk = coop::AddrEntryUsable(kSetDoorStateRva);
     if (g_setterOk != 0) g_setDoorState = (SetDoorStateFn)(g_base + kSetDoorStateRva);
-    else ErrorLog("[DOOR] setDoorState 0x298FC0 does not carry the prologue read-doors read out of this exe -"
+    else ErrorLog("[DOOR] setDoorState 0x298FC0: the start check did not accept its address row -"
                   " NO door state is applied on this game, and doorApplyNoSetter counts every refusal");
 
-    if (PrologueMatches(kSetDoorOpenAmountRva, kPrologueFunnel, 8) == 0)
-        ErrorLog("[DOOR] setDoorOpenAmount 0x298CD0 prologue mismatch - the funnel is NOT hooked, so no door change is seen");
+    if (coop::AddrEntryUsable(kSetDoorOpenAmountRva) == 0)
+        ErrorLog("[DOOR] setDoorOpenAmount 0x298CD0: the start check did not accept its address row - the funnel is NOT hooked, so no door change is seen");
     else if (coop::AddHook((void*)(g_base + kSetDoorOpenAmountRva), (void*)&detour_setDoorOpenAmount, (void**)&orig_setDoorOpenAmount) != coop::SUCCESS)
         ErrorLog("[DOOR] AddHook setDoorOpenAmount 0x298CD0 FAILED - no door change is seen");
     else ++g_hooked;
 
-    /* The applier's open / close calls are judged on the engine's own bytes, read here BEFORE the detours below patch them;
-       they then enter through those detours, inside the applying bracket, as the lock calls do. */
-    const int openBytesOk = (kOpenDoorRva != 0 && PrologueMatches(kOpenDoorRva, kPrologueOpenDoor, 8) != 0) ? 1 : 0;
-    const int closeBytesOk = (kCloseDoorRva != 0 && PrologueMatches(kCloseDoorRva, kPrologueCloseDoor, 8) != 0) ? 1 : 0;
+    /* The applier's open / close calls enter through the detours placed below, inside the applying bracket, as the lock calls do. */
+    const int openBytesOk = (kOpenDoorRva != 0 && coop::AddrEntryUsable(kOpenDoorRva) != 0) ? 1 : 0;
+    const int closeBytesOk = (kCloseDoorRva != 0 && coop::AddrEntryUsable(kCloseDoorRva) != 0) ? 1 : 0;
     if (openBytesOk == 0)
-        ErrorLog("[DOOR] openDoor 0x297000 prologue mismatch - the OPENING edge is not named by its originator");
+        ErrorLog("[DOOR] openDoor 0x297000: the start check did not accept its address row - the OPENING edge is not named by its originator");
     else if (coop::AddHook((void*)(g_base + kOpenDoorRva), (void*)&detour_openDoor, (void**)&orig_openDoor) != coop::SUCCESS)
         ErrorLog("[DOOR] AddHook openDoor 0x297000 FAILED");
     else ++g_hooked;
 
     if (closeBytesOk == 0)
-        ErrorLog("[DOOR] closeDoor 0x298C10 prologue mismatch - the CLOSING edge is not named by its originator");
+        ErrorLog("[DOOR] closeDoor 0x298C10: the start check did not accept its address row - the CLOSING edge is not named by its originator");
     else if (coop::AddHook((void*)(g_base + kCloseDoorRva), (void*)&detour_closeDoor, (void**)&orig_closeDoor) != coop::SUCCESS)
         ErrorLog("[DOOR] AddHook closeDoor 0x298C10 FAILED");
     else ++g_hooked;
@@ -4843,9 +4822,9 @@ void InstallDoors()
     {   /* T-1199 fold 1: the two AI open actions - who opens a door (the Owner only door refusal is for this game's player only) */
         if (g_doorOpenerTls == TLS_OUT_OF_INDEXES) g_doorOpenerTls = ::TlsAlloc();
         int got = 0;
-        if (g_doorOpenerTls != TLS_OUT_OF_INDEXES && kDoorOpenActRva != 0 && PrologueMatches(kDoorOpenActRva, kPrologueDoorOpenAct, 8) != 0
+        if (g_doorOpenerTls != TLS_OUT_OF_INDEXES && kDoorOpenActRva != 0 && coop::AddrEntryUsable(kDoorOpenActRva) != 0
             && coop::AddHook((void*)(g_base + kDoorOpenActRva), (void*)&detour_doorOpenAct, (void**)&orig_doorOpenAct) == coop::SUCCESS) ++got;
-        if (g_doorOpenerTls != TLS_OUT_OF_INDEXES && kDoorOpenLockActRva != 0 && PrologueMatches(kDoorOpenLockActRva, kPrologueDoorOpenLockAct, 8) != 0
+        if (g_doorOpenerTls != TLS_OUT_OF_INDEXES && kDoorOpenLockActRva != 0 && coop::AddrEntryUsable(kDoorOpenLockActRva) != 0
             && coop::AddHook((void*)(g_base + kDoorOpenLockActRva), (void*)&detour_doorOpenLockAct, (void**)&orig_doorOpenLockAct) == coop::SUCCESS) ++got;
         char oa[320];
         _snprintf(oa, 319, "[DOOR] door open actions hooked %d of 2 (0x%llX, 0x%llX), panel open ret 0x%llX - under Owner only another player's locked door"
@@ -4855,23 +4834,23 @@ void InstallDoors()
         if (got == 2) DebugLog(oa); else ErrorLog(oa);
     }
     /* T-1704: the bash job's step */
-    if (kBashStepRva != 0 && PrologueMatches(kBashStepRva, kPrologueBashStep, 8) != 0
+    if (kBashStepRva != 0 && coop::AddrEntryUsable(kBashStepRva) != 0
         && coop::AddHook((void*)(g_base + kBashStepRva), (void*)&detour_bashStep, (void**)&orig_bashStep) == coop::SUCCESS)
         DebugLog("[DOOR] bash step hooked - under Owner only a player's character outside the owner's team does not smash a player's door or gate");
     else ErrorLog("[DOOR] bash step NOT hooked - under Owner only such a character's blows still do no damage, but its bash job swings on");
 
-    /* T-160: THE CALLS THE APPLIER MAKES, each taken only when its prologue matched.  A refused open /
+    /* T-160: THE CALLS THE APPLIER MAKES, each taken only when the start check accepted its row.  A refused open /
        close leaves that direction SNAPPED (DoorApplyHow); a refused lock call leaves that step undone and
        counted (doorLockNoCall). */
     if (openBytesOk != 0) g_playOpen = (OpenCloseDoorFn)(g_base + kOpenDoorRva);
     if (closeBytesOk != 0) g_playClose = (OpenCloseDoorFn)(g_base + kCloseDoorRva);
-    if (kUnlockDoorRva != 0 && PrologueMatches(kUnlockDoorRva, kPrologueUnlockDoor, 8) != 0) g_unlockDoor = (LockDoorFn)(g_base + kUnlockDoorRva);
-    else ErrorLog("[DOOR] unlockDoor 0x569940 prologue mismatch - the holder's unlock is not applied on this game");
-    if (kUpdateGateCodeRva != 0 && PrologueMatches(kUpdateGateCodeRva, kPrologueUpdateGateCode, 9) != 0) g_updateGateCode = (LockDoorFn)(g_base + kUpdateGateCodeRva);
-    else ErrorLog("[DOOR] updateGateCodeState 0x297250 prologue mismatch - a lock this game applies leaves the door's gate code as it was");
+    if (kUnlockDoorRva != 0 && coop::AddrEntryUsable(kUnlockDoorRva) != 0) g_unlockDoor = (LockDoorFn)(g_base + kUnlockDoorRva);
+    else ErrorLog("[DOOR] unlockDoor 0x569940: the start check did not accept its address row - the holder's unlock is not applied on this game");
+    if (kUpdateGateCodeRva != 0 && coop::AddrEntryUsable(kUpdateGateCodeRva) != 0) g_updateGateCode = (LockDoorFn)(g_base + kUpdateGateCodeRva);
+    else ErrorLog("[DOOR] updateGateCodeState 0x297250: the start check did not accept its address row - a lock this game applies leaves the door's gate code as it was");
 
-    if (kLockDoorRva == 0 || PrologueMatches(kLockDoorRva, kPrologueLockDoor, 8) == 0)
-        ErrorLog("[DOOR] lockDoor 0x2969B0 prologue mismatch - the re-lock of a closing door is not seen and the holder's lock is not applied");
+    if (kLockDoorRva == 0 || coop::AddrEntryUsable(kLockDoorRva) == 0)
+        ErrorLog("[DOOR] lockDoor 0x2969B0: the start check did not accept its address row - the re-lock of a closing door is not seen and the holder's lock is not applied");
     else
     {
         g_lockDoor = (LockDoorFn)(g_base + kLockDoorRva);
@@ -4879,16 +4858,16 @@ void InstallDoors()
             ErrorLog("[DOOR] AddHook lockDoor 0x2969B0 FAILED - the re-lock of a closing door is not seen");
         else ++g_hooked;
     }
-    if (kLockPickTickRva == 0 || PrologueMatches(kLockPickTickRva, kPrologueLockPick, 8) == 0)
-        ErrorLog("[DOOR] lock pick tick 0x297E10 prologue mismatch (or no address row) - a picked lock is carried only when the door next moves");
+    if (kLockPickTickRva == 0 || coop::AddrEntryUsable(kLockPickTickRva) == 0)
+        ErrorLog("[DOOR] lock pick tick 0x297E10: the start check did not accept its address row - a picked lock is carried only when the door next moves");
     else if (coop::AddHook((void*)(g_base + kLockPickTickRva), (void*)&detour_lockPickTick, (void**)&orig_lockPickTick) != coop::SUCCESS)
         ErrorLog("[DOOR] AddHook lock pick tick 0x297E10 FAILED - a picked lock is carried only when the door next moves");
     else DebugLog("[DOOR] lock pick tick 0x297E10 hooked: a door's picked lock is noted on the door road");
     {   /* review fold 1: the line names this build's address (1.0.65 0x33D3C0, 1.0.68 0x33D420) */
         char uj[240];
         const char* what = 0;
-        if (kUnlockJobStepRva == 0 || PrologueMatches(kUnlockJobStepRva, kPrologueUnlockJob, 8) == 0)
-            what = "prologue mismatch (or no address row) - a player's unlock job is carried only when the door next moves";
+        if (kUnlockJobStepRva == 0 || coop::AddrEntryUsable(kUnlockJobStepRva) == 0)
+            what = "the start check did not accept its address row - a player's unlock job is carried only when the door next moves";
         else if (coop::AddHook((void*)(g_base + kUnlockJobStepRva), (void*)&detour_unlockJobStep, (void**)&orig_unlockJobStep) != coop::SUCCESS)
             what = "AddHook FAILED - a player's unlock job is carried only when the door next moves";
         if (what != 0)
@@ -4904,8 +4883,8 @@ void InstallDoors()
             DebugLog(uj);
         }
     }
-    if (kLockButtonRva == 0 || PrologueMatches(kLockButtonRva, kPrologueLockButton, 8) == 0)
-        ErrorLog("[DOOR] lockButton 0x5465D0 prologue mismatch - a lock press is not seen");
+    if (kLockButtonRva == 0 || coop::AddrEntryUsable(kLockButtonRva) == 0)
+        ErrorLog("[DOOR] lockButton 0x5465D0: the start check did not accept its address row - a lock press is not seen");
     else
     {
         g_lockButton = (LockButtonFn)(g_base + kLockButtonRva);
@@ -6657,12 +6636,12 @@ std::string DoorTestCommand(const std::string& argIn)
         if (before.compare(0, 6, "error ") == 0) return before;
         if (op == "open")
         {
-            if (g_playOpen == 0) return "error doortest: openDoor did not pass its prologue check";
+            if (g_playOpen == 0) return "error doortest: openDoor did not pass the start check";
             ApplyPlayPodInner(g_playOpen, door);
         }
         else if (op == "close")
         {
-            if (g_playClose == 0) return "error doortest: closeDoor did not pass its prologue check";
+            if (g_playClose == 0) return "error doortest: closeDoor did not pass the start check";
             ApplyPlayPodInner(g_playClose, door);
         }
         else if (op == "lock")
@@ -7084,6 +7063,21 @@ int DoorHoldsNow(void* door)
     if (DoorPlausible(door) == 0 || DoorReadPod(door, &s, &amount, &l, &w, &b) == 0 || s == coopdoor::kDoorOpen || s == coopdoor::kDoorOpening) return 0;
     return PolicyDoorOpenRefused(door, 0, 1, DoorsLockShuts(door)) != 0 ? 1 : 0;
 }
+void DoorsOfHouse(void* house, housein::Doors* d)
+{
+    ::ZeroMemory(d, sizeof *d);
+    for (int i = 0; i < 32; ++i)
+    {
+        void* const door = DoorsKeptDoorAt(house, i);
+        int s = 0, amount = 0, l = 0, w = 0, b = 0;
+        if (door == 0 || DoorReadPod(door, &s, &amount, &l, &w, &b) == 0) continue;
+        ++d->n;
+        if (s == coopdoor::kDoorOpen || s == coopdoor::kDoorOpening) { ++d->open; continue; }
+        ++d->shut;
+        if (l != 0 && DoorsLockShuts(door) != 0) ++d->locked;
+        if (DoorHoldsNow(door) != 0) ++d->kept;
+    }
+}
 int DoorsLockedIn(const wayout::Spot& at, int area, wayout::Doors* list)
 {
     if (RoleIsSingle() || BasePolicyValue() != kPolicyOwner) return 0;   /* PolicyDoorOpenRefused refuses nothing then */
@@ -7319,7 +7313,7 @@ std::string DoorsTestPick(void* door, int maxCalls, int* lockedBefore, int* lock
     if (orig_lockPickTick == 0 || kLockPickTickRva == 0)
     {
         *lockedAfter = *lockedBefore;
-        return std::string("REFUSED (the lock pick tick is not hooked here: no address row or a prologue mismatch)");
+        return std::string("REFUSED (the lock pick tick is not hooked here: the start check did not accept its address row)");
     }
     const long long picked0 = (long long)g_doorPicked;
     float p0 = 0.0f, t0 = 0.0f, p1 = 0.0f, t1 = 0.0f;

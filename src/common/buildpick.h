@@ -97,6 +97,26 @@ inline int MapKeys(const char* list, float* out, int cap)
     }
     return n;
 }
+// every record the pick can answer with for `record` in place of it: the choices of the FIRST list that replaces it. A choice is not
+// asked about again (the pick runs once for a piece). 0 = no list replaces it, or that list has no choice; -1 = more than `cap`, or
+// the tree is deeper than the stack - never a part of the choices as if it were all of them.
+inline int SwapChoices(const char* faction, U64 record, U64* out, int cap)
+{
+    const char* list = 0;
+    if (FindList(faction, record, &list) < 0) return 0;
+    const char* stack[64];
+    int sp = 0, n = 0;
+    const char* node = RdPtr(RdPtr(list, kMapHead), kTreeParent);
+    while (sp > 0 || node[kTreeIsNil] == 0)
+    {
+        if (node[kTreeIsNil] == 0) { if (sp >= 64) return -1; stack[sp++] = node; node = RdPtr(node, kTreeLeft); continue; }
+        node = stack[--sp];
+        if (n >= cap) return -1;
+        out[n++] = Rd64(node, kTreeValue);
+        node = RdPtr(node, kTreeRight);
+    }
+    return n;
+}
 
 // --- the stable draw ---------------------------------------------------------------------------------------------------------
 // FNV-1a over the parts, each followed by a separator byte, then a final mix so near-equal inputs spread over the whole range.

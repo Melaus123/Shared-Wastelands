@@ -1199,8 +1199,10 @@ void WsWorldSnapRebuild()   // MAIN THREAD, every frame from WorldStateTick: che
 // THE RAID READERS, recognised by the return address of their getState call: the raid start check 0x9C4000 (decomp_9c4000:47) and
 // the raid finder 0x9C4FB0 (decomp_9c4fb0:70). Each function's code ranges are read once from the running executable's own function
 // table (.pdata: its own entry and every fragment chained to it), so no function size is typed for either game version.
-unsigned long long kRaidMayStartRva = 0; static coop::AddrReg kRaidMayStartRva_reg("RaidKind_mayStart", &kRaidMayStartRva, coop::kAddrUseCallOnly);       /* Steam_1.0.65 0x9C4000, Steam_1.0.68 0x9C4ED0 - its address is only compared, never called or hooked */
-unsigned long long kRaidFindTargetRva = 0; static coop::AddrReg kRaidFindTargetRva_reg("RaidKind_findTarget", &kRaidFindTargetRva, coop::kAddrUseCallOnly); /* Steam_1.0.65 0x9C4FB0, Steam_1.0.68 0x9C5E80 - compared only */
+unsigned long long kRaidMayStartRva = 0; static coop::AddrReg kRaidMayStartRva_reg("RaidKind_mayStart", &kRaidMayStartRva, coop::kAddrUseCaller);       /* Steam_1.0.65 0x9C4000, Steam_1.0.68 0x9C4ED0 - its address is only compared, never called or hooked */
+unsigned long long kRaidFindTargetRva = 0; static coop::AddrReg kRaidFindTargetRva_reg("RaidKind_findTarget", &kRaidFindTargetRva, coop::kAddrUseCaller); /* Steam_1.0.65 0x9C4FB0, Steam_1.0.68 0x9C5E80 - compared only */
+/* kAddrUseCaller: another mod's jump on either stops the mod - in that mod's code the calls would come from elsewhere, the raid's own
+   answer would not be given, and raids would differ between the players' games */
 struct WsRange { uintptr_t lo, hi; int cls; };
 const int kWsRangesMax = 16;
 WsRange g_wsRaidRanges[kWsRangesMax];

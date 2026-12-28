@@ -10936,9 +10936,9 @@ void t_t1498_class_fix()
         const size_t ch = d == std::string::npos ? d : tv.find("if (TvWorldAnswer(q, ask, &w)) return w;", d);
         if (d == std::string::npos || out == std::string::npos || ch == std::string::npos || out > ch) Fail("t1498 class wiring: isTrue does not send every call outside the chooser to the outside road before the chooser road");
         const size_t o = tv.find("char TvOutsideIsTrue(");
-        const size_t sn = o == std::string::npos ? o : tv.find("if (!coop::WsWorldSnapIn()) { ::InterlockedIncrement64(&c[3]); return orig_tvIsTrue(q, a2, a3, a4); }", o);
+        const size_t sn = o == std::string::npos ? o : tv.find("if (!coop::WsWorldSnapIn()) { ::InterlockedIncrement64(&c[3]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }", o);
         const size_t sg = o == std::string::npos ? o : tv.find("const int has = coop::WsWorldSnapGet(pod.gd[i], &st, &pi);", o);
-        const size_t sh = o == std::string::npos ? o : tv.find("!TvStandingHoldPod(q, a3, a4, &standHeld)", o);
+        const size_t sh = o == std::string::npos ? o : tv.find("!TvStandingHoldPod(q, a3, a4, tk != 0 ? tk->fac : 0, &standHeld)", o);
         const size_t ru = o == std::string::npos ? o : tv.find("const int w = cooptv::TvOutsideAnswer(1, terms, hasRow, (size_t)pod.n, pod.playerFlag, standHeld);", o);
         if (sn == std::string::npos || sg == std::string::npos || sh == std::string::npos || ru == std::string::npos || !(sn < sg && sg < sh && sh < ru))
             Fail("t1498 class wiring: the outside road is not download -> world values -> read-only ally / enemy terms -> the rule");
@@ -12045,9 +12045,9 @@ void t_t23_wiring()
         if (bc.find(need[i]) == std::string::npos) Fail(std::string("t23 wiring: build.cpp lacks ") + need[i]);
     if (pr.find("(h.flags & kPrFlagHanded) != 0 ? 1 : 0, coopbrec::BrSlotIn(loadedSlots, senderSlot),") == std::string::npos)
         Fail("t23 wiring: the world server's judge does not pass the hand-over flag and the sender's loaded bit");
-    if (se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 267;") == std::string::npos)
-        Fail("t23 wiring: the game-to-game protocol is not 267");
-    if (sm.find("const unsigned int kProtocol = 231;") == std::string::npos || piecerec::kProtocol != 231u) Fail("t23 wiring: the world-server protocol is not 187");
+    if (se.find("const unsigned int kProtocolVersion = 269;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 269;") == std::string::npos)
+        Fail("t23 wiring: the game-to-game protocol is not 269");
+    if (sm.find("const unsigned int kProtocol = 232;") == std::string::npos || piecerec::kProtocol != 232u) Fail("t23 wiring: the world-server protocol is not 187");
 }
 /* T-23 review fold: a refused hand-over seed is a seed again; the seed carries the owner's outpost the piece got; the writer's owed
    work is flushed at its area's unload; the writer's work moves the help baseline (wiring) */
@@ -12778,7 +12778,7 @@ void t_t1468_player_no_talk()
 void t_t1061_lock_record()
 {
     using namespace coopbrec;
-    if (kProtocol != 231u || kBrFlagLock != 16u || kBrLockBytes != 10u) Fail("t1061: the lock block is not flag 16 / 10 bytes of world-server protocol 216");
+    if (kProtocol != 232u || kBrFlagLock != 16u || kBrLockBytes != 10u) Fail("t1061: the lock block is not flag 16 / 10 bytes of world-server protocol 216");
     const std::string key = "12-box.mod@3,41@1003,-205,100";
     std::vector<cooppar::ParityItem> items;
     items.push_back(T823BoxItem("katana", 0, 0, 1));
@@ -12878,7 +12878,7 @@ void t_t1061_lock_rules()
 void t_t1061_lock_msg()
 {
     using namespace coopbrec;
-    if (kMsgBoxLock != 85u || cooplive::kInnerBoxLock != 85u || kGameProtocolBoxLock != 207u || hovrec::kGameProtocol != 267u) Fail("t1061 msg: BOX_LOCK is not message 85 of game-to-game protocol 207");
+    if (kMsgBoxLock != 85u || cooplive::kInnerBoxLock != 85u || kGameProtocolBoxLock != 207u || hovrec::kGameProtocol != 269u) Fail("t1061 msg: BOX_LOCK is not message 85 of game-to-game protocol 207");
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerBoxLock) || !cooplive::LiveInnerWaitsForWorld(cooplive::kInnerBoxLock)) Fail("t1061 msg: BOX_LOCK is refused from the world server or dropped while the world loads");
     if (cooplive::AddrGroupOf(cooplive::kInnerBoxLock) != cooplive::kAddrGroupItem) Fail("t1061 msg: BOX_LOCK is not counted with the item road");
     BoxLockMsg m; m.kind = kBlmAsk; m.key = "12-box.mod@3,41@1003,-205,100"; m.lock.locked = 0; m.lock.level = 40; m.lock.hardness = 1.5f;
@@ -12927,9 +12927,9 @@ void t_t1061_wiring()
     for (size_t i = 0; i < sizeof(goneIt) / sizeof(goneIt[0]); ++i)
         if (it.find(goneIt[i]) != std::string::npos) Fail(std::string("t1061 wiring: items.cpp still uses ") + goneIt[i]);
     if (dr.find("BoxLockPickNote(lock, own);") == std::string::npos) Fail("t1061 wiring: the pick tick does not hand a non-door lock to the box road");
-    if (se.find("case MSG_BOX_LOCK:   OnBoxLock(m);    break;") == std::string::npos || se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos)
-        Fail("t1061 wiring: the session does not take BOX_LOCK or does not speak protocol 231");
-    if (sm.find("const unsigned int kProtocol = 231;") == std::string::npos || st.find("const unsigned int kStoreProtocol = 231;") == std::string::npos)
+    if (se.find("case MSG_BOX_LOCK:   OnBoxLock(m);    break;") == std::string::npos || se.find("const unsigned int kProtocolVersion = 269;") == std::string::npos)
+        Fail("t1061 wiring: the session does not take BOX_LOCK or does not speak protocol 232");
+    if (sm.find("const unsigned int kProtocol = 232;") == std::string::npos || st.find("const unsigned int kStoreProtocol = 232;") == std::string::npos)
         Fail("t1061 wiring: the world server and the game do not both speak world-server protocol 216");
 }
 
@@ -13449,7 +13449,7 @@ void t_cursorpiece_y()
 void t_t1242_books_wire()
 {
 
-    if (bookshare::kMsgResearchBook != 88u || cooplive::kInnerResearchBook != 88u || bookshare::kGameProtocolBooks != 211u || hovrec::kGameProtocol != 267u)
+    if (bookshare::kMsgResearchBook != 88u || cooplive::kInnerResearchBook != 88u || bookshare::kGameProtocolBooks != 211u || hovrec::kGameProtocol != 269u)
         Fail("t1242 wire: RESEARCH_BOOK is not message 88 of game-to-game protocol 211");
     if (!cooplive::LiveInnerAccepted(88u) || !cooplive::LiveInnerWaitsForWorld(88u)) Fail("t1242 wire: the relay does not carry RESEARCH_BOOK or does not keep it for the world");
     bookshare::Msg m; m.op = bookshare::kOpAsk; m.reqId = 0x01000007u; m.askerSlot = 1; m.tech = "2025-gamedata.base";
@@ -13631,7 +13631,7 @@ void t_t1242_books_wiring()
     const std::string t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
     const std::string sig = T313ReadFile("../coop-plugin/addresses/signatures.sig");
     if (st.empty() || se.empty() || t65.empty() || t68.empty() || sig.empty()) { Fail("t1242 wiring: a source file is not readable"); return; }
-    if (se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos || se.find("case MSG_RESEARCH_BOOK: OnResearchBook(m); break;") == std::string::npos
+    if (se.find("const unsigned int kProtocolVersion = 269;") == std::string::npos || se.find("case MSG_RESEARCH_BOOK: OnResearchBook(m); break;") == std::string::npos
         || se.find("ItemSendTo(MSG_RESEARCH_BOOK, toSlot, &body[0], body.size(), 0u, 0)") == std::string::npos || tr.find("MSG_RESEARCH_BOOK = 88") == std::string::npos)
         Fail("t1242 wiring: the session does not speak 221 or does not carry RESEARCH_BOOK by slot");
     const char* const need[] = {
@@ -13698,7 +13698,7 @@ void t_t1242_books_wiring()
         if (t65.find(rows65[i]) == std::string::npos) Fail(std::string("t1242 wiring: the 1.0.65 table lacks ") + rows65[i]);
         if (t68.find(rows68[i]) == std::string::npos) Fail(std::string("t1242 wiring: the 1.0.68 table lacks ") + rows68[i]);
     }
-    if (t65.find("!count 923") == std::string::npos || t68.find("!count 923") == std::string::npos) Fail("t1242 wiring: both address tables declare 923 rows (the six TutorialEntry / TutorialPage / TutorialList rows, optional:tips, 923; PlacementMountOwnerTest, 917; TownListLoadStates, hooked, optional:loadtown, 916; BashDoorTaskStep, hooked, 915; AI_scoreTargetAggrRet and AI_findNeutralAggrRet, optional:peace-lever, 914; AnimationClass_takeLook, 912; MountNodeNearest, optional:mount-lever, 911; + SetMountedBuildingCallbackVt, 910; + SetMountedBuildingCallbackVt, 905; + PersonNextTurn, optional:koturn, 904; + MedicalSystem_starvationRoll, hooked, 903; + UseableTakeMoney, 902; + HandleAddSerialCall, SquadHandleSerialCall, ZoneHandleSerialCall, TownHandleSerialCall, call sites, optional:freshserial, 901; ActivePlatoon_intactTest, hooked, optional:squadhold, 895; RagdollRootPlace, RagdollPartByName, both only called, optional:fallenplace, 894; TaskSquadTownEmptyTest, a patch site, optional:squadtown, 892; T-1439: + Character_dontAggravate, SensoryData_holds, both only called, optional:ffshow, 891; T-1635: + TownAreaAtSpot, TownListWilderness, both hooked; T-1633: + GetFoodCheck (0x59B140 / 1.0.68 0x59BBD0, hooked - the [FOOD] line, optional:foodlog), FoodNeedHungerLimit (ro 0x16EECA0 / 1.0.68 0x16EFDD0, the hunger need's limit, optional:foodlog), 889; T-1617: + Inventory_dtor; T-1561: + Item_saveToRecord, Item_loadFromRecord (0x75FEA0 / 1.0.68 0x7609E0, 0x760A10 / 1.0.68 0x761550 - the item's own save and load, hooked: a ground item's id in its own saved record, optional:groundid), 881; the font rebuild's table headers: + ForgottenGui_changeFontSize (0x3E8060 / 1.0.68 0x3E81A0, hooked, optional:fontheaders), 878; T-1549 merge: + ItemStackCompat, GuiSplitNote, GuiSplitMap (0x75C930, 0x70E500, var 0x2131BC8 - the drop's match test and split note, optional:shopdrop), 877; T-1549 wear: + WearRulesGet (0x5935C0 / 1.0.68 by gen_table_1068 - the drop's wear test, optional:shopdrop), 874; T-1549 cover: + MouseTakeItem, LockIsLocked (0x712990 / 1.0.68 0x713560, 0x2AA550 / 1.0.68 0x2AA590 - the drop's swap and its lock test, optional:shopdrop), 873; T-1549: + ShopDropCellAt, ShopDropCellFit (0x70CB60 / 1.0.68 0x70D730, 0x74B380 / 1.0.68 0x74BEC0 - a buy's drop square, optional:shopdrop), 871; T-1552: + BlackboardSetPackage (0x2723F0 / 1.0.68 0x272430 - the split's prisoner package), 869; T-1535: + DoorSenseHandRead (0x33D6D5 / 1.0.68 0x33D735 - the door step's sensing-list guard, a patch site, optional:doorsense), 868; T-1568 probe P343 removed (cause proven, F2580): - NavPassFileStep, NavPassRetPass, 867; T-1568: + NavStitchJobMake, NavPartialJobMake (0x3C7080 / 1.0.68 0x3C71C0, 0x3C68E0 / 1.0.68 0x3C6A20 - the navtest stitchrace lever, optional:navlist), 869; T-1569 D3: + MedicalSystem_periodicUpdate (0x64CFE0 / 1.0.68 0x64DA70, hooked - the join re-base of the medical fed-check stamp), 867; T-1027 D2: + ActivePlatoon_saveToFile, ActivePlatoon_serialiseCharacterData (0x4FEB10 / 0x4FE980, hooked - an unread squad kept as loaded), 866; T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction, 2; T-1122 cursorjoin: + the confirm's four rows and TerrainHeightAt, 5; decision 1556: ZoneActivationDefaults, 1; T-1250: - the nine rows only its use-filter probe read; T-1250 fix attempt 2: TownUpdateOwnSearchRet, GetFoodTownGateTest, 2; T-918 (main): Character_setupAI, 1; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1242 + T-1150, 4 each; T-478 buying, 2; T-1260 RClickAutoTradeEnd, 1; T-1122 - the four rows only its assault-start probe read; T-1131 design A: PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet, 4; T-1131 fold 1: TheftCaughtNotifyRet, 1; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: BuildingCreatePhysical, 1; T-1294: WalkMapDeferInterior, 1 (its box queue binds PlacementRegionAdd, the same function); T-1082: UnlockDoorTaskStep, 1; T-1309: TaskObjectMineFactionTest, 1; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady, 2; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt, 1; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce, 1; T-1343: + BuildingAtPoint, 1; T-1381 probe P294: + MayUseRetSpecialFinder, 1; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom, 3; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem, -2 (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal, 1; T-1411 fold 2: + CharacterKeepUpdatedTest, 1; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861; T-1555 queued campaigns: + WarCampaignQueue (0x9C8540 / 1.0.68 0x9C9410, the campaign queue, hooked), 864");
+    if (t65.find("!count 930") == std::string::npos || t68.find("!count 930") == std::string::npos) Fail("t1242 wiring: both address tables declare 930 rows (FactionSetNodeNew and FactionSetInsert, optional:mate-house-food, 930; CharStatsFightSkillAverage, TalkVisitOwnerTest, TalkVisitTownCallRet and TownListNearestOfFaction, optional:talkvisit, 928; PlatoonMemoryEntry, optional:captor, 924; the six TutorialEntry / TutorialPage / TutorialList rows, optional:tips, 923; PlacementMountOwnerTest, 917; TownListLoadStates, hooked, optional:loadtown, 916; BashDoorTaskStep, hooked, 915; AI_scoreTargetAggrRet and AI_findNeutralAggrRet, optional:peace-lever, 914; AnimationClass_takeLook, 912; MountNodeNearest, optional:mount-lever, 911; + SetMountedBuildingCallbackVt, 910; + SetMountedBuildingCallbackVt, 905; + PersonNextTurn, optional:koturn, 904; + MedicalSystem_starvationRoll, hooked, 903; + UseableTakeMoney, 902; + HandleAddSerialCall, SquadHandleSerialCall, ZoneHandleSerialCall, TownHandleSerialCall, call sites, optional:freshserial, 901; ActivePlatoon_intactTest, hooked, optional:squadhold, 895; RagdollRootPlace, RagdollPartByName, both only called, optional:fallenplace, 894; TaskSquadTownEmptyTest, a patch site, optional:squadtown, 892; T-1439: + Character_dontAggravate, SensoryData_holds, both only called, optional:ffshow, 891; T-1635: + TownAreaAtSpot, TownListWilderness, both hooked; T-1633: + GetFoodCheck (0x59B140 / 1.0.68 0x59BBD0, hooked - the [FOOD] line, optional:foodlog), FoodNeedHungerLimit (ro 0x16EECA0 / 1.0.68 0x16EFDD0, the hunger need's limit, optional:foodlog), 889; T-1617: + Inventory_dtor; T-1561: + Item_saveToRecord, Item_loadFromRecord (0x75FEA0 / 1.0.68 0x7609E0, 0x760A10 / 1.0.68 0x761550 - the item's own save and load, hooked: a ground item's id in its own saved record, optional:groundid), 881; the font rebuild's table headers: + ForgottenGui_changeFontSize (0x3E8060 / 1.0.68 0x3E81A0, hooked, optional:fontheaders), 878; T-1549 merge: + ItemStackCompat, GuiSplitNote, GuiSplitMap (0x75C930, 0x70E500, var 0x2131BC8 - the drop's match test and split note, optional:shopdrop), 877; T-1549 wear: + WearRulesGet (0x5935C0 / 1.0.68 by gen_table_1068 - the drop's wear test, optional:shopdrop), 874; T-1549 cover: + MouseTakeItem, LockIsLocked (0x712990 / 1.0.68 0x713560, 0x2AA550 / 1.0.68 0x2AA590 - the drop's swap and its lock test, optional:shopdrop), 873; T-1549: + ShopDropCellAt, ShopDropCellFit (0x70CB60 / 1.0.68 0x70D730, 0x74B380 / 1.0.68 0x74BEC0 - a buy's drop square, optional:shopdrop), 871; T-1552: + BlackboardSetPackage (0x2723F0 / 1.0.68 0x272430 - the split's prisoner package), 869; T-1535: + DoorSenseHandRead (0x33D6D5 / 1.0.68 0x33D735 - the door step's sensing-list guard, a patch site, optional:doorsense), 868; T-1568 probe P343 removed (cause proven, F2580): - NavPassFileStep, NavPassRetPass, 867; T-1568: + NavStitchJobMake, NavPartialJobMake (0x3C7080 / 1.0.68 0x3C71C0, 0x3C68E0 / 1.0.68 0x3C6A20 - the navtest stitchrace lever, optional:navlist), 869; T-1569 D3: + MedicalSystem_periodicUpdate (0x64CFE0 / 1.0.68 0x64DA70, hooked - the join re-base of the medical fed-check stamp), 867; T-1027 D2: + ActivePlatoon_saveToFile, ActivePlatoon_serialiseCharacterData (0x4FEB10 / 0x4FE980, hooked - an unread squad kept as loaded), 866; T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction, 2; T-1122 cursorjoin: + the confirm's four rows and TerrainHeightAt, 5; decision 1556: ZoneActivationDefaults, 1; T-1250: - the nine rows only its use-filter probe read; T-1250 fix attempt 2: TownUpdateOwnSearchRet, GetFoodTownGateTest, 2; T-918 (main): Character_setupAI, 1; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1242 + T-1150, 4 each; T-478 buying, 2; T-1260 RClickAutoTradeEnd, 1; T-1122 - the four rows only its assault-start probe read; T-1131 design A: PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet, 4; T-1131 fold 1: TheftCaughtNotifyRet, 1; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: BuildingCreatePhysical, 1; T-1294: WalkMapDeferInterior, 1 (its box queue binds PlacementRegionAdd, the same function); T-1082: UnlockDoorTaskStep, 1; T-1309: TaskObjectMineFactionTest, 1; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady, 2; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt, 1; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce, 1; T-1343: + BuildingAtPoint, 1; T-1381 probe P294: + MayUseRetSpecialFinder, 1; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom, 3; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem, -2 (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal, 1; T-1411 fold 2: + CharacterKeepUpdatedTest, 1; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861; T-1555 queued campaigns: + WarCampaignQueue (0x9C8540 / 1.0.68 0x9C9410, the campaign queue, hooked), 864");
     if (sig.find("ResearchBenchList ") == std::string::npos || sig.find("ResearchCanPay ") == std::string::npos || sig.find("ResearchHasItems ") == std::string::npos || sig.find("ResearchPay ") == std::string::npos)
         Fail("t1242 wiring: a new row has no signature");
 }
@@ -13831,6 +13831,712 @@ void t_t1145_bounty_wiring()
     if (t68.find("DialogueListPlayerReplies                      code 00680130 00680130 488BC4554154415541564157488D68A1") == std::string::npos)
         Fail("t1145 wiring: the 1.0.68 row of listPlayerReplies");
     if (sig.find("DialogueListPlayerReplies ") == std::string::npos) Fail("t1145 wiring: the new row has no signature");
+}
+
+/* T-1726: the talker's game lists the replies the NPC's game sent. T1726List runs the engine's lister (decomp_67f6a0) over children written
+   "r1" (a player reply), "N:n1" (an NPC child), either with a "?" behind it (chance temporary 50, no condition), current line "cur": every
+   child is asked in order, then the passed ones are taken in order and the first NPC child gives the "[...]" button (id "cur") and ends
+   the list. answers = this game's own answers for the first line; 0 = a follow-up line (the sent list answers). veto = a child
+   another mod's hook refuses after that. */
+static std::vector<std::string> T1726Split(const std::string& s)
+{
+    std::vector<std::string> v;
+    std::string w;
+    for (size_t i = 0; i <= s.size(); ++i)
+    {
+        if (i < s.size() && s[i] != ' ') { w += s[i]; continue; }
+        if (!w.empty()) v.push_back(w);
+        w.clear();
+    }
+    return v;
+}
+static std::string T1726List(const std::string& children, const std::string& sentIds, const int* answers, const std::string& veto, int* changed)
+{
+    const std::vector<std::string> kids = T1726Split(children), sent = T1726Split(sentIds);
+    std::vector<int> pass(kids.size() + 1, 0);
+    std::vector<cooptalk::TalkFirstChild> c(kids.size() + 1);
+    unsigned int bits[cooptalk::kTalkPassedWords] = { 0 };
+    for (size_t k = 0; k < kids.size(); ++k)
+    {
+        const int npc = kids[k].compare(0, 2, "N:") == 0 ? 1 : 0;
+        std::string id = npc ? kids[k].substr(2) : kids[k];
+        const bool dice = id[id.size() - 1] == '?';
+        if (dice) id.erase(id.size() - 1);
+        if (answers == 0) { pass[k] = cooptalk::TalkForcedReply(sent, "cur", id.data(), (int)id.size(), npc, bits) ? 1 : 0; continue; }
+        c[k].engine = answers[k]; c[k].npc = npc;
+        c[k].sent = cooptalk::TalkReplySent(sent, "cur", id.data(), (int)id.size(), npc);
+        c[k].rolls = cooptalk::TalkDiceRolled(dice ? 50.0f : 100.0f); c[k].dice = cooptalk::TalkDiceReply(dice ? 50.0f : 100.0f, 0);
+    }
+    if (answers != 0)
+    {
+        const int n = cooptalk::TalkFirstList(&c[0], (int)kids.size());
+        if (changed != 0) *changed = n;
+        for (size_t k = 0; k < kids.size(); ++k) pass[k] = c[k].answer;
+    }
+    std::string out;
+    for (size_t k = 0; k < kids.size(); ++k)
+    {
+        if (!pass[k] || kids[k] == veto) continue;
+        const bool npc = kids[k].compare(0, 2, "N:") == 0;
+        out += (out.empty() ? "" : " ") + (npc ? std::string("cur") : kids[k].substr(0, kids[k].find('?')));
+        if (npc) break;
+    }
+    return out;
+}
+static void T1726Is(const char* what, const std::string& got, const std::string& want)
+{
+    if (got != want) Fail(std::string("t1726: ") + what + ": listed [" + got + "], expected [" + want + "]");
+}
+void t_t1726_sent_replies()
+{
+    using namespace cooptalk;
+    /* a follow-up line: the sent list is the list */
+    T1726Is("the sent replies pass, the others do not", T1726List("r1 r2 r3", "r1 r3", 0, "", 0), "r1 r3");
+    T1726Is("every sent reply passes", T1726List("r1 r2 r3", "r1 r2 r3", 0, "", 0), "r1 r2 r3");
+    T1726Is("nothing sent of this line", T1726List("r1 r2", "x", 0, "", 0), "");
+    T1726Is("the continue button alone", T1726List("N:n1", "cur", 0, "", 0), "cur");
+    T1726Is("the continue button before an unsent reply", T1726List("N:n1 r1", "cur", 0, "", 0), "cur");
+    T1726Is("an NPC child whose button was not sent", T1726List("N:n1 r1", "r1", 0, "", 0), "r1");
+    T1726Is("an NPC child's own id is not the button's", T1726List("N:n1 r1", "n1 r1", 0, "", 0), "r1");
+    T1726Is("the first NPC child sent, the reply after it not", T1726List("r1 N:n1 r2 N:n2", "r1 cur", 0, "", 0), "r1 cur");
+    T1726Is("the second NPC child's button sent", T1726List("r1 N:n1 r2 N:n2", "r1 r2 cur", 0, "", 0), "r1 r2 cur");
+    T1726Is("another mod's hook refuses one", T1726List("r1 r2 r3", "r1 r2 r3", 0, "r2", 0), "r1 r3");
+    {
+        std::vector<std::string> sent = T1726Split("r1 r2");
+        unsigned int bits[kTalkPassedWords] = { 0 };
+        if (TalkForcedReply(sent, "cur", "r1", -1, 0, bits) || TalkForcedReply(sent, "cur", "r1", 0, 0, bits) || bits[0] != 0) Fail("t1726: an id that does not read passes");
+        if (TalkForcedReply(sent, "cur", "r", 1, 0, bits) || TalkForcedReply(sent, "cur", "r11", 3, 0, bits)) Fail("t1726: a part of an id, or a longer one, passes");
+        sent.push_back("");
+        if (TalkForcedReply(sent, "", "n1", 2, 1, bits)) Fail("t1726: an unknown current line's button passes");
+    }
+    /* the first line: this game's own answers, less the replies that were not sent */
+    int ch = -1;
+    { const int a[] = { 1, 0 }; T1726Is("the other game listed both pay replies, this game picks its own", T1726List("pay nopay", "pay nopay", a, "", &ch), "pay"); if (ch != 0) Fail("t1726: a union changes an answer"); }
+    { const int a[] = { 1, 1, 1 }; T1726Is("the unsent reply is left out", T1726List("r1 r2 r3", "r1 r3", a, "", &ch), "r1 r3"); if (ch != 1) Fail("t1726: one answer changed, counted " + I(ch)); }
+    { const int a[] = { 0, 1 }; T1726Is("a reply this game's test refuses is never added", T1726List("r1 r2", "r1 r2", a, "", &ch), "r2"); if (ch != 0) Fail("t1726: a refused reply is counted as changed"); }
+    { const int a[] = { 0, 1 }; T1726Is("nothing would be left: this game's own list", T1726List("r1 r2", "r1", a, "", &ch), "r2"); if (ch != 0) Fail("t1726: an unfiltered list counts changed answers"); }
+    { const int a[] = { 1, 1 }; T1726Is("the first line's continue button", T1726List("r1 N:n1", "r1 cur", a, "", &ch), "r1 cur"); }
+    { const int a[] = { 1, 1 }; T1726Is("the first line's unsent continue button", T1726List("r1 N:n1", "r1", a, "", &ch), "r1"); if (ch != 1) Fail("t1726: the unsent button is not counted as changed"); }
+    { const int a[] = { 0, 0 }; T1726Is("no answer of this game's own", T1726List("r1 r2", "r1", a, "", &ch), ""); }
+    /* a reply only the dice decide: the NPC's game threw them, so it passes when it was sent, whatever the dice say here */
+    { const int a[] = { 0, 1 }; T1726Is("a sent dice reply this game's dice refused", T1726List("d1? r2", "d1 r2", a, "", &ch), "d1 r2"); if (ch != 1) Fail("t1726: the added dice reply is not counted as changed"); }
+    { const int a[] = { 1, 1 }; T1726Is("an unsent dice reply this game's dice passed", T1726List("d1? r2", "r2", a, "", &ch), "r2"); if (ch != 1) Fail("t1726: the dropped dice reply is not counted as changed"); }
+    { const int a[] = { 0, 0 }; T1726Is("only dice replies, all lost here", T1726List("d1? d2?", "d2", a, "", &ch), "d2"); }
+    { const int a[] = { 1, 1, 1, 0 }; T1726Is("a dice NPC child does not cut off a sent reply after it", T1726List("r1 N:n1? r2 N:n2?", "r1 r2 cur", a, "", &ch), "r1 r2 cur"); }
+    { const int a[] = { 1, 1, 1, 1 }; T1726Is("an NPC child without dice does not cut it off either", T1726List("r1 N:n1 r2 N:n2", "r1 r2 cur", a, "", &ch), "r1 r2 cur"); }
+    { const int a[] = { 1, 0, 1 }; T1726Is("a sent dice button this game's dice refused", T1726List("r1 N:n1? r2", "r1 cur", a, "", &ch), "r1 cur"); }
+    if (!TalkDiceReply(50.0f, 0) || !TalkDiceReply(0.0f, 0) || TalkDiceReply(100.0f, 0) || TalkDiceReply(99.0f, 0)) Fail("t1726: the dice are thrown for a chance below 99 only");
+    if (TalkDiceReply(50.0f, 1) || TalkDiceReply(100.0f, 1)) Fail("t1726: a reply with a condition goes by the dice alone");
+    /* both bounty replies are sent (no purse known there yet); each carries a condition, so this game's own answer picks, a chance on them or not */
+    for (int own = 0; own < 2; ++own)
+        for (int chance = 50; chance <= 100; chance += 50)
+        {
+            TalkFirstChild c[2];
+            for (int k = 0; k < 2; ++k)
+            {
+                c[k].engine = k == own ? 1 : 0; c[k].sent = 1; c[k].npc = 0; c[k].answer = -1;
+                c[k].rolls = TalkDiceRolled((float)chance); c[k].dice = TalkDiceReply((float)chance, 1);
+            }
+            if (TalkFirstList(c, 2) != 0 || c[own].answer != 1 || c[1 - own].answer != 0) Fail("t1726: the bounty union does not leave the pick to this game's own condition");
+            if (TalkFirstDiceLost(c, 2) != (chance < 99 ? 1 : 0)) Fail("t1726: a reply left out by its condition alone counts as lost dice, or one with dice does not");
+        }
+    /* whose answer: every child asked at the listing's first test, then the kept answers, also after the listing */
+    {
+        int l[4] = { 0, 0, 0, 0 };
+        void* const kids[3] = { &l[0], &l[1], &l[2] };
+        const int first = TalkChildIndex(kids, 3, &l[0]), third = TalkChildIndex(kids, 3, &l[2]), none = TalkChildIndex(kids, 3, &l[3]);
+        if (first != 0 || third != 2) Fail("t1726: a child is not found once the one before it was skipped");
+        if (TalkChildIndex(kids, 3, &l[2]) != 2 || TalkChildIndex(kids, 3, &l[0]) != 0) Fail("t1726: a child's second test finds another place");
+        if (none != -1 || TalkChildIndex(kids, 0, &l[0]) != -1 || TalkChildIndex(kids, -1, &l[0]) != -1) Fail("t1726: a line that is no child has a place");
+        if (TalkFirstAsk(1, 0, first) != kTalkAskRoll || TalkFirstAsk(1, 0, -1) != kTalkAskRoll) Fail("t1726: the listing's first test does not ask every child");
+        if (TalkFirstAsk(0, 0, first) != kTalkAskUsual) Fail("t1726: a test before the listing is not the usual one");
+        if (TalkFirstAsk(1, 1, third) != kTalkAskKept || TalkFirstAsk(0, 1, third) != kTalkAskKept) Fail("t1726: a kept answer is not given in the listing and after it");
+        if (TalkFirstAsk(1, 1, none) != kTalkAskUsual || TalkFirstAsk(0, 1, none) != kTalkAskUsual) Fail("t1726: a line that is no child gets a kept answer");
+    }
+    /* a window whose opening is queued */
+    {
+        const int open[] = { 4, 6, 5, 2 }, shut[] = { 2, 3 }, ended[] = { 6, 2, 1 }, again[] = { 1, 4, 2, 5 }, other[] = { 4, 5, 6 };
+        if (!TalkShowQueued(open, 4) || !TalkShowQueued(again, 4)) Fail("t1726: a queued opening is not seen");
+        if (TalkShowQueued(shut, 2) || TalkShowQueued(ended, 3) || TalkShowQueued(other, 3) || TalkShowQueued(other, 0)) Fail("t1726: a window that will not open counts as queued");
+    }
+    /* which list may be shown */
+    const std::vector<std::string> sent = T1726Split("a b c");
+    if (!TalkListShowable(sent, sent) || TalkIdsMissing(sent, sent) != 0) Fail("t1726: the sent list itself is not shown");
+    if (!TalkListShowable(T1726Split("a c"), sent) || TalkIdsMissing(T1726Split("a c"), sent) != 1) Fail("t1726: a list with one reply missing is not shown, or not counted");
+    if (!TalkListShowable(T1726Split("c"), sent) || TalkIdsMissing(T1726Split("c"), sent) != 2) Fail("t1726: a list of one sent reply is not shown, or not counted");
+    if (TalkListShowable(T1726Split("a x"), sent) || TalkListShowable(T1726Split("a b c x"), sent) || TalkListShowable(T1726Split("x"), sent)) Fail("t1726: a list with a reply that was not sent is shown");
+    if (TalkListShowable(T1726Split(""), sent) || TalkListShowable(T1726Split(""), T1726Split(""))) Fail("t1726: an empty list is shown");
+    if (TalkListShowable(T1726Split("b a"), sent) || TalkListShowable(T1726Split("c b a"), sent)) Fail("t1726: a list in another order is shown");
+    if (TalkListShowable(T1726Split("a a"), sent)) Fail("t1726: a reply listed twice is shown");
+}
+
+/* T-1726 wiring: the forced answers stand only around the two engine calls (each returns on an engine fault), only for the forced
+   Dialogue on the setting thread while the PROMPT's line is said; a first line with no window and none queued is not shown; the shown
+   list and the click are judged by id. */
+static std::string T1726Body(const std::string& s, const char* head)
+{
+    const size_t a = s.find(head);
+    if (a == std::string::npos) { Fail(std::string("t1726 wiring: speech.cpp lacks ") + head); return std::string(); }
+    const size_t e = s.find("\n}\n", a);
+    return e == std::string::npos ? std::string() : s.substr(a, e - a);
+}
+static size_t T1726Count(const std::string& s, const std::string& w)
+{
+    size_t n = 0;
+    for (size_t i = 0; (i = s.find(w, i)) != std::string::npos; i += w.size()) ++n;
+    return n;
+}
+static void T1726Has(const std::string& body, const char* what, const char* need)
+{
+    if (body.find(need) == std::string::npos) Fail(std::string("t1726 wiring: ") + what + " lacks: " + need);
+}
+void t_t1726_sent_replies_wiring()
+{
+    std::string sp = T313ReadFile("../coop-plugin/speech.cpp");
+    if (sp.empty()) { Fail("t1726 wiring: speech.cpp is not readable"); return; }
+    sp.erase(std::remove(sp.begin(), sp.end(), '\r'), sp.end());
+    const std::string next = T1726Body(sp, "static void TkApplyNextPrompt(const cooptalk::TalkMsg& m, unsigned int peer)\n{");
+    const std::string first = T1726Body(sp, "static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)\n{");
+    /* on, the guarded engine call, off: three statements with nothing between them, and no other place turns it on or off */
+    T1726Has(next, "the follow-up line", "        TkForceOn(kTkForceNext, mi.dlg, line, &m);\n        called = TkSayLinePod((SayLineFn)(g_base + (uintptr_t)kDialogueSayLineRva), mi.dlg, line, &said);\n        forced = TkForceOff(0);");
+    T1726Has(first, "the first line", "        TkForceOn(kTkForceFirst, dlg, line, &m);\n        called = TkStartPod(fn, dlg, tgt, line, &started);\n        forced = TkForceOff(&diceLost);");
+    if (T1726Count(sp, "TkForceOn(kTkForce") != 2 || T1726Count(sp, "= TkForceOff(") != 2) Fail("t1726 wiring: the forced answers are set or cleared somewhere else too");
+    const char* const pods[] = { "static int TkSayLinePod(SayLineFn fn, void* dlg, void* line, int* said)\n{", "static int TkStartPod(StartPlayerConvFn fn, void* dlg, void* who, void* line, int* started)\n{" };
+    for (int k = 0; k < 2; ++k) T1726Has(T1726Body(sp, pods[k]), "a guarded engine call", "    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }");
+    T1726Has(T1726Body(sp, "static int TkForceOff(int* diceLost)\n{"), "TkForceOff", "::InterlockedExchangePointer((PVOID volatile*)&g_tkForceDlg, 0);");
+    /* the scope */
+    const std::string here = T1726Body(sp, "static int TkForceHere(void* dlg)\n{");
+    T1726Has(here, "the scope", "if (f.tid != ::GetCurrentThreadId() || f.rolling) return 0;");
+    T1726Has(here, "the scope", "if (f.line == 0 || SayReadPtr(dlg, kDlgCurLine) != f.line) return 0;");
+    T1726Has(here, "the scope", "return (f.mode == kTkForceFirst || TkForceListing(dlg)) ? 1 : 0;");
+    T1726Has(T1726Body(sp, "static int TkForceListing(void* dlg)\n{"), "the listing's scope", "::TlsGetValue(g_s6ListTls) == dlg");
+    T1726Has(T1726Body(sp, "void detour_s6ListReplies(void* dlg)\n{"), "the listing detour", "if (dlg == g_tkForceDlg && dlg != 0) TkForceListStart();");
+    T1726Has(T1726Body(sp, "bool detour_lineTest(void* line, void* dlg, void* listener, char flag)\n{"), "the line test",
+             "\n{\n    if (dlg == g_tkForceDlg && dlg != 0 && TkForceHere(dlg)) return TkForcedLineTest(line, dlg, listener, flag);\n    return LineTestAsked(line, dlg, listener, flag);");
+    /* a follow-up line: the engine's own test runs, then the sent list answers */
+    const std::string ft = T1726Body(sp, "static bool TkForcedLineTest(void* line, void* dlg, void* listener, char flag)\n{");
+    const size_t eng = ft.find("const bool engine = LineTestEngine(line, dlg, listener, flag);"), ans = ft.find("const bool pass = cooptalk::TalkForcedReply(f.m->replyIds, f.m->lineSid,");
+    if (eng == std::string::npos || ans == std::string::npos || eng > ans) Fail("t1726 wiring: the engine's own test does not run before the sent list answers");
+    T1726Has(T1726Body(sp, "static void TkForceRoll(void* dlg, void* listener, char flag)\n{"), "the first line's answers", "f.changed = cooptalk::TalkFirstList(f.child, f.nKids);");
+    T1726Has(ft, "the first line's test", "const int k = cooptalk::TalkChildIndex(f.kids, f.nKids, line);\n        if (cooptalk::TalkFirstAsk(inListing, f.rolled, k) == cooptalk::kTalkAskKept) return f.child[k].answer != 0;");
+    /* no window and none queued: the conversation ends here and why is set, before the mirror is made or the line logged as shown */
+    const size_t nowin = first.find("else if (TkWindowDlg() != dlg && !TkShowQueuedPod(dlg))\n        {\n            const int closed = TkEndPod(dlg);\n            why = "),
+                 refused = first.find("    if (!why.empty())\n    {", nowin == std::string::npos ? 0 : nowin), made = first.find("    g_tkMirror.active = 1;");
+    if (nowin == std::string::npos || refused == std::string::npos || made == std::string::npos || !(nowin < refused && refused < made))
+        Fail("t1726 wiring: a first line whose window did not open is mirrored or logged as shown");
+    /* shown and answered by id */
+    T1726Has(next, "the follow-up line", "else if (!cooptalk::TalkListShowable(nids, m.replyIds))");
+    T1726Has(next, "the follow-up line's log", "\" forced=\" + TkI(forced) + \" missing=\" + TkI(cooptalk::TalkIdsMissing(ids, m.replyIds))");
+    T1726Has(first, "the first line's log", "(g_tkMirror.seen ? \"\" : \" (its opening is queued)\") + \" forced=\" + TkI(forced) + \" missing=\" + TkI(cooptalk::TalkIdsMissing(ids, m.replyIds))");
+    T1726Has(T1726Body(sp, "void TkMirrorAnswer(int index)\n{"), "the click", "a.replyId = (index >= 0 && (size_t)index < ids.size()) ? ids[(size_t)index] : std::string();");
+    const std::string ap = T1726Body(sp, "static void TkApplyAnswer(const cooptalk::TalkMsg& m, unsigned int peer)\n{");
+    T1726Has(ap, "the NPC's game", "if (!m.replyId.empty() && ids[k] == m.replyId) { mapped = (int)k; break; }");
+    T1726Has(ap, "the NPC's game", "TkApplyReplyPod(fn, dlg, mapped);");
+}
+
+/* long reply lists: n replies "r1 .. rn", from the first place `from` */
+static std::string T1727Ids(int from, int to)
+{
+    std::string s;
+    for (int k = from; k <= to; ++k) s += (s.empty() ? "r" : " r") + I(k);
+    return s;
+}
+void t_t1727_long_lists()
+{
+    using namespace cooptalk;
+    if (kTalkMaxReplies != 128 || kTalkPassedWords != 4) Fail("t1727: a message carries " + I((int)kTalkMaxReplies) + " replies, its bits " + I((int)kTalkPassedWords) + " words");
+    const int counts[] = { 33, 128, 129 };
+    for (int c = 0; c < 3; ++c)
+    {
+        const int n = counts[c];
+        TalkMsg p, q;
+        p.kind = kTalkPrompt; p.convId = 7; p.npcUid = 1; p.targetUid = 2; p.lineSid = "cur"; p.deadlineMs = 5; p.reqId = 9;
+        for (int k = 1; k <= n; ++k) { p.replyIds.push_back("r" + I(k)); p.replyTexts.push_back(std::string((size_t)kTalkMaxText, 'a' + (char)(k % 26))); }
+        std::vector<char> b;
+        const bool ok = EncodeTalk(&b, p);
+        if (n > (int)kTalkMaxReplies) { if (ok || !b.empty()) Fail("t1727: " + I(n) + " replies are encoded"); continue; }
+        if (!ok || DecodeTalk(&b[0], b.size(), &q) != kTalkDecodeOk || q.replyIds != p.replyIds || q.replyTexts != p.replyTexts || q.deadlineMs != 5 || q.reqId != 9)
+            Fail("t1727: a list of " + I(n) + " does not come back whole");
+        /* the talker's lister takes the whole list, in order */
+        const std::string all = T1727Ids(1, n);
+        T1726Is("a long list", T1726List(all, all, 0, "", 0), all);
+        std::vector<int> yes((size_t)n, 1);
+        T1726Is("a long first line", T1726List(all, all, &yes[0], "", 0), all);
+    }
+    /* an NPC child ends the list: it waits for every sent reply, those past place 32, 64 and 96 too */
+    const int at[] = { 32, 33, 40, 64, 65, 97, 126 };
+    for (int k = 0; k < 7; ++k)
+    {
+        const std::string head = T1727Ids(1, at[k]), next = " r" + I(at[k] + 1);
+        T1726Is("an NPC child with one sent reply after it", T1726List(head + " N:n1" + next + " N:n2", head + next + " cur", 0, "", 0), head + next + " cur");
+        T1726Is("an NPC child after the last sent reply", T1726List(head + " N:n1" + next, head + " cur", 0, "", 0), head + " cur");
+    }
+    T1726Is("the button at the last place a message has", T1726List(T1727Ids(1, 127) + " N:n1", T1727Ids(1, 127) + " cur", 0, "", 0), T1727Ids(1, 127) + " cur");
+    /* the words of the log */
+    std::vector<std::string> ids, texts;
+    ids.push_back("a"); texts.push_back("No."); ids.push_back("b"); texts.push_back(std::string(70, 'x'));
+    if (TalkRepliesText(ids, texts) != "a:'No.' | b:'" + std::string(60, 'x') + "'" || TalkIdsText(ids) != "a,b") Fail("t1727: a short list's words changed: " + TalkRepliesText(ids, texts));
+    ids.clear(); texts.clear();
+    if (!TalkRepliesText(ids, texts).empty() || !TalkIdsText(ids).empty()) Fail("t1727: an empty list has words");
+    std::string twelve, twelveIds;
+    for (int k = 1; k <= 33; ++k)
+    {
+        ids.push_back("r" + I(k)); texts.push_back("t" + I(k));
+        if (k <= 12) { twelve += (k > 1 ? " | r" : "r") + I(k) + ":'t" + I(k) + "'"; twelveIds += (k > 1 ? ",r" : "r") + I(k); }
+        if (k == 12 && (TalkRepliesText(ids, texts) != twelve || TalkIdsText(ids) != twelveIds)) Fail("t1727: a list of 12 is not named whole");
+    }
+    if (TalkRepliesText(ids, texts) != twelve + " | +21 more" || TalkIdsText(ids) != twelveIds + ",+21 more") Fail("t1727: a list of 33 is logged as: " + TalkRepliesText(ids, texts));
+    if (!TalkCutText(128, 128, 0).empty() || !TalkCutText(1, 1, 1).empty()) Fail("t1727: a list that went whole is called cut");
+    if (TalkCutText(128, 140, 0) != "128 of 140 replies sent - the other player's window shows the first ones only"
+        || TalkCutText(128, 140, 1) != "128 of 140 replies sent - the other player's game lists this first line by its own tests") Fail("t1727: a cut list's words: " + TalkCutText(128, 140, 0) + " / " + TalkCutText(128, 140, 1));
+}
+/* A world state's query as the engine holds it (decomp_9a6f30), built by hand: lists 0 "NPC is", 1 "NPC is NOT", 2 player ally, 3 player
+   enemy. The buckets before the last hold nothing, so only a reader that starts at buckets[bucket count] finds the entries. */
+struct T1727Faction { char b[0x80]; int ally[2], enemy[2]; };   /* +0x78: its relations, here itself; [0] towards this game's player, [1] the talker */
+struct T1727Named { int state, involved; };
+static int g_t1727Own = 0, g_t1727Talker = 0;                  /* the two player factions: their addresses only */
+static const void* g_t1727Asked = 0; static int g_t1727Args = 0;   /* the query the engine stand-in was last asked with; ally tests that got a3 / a4 */
+struct T1727Query
+{
+    unsigned long long w[0x148 / 8]; void* buckets[4][3]; void* node[8][4]; int n;
+    T1727Query() : n(0) { std::memset(w, 0, sizeof(w)); std::memset(buckets, 0, sizeof(buckets)); std::memset(node, 0, sizeof(node)); w[0x140 / 8] = 0xCCCCCCCCCCCCCC00ull; }
+    static size_t Base(int list) { const size_t at[4] = { 0x18, 0x58, 0xD8, 0x118 }; return at[list] / 8; }
+    void Add(int list, void* rec, int value)   /* behind the entries already there */
+    {
+        void** const nd = node[n++];
+        nd[2] = rec;
+        *(int*)(nd + 3) = list < 2 ? value : (int)(0xCCCCCC00u | (unsigned int)value);   /* a standing entry's value is one byte */
+        w[Base(list)] = 2; ++w[Base(list) + 1]; w[Base(list) + 4] = (unsigned long long)(uintptr_t)buckets[list];
+        void** at = &buckets[list][2];
+        while (*at != 0) at = (void**)*at;
+        *at = nd;
+    }
+};
+static char T1727Ally(void* rel, void* fac, void* a3, void* a4)
+{
+    if (a3 == (void*)3 && a4 == (void*)4) ++g_t1727Args;
+    return (char)((const T1727Faction*)rel)->ally[fac == &g_t1727Talker ? 1 : 0];
+}
+static char T1727Enemy(void* rel, void* fac) { return (char)((const T1727Faction*)rel)->enemy[fac == &g_t1727Talker ? 1 : 0]; }
+/* the engine's isTrue: all four lists, the standing ones always with this game's own player */
+static char T1727IsTrue(void* query, void*, void* a3, void* a4)
+{
+    g_t1727Asked = query;
+    const unsigned long long* const w = (const unsigned long long*)query;
+    const int byPlayer = *((const char*)query + 0x140) != 0 ? 1 : 0;
+    for (int l = 0; l < 4; ++l)
+    {
+        const size_t b = T1727Query::Base(l);
+        if (w[b + 1] == 0) continue;
+        for (void** nd = (void**)((void**)(uintptr_t)w[b + 4])[w[b]]; nd != 0; nd = (void**)nd[0])
+        {
+            if (l >= 2)
+            {
+                void* const rel = *(void**)((char*)nd[2] + 0x78);
+                if ((l == 2 ? T1727Ally(rel, &g_t1727Own, a3, a4) : T1727Enemy(rel, &g_t1727Own)) != *(char*)(nd + 3)) return 0;
+                continue;
+            }
+            const T1727Named* const who = (const T1727Named*)nd[2];
+            cooptv::TvNpcTerm t; t.isList = l == 0 ? 1 : 0; t.wanted = *(int*)(nd + 3); t.state = who->state; t.playerInvolved = who->involved;
+            if (!cooptv::TvNpcTermsHold(&t, 1, byPlayer)) return 0;
+        }
+    }
+    return 1;
+}
+static T1727Faction T1727Fac(int ownAlly, int ownEnemy, int talkerAlly, int talkerEnemy)
+{
+    T1727Faction f; std::memset(&f, 0, sizeof(f));
+    f.ally[0] = ownAlly; f.enemy[0] = ownEnemy; f.ally[1] = talkerAlly; f.enemy[1] = talkerEnemy;
+    return f;
+}
+static void T1727Rel(T1727Faction* f) { *(void**)(f->b + 0x78) = f; }
+/* townver.cpp TvEngineRoad's two halves for the talker, over the engine stand-in */
+static int T1727Road(const T1727Query& q)
+{
+    int held = -7;
+    if (!cooptv::TvStandingWalk(q.w, &g_t1727Talker, T1727Ally, T1727Enemy, (void*)3, (void*)4, &held)) held = -1;
+    return cooptv::TvTalkerAnswer(held, held == 1 ? cooptv::TvNamedAlone(q.w, T1727IsTrue, (void*)2, (void*)3, (void*)4) : 1);
+}
+void t_t1727_query()
+{
+    using namespace cooptv;
+    /* `Player is enemy of X`, no named character: this game's player is not X's enemy, the talker is - and every other mix, for each list,
+       each expected byte, with and without a named character that is / is not in the wanted state */
+    for (int bits = 0; bits < 128; ++bits)
+    {
+        const int list = (bits & 1) ? 3 : 2, expect = (bits >> 1) & 1, own = (bits >> 2) & 1, talker = (bits >> 3) & 1, named = (bits >> 4) & 1, alive = (bits >> 5) & 1, notList = (bits >> 6) & 1;
+        const std::string at = "t1727 query: list " + I(list) + " expects " + I(expect) + ", own " + I(own) + ", talker " + I(talker) + ", named " + I(named) + " alive " + I(alive) + " not " + I(notList) + ": ";
+        T1727Faction f = list == 2 ? T1727Fac(own, !own, talker, !talker) : T1727Fac(!own, own, !talker, talker);
+        T1727Rel(&f);
+        T1727Named who = { alive, 0 };
+        T1727Query q;
+        q.Add(list, &f, expect);
+        if (named) q.Add(notList, &who, 1);
+        const int names = !named ? 1 : (notList ? !alive : alive);
+        const T1727Query before = q;
+        int held = -7;
+        if (TvStandingWalk(q.w, &g_t1727Talker, T1727Ally, T1727Enemy, 0, 0, &held) != 1 || held != (talker == expect ? 1 : 0)) Fail(at + "the talker's standing is read as " + I(held));
+        held = -7;
+        if (TvStandingWalk(q.w, &g_t1727Own, T1727Ally, T1727Enemy, 0, 0, &held) != 1 || held != (own == expect ? 1 : 0)) Fail(at + "this game's own standing is read as " + I(held));
+        if (T1727IsTrue(q.w, 0, 0, 0) != ((names && own == expect) ? 1 : 0)) Fail(at + "the engine stand-in is wrong");
+        const int alone = TvNamedAlone(q.w, T1727IsTrue, 0, 0, 0);
+        if (alone != names) Fail(at + "the named terms alone answer " + I(alone));
+        if (g_t1727Asked == (const void*)q.w) Fail(at + "the named terms alone are asked on the engine's own query");
+        if (std::memcmp(q.w, before.w, sizeof(q.w)) != 0) Fail(at + "the engine's own query was written");
+        if (T1727Road(q) != ((names && talker == expect) ? 1 : 0)) Fail(at + "the talker gets " + I(T1727Road(q)));
+    }
+    /* both standing lists: each one alone decides */
+    for (int bits = 0; bits < 16; ++bits)
+    {
+        T1727Faction a = T1727Fac(bits & 1, 0, (bits >> 1) & 1, 0), e = T1727Fac(0, (bits >> 2) & 1, 0, (bits >> 3) & 1);
+        T1727Rel(&a); T1727Rel(&e);
+        T1727Named who = { 1, 0 };
+        T1727Query q;
+        q.Add(2, &a, 1); q.Add(3, &e, 1); q.Add(0, &who, 1);
+        if (T1727Road(q) != (((bits & 2) && (bits & 8)) ? 1 : 0)) Fail("t1727 query: ally and enemy terms together, case " + I(bits) + ": the talker gets " + I(T1727Road(q)));
+        if (TvNamedAlone(q.w, T1727IsTrue, 0, 0, 0) != 1) Fail("t1727 query: the named terms alone still ask this game's own standing, case " + I(bits));
+    }
+    /* every entry of a list counts; the engine's own arguments reach its test */
+    {
+        T1727Faction yes = T1727Fac(0, 0, 1, 0), no = T1727Fac(1, 0, 0, 0);
+        T1727Rel(&yes); T1727Rel(&no);
+        T1727Query q; q.Add(2, &yes, 1); q.Add(2, &no, 1);
+        int held = -7;
+        g_t1727Args = 0;
+        if (TvStandingWalk(q.w, &g_t1727Talker, T1727Ally, T1727Enemy, (void*)3, (void*)4, &held) != 1 || held != 0) Fail("t1727 query: a second entry that fails does not fail the list");
+        if (g_t1727Args != 2) Fail("t1727 query: the engine's ally test does not get the caller's arguments for both entries");
+    }
+    /* the query's byte +0x140 ("by the player") goes into the copy */
+    for (int by = 0; by < 2; ++by)
+    {
+        T1727Named dead = { 0, 0 };
+        T1727Query q; q.Add(0, &dead, 0);
+        *((char*)q.w + 0x140) = (char)by;
+        if (TvNamedAlone(q.w, T1727IsTrue, 0, 0, 0) != (by ? 0 : 1)) Fail("t1727 query: the copy lacks the query's 'by the player' byte");
+    }
+    /* empty lists hold and need nothing; a list that cannot be read is not read */
+    {
+        T1727Query q;
+        int held = -7;
+        if (TvStandingWalk(q.w, 0, 0, 0, 0, 0, &held) != 1 || held != 1) Fail("t1727 query: a state with no standing term does not hold");
+        if (TvNamedAlone(q.w, T1727IsTrue, 0, 0, 0) != 1 || T1727Road(q) != 1) Fail("t1727 query: a state with no term at all does not hold");
+        T1727Faction f = T1727Fac(1, 1, 1, 1);
+        T1727Rel(&f);
+        q.Add(3, &f, 1);
+        if (TvStandingWalk(q.w, 0, T1727Ally, T1727Enemy, 0, 0, &held) != 0 || TvStandingWalk(q.w, &g_t1727Talker, 0, T1727Enemy, 0, 0, &held) != 0
+            || TvStandingWalk(q.w, &g_t1727Talker, T1727Ally, 0, 0, 0, &held) != 0) Fail("t1727 query: a standing is read with no player faction, or without one of the engine's tests");
+        q.node[0][0] = q.node[0];   /* a list with no end */
+        if (TvStandingWalk(q.w, &g_t1727Talker, T1727Ally, T1727Enemy, 0, 0, &held) != 0) Fail("t1727 query: a list with no end is read");
+        q.w[0x138 / 8] = 0;
+        if (TvStandingWalk(q.w, &g_t1727Talker, T1727Ally, T1727Enemy, 0, 0, &held) != 0) Fail("t1727 query: a list with no buckets is read");
+    }
+}
+/* whose standing a world state asks in a talk: the talker's. Every combination of what is read. */
+void t_t1727_talker_standing()
+{
+    using namespace cooptv;
+    for (int s = -1; s <= 1; ++s)
+        for (int n = -1; n <= 1; ++n)
+        {
+            const int want = s < 0 ? (int)kTvOutEngine : (s == 0 ? 0 : (n < 0 ? (int)kTvOutEngine : n));
+            if (TvTalkerAnswer(s, n) != want) Fail("t1727: standing " + I(s) + " and names " + I(n) + " answer " + I(TvTalkerAnswer(s, n)) + ", expected " + I(want));
+        }
+    /* the engine judges all terms with its own player: names and own standing. What it answers against what the talker gets */
+    for (int names = 0; names <= 1; ++names)
+        for (int own = 0; own <= 1; ++own)
+            for (int talker = 0; talker <= 1; ++talker)
+            {
+                const int engine = (names && own) ? 1 : 0, got = TvTalkerAnswer(talker, names);
+                if (got != ((names && talker) ? 1 : 0)) Fail("t1727: a term that fails does not fail the state");
+                if (own == talker && got != engine) Fail("t1727: two players of one standing get two answers");
+                /* the same state with world rows for its names: the same answer by the other road */
+                TvNpcTerm t[1]; const int row[1] = { 1 };
+                t[0].isList = 1; t[0].wanted = 1; t[0].state = names ? 1 : 0; t[0].playerInvolved = 0;
+                if (TvOutsideAnswer(1, t, row, 1, 0, talker) != got) Fail("t1727: the world's road and the engine's road disagree");
+            }
+}
+void t_t1727_wiring()
+{
+    std::string sp = T313ReadFile("../coop-plugin/speech.cpp"), tv = T313ReadFile("../coop-plugin/townver.cpp");
+    if (sp.empty() || tv.empty()) { Fail("t1727 wiring: a source is not readable"); return; }
+    sp.erase(std::remove(sp.begin(), sp.end(), '\r'), sp.end());
+    tv.erase(std::remove(tv.begin(), tv.end(), '\r'), tv.end());
+    /* the slot: set at every line test, to none too, and put back at every exit */
+    const std::string le = T1726Body(sp, "static bool LineTestEngine(void* line, void* dlg, void* listener, char flag)\n{");
+    T1726Has(le, "the engine's line test", "= coop::TownVerTalkerSet(t.fac != 0 ? &t : 0);");
+    T1726Has(le, "the engine's line test", "__finally { coop::TownVerTalkerSet(prev); }");
+    if (T1726Count(sp, "TownVerTalkerSet(") != 2) Fail("t1727 wiring: the talker is set somewhere else too");
+    if (T1726Count(le, "g_lineTestOrig(") != 1 || T1726Count(le, "detour_p213LineTest(") != 1) Fail("t1727 wiring: the engine's line test runs more than once, or outside the talker's scope");
+    /* who: the re-pick's talker for its stand-in, another player's character only, whoever speaks but this player's own people */
+    const std::string who = T1726Body(sp, "static void* LineTestTalker(void* dlg, void* listener)\n{");
+    T1726Has(who, "the talker", "listener = cooptalk::TalkCagedCondTarget(g_tcSubStandIn, g_tcSubTalker, listener);");
+    T1726Has(who, "the talker", "if (dlg == 0 || !TkPeerTarget(listener)) return 0;");
+    T1726Has(who, "the talker", "return IsPlayerFaction((::Faction*)TkFacOfPod(SayReadPtr(dlg, kDlgMe))) ? 0 : listener;");
+    /* the outside road: no talker is the engine's own answer; the talker's terms are read by that player's faction */
+    const std::string road = T1726Body(tv, "char TvEngineRoad(void* q, void* a2, void* a3, void* a4, const coop::TvTalker* tk, int named)\n{");
+    T1726Has(road, "the engine's road", "    const char e = orig_tvIsTrue(q, a2, a3, a4);\n    if (tk == 0) return e;\n");
+    T1726Has(road, "the engine's road", "TvStandingHoldPod(q, a3, a4, tk->fac, &held)");
+    T1726Has(road, "the engine's road", "cooptv::TvTalkerAnswer(held, names)");
+    T1726Has(road, "the engine's road", "if (held == 1 && named) { ::InterlockedIncrement64(&g_tvOutTalker[3]); names = TvNamedAlonePod(q, a2, a3, a4); }");
+    T1726Has(road, "the engine's road", "return w == cooptv::kTvOutEngine ? e : (char)w;");
+    /* every way to the engine goes through that road, but the four that belong to the engine alone: the query's counts unread, the talker's
+       standing unread, no world row with no talker, and the engine's answer for the count of differences */
+    const std::string outside = T1726Body(tv, "char TvOutsideIsTrue(void* q, void* a2, void* a3, void* a4, const void* ret)\n{");
+    const char* const roads[] = {
+        "const coop::TvTalker* const tk = standing != 0 ? TvTalkerNow() : 0;",
+        "if (npc == 0) { ::InterlockedIncrement64(&c[6]); return TvEngineRoad(q, a2, a3, a4, tk, 0); }",
+        "if (!coop::WsWorldSnapIn()) { ::InterlockedIncrement64(&c[3]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }",
+        "if (!TvNpcTermsPod(q, &pod) || pod.n == 0) { ::InterlockedIncrement64(&c[4]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }",
+        "if (has < 0) { ::InterlockedIncrement64(&c[3]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }",
+        "if (tk != 0 && !rows) { ::InterlockedIncrement64(&c[5]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }",
+        "if (q == 0 || !TvQueryCountsPod(q, &npc, &standing)) { ::InterlockedIncrement64(&c[4]); return orig_tvIsTrue(q, a2, a3, a4); }",
+        "        if (tk != 0) TvTalkerNote(tk, 0, cooptv::kTvOutEngine);\n        return orig_tvIsTrue(q, a2, a3, a4);",
+        "if (w == cooptv::kTvOutEngine) { ::InterlockedIncrement64(&c[5]); return orig_tvIsTrue(q, a2, a3, a4); }",
+        "    const char e = orig_tvIsTrue(q, a2, a3, a4);" };
+    for (size_t k = 0; k < sizeof(roads) / sizeof(roads[0]); ++k) T1726Has(outside, "the outside road", roads[k]);
+    if (T1726Count(outside, "TvEngineRoad(") != 5 || T1726Count(outside, "orig_tvIsTrue(") != 4)
+        Fail("t1727 wiring: the outside road asks the engine " + I((int)T1726Count(outside, "orig_tvIsTrue(")) + " times bare and " + I((int)T1726Count(outside, "TvEngineRoad(")) + " times for the talker");
+    /* the game runs the walk and the copy the query test runs */
+    T1726Has(T1726Body(tv, "int TvStandingHoldPod(void* q, void* a3, void* a4, void* fac, int* held)\n{"), "the standing read", "return cooptv::TvStandingWalk(q, pf, isAlly, isEnemy, a3, a4, held);");
+    T1726Has(T1726Body(tv, "int TvStandingHoldPod(void* q, void* a3, void* a4, void* fac, int* held)\n{"), "the standing read", "        void* pf = fac;\n        if (pf == 0 && ifaceAt != 0)");
+    T1726Has(T1726Body(tv, "int TvNamedAlonePod(void* q, void* a2, void* a3, void* a4)\n{"), "the named terms alone", "return cooptv::TvNamedAlone(q, orig_tvIsTrue, a2, a3, a4);");
+    /* the slot exists, before the hook that reads it; without it no talker ever stands */
+    const size_t slot = tv.find("if (g_tvTalkerTls == TLS_OUT_OF_INDEXES) g_tvTalkerTls = ::TlsAlloc();"), hook = tv.find("TvHook(kTvHoldsRva, (void*)&detour_tvIsTrue");
+    if (slot == std::string::npos || hook == std::string::npos || slot > hook) Fail("t1727 wiring: the talker's slot is not made before isTrue is hooked");
+    T1726Has(T1726Body(tv, "const TvTalker* TownVerTalkerSet(const TvTalker* t)\n{"), "setting the talker", "if (prev != t) ::TlsSetValue(g_tvTalkerTls, (LPVOID)t);");
+    /* a list that was cut is said once it went, for the first line and for a follow-up line; a list of 128 is answered from the sent ids */
+    if (T1726Count(sp, "    TkRepliesCut(p, listed, 1);\n") != 1 || T1726Count(sp, "    TkRepliesCut(p, listed, 0);\n") != 1) Fail("t1727 wiring: a cut list is not said for both kinds of PROMPT");
+    if (T1726Count(sp, "const int kTkForceKids = 128;") != 1 || T1726Count(sp, "void* kids[kTkForceKids]; cooptalk::TalkFirstChild child[kTkForceKids];") != 1) Fail("t1727 wiring: a first line of 128 replies is not answered from the sent list");
+    T1726Has(T1726Body(sp, "void TalkLogClick(void* dlg, int index)\n{"), "the click's log line", "&texts, (int)cooptalk::kTalkMaxReplies, 60);");
+}
+
+/* the conditions about the player's outposts and room, judged for the player a talk is with (src/common/talktown.h) */
+static bool T1730Team(int a, int b) { return a >= 0 && b >= 0 && a != b && ((a == 1 && b == 2) || (a == 2 && b == 1)); }   /* slots 1 and 2 share a team */
+void t_t1730_town_rules()
+{
+    using namespace cooptalk;
+    /* who the talk is with: the other player first, this game's own when they speak or listen, else nobody */
+    if (TalkTownTalker(1, 3, 0, 0, 0) != 3 || TalkTownTalker(1, -1, 0, 0, 0) != kTalkerUnread) Fail("t1730: the other player's slot, or the engine's answer when it is not known");
+    if (TalkTownTalker(0, -1, 1, 0, 0) != 0 || TalkTownTalker(0, -1, 0, 1, 0) != 0 || TalkTownTalker(0, -1, 0, 1, -1) != kTalkerUnread) Fail("t1730: this game's own player speaking or listening");
+    if (TalkTownTalker(0, -1, 0, 0, 0) != kTalkerNobody) Fail("t1730: two NPCs talk with nobody");
+    /* whose outpost it is: this game's player is slot 0; 1 and 2 are a team; 3 is a stranger */
+    const int talkers[5] = { kTalkerNobody, 0, 1, 2, 3 };
+    const int counts[5][5] = { { 0, 1, 1, 1, 1 }, { 0, 1, 0, 0, 0 }, { 0, 0, 1, 1, 0 }, { 0, 0, 1, 1, 0 }, { 0, 0, 0, 0, 1 } };   /* owner -1 (an NPC town), 0, 1, 2, 3 */
+    for (int t = 0; t < 5; ++t)
+        for (int o = -1; o < 4; ++o)
+        {
+            const int players = TalkTownIsPlayers(talkers[t], o, &T1730Team);
+            const std::string at = "t1730: talker " + I(talkers[t]) + ", outpost of " + I(o);
+            if (players != counts[t][o + 1]) Fail(at + ": is a player's town = " + I(players));
+            /* the whole road for an outpost (kind 1): the engine's own answers go in, the talker's come out, for both signs of the value */
+            const int says = o == 0 ? 1 : 0;
+            for (int e = 0; e < 2; ++e)
+            {
+                const bool expect = e != 0;
+                const bool outE = (says == 0) == expect, inE = (says != 0) == expect;
+                if (TalkTownKindCond(kCondOutsidePlayerTown, expect, says, players, 1, outE) != ((players == 0) == expect)) Fail(at + ": outside a player's town, value " + I(e));
+                if (TalkTownKindCond(kCondInPlayerTown, expect, says, players, 1, inE) != ((players != 0) == expect)) Fail(at + ": in a player's town, value " + I(e));
+            }
+            /* the level of the outpost, 2: read by the engine in its own player's outpost, from the table in another's */
+            for (int cmp = 0; cmp < 3; ++cmp)
+                for (int val = 0; val < 4; ++val)
+                {
+                    const bool engine = says ? TalkRankCond(cmp, val, 2) : false;
+                    if (TalkTownLevelCond(cmp, val, says, players, says ? -1 : 2, engine) != (players ? TalkRankCond(cmp, val, 2) : false)) Fail(at + ": the level here, compare " + I(cmp) + " value " + I(val));
+                }
+        }
+    /* a nest, a nest marker and ruins never count for "outside" by themselves: this player's own such place, asked for a stranger */
+    const int kinds[3] = { 0, 8, 4 };
+    for (int k = 0; k < 3; ++k)
+        if (TalkTownKindCond(kCondOutsidePlayerTown, true, 1, 0, kinds[k], false) || !TalkTownKindCond(kCondOutsidePlayerTown, false, 1, 0, kinds[k], true)) Fail("t1730: a town of kind " + I(kinds[k]) + " counts as an NPC town");
+    /* where the engine is right already its answer stands, whatever it is (ruins that are the speaker's home) */
+    if (!TalkTownKindCond(kCondOutsidePlayerTown, true, 0, 0, 4, true)) Fail("t1730: the speaker's own ruins changed");
+    /* an outpost whose level is not known here: the engine's "no" */
+    if (TalkTownLevelCond(0, 0, 0, 1, -1, false) || TalkTownLevelCond(1, 5, 0, 1, -1, false)) Fail("t1730: an unknown level answered yes");
+    if (TalkTownCondIndex(0x1F) != 0 || TalkTownCondIndex(0x4B) != 1 || TalkTownCondIndex(0x49) != 2 || TalkTownCondIndex(0x4A) != 3 || TalkTownCondIndex(0x4D) != 4) Fail("t1730: a condition's number");
+    if (TalkTownCondIndex(0x0C) != -1 || TalkTownCondIndex(0x0A) != -1 || TalkTownCondIndex(0x4C) != -1) Fail("t1730: another condition is judged too (0x0C, the technology level, stays the engine's)");
+}
+void t_t1730_best_level()
+{
+    using namespace cooptalk;
+    /* the answer over both groups of outposts equals the plain compare with the better of the two, for every compare and value */
+    for (int own = -1; own < 4; ++own)
+        for (int oth = -1; oth < 4; ++oth)
+            for (int val = -2; val < 6; ++val)
+                for (int cmp = 0; cmp < 4; ++cmp)
+                {
+                    const bool engine = TalkRankCond(cmp, val, own), below = TalkRankCond(1, val, own);
+                    if (TalkBestLevelCond(cmp, val, oth, 1, engine, below) != TalkRankCond(cmp, val, own > oth ? own : oth))
+                    { Fail("t1730: best level, own " + I(own) + " others " + I(oth) + " compare " + I(cmp) + " value " + I(val)); return; }
+                    if (TalkBestLevelCond(cmp, val, oth, 0, engine, below) != TalkRankCond(cmp, val, oth)) { Fail("t1730: a stranger's best level took this game's own outposts"); return; }
+                }
+    /* the table: one player's, a teammate's, a stranger's; a row with no town here still counts for its player */
+    int towns[3] = { 0, 0, 0 };
+    std::vector<TalkTownRow> r;
+    const TalkTownRow rows[4] = { { &towns[0], 1, 1 }, { 0, 2, 3 }, { &towns[1], 3, 2 }, { &towns[2], 3, 0 } };
+    r.assign(rows, rows + 4);
+    if (TalkBestLevelOf(r, 1, 1, &T1730Team) != 3 || TalkBestLevelOf(r, 1, 2, &T1730Team) != 3) Fail("t1730: a teammate's outpost does not count");
+    if (TalkBestLevelOf(r, 1, 3, &T1730Team) != 2 || TalkBestLevelOf(r, 1, 0, &T1730Team) != -1) Fail("t1730: a stranger's outposts count, or none is not -1");
+    if (TalkTownLevelOf(r, &towns[1], 3) != 2 || TalkTownLevelOf(r, &towns[2], 3) != 0) Fail("t1730: an outpost's own level");
+    if (TalkTownLevelOf(r, &towns[1], 1) != -1 || TalkTownLevelOf(r, 0, 2) != -1 || TalkTownLevelOf(r, &r, 3) != -1) Fail("t1730: a town of another owner, no town and an unlisted one have no level");
+}
+void t_t1730_recruit()
+{
+    using namespace cooptalk;
+    for (int e = 0; e < 2; ++e)
+    {
+        const bool yes = e != 0;   /* the value's sign: "can join" or "cannot join" */
+        for (int engine = 0; engine < 2; ++engine)   /* this game's own room must not matter */
+        {
+            const bool g = engine != 0;
+            if (TalkRecruitCond(yes, 1, 10.0f, 0, 1, false, g) != yes || TalkRecruitCond(yes, 1, 10.0f, 0, kTalkerAbsent, false, g) != yes) Fail("t1730: a talker with room, or none reported, can take them in");
+            if (TalkRecruitCond(yes, 1, 10.0f, 0, 0, false, g) == yes || TalkRecruitCond(yes, 1, 10.0f, 0, -3, false, g) == yes) Fail("t1730: a talker with no room cannot");
+            if (TalkRecruitCond(yes, 1, 25.0f, 0, 5, false, g) == yes || TalkRecruitCond(yes, 1, 24.9f, 0, 5, false, g) != yes) Fail("t1730: the skill limit is 25, itself too high");
+            for (int t = 0; t < 8; ++t)
+                if ((TalkRecruitCond(yes, 1, 10.0f, t, 5, false, g) == yes) != (t != 1 && t != 2 && t != 3 && t != 5)) Fail("t1730: NPC type " + I(t));
+            if (TalkRecruitCond(yes, 0, 0.0f, 0, 5, false, g) != g) Fail("t1730: skill or type unread is the engine's answer");
+        }
+    }
+    if (TalkRoomOf(1, 30, 28, 0, -1) != 2 || TalkRoomOf(1, 30, 30, 0, -1) != 0 || TalkRoomOf(1, 30, 41, 0, -1) != 0 || TalkRoomOf(0, 0, 3, 1, -1) != kTalkerAbsent) Fail("t1730: the room is the limit less the living");
+    if (TalkRoomOf(1, 30, 28, 1, -1) != 1 || TalkRoomOf(1, 30, 29, 1, -1) != 0 || TalkRoomOf(1, 30, 29, 3, -1) != 0) Fail("t1730: a hire under way takes a place");
+    if (TalkRoomOf(1, 30, 28, 1, 0) != 0 || TalkRoomOf(0, 0, 0, 1, 7) != 7) Fail("t1730: the test's number in place of the room");
+    /* the room travels beside the rank in every step that carries the block, and an ACT leaves it as it is */
+    const int kinds[4] = { kTalkRequest, kTalkAnswer, kTalkCursorAsk, kTalkActResult };
+    if (kTalkerRoom != 2 || kTalkerRoom >= kTalkerKeys) Fail("t1730: the room's key is not kept");
+    for (int k = 0; k < 8; ++k)
+    {
+        TalkMsg q, r;
+        const int room = k < 4 ? 0 : 7;
+        q.kind = kinds[k % 4]; q.npcUid = 5; q.targetUid = 6; q.reqId = 9; q.event = 1; q.purse = 700; q.result = (q.kind == kTalkAnswer) ? kTalkAnsReply : 0; q.index = 1; q.replyId = "r1"; q.seq = 4;
+        q.talker[kTalkerRank] = 3; q.talker[kTalkerRoom] = room;
+        std::vector<char> b;
+        if (!EncodeTalk(&b, q) || DecodeTalk(&b[0], b.size(), &r) != kTalkDecodeOk || r.talker[kTalkerRoom] != room || r.talker[kTalkerRank] != 3) Fail("t1730: " + std::string(TalkKindName(q.kind)) + " loses the room");
+    }
+    std::vector<int> ty(1, kTalkActRankUp), va(1, 0);
+    if (TalkTalkerAfterAct(kTalkerRoom, 4, -1, ty, va) != 4) Fail("t1730: an ACT moved the room");
+}
+/* a talk the NPC began: its first replies are listed before the talker's game reported anything. The talker's own game then keeps the replies
+   its engine passes too (TalkFirstList) */
+void t_t1730_recruit_listing()
+{
+    using namespace cooptalk;
+    for (int engine = 0; engine < 2; ++engine)
+        for (int hasRoom = 0; hasRoom < 2; ++hasRoom)
+        {
+            const std::string at = "t1730: the NPC's game " + I(engine) + ", the talker's room " + I(hasRoom);
+            TalkFirstChild c[2];
+            for (int k = 0; k < 2; ++k)   /* 0 the "can join" reply, 1 the "cannot join" one */
+            {
+                const bool yes = k == 0;
+                c[k].sent = TalkRecruitCond(yes, 1, 10.0f, 0, kTalkerAbsent, true, engine != 0) ? 1 : 0;
+                c[k].engine = TalkRecruitCond(yes, 1, 10.0f, 0, hasRoom, false, false) ? 1 : 0;
+                c[k].npc = 0; c[k].rolls = 0; c[k].dice = 0; c[k].answer = 0;
+                if (c[k].sent != 1) Fail(at + ": a reply is missing from the first list, " + I(k));
+            }
+            if (TalkFirstList(c, 2) != 0 || c[0].answer != hasRoom || c[1].answer != 1 - hasRoom) Fail(at + ": the talker sees the wrong reply");
+        }
+    /* what is known decides, listing or not: the room, the skill, the type */
+    for (int e = 0; e < 2; ++e)
+    {
+        const bool yes = e != 0;
+        if (TalkRecruitCond(yes, 1, 10.0f, 0, 0, true, true) == yes || TalkRecruitCond(yes, 1, 10.0f, 0, 2, true, false) != yes) Fail("t1730: a reported room is not used while listing");
+        if (TalkRecruitCond(yes, 1, 30.0f, 0, kTalkerAbsent, true, true) == yes || TalkRecruitCond(yes, 1, 10.0f, 2, kTalkerAbsent, true, true) == yes) Fail("t1730: someone who never joins is listed as joining");
+    }
+}
+/* "none of them has an outpost" only from the whole list of this link; else the engine's answer */
+void t_t1730_best_not_known()
+{
+    using namespace cooptalk;
+    if (TalkTownsWhole(4, 4, 0) != 1) Fail("t1730: this link's whole list");
+    if (TalkTownsWhole(-1, -1, 0) != 0 || TalkTownsWhole(-1, 0, 0) != 0) Fail("t1730: no list came, and it counts as whole");
+    if (TalkTownsWhole(3, 4, 0) != 0) Fail("t1730: another link's list counts as this world's");
+    if (TalkTownsWhole(4, 4, 1) != 0) Fail("t1730: a cut list counts as whole");
+    std::vector<TalkTownRow> r;
+    const TalkTownRow row = { 0, 3, 2 };
+    for (int n = 0; n < 2; ++n)
+    {
+        if (TalkBestLevelOf(r, 0, 3, &T1730Team) != kBestNotKnown || TalkBestLevelOf(r, 1, 3, &T1730Team) != (n ? 2 : -1)) Fail("t1730: not known and none are not told apart, rows " + I(n));
+        r.push_back(row);
+    }
+    if (kBestNotKnown >= -1) Fail("t1730: not known is a level");
+    for (int e = 0; e < 8; ++e)
+        for (int cmp = 0; cmp < 4; ++cmp)
+            for (int val = -2; val < 4; ++val)
+                if (TalkBestLevelCond(cmp, val, kBestNotKnown, e & 1, (e & 2) != 0, (e & 4) != 0) != ((e & 2) != 0)) { Fail("t1730: a best level not known changed the engine's answer, compare " + I(cmp) + " value " + I(val)); return; }
+}
+void t_t1730_town_gone()
+{
+    using namespace cooptalk;
+    int towns[2] = { 0, 0 };
+    const TalkTownRow rows[3] = { { &towns[0], 1, 3 }, { &towns[1], 1, 1 }, { 0, 3, 2 } };
+    std::vector<TalkTownRow> r(rows, rows + 3);
+    if (TalkTownForget(&r, &towns[0]) != 1 || TalkTownLevelOf(r, &towns[0], 1) != -1) Fail("t1730: a town built at a destroyed one's address takes its level");
+    if (TalkTownLevelOf(r, &towns[1], 1) != 1 || TalkBestLevelOf(r, 1, 1, &T1730Team) != 3) Fail("t1730: another town went too, or the outpost's level no longer counts");
+    if (TalkTownForget(&r, &towns[0]) != 0 || TalkTownForget(&r, 0) != 0) Fail("t1730: a town not in the table changed it");
+}
+void t_t1730_levers()
+{
+    using namespace coopsay;
+    unsigned int u[2] = { 9, 9 };
+    std::string w[2];
+    if (!TalkTestCondParse(" cond 0x10  77 ", u, w) || u[0] != 16 || u[1] != 77 || !w[0].empty() || !w[1].empty()) Fail("t1730: talktest cond must parse");
+    if (!TalkTestCondParse("cond made:rc1 4194305", u, w) || u[0] != 0 || u[1] != 4194305 || w[0] != "made:rc1" || !w[1].empty()) Fail("t1730: a made person by their label");
+    if (!TalkTestCondParse("cond 5 name:Barman", u, w) || u[0] != 5 || u[1] != 0 || w[1] != "name:Barman" || !TalkTestCondParse("cond spawned:Drifter made:rc2", u, w) || w[0] != "spawned:Drifter" || w[1] != "made:rc2") Fail("t1730: a name for either");
+    const char* const bad[] = { "cond", "cond 5", "cond 5 0", "cond 0 5", "cond 5 6 7", "cond near 6", "cond 5 0x100000000", "replies 5 6", "cond made: 6", "cond made:rc1 name:", "cond made:rc1 rc2" };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) { u[0] = u[1] = 9; w[0] = w[1] = "x"; if (TalkTestCondParse(bad[i], u, w) || u[0] != 0 || u[1] != 0 || !w[0].empty() || !w[1].empty()) Fail(std::string("t1730: must be refused: ") + bad[i]); }
+    int r = 5;
+    if (!TalkTestRoomParse("room 0", &r) || r != 0 || !TalkTestRoomParse("room 10000", &r) || r != 10000 || !TalkTestRoomParse("room off", &r) || r != -1) Fail("t1730: talktest room must parse");
+    const char* const badR[] = { "room", "room -1", "room 10001", "room 1 2", "room on", "cond 1" };
+    for (size_t i = 0; i < sizeof(badR) / sizeof(badR[0]); ++i) { r = 5; if (TalkTestRoomParse(badR[i], &r) || r != -1) Fail(std::string("t1730: must be refused: ") + badR[i]); }
+}
+/* the plugin's side: what is handed to the rules above */
+void t_t1730_wiring()
+{
+    std::string sp = T313ReadFile("../coop-plugin/speech.cpp"), bd = T313ReadFile("../coop-plugin/build.cpp");
+    if (sp.empty() || bd.empty()) { Fail("t1730 wiring: a source is not readable"); return; }
+    sp.erase(std::remove(sp.begin(), sp.end(), '\r'), sp.end());
+    bd.erase(std::remove(bd.begin(), bd.end(), '\r'), bd.end());
+    const std::string dt = T1726Body(sp, "bool detour_s6CheckCond(void* dlg, int cond, int cmp, int val, void* target, void* convTarget)\n{");
+    T1726Has(dt, "the condition check", "const int town = cooptalk::TalkTownCondIndex(cond);");
+    T1726Has(dt, "the condition check", "else if (town >= 0) out = TkTownCond(town, dlg, cond, cmp, val, target, convTarget, r);");
+    const std::string tc = T1726Body(sp, "bool TkTownCond(int ix, void* dlg, int cond, int cmp, int val, void* target, void* convTarget, bool engine)\n{");
+    const char* const need[] = {
+        "void* const peer = LineTestTalker(dlg, convTarget);",
+        "cooptalk::TalkTownTalker(peer != 0 ? 1 : 0, peer != 0 ? PolicyOtherPlayerSlot(TkFacOfPod(peer)) : -1,",
+        "TkTalkerFind(FindSpawnedUid(peer), cooptalk::kTalkerRoom, &room, &fac)",
+        "ans = cooptalk::TalkRecruitCond(0 < val, facts, skill, type, room, listing, engine);",
+        "const bool listing = g_s6ListTls != TLS_OUT_OF_INDEXES && ::TlsGetValue(g_s6ListTls) == dlg;",
+        "level = BuildBestOutpostLevel(talker);",
+        "orig_s6CheckCond(dlg, cond, 1, val, target, convTarget)",
+        "TkCondTownPod(here ? speaker : target, here, &town, &fac, &kind, &engineSays)",
+        "owner = engineSays ? me : PolicyOtherPlayerSlot(fac);",
+        "cooptalk::TalkTownIsPlayers(talker, owner, &TeamSameAnyThread);",
+        "level = BuildOutpostLevelOf(town, owner);",
+        "ans = cooptalk::TalkTownLevelCond(cmp, val, engineSays, players, level, engine);",
+        "ans = cooptalk::TalkTownKindCond(cond, 0 < val, engineSays, players, kind, engine);" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) T1726Has(tc, "the outpost conditions", need[i]);
+    T1726Has(T1726Body(sp, "void TkTalkerFill(cooptalk::TalkMsg* m, const void* npc)\n{"), "the talker's own values",
+             "m->talker[cooptalk::kTalkerRoom] = cooptalk::TalkRoomOf(limitRead, limit, living, HiresUnderWay(), g_tkRoomForced);");
+    /* the table: made after the apply's own swap, with this world's number, and used in that world only */
+    if (T1726Count(bd, "    g_shown.swap(next);\n    BdTalkTownsPublish(rows, mySlot, gen);\n") != 1 || T1726Count(bd, "BdTalkTownsPublish(") != 2) Fail("t1730 wiring: the outposts' table is not made after each apply");
+    T1726Has(T1726Body(bd, "int BuildOutpostLevelOf(const void* town, int owner)\n{"), "the level here", "(g_ttGen == gen) ? cooptalk::TalkTownLevelOf(g_ttRows, town, owner) : -1;");
+    T1726Has(T1726Body(bd, "int BuildBestOutpostLevel(int talker)\n{"), "the best level", "cooptalk::TalkBestLevelOf(g_ttRows, (g_ttGen == gen) ? g_ttWhole : 0, talker, &TeamSameAnyThread);");
+    const std::string pb = T1726Body(bd, "void BdTalkTownsPublish(const std::vector<baseshow::ShowRow>& rows, int mySlot, long gen)\n{");
+    T1726Has(pb, "the outposts' table", "const int whole = cooptalk::TalkTownsWhole(g_showRowsLink, StoreLinkGen(), baseshow::RemoveAllowed(g_showFlags) ? 0 : 1);");
+    T1726Has(pb, "the outposts' table", "g_ttWhole = whole;");
+    /* a destroyed town leaves it before the engine's call, whoever calls */
+    T1726Has(T1726Body(bd, "void BuildOutpostTownGone(const void* town)\n{"), "a destroyed town", "cooptalk::TalkTownForget(&g_ttRows, town);");
+    T1726Has(T1726Body(bd, "int BdTownDestroyPod(void* t)\n{"), "a town this mod destroys", "BuildOutpostTownGone(t);");
+    std::string cp = T313ReadFile("../coop-plugin/camp.cpp"), hr = T313ReadFile("../coop-plugin/hire.cpp");
+    cp.erase(std::remove(cp.begin(), cp.end(), '\r'), cp.end());
+    if (T1726Body(cp, "void detour_cpDestroy(void* list, void* town)\n{").find("coop::BuildOutpostTownGone(town);") == std::string::npos) Fail("t1730 wiring: a town the engine destroys stays in the outposts' table");
+    if (hr.find("int HiresUnderWay() { return (int)g_pending.size(); }") == std::string::npos) Fail("t1730 wiring: the hires under way are not the asked ones");
+    /* the levels stay in the table: a copy's own level field is never written (the raids on outposts read it) */
+    if (T1726Count(bd, "+ kTownLevel)") != 1 || bd.find("*(const int*)((const char*)t + kTownLevel);") == std::string::npos) Fail("t1730 wiring: a town's level field is written");
+    const std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt"), t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
+    if (t65.find("\nCharStatsFightSkillAverage                     code 00884180 00884180 4C8D810C010000F3410F10000F2F8120 optional:talkrecruit") == std::string::npos
+        || t68.find("\nCharStatsFightSkillAverage                     code 00885050 00885050 4C8D810C010000F3410F10000F2F8120 optional:talkrecruit") == std::string::npos)
+        Fail("t1730 wiring: the average fighting skill's row is not right in a table");
 }
 
 /* T-1250 (owners 1187 a / 1499 / 1554 b): a left click on a teammate's building opens its window - the real decision: the owner faction
@@ -14137,7 +14843,7 @@ void t_t860_cage_record()
     CageRec sd = w; sd.flags = kCrFlagSeed; std::vector<char> sb; EncodeCageRec(&sb, sd);
     if (CageJudgeWrite(id, &sb[0], sb.size(), 3, 3, 1, 1, 0, 0) != coopbrec::kBrRefuseSeedExists) Fail("t860 cage judge: a seed over a stored record is taken");
     if (CageJudgeRemove(id, 3, 3) != coopbrec::kBrAccept || CageJudgeRemove(id, 2, 3) != coopbrec::kBrRefuseNotWriter) Fail("t860 cage judge: a removal by another game than the holder");
-    if (kProtocol != 231u || coopbrec::kProtocol != 231u || doorrec::kProtocol != 231u) Fail("t860 cage record: the world-server protocol is not 180");
+    if (kProtocol != 232u || coopbrec::kProtocol != 232u || doorrec::kProtocol != 232u) Fail("t860 cage record: the world-server protocol is not 180");
     if (PrisonRoadSendsLock(1) != 0 || PrisonRoadSendsLock(0) != 1) Fail("t860 cage record: the prisoner road still sends a cage's lock (or no longer the shackles')");
 }
 
@@ -14317,7 +15023,7 @@ void t_t860_cage_decide()
         Fail("t860 msg: BOX_LOCK's not-holder answer does not round-trip");
     m.kind = 9;
     if (coopbrec::EncodeBoxLockMsg(&by, m)) Fail("t860 msg: an unknown BOX_LOCK kind encodes");
-    if (coopbrec::kBlmCage != 3 || coopbrec::kBlmCageQuery != 4 || coopbrec::kBlmCageNone != 6 || coopbrec::kBlmCageStale != 8 || hovrec::kGameProtocol != 267u) Fail("t860 msg: the cage kinds are not 3-8 of game-to-game protocol 222");
+    if (coopbrec::kBlmCage != 3 || coopbrec::kBlmCageQuery != 4 || coopbrec::kBlmCageNone != 6 || coopbrec::kBlmCageStale != 8 || hovrec::kGameProtocol != 269u) Fail("t860 msg: the cage kinds are not 3-8 of game-to-game protocol 222");
     {   /* fold 2: a cage kind carries its generation and base lock; a cage message cut before them is refused */
         coopbrec::BoxLockMsg t; t.kind = coopbrec::kBlmCageTaken; t.key = "#0123abcd@12,34@-501,77,30"; t.gen = 41; t.base.locked = 1;
         std::vector<char> tb; coopbrec::BoxLockMsg tr;
@@ -14351,11 +15057,11 @@ void t_t860_cage_wiring()
     if (it.find("CageRecRequestNote(m.key, m.lock.locked, m.lock.broken, m.lock.level,") == std::string::npos || it.find("CageRecRefuseArrive(id, reason, storedGen, sentGen)") == std::string::npos)
         Fail("t860 cage wiring: items.cpp does not route BOX_LOCK's cage kinds or a cage refusal");
     const char* const needSt[] = { "if (cagerec::IsCageRecId(worldId)) { coop::CageRecordArrive(worldId, kindBytes, recFlags); return; }", "coop::CageRecordGone(worldId)",
-        "coop::CageRecordEcho(worldId", "coop::CageRecMapEvent();", "const unsigned int kStoreProtocol = 231;" };
+        "coop::CageRecordEcho(worldId", "coop::CageRecMapEvent();", "const unsigned int kStoreProtocol = 232;" };
     for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i)
         if (st.find(needSt[i]) == std::string::npos) Fail(std::string("t860 cage wiring: store.cpp lacks ") + needSt[i]);
     const char* const needSm[] = { "cagerec::CageJudgeWrite(r.worldId,", "cagerec::CageJudgeRemove(wid, sender, CageHolderOf(wid))", "CageLanded(id, j->payload);",
-        "|| cagerec::CageRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 231;" };
+        "|| cagerec::CageRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 232;" };
     for (size_t i = 0; i < sizeof(needSm) / sizeof(needSm[0]); ++i)
         if (sm.find(needSm[i]) == std::string::npos) Fail(std::string("t860 cage wiring: store_main.cpp lacks ") + needSm[i]);
 }
@@ -14509,7 +15215,7 @@ void t_t1296_freed_take_out()
         if (EncodePrison(&nb, bad)) Fail("T-1296: FREED with freedLeft 2 encodes");
         PrisonMsg d; if (d.freedLeft != 0) Fail("T-1296: a new message's freedLeft is not 0");
     }
-    if (hovrec::kGameProtocol != 267u) Fail("T-1296: the game-to-game protocol is not 267 (FREED's freedLeft)");
+    if (hovrec::kGameProtocol != 269u) Fail("T-1296: the game-to-game protocol is not 269 (FREED's freedLeft)");
     const std::string sp = T23NoCr(T313ReadFile("../coop-plugin/spawn.cpp"));
     const std::string sh = T23NoCr(T313ReadFile("../coop-plugin/speech.cpp"));
     const std::string se = T23NoCr(T313ReadFile("../coop-plugin/net/session.cpp"));
@@ -14533,7 +15239,7 @@ void t_t1296_freed_take_out()
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
         if (sp.find(need[i]) == std::string::npos) Fail(std::string("T-1296 wiring: missing in spawn.cpp: ") + need[i]);
     if (sh.find("m.freedLeft = FreedCopyLeftCageNow(x.uid, x.cagedAtEvent);") == std::string::npos) Fail("T-1296 wiring: FREED's send does not fill freedLeft");
-    if (se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos) Fail("T-1296 wiring: the session does not speak 242");
+    if (se.find("const unsigned int kProtocolVersion = 269;") == std::string::npos) Fail("T-1296 wiring: the session does not speak 242");
     if (sp.find("P290") != std::string::npos) Fail("T-1296: probe P290 is still in spawn.cpp");
     /* the arrest road's release: setPrisonMode off, then the walk-out order (B3:14981-14982, T2403) */
     const size_t a = sp.find("int PrisonReleasePod(::Character* c, void* cage, double pardonUntil, void* relFac, int relMode)");
@@ -14877,7 +15583,7 @@ void t_t1575_group_health()
 void t_t1333_bldg_record()
 {
     using namespace bldgrec;
-    if (kProtocol != 231u || doorrec::kProtocol != 231u || coopbrec::kProtocol != 231u) Fail("t1333 record: the world-server protocol is not 180");
+    if (kProtocol != 232u || doorrec::kProtocol != 232u || coopbrec::kProtocol != 232u) Fail("t1333 record: the world-server protocol is not 180");
     const std::string key = "2939-Walls2.mod@43,11@-1234,567";
     const std::string id = MakeBldgRecId(key);
     int sx = -1, sy = -1;
@@ -15168,16 +15874,16 @@ void t_t1333_bldg_wiring()
     for (size_t i = 0; i < sizeof(needBd) / sizeof(needBd[0]); ++i)
         if (bd.find(needBd[i]) == std::string::npos) Fail(std::string("t1333 wiring: build.cpp lacks ") + needBd[i]);
     const char* const needSt[] = { "if (bldgrec::IsBldgRecId(worldId)) { coop::TownBldgRecordArrive(worldId, kindBytes, g_zoneArrivalSeq, writtenAt); return; }", "coop::TownBldgRecordGone(worldId)",
-        "coop::TownBldgRecordEcho(worldId", "coop::TownBldgMapEvent();", "bool StoreSendBldgRecord(", "bool StoreSendBldgGone(", "const unsigned int kStoreProtocol = 231;" };
+        "coop::TownBldgRecordEcho(worldId", "coop::TownBldgMapEvent();", "bool StoreSendBldgRecord(", "bool StoreSendBldgGone(", "const unsigned int kStoreProtocol = 232;" };
     for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i)
         if (st.find(needSt[i]) == std::string::npos) Fail(std::string("t1333 wiring: store.cpp lacks ") + needSt[i]);
     if (it.find("TownBldgRefuseArrive(id, reason, storedGen, sentGen)") == std::string::npos) Fail("t1333 wiring: items.cpp does not route a building record's refusal");
     if (tv.find("TownBldgAreaRebuilt(ts.x * 64 + ts.y);") == std::string::npos) Fail("t1333 wiring: townver.cpp does not drop a rebuilt town's building records");
     const char* const needSm[] = { "bldgrec::BldgJudgeWrite(r.worldId,", "bldgrec::BldgJudgeRemove(wid, sender, BldgHolderOf(wid))", "BldgLanded(id, j->payload);",
-        "|| bldgrec::BldgRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 231;", "&& !bldgrec::IsBldgRecId(wid)) TownLossFromGone(" };
+        "|| bldgrec::BldgRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 232;", "&& !bldgrec::IsBldgRecId(wid)) TownLossFromGone(" };
     for (size_t i = 0; i < sizeof(needSm) / sizeof(needSm[0]); ++i)
         if (sm.find(needSm[i]) == std::string::npos) Fail(std::string("t1333 wiring: store_main.cpp lacks ") + needSm[i]);
-    if (se.find("const unsigned int kProtocolVersion = 267;") == std::string::npos) Fail("t1333 wiring: the game-to-game protocol is not 248 (T-1333's 225, T-1122's 226, then T-1318's 227 on top)");
+    if (se.find("const unsigned int kProtocolVersion = 269;") == std::string::npos) Fail("t1333 wiring: the game-to-game protocol is not 248 (T-1333's 225, T-1122's 226, then T-1318's 227 on top)");
 }
 /* T-1333 TEST-ONLY lever `buildtest townhit <key> <cut> <blunt> [door|door=<i>] [times]`: its words' parse (bldgrec.h
    BgTownHitLeverParse), and that build.cpp starts only the engine's own hit (vt+0x1F0 through the hooks) - never a record write, never
@@ -18271,7 +18977,7 @@ void t_camp_held_named()
     if (nm == std::string::npos || lf == std::string::npos || pf == std::string::npos || nm > lf || nm > pf) Fail("camp held named: the one lookup of a camp does not name the camps first");
     size_t uses = 0;
     for (size_t p = cp.find("= CpTownOfKeyPart("); p != std::string::npos; p = cp.find("= CpTownOfKeyPart(", p + 1)) ++uses;
-    if (uses != 3) Fail("camp held named: the held step, the stored pieces and the re-link do not share the one lookup");
+    if (uses != 4) Fail("camp held named: the held step, the stored pieces, the re-link and the pieces no list names do not share the one lookup");
     const size_t k0 = cp.find("void CkRunArea(const std::string& zone, const char* why, int needHold)"), k1 = k0 == std::string::npos ? k0 : cp.find("\n}", k0);
     const std::string run = (k0 == std::string::npos || k1 == std::string::npos) ? std::string() : cp.substr(k0, k1 - k0);
     const char* const order[] = { "CpDrainDestroyed();", "g_ckKept.find(zone);", "const int names = CpNameCamps();", "= CpTownOfKeyPart(camplaid::CampLaidKeyTown(s.key));", "s.key = camplaid::CampLaidKeyListed(s.key, lk->second);",
@@ -19094,7 +19800,7 @@ void t_t1505_rename_world()
 void t_t1554_bldglive_format()
 {
     using namespace bldgrec;
-    if (kProtocol != 231u || piecerec::kProtocol != 231u || kBgFormatLive != 2u) Fail("t1554 format: protocol 211 / format 2");
+    if (kProtocol != 232u || piecerec::kProtocol != 232u || kBgFormatLive != 2u) Fail("t1554 format: protocol 211 / format 2");
     const std::string key = "2939-Generator.mod@12,40@-200,300";
     const std::string id = MakeBldgRecId(key);
     BldgRec r;

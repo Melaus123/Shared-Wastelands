@@ -211,6 +211,7 @@ try {
         foreach ($b in $bins) {
             $bin = Join-Path $Tree $b.Src
             if (-not (Test-Path -LiteralPath $bin)) { continue }   # a missing program is reported by its own check above
+            if ($AllowDevBuild -and $b.Dst -eq 'SharedWastelands.dll') { continue }   # a DEV build packaged on purpose: its test-only lines name their work, and no player gets it
             $wn = @(& python -I (Join-Path $Tree 'tools\worknum_check.py') $bin 2>&1)
             if ($LASTEXITCODE -ne 0) { $problems.Add("WORK NUMBER: $($b.Src) carries an internal work number:`n    " + (($wn | Select-Object -First 12 | ForEach-Object { "$_" }) -join "`n    ")) }
         }

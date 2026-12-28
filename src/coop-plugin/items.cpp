@@ -83644,14 +83644,15 @@ static int CrPanelKindPod(void* item, int* a2e0, int* a2d8, int* w2e8)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-/* the chance routine's address when its first 24 bytes are the ones read in both executables: 1 found, 0 not (a fault, no row, other bytes) */
+/* the chance routine's address when the game's own first 24 bytes there (addresses.h AddrGameCode) are the ones read in both executables:
+   1 found, 0 not (unreadable, no row, other bytes) */
 static int CrCritAddrPod(unsigned long long* at)
 {
     *at = 0;
     if (g_base == 0 || kCraftWorkStepRva <= kCrCritBack) return 0;
     const unsigned long long a = (unsigned long long)(g_base + (uintptr_t)(kCraftWorkStepRva - kCrCritBack));
-    __try { if (std::memcmp((const void*)(uintptr_t)a, kCrCritHead, sizeof kCrCritHead) != 0) return 0; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    unsigned char head[sizeof kCrCritHead];
+    if (coop::AddrGameCode(kCraftWorkStepRva - kCrCritBack, head, (int)sizeof head) == 0 || std::memcmp(head, kCrCritHead, sizeof kCrCritHead) != 0) return 0;
     *at = a;
     return 1;
 }

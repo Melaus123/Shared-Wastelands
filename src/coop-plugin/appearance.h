@@ -246,6 +246,11 @@ std::string LookTestLever(unsigned int uid, bool restore, bool quiet);
 // looktest show <uid> - the lever's read half, any game: the character's look as this game shows it, and the record values the
 // lever can change (leverKeys[...]: every float key whose name holds "height", else the first float key). MAIN THREAD.
 std::string LookTestShow(unsigned int uid);
+#ifdef SW_DEV_BUILD
+// looktest show near <radius> - one such line for each character with a uid within <radius> world units of the watched character (else of
+// this game's first own living one), nearest first, at most 24, with name='..' template='..' drawn='..' at the end; then a line with the counts. MAIN THREAD.
+std::string LookTestShowNear(float radius);
+#endif
 // bodytest pending <copyUid> - TEST-ONLY lever (appearance.cpp): forces a copy's queued body rebuild into the engine's ragdoll
 // pass at the end of its get-up blend (the window the copy body-rebuild guard holds). bodytest ragdoll <copyUid> - the same
 // lever's second mode: sets a copy's rebuild-pending byte once while it lies in ragdoll outside the pass and logs whether the

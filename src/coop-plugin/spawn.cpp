@@ -150,6 +150,7 @@ namespace coop { void P210NoteMade(unsigned int uid, int kind); void P210CopyDes
 #include "../common/prisonwire.h"   /* arrest2: MSG_PRISON */
 #include "../common/cagerec.h"     /* T-860: a cage's lock as its own world record */
 #include "../common/treatwire.h"    /* heal1: MSG_TREAT */
+#include "../common/captormem.h"   /* who caged a prisoner: when his caging is told without a captor */
 #include "../common/cageask.h"     /* a guard's caging asked of the owner until it is answered */
 #include "../common/seatkeep.h"    /* T-1223: a living person off the list of the cage or bed he is in */
 #include "../common/cagemove.h"    /* a caged copy moved to the cage its own game names */
@@ -768,6 +769,7 @@ bool MirrorAdd(unsigned int uid, const void* obj)
                     InterlockedExchange(&sl.dead, 0);
                 }
                 ++g_mirrorRebound;
+                CaptorSeenHere(uid, false);   /* crime.cpp, as for a new row below */
                 return true;
             }
             if (act == coopuid::kRowUnretire)
@@ -775,6 +777,7 @@ bool MirrorAdd(unsigned int uid, const void* obj)
                 InterlockedExchange(&g_mirror[i].dead, 0);
                 const int hs = coopuid::IxFind(keys, kIndexMask, IndexHash(obj), obj);
                 if (hs >= 0) InterlockedExchange(&g_index[hs].dead, 0);
+                CaptorSeenHere(g_mirror[i].uid, false);   /* he is back; a row asked for again while it stands is no appearance */
             }
             MirrorRenoteIfSame(obj);   // un-retired or registered again: the same character keeps an up-to-date handle
             return true;
@@ -843,6 +846,7 @@ bool MirrorAdd(unsigned int uid, const void* obj)
     InterlockedExchange(&g_mirror[freeSlot].destroyed, 0);   // pointer, the index's own rule
     InterlockedExchangePointer((PVOID volatile*)&g_mirror[freeSlot].obj, (PVOID)obj);
     if (++g_mirrorUsedNow > g_mirrorHighWater) g_mirrorHighWater = g_mirrorUsedNow;
+    CaptorSeenHere(uid, false);   /* crime.cpp: a prisoner, or a character of the player who caged one, stands here now */
     return true;
 }
 
@@ -12267,6 +12271,7 @@ const float  kCopyHoldSentenceHours = 1.0e6f;  // review-arrest3 H1: a copy cage
 const float  kOwnSentenceMarginHours = 2.0f;   // user decision 2026-09-25: the arrest's own game frees first; ours is the fallback
 // fromCarry (a bed): the asking game's carrier copy that holds the body here - the bed is entered from that carry; 0 = it lies free.
 struct PrisonOp { unsigned int uid; bool on; void* cage; bool own; bool release; void* relFac; int relMode; bool pardon; int sentence; unsigned int peer;
+                  unsigned int captor;   /* own, on: who caged him on the asking game (0 not known) - for his squad's memory */
                   bool bed; float pos[3]; char bedKey[cooprison::kPrisonMaxKey + 1]; unsigned int fromCarry;
                   bool move; /* the one step that makes every noted cage move (CageMoveStep); it names no character of its own */ };   /* M7b slice 1: peer = the guard's game that asked (a refusal goes back to it); bed: `cage` is a bed, `pos` the spot, `bedKey` its key */
 std::vector<PrisonOp> g_prisonOps;
@@ -12322,6 +12327,7 @@ long long g_cageMoveFaulted = 0;    // the take-out failed, or neither cage took
 // shows the cage, the copy leaves it, or the owner refuses; `states` counts the owner's STATEs since the last send.
 struct CageAsk { cooprison::PrisonMsg m; int states; int sends; CageAsk() : states(0), sends(0) {} };
 std::map<unsigned int, CageAsk> g_cageAsk;
+std::set<unsigned int> g_captorLooked;   /* copies newly caged here with no captor noted at the last scan: told at the next one, whatever is known then */
 long long g_cageAskMade = 0, g_cageAskSettled = 0, g_cageAskGone = 0, g_cageAskRefused = 0, g_cageAskResent = 0, g_cageAskGaveUp = 0;
 long long g_cageAskLogged = 0;
 long long g_prisonRefusedNoAsk = 0;          // guard's game: a REFUSED for a copy this game neither asked about nor reported - ignored
@@ -12414,11 +12420,11 @@ long long g_prisonNoHand = 0;                // review-arrest2 MEDIUM: setPrison
 // 2 = a player freed it). pardon (a copy's take-out after REFUSED): the copy gets the pardon, so this game's guards do not
 // arrest it again at once (review-arrest3 M3).
 bool PrisonQueueOp(unsigned int uid, bool on, void* cage, bool own, bool release = false, void* relFac = 0, int relMode = 0,
-                   bool pardon = false, int sentence = cooprison::kPrisonSentenceUnknown, unsigned int peer = 0)
+                   bool pardon = false, int sentence = cooprison::kPrisonSentenceUnknown, unsigned int peer = 0, unsigned int captor = 0)
 {
     if (g_prisonOps.size() >= 64) { ++g_prisonOpsDropped; return false; }
     PrisonOp o; o.uid = uid; o.on = on; o.cage = cage; o.own = own; o.release = release; o.relFac = relFac; o.relMode = relMode;
-    o.pardon = pardon; o.sentence = sentence; o.peer = peer;
+    o.pardon = pardon; o.sentence = sentence; o.peer = peer; o.captor = captor;
     o.bed = false; o.pos[0] = 0.0f; o.pos[1] = 0.0f; o.pos[2] = 0.0f; o.bedKey[0] = 0; o.fromCarry = 0; o.move = false;
     g_prisonOps.push_back(o);
     if (!on && !own) g_cageOutQueued[uid] = true;
@@ -12436,7 +12442,7 @@ bool BedQueueOp(unsigned int uid, void* bed, const float* pos, unsigned int peer
 {
     if (g_prisonOps.size() >= 64) { ++g_prisonOpsDropped; return false; }
     PrisonOp o; o.uid = uid; o.on = true; o.cage = bed; o.own = true; o.release = false; o.relFac = 0; o.relMode = 0;
-    o.pardon = false; o.sentence = cooprison::kPrisonSentenceUnknown; o.peer = peer;
+    o.pardon = false; o.sentence = cooprison::kPrisonSentenceUnknown; o.peer = peer; o.captor = 0;
     o.bed = true; o.pos[0] = pos[0]; o.pos[1] = pos[1]; o.pos[2] = pos[2];
     std::strncpy(o.bedKey, key.c_str(), cooprison::kPrisonMaxKey); o.bedKey[cooprison::kPrisonMaxKey] = 0;
     o.fromCarry = fromCarry; o.move = false;
@@ -15088,7 +15094,10 @@ void CageAskTick(unsigned int uid)
     const int st = cageask::CageAskStep(true, false, false, a->second.states, a->second.sends);
     if (st == cageask::kCageAskResend)
     {
+        const bool lacked = a->second.m.captorUid == 0;
+        if (lacked) a->second.m.captorUid = CaptorNoted(uid);   // told without one, and the owner has not shown the cage since: this send names him when he was noted meanwhile
         if (!net::SendPrison(a->second.m)) return;   // the link is down: the next scan tries again
+        if (lacked) CaptorSentSay(uid, a->second.m.captorUid, true);
         const int states = a->second.states;
         ++a->second.sends; a->second.states = 0; ++g_cageAskResent;
         if (const int sw_qd = (++g_cageAskLogged, QuietLogDecide(&s_rlCageAskLogged, "[PRISON] cage ask uid", (unsigned long long)(uid), SW_UIDKEY)))
@@ -15137,6 +15146,7 @@ void PrisonWatchCopies()
         if (ins != 2)
         {
             if (rep != g_prisonReported.end()) g_prisonReported.erase(rep);
+            g_captorLooked.erase(uid);
             CageAskClose(uid, cageask::CageAskStep(false, cageWant, false, 0, 0));   // out of the cage: nothing left to ask
             if (!cageWant) { g_poseCaged.erase(uid); g_cageOutQueued.erase(uid); g_guardCaged.erase(uid); }   // arrest3: PoseApplyCage reads a release
             continue;
@@ -15154,7 +15164,11 @@ void PrisonWatchCopies()
         cooprison::PrisonMsg m;
         m.uid = uid; m.kind = cooprison::kPrisonIn; m.cageKey = key; m.outerKey = outer;
         m.sentence = (unsigned char)P11ArrestSentencePod(c, P11CageFromPoseHand(hd));   /* P11 f3 (M6): our engine's verdict */
+        m.captorUid = CaptorNoted(uid);   /* who caged it here, as our engine noted him (crime.cpp) */
+        if (captormem::SendWaits(m.captorUid, g_captorLooked.find(uid) != g_captorLooked.end())) { g_captorLooked.insert(uid); continue; }   // none noted yet: one scan more, for the owner's first word that shows the cage ends the asking
         if (!net::SendPrison(m)) continue;   // the link is down: tried again at the next scan
+        g_captorLooked.erase(uid);
+        CaptorSentSay(uid, m.captorUid, false);
         g_prisonReported[uid] = key;
         { CageAsk a; a.m = m; a.states = 0; a.sends = 1; g_cageAsk[uid] = a; ++g_cageAskMade; }   // answered by the owner's word, a refusal, or given up
         {
@@ -15200,7 +15214,7 @@ void PrisonApplyOwn(DWORD now)
         { ++g_prisonFailed; if (net::IsUidMine(uid)) PrisonSendRefused(uid, p.peer); g_prisonIn.erase(it++); continue; }   // ours but not loaded, or dead: answered
         const bool late = now - p.firstAt >= kPrisonGiveUpMs;
         const int ins = PoseInSomethingPod(c);
-        if (ins == 2) { ++g_prisonAlready; g_prisonIn.erase(it++); continue; }
+        if (ins == 2) { ++g_prisonAlready; CaptorWriteQueue(uid, p.m.captorUid); g_prisonIn.erase(it++); continue; }   // caged here already - by a resend's first message, or by this game itself: who caged his copy is written all the same
         if (ins != 0) { ++g_prisonFailed; PrisonSendRefused(uid, p.peer); g_prisonIn.erase(it++); continue; }   // in a bed here: left alone (v1)
         if (BeingCarried(c))   // the guard's put-down (its STATE) drops it here first
         {
@@ -15226,7 +15240,7 @@ void PrisonApplyOwn(DWORD now)
             else ++it;
             continue;
         }
-        if (!PrisonQueueOp(uid, true, cage, true, false, 0, 0, false, (int)p.m.sentence, p.peer))   // isFreeSlot, setPrisonMode, the lock and the sentence (the arresting game's verdict, P11 f3) at the safe point
+        if (!PrisonQueueOp(uid, true, cage, true, false, 0, 0, false, (int)p.m.sentence, p.peer, p.m.captorUid))   // isFreeSlot, setPrisonMode, the lock and the sentence (the arresting game's verdict, P11 f3) at the safe point
         {
             // the queue is full this frame: the request is kept for the next try, and refused once this owner's own limit is past
             if (late) { ++g_prisonFailed; PrisonSendRefused(uid, p.peer); g_prisonIn.erase(it++); } else ++it;
@@ -17192,14 +17206,16 @@ void BailTestSafePointDrain();                     /* the TEST-ONLY bailtest, at
 bool SlaveSetOwnedState(void* c, int s);           /* slave1 block below: the hooked setter on OUR character */
 int SlaveStateOfCharacter(const void* c);          /* slave1 block below: -1 unreadable */
 namespace {
-struct PutInHold { unsigned int peer; int sentence; };
+struct PutInHold { unsigned int peer; int sentence; unsigned int captor; PutInHold() : peer(0), sentence(0), captor(0) {} };
 std::map<unsigned int, PutInHold> g_putInHold;
 long long g_putInHeld = 0, g_putInHeldCaged = 0, g_putInHeldRefused = 0;
 }   // namespace (T-1211)
 /* the owner's own character caged for another game's guard: the cage lock, the sentence, the line and a STATE at once (the
-   safe point's caging, and T-1211's owed put-in finished later - PrisonPutInOutcome) */
-void PrisonOwnCagedTail(unsigned int uid, ::Character* c, void* cage, int sentence, const char* note)
+   safe point's caging, and T-1211's owed put-in finished later - PrisonPutInOutcome). captor: who caged his copy on that game (0 not
+   known) - written into his squad's long-term memory at the safe point (crime.cpp CaptorDrain), as that game's engine did there */
+void PrisonOwnCagedTail(unsigned int uid, ::Character* c, void* cage, int sentence, const char* note, unsigned int captor)
 {
+    CaptorWriteQueue(uid, captor);
     ++g_prisonCaged;
     const int lk = PrisonLockPod(cage);
     if (lk == 1) ++g_prisonLocked;
@@ -17527,7 +17543,7 @@ void PrisonSafePointDrain()
             continue;
         }
         // a resend's op queued behind the caging it repeats: already in that cage, not a refusal
-        if (op.own && PlausibleObject(op.cage) && PoseInSomethingPod(c) == 2 && PrisonCageOf(c) == op.cage) { ++g_prisonAlready; continue; }
+        if (op.own && PlausibleObject(op.cage) && PoseInSomethingPod(c) == 2 && PrisonCageOf(c) == op.cage) { ++g_prisonAlready; CaptorWriteQueue(op.uid, op.captor); continue; }
         if (!PlausibleObject(op.cage) || PoseInSomethingPod(c) != 0 || BeingCarried(c))
         { if (op.own) { ++g_prisonFailed; PrisonSendRefused(op.uid, op.peer); } else g_cageQueued.erase(op.uid); continue; }
         const int room = PrisonFreeSlotPod(op.cage, c);
@@ -17551,7 +17567,7 @@ void PrisonSafePointDrain()
         if (PrisonHandSetPod(c) != 1 && FarmPutInHold(op.own ? 1 : 0, op.uid) != 0)
         {   /* T-1211: the building's take refused it (another game runs that building) and farm.cpp owes the put-in - the refusal waits
                for the owed put-in's outcome (PrisonPutInOutcome: caged then, or the refusal sent) */
-            PutInHold h; h.peer = op.peer; h.sentence = op.sentence;
+            PutInHold h; h.peer = op.peer; h.sentence = op.sentence; h.captor = op.captor;
             g_putInHold[op.uid] = h;
             ++g_putInHeld;
             continue;
@@ -17579,7 +17595,7 @@ void PrisonSafePointDrain()
             }
             continue;
         }
-        PrisonOwnCagedTail(op.uid, c, op.cage, op.sentence, "");
+        PrisonOwnCagedTail(op.uid, c, op.cage, op.sentence, "", op.captor);
     }
     g_prisonOps.clear();
 }
@@ -17611,7 +17627,7 @@ int PrisonPutInOutcome(unsigned int uid)
     if (cage != 0)
     {
         ++g_putInHeldCaged;
-        PrisonOwnCagedTail(uid, c, cage, h.sentence, " (after its owed put-in)");
+        PrisonOwnCagedTail(uid, c, cage, h.sentence, " (after its owed put-in)", h.captor);
         return 1;
     }
     ++g_putInHeldRefused; ++g_prisonFailed;
@@ -17679,6 +17695,7 @@ void ApplyRemotePrison(const cooprison::PrisonMsg& m, unsigned int fromPeer)
     }
     ++g_prisonRecv;
     PrisonIn p; p.m = m; p.peer = fromPeer; p.firstAt = ::GetTickCount(); p.triedAt = 0;
+    p.m.captorUid = CaptorAccept(m.uid, m.captorUid, fromPeer);   /* only a character the sender runs; none: caged all the same */
     /* M7b fold 1: latest wins, but a request still waiting from ANOTHER guard's game is refused first - that game takes its copy
        out of the cage instead of waiting on a caging this owner will never answer (ownerroute.h AddrPrisonRefusesEarlier) */
     std::map<unsigned int, PrisonIn>::iterator prev = g_prisonIn.find(m.uid);
@@ -21473,6 +21490,7 @@ int PrisonTestSentence(float hours, double startAhead)
 // review-arrest3 M1: every prison mark and queue is a claim about characters of the world that is going.
 void PrisonWorldTeardown()
 {
+    CaptorWorldGone(); g_captorLooked.clear();
     // Requests other games made of this game's own characters are answered before they are forgotten (sends only, no engine
     // reads), as PrisonSafePointDrain answers its ops at a load: the asking game takes its copy out instead of waiting on them.
     for (std::map<unsigned int, PrisonIn>::const_iterator pi = g_prisonIn.begin(); pi != g_prisonIn.end(); ++pi)
@@ -21503,7 +21521,7 @@ void PrisonWorldTeardown()
 
 std::string PrisonReportToken()
 {
-    return BailReportToken() + ActOwedReportToken()
+    return BailReportToken() + ActOwedReportToken() + CaptorReportText() + StoreCaptorReportText()
          + " cageAsk[made,settled,gone,refused,resent,gaveUp,open,opsLoadRefused,copyCageMissed,ownCageNoKey,refusedNoAsk,deathDroppedLoad]="
          + S(g_cageAskMade) + "," + S(g_cageAskSettled) + "," + S(g_cageAskGone) + "," + S(g_cageAskRefused) + "," + S(g_cageAskResent) + ","
          + S(g_cageAskGaveUp) + "," + S((long long)g_cageAsk.size()) + "," + S(g_prisonOpsLoadRefused) + "," + S(g_cageMissLogged) + ","

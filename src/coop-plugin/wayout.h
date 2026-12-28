@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include "../common/wayout.h"
+#include "../common/housein.h"
 /* wayout.h - whether a character is trapped by the game's own walking map or locked in behind doors this player may not open, and the
    nearest open ground it can be put on (wayout.cpp; the choices and the search are common/wayout.h), and /unstuck. One search runs at a
    time, a part of it every frame. It moves nothing: the caller does, in `done`, when the search says ready, or later when it looks at the
@@ -27,6 +28,13 @@ typedef void (*WayOutSay)(const std::string& line);
 void WayOutUnstuck(void* character, const std::string& name, WayOutSay say);
 /* MAIN THREAD, the K2 safe point (admin.cpp AdminSafePointDrain): the move of a running /unstuck. */
 void WayOutSafePointDrain();
+/* MAIN THREAD, reads only (housein.cpp). What the walking map holds of a house: goal 3 floats inside it, box its middle and half size
+   (common/housein.h MapRead). 1 = the map was there to be read */
+int WayOutHouseRead(void* character, const float* goal, const float* box, housein::MapRead* m);
+/* 1 = the character stands on a building's inside, 0 = on open ground, -1 = on nothing, or unread */
+int WayOutStandsInside(const void* character);
+/* 1 = it is held captive, in a fight, knocked out, carried or lying or sitting in something, 0 = none of it, -1 = unread */
+int WayOutHeldNow(const void* character);
 #ifdef SW_DEV_BUILD
 /* TEST-ONLY lever, MAIN THREAD (command_channel.cpp `waytest [label] [watched | go | spot <x> <y> <z>]`): starts the search for the first selected character
    (none selected: this game's first player character), or with `watched` for the character `playerteleport` and `moveorder` act on. When it

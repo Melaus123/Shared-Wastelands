@@ -229,10 +229,11 @@ inline void DropFor(Rec* r, const std::vector<Rec>& recs, std::vector<zonekeep::
 {
     const int at = FindRowFor(*rows, recs, r->at);
     if (at < 0 || (*rowSeq)[(size_t)at] >= r->seq) return;
-    if (r->reason == coopbuild::kBuildReasonReplaced) { ReplaceFor((size_t)at, recs, rows, rowSeq, st); return; }
+    const int back = piecerec::PieceGivenBack(r->h.flags, (unsigned int)r->reason, r->h.placement);   /* a camp's piece again: no player's row */
+    if (r->reason == coopbuild::kBuildReasonReplaced && back == 0) { ReplaceFor((size_t)at, recs, rows, rowSeq, st); return; }
     const std::string key = (*rows)[(size_t)at].key;
     st->lines.push_back("dropped key=" + key + " owner slot " + zonekeep::ZkNum((*rows)[(size_t)at].ownerSlot) + ": its piece record " + SeqText(r->seq) + " says it is "
-        + (r->reason == coopbuild::kBuildReasonDismantled ? "dismantled" : "destroyed")
+        + (back != 0 ? "a camp's, given back to it" : r->reason == coopbuild::kBuildReasonDismantled ? "dismantled" : "destroyed")
         + ", newer than the record it was read from (" + SeqText((*rowSeq)[(size_t)at]) + ")");
     rows->erase(rows->begin() + at);
     rowSeq->erase(rowSeq->begin() + at);
@@ -339,7 +340,7 @@ inline void Apply(std::vector<Rec>* recs, const std::map<int, unsigned long long
     for (size_t n = 0; n < order.size(); ++n)
     {
         const Rec& r = (*recs)[order[n]];
-        if (r.Removed() && r.reason != coopbuild::kBuildReasonReplaced && FindRow(*rows, r.at) < 0) st->gone.push_back(r.at);
+        if (r.Removed() && (r.reason != coopbuild::kBuildReasonReplaced || piecerec::PieceGivenBack(r.h.flags, (unsigned int)r.reason, r.h.placement) != 0) && FindRow(*rows, r.at) < 0) st->gone.push_back(r.at);
     }
 }
 /* AN EARLIER RESET'S LIST (kept-pieces.txt of the world being reset) before zonekeep.h MergeUndone, which tells pieces apart by owner

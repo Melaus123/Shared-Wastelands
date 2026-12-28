@@ -29,6 +29,7 @@
 #include "net/session.h"    /* IsUidMine, OwnedUidsSnapshot, SendCrime, UidOwnedByPeer, SessionLinkGen */
 #include "../common/crimewire.h"
 #include "../common/bountywire.h"   /* crime5 */
+#include "../common/captormem.h"    /* who caged a prisoner, as the engine remembers it, on every game */
 #include "../common/owncarry.h"     /* the escaped-prisoner mark at a lift out of a cage */
 #include "team.h"                   /* TeamSameAnyThread */
 #include "../common/causelines.h"   /* T-1610 a: the [CRIME] own crime line's gate key */
@@ -43,6 +44,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <utility>
 #include <string>
 #include <vector>
@@ -60,6 +62,7 @@ static swlogbudget::Gate s_rlCrimeL2137;   /* [CRIME] */
 static swlogbudget::Gate s_rlK1Lines;   /* [CRIME] */
 static swlogbudget::Gate s_rlBLines;   /* [BOUNTY] line */
 static swlogbudget::Gate s_rlKidnapMark;   /* [CRIME] carried off */
+static swlogbudget::Gate s_rlCaptorAgain;   /* [PRISON] slot tags written again */
 #ifdef SW_DEV_BUILD
 static swlogbudget::Gate s_rlWitnessSeen;   /* [TEST] witness */
 #endif
@@ -1589,8 +1592,22 @@ unsigned long long detour_caughtAlert(void* dlg, void* who, unsigned int ev, cha
     return CaughtAtRoll(dlg, who, ev, flag);
 }
 
+/* WHO CAGED A COPY HERE (captormem.h): the engine's writer of a squad's long-term memory, called with the tag "my captor" about a person another
+   game runs - noted for the caging message to his own game (spawn.cpp PrisonWatchCopies). ANY THREAD: the lock-free uid lookups
+   CaughtAtRoll uses and one interlocked write; no C++ object. */
+captormem::Ring g_captorRing;
+volatile LONGLONG g_captorNoted = 0;
+void CaptorNoteHere(const void* person, const void* about)
+{
+    const unsigned int pu = (person != 0) ? FindSpawnedUid(person) : 0u;
+    if (pu == 0 || net::IsUidMineAnyThread(pu)) return;
+    captormem::RingNote(&g_captorRing, pu, (about != 0) ? FindSpawnedUid(about) : 0u);
+    ::InterlockedIncrement64(&g_captorNoted);
+}
+
 void detour_caughtMem(void* watcher, void* about, int tag)
 {
+    if (tag == captormem::kTagCaptor) CaptorNoteHere(watcher, about);
     const uintptr_t ra = (uintptr_t)_ReturnAddress();
     if (ra == 0 || ra != g_caughtMemAt || g_caughtPend.active == 0 || !CaughtOnMain()) { orig_caughtMem(watcher, about, tag); return; }
     if (g_caughtPend.watcherAt != watcher || g_caughtPend.thiefAt != about) { orig_caughtMem(watcher, about, tag); return; }
@@ -1704,6 +1721,437 @@ std::string CaughtReportText()
 }
 
 } // namespace
+
+/* ---- WHO CAGED A PRISONER, ON HIS OWN GAME (captormem.h). A caging message names the captor; this game writes him into the prisoner's squad's
+   long-term memory through the engine's own writer, as the caging game's engine did there, and beside it one entry for the captor's player that
+   means the same on every game. That entry's tags are written again under the engine's own key for the character concerned at three
+   moments: before a forwarded talk, when the prisoner or a character of that player appears here, and when this game takes the prisoner
+   over. Nothing here is ever cleared by a release. MAIN THREAD throughout. ---- */
+namespace {
+/* Steam_1.0.65 0x5E7980: (memory, key) -> the entry of that key, made empty when there is none */
+unsigned long long kMemEntryRva = 0;   static AddrReg kMemEntryRva_reg("PlatoonMemoryEntry", &kMemEntryRva);
+typedef void* (*MemEntryFn)(void* memory, const void* key);
+typedef void (*MemTagFn)(void* entry, unsigned int tag);
+struct MemKeyPod { void* vft; int n[5]; int pad; };   /* a hand as 0x5E7980 reads it: five numbers from +0x08; its first word is never read there */
+/* a memory entry: +0x18 the long-term tags, +0x28 the short-term ones, +0x38 the key again (five numbers); vt+8 sets a long-term tag and the time */
+const size_t kMemOfActive = 0x98, kMemHead = 0x08, kMemNil = 0x89, kMemNodeKey = 0x20, kMemNodeEntry = 0x38, kMemLong = 0x18, kMemShort = 0x28, kMemEntryKey = 0x38;
+const int kMemWalkMax = 4096;
+struct MemRowPod { int key[5]; unsigned int longTags, shortTags; };
+
+/* the squad (ActivePlatoon) a person is in and that squad's memory; 0 none or unreadable */
+void* CaptorActiveOf(const void* person)
+{
+    __try { return *(void* const*)((const char*)person + 0x658); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void* CaptorMemoryOf(const void* active)
+{
+    if (active == 0) return 0;
+    __try { return *(void* const*)((const char*)active + kMemOfActive); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void* CaptorPlatoonOf(const void* active)
+{
+    if (active == 0) return 0;
+    __try { return *(void* const*)((const char*)active + 0x78); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the memory's entries: those with a player's key (playersOnly), or all of them. How many there are (at most cap are written out), -1 unreadable */
+int CaptorWalkPod(const void* memory, int playersOnly, MemRowPod* out, int cap)
+{
+    if (memory == 0) return -1;
+    __try
+    {
+        const char* stack[128];
+        int depth = 0, seen = 0, n = 0;
+        const char* const head = *(const char* const*)((const char*)memory + kMemHead);
+        if (head == 0) return -1;
+        const char* at = *(const char* const*)(head + 8);
+        while (at != 0 || depth > 0)
+        {
+            if (at != 0 && at[kMemNil] == 0)
+            {
+                if (depth >= 128 || ++seen > kMemWalkMax) return -1;
+                stack[depth++] = at;
+                at = *(const char* const*)at;
+                continue;
+            }
+            if (depth == 0) break;
+            const char* const node = stack[--depth];
+            const int* const k = (const int*)(node + kMemNodeKey);
+            if (playersOnly == 0 || (k[0] == captormem::kKeyType && k[1] == (int)captormem::kKeyMark && k[2] == (int)captormem::kKeyMark))
+            {
+                if (n < cap)
+                {
+                    for (int i = 0; i < 5; ++i) out[n].key[i] = k[i];
+                    out[n].longTags = *(const unsigned int*)(node + kMemNodeEntry + kMemLong);
+                    out[n].shortTags = *(const unsigned int*)(node + kMemNodeEntry + kMemShort);
+                }
+                ++n;
+            }
+            at = *(const char* const*)(node + 0x10);
+        }
+        return n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* the entry of that key in the memory gets the tag, as 0x672EA0 does it: found or made, its own copy of the key, then the entry's tag setter */
+int CaptorEntryPod(MemEntryFn fn, void* memory, const MemKeyPod* key, unsigned int tag)
+{
+    __try
+    {
+        char* const e = (char*)fn(memory, key);
+        if (e == 0) return 0;
+        for (int i = 0; i < 5; ++i) *(int*)(e + kMemEntryKey + 4 * i) = key->n[i];
+        (*(MemTagFn**)e)[1](e, tag);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+captormem::Key CaptorRowKey(const MemRowPod& r) { return captormem::Key(r.key[0], (unsigned int)r.key[1], (unsigned int)r.key[2], (unsigned int)r.key[3], (unsigned int)r.key[4]); }
+/* the players a memory names, by world slot. believed: only what an entry may say by itself (captormem.h SlotBelieved); else every player's
+   entry that stands there */
+void CaptorSlotsOf(const void* memory, captormem::Slots* out, bool believed)
+{
+    out->clear();
+    MemRowPod rows[64];
+    const int n = CaptorWalkPod(memory, 1, rows, 64), my = StoreMySlot();
+    for (int i = 0; i < n && i < 64; ++i)
+        (void)captormem::SlotsAdd(out, believed ? captormem::SlotBelieved(CaptorRowKey(rows[i]), my) : captormem::SlotOfKey(CaptorRowKey(rows[i]), my), rows[i].longTags);
+}
+bool CaptorSlotWrite(void* memory, int slot)
+{
+    if (memory == 0 || kMemEntryRva == 0 || !captormem::SlotOk(slot)) return false;
+    const captormem::Key k = captormem::KeyOfSlot(slot, StoreMySlot());
+    MemKeyPod p; std::memset(&p, 0, sizeof(p));
+    p.n[0] = k.type; p.n[1] = (int)k.a; p.n[2] = (int)k.b; p.n[3] = (int)k.c; p.n[4] = (int)k.d;
+    return CaptorEntryPod((MemEntryFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kMemEntryRva), memory, &p, (unsigned int)captormem::kTagCaptor) != 0;
+}
+bool CaptorEngineWrite(void* person, void* about)   /* the engine's own writer, past this mod's hook on it */
+{
+    if (person == 0 || about == 0 || kCaughtMemRva == 0) return false;
+    const CaughtMemFn fn = (orig_caughtMem != 0) ? orig_caughtMem : (CaughtMemFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kCaughtMemRva);
+    return CaughtCallMemPod(fn, person, about, captormem::kTagCaptor) != 0;
+}
+
+struct CaptorIn { unsigned int prisoner, captor; DWORD at; CaptorIn() : prisoner(0), captor(0), at(0) {} };
+std::vector<CaptorIn> g_captorIn;                /* captors accepted, written at the safe point */
+std::map<unsigned int, CaptorIn> g_captorWait;   /* prisoner uid -> a captor with no copy here who is not known as a player's: written when his copy stands here (kCaptorWaitMs) */
+std::map<unsigned int, int> g_captorSeen;        /* people who appeared here or were taken over since the last safe point: uid -> which */
+std::set<unsigned int> g_captorHold;             /* this game's own people whose squad has a player's entry */
+const int kCaptorSeenPerDrain = 64;
+captormem::SendTally g_captorTally;
+long long g_captorAccepted = 0, g_captorUnnamed = 0, g_captorRefused = 0, g_captorWaited = 0, g_captorWritten = 0, g_captorWriteFailed = 0, g_captorSlotWritten = 0,
+          g_captorAgain[3] = { 0, 0, 0 }, g_captorRestored = 0;   /* again: talk, appeared, taken over */
+std::string CapN(long long v) { char b[32]; std::sprintf(b, "%lld", v); return std::string(b); }
+::Character* CaptorPersonHere(unsigned int uid)
+{
+    return FindSpawned(uid);   /* it hands out no retired or unreadable object */
+}
+/* the players a squad remembers as its captor, by world slot: its record of this world and what this game was told (store.cpp), and its memory's own-player
+   entry. *rec the first two alone */
+void CaptorKnownOf(void* active, void* memory, std::string* wid, captormem::Slots* rec, captormem::Slots* now)
+{
+    (void)StoreCaptorSlots(CaptorPlatoonOf(active), wid, rec);
+    CaptorSlotsOf(memory, now, true);
+    (void)captormem::SlotsMerge(now, *rec);
+}
+/* the entries the squad's record carries and its memory lacks are put in. *now = the players the squad remembers */
+void CaptorRestore(void* active, void* memory, captormem::Slots* now)
+{
+    captormem::Slots rec, there;
+    std::string wid;
+    CaptorKnownOf(active, memory, &wid, &rec, now);
+    if (rec.empty()) return;
+    CaptorSlotsOf(memory, &there, false);
+    int put = 0, failed = 0;
+    for (captormem::Slots::const_iterator i = rec.begin(); i != rec.end(); ++i)
+    {
+        if (!captormem::SlotsAdd(&there, i->first, i->second)) continue;
+        if (CaptorSlotWrite(memory, i->first)) ++put; else ++failed;
+    }
+    if (put == 0 && failed == 0) return;
+    g_captorRestored += put; g_captorWriteFailed += failed;
+    DebugLog("[PRISON] captors restored from the record: squad=" + wid + " entries=" + CapN(put) + (failed != 0 ? " failed=" + CapN(failed) : std::string()) + " record='" + captormem::Encode(rec) + "'");
+}
+/* `person`'s squad (this game's own) gets the tag about `about` under the engine's key, when that player is in its memory */
+const char* const kCaptorMoment[3] = { "before a forwarded talk", "somebody appeared", "taken over from another game" };
+void CaptorAgainSay(int moment, unsigned int prisoner, int slot, int n, unsigned int first)
+{
+    ++g_captorAgain[moment];
+    SW_RATELOG(s_rlCaptorAgain, "[PRISON] slot tags written again", prisoner, SW_UIDKEY, "[PRISON] slot tags written again (" + std::string(kCaptorMoment[moment]) + "): prisoner uid=" + CapN(prisoner) + " slot=" + CapN(slot) + " characters=" + CapN(n) + " first uid=" + CapN(first));
+}
+/* one of this game's own people appeared or was taken over: his squad's entries restored, then written again for every character of those players here */
+void CaptorOwnSeen(unsigned int uid, int why, std::map<void*, int>* done)
+{
+    ::Character* const c = CaptorPersonHere(uid);
+    void* const active = (c != 0) ? CaptorActiveOf(c) : 0;
+    void* const memory = CaptorMemoryOf(active);
+    if (memory == 0) return;
+    const std::map<void*, int>::const_iterator d = done->find(memory);
+    if (d != done->end()) { if (d->second != 0) g_captorHold.insert(uid); return; }   /* a squad mate had it done in this pass */
+    captormem::Slots now;
+    CaptorRestore(active, memory, &now);
+    (*done)[memory] = now.empty() ? 0 : 1;
+    if (now.empty()) return;
+    g_captorHold.insert(uid);
+    std::map<int, std::pair<int, unsigned int> > said;   /* slot -> how many characters, the first one */
+    for (int i = 0; i < MirrorCapacity(); ++i)
+    {
+        unsigned int u = 0; ::Character* t = 0;
+        if (!MirrorSlot(i, &u, &t) || u == 0 || t == 0 || net::IsUidMine(u)) continue;
+        const int slot = net::OwnerPlayerSlotOf(u);
+        if (slot < 0 || now.find(slot) == now.end() || CopyIsPlayerCharacter(u) != 1 || !CaptorEngineWrite(c, t)) continue;
+        std::pair<int, unsigned int>& s = said[slot];
+        if (s.first++ == 0) s.second = u;
+    }
+    for (std::map<int, std::pair<int, unsigned int> >::const_iterator i = said.begin(); i != said.end(); ++i) CaptorAgainSay(why, uid, i->first, i->second.first, i->second.second);
+}
+/* another player's character appeared: every squad of this game that remembers his player */
+void CaptorOtherSeen(unsigned int uid)
+{
+    if (g_captorHold.empty()) return;
+    const int slot = net::OwnerPlayerSlotOf(uid);
+    ::Character* const t = (slot >= 0 && CopyIsPlayerCharacter(uid) == 1) ? CaptorPersonHere(uid) : 0;
+    if (t == 0) return;
+    std::set<void*> done;
+    for (std::set<unsigned int>::iterator h = g_captorHold.begin(); h != g_captorHold.end(); )
+    {
+        const unsigned int pu = *h;
+        ::Character* const c = net::IsUidMine(pu) ? CaptorPersonHere(pu) : 0;
+        if (c == 0) { g_captorHold.erase(h++); continue; }   /* gone or handed over: noted again when he is back */
+        ++h;
+        void* const active = CaptorActiveOf(c);
+        void* const memory = CaptorMemoryOf(active);
+        if (memory == 0 || !done.insert(memory).second) continue;
+        captormem::Slots rec, now;
+        std::string wid;
+        CaptorKnownOf(active, memory, &wid, &rec, &now);
+        if (now.find(slot) != now.end() && CaptorEngineWrite(c, t)) CaptorAgainSay(1, pu, slot, 1, uid);
+    }
+}
+/* an accepted captor, at the safe point. Without a copy of him here the slot entry is written when he is known as a player's character (the
+   engine's own entry follows when a character of that player appears: CaptorOtherSeen); else he is waited for (g_captorWait) */
+void CaptorWriteNow(const CaptorIn& in)
+{
+    ::Character* const c = net::IsUidMine(in.prisoner) ? CaptorPersonHere(in.prisoner) : 0;
+    const std::string who = "prisoner uid=" + CapN(in.prisoner) + " captor uid=" + CapN(in.captor);
+    if (c == 0)
+    {
+        ++g_captorWriteFailed;
+        DebugLog("[PRISON] captor NOT written: " + who + " - the prisoner is not here as this game's own");
+        return;
+    }
+    ::Character* const t = CaptorPersonHere(in.captor);
+    int slot = -1;
+    const int step = captormem::CaptorWriteStep(t != 0 ? CopyIsPlayerCharacter(in.captor) : -2, UidAnyPlayersChar(in.captor), net::OwnerPlayerSlotOf(in.captor), &slot);
+    if (step == captormem::kWriteWaits)
+    {
+        g_captorWait[in.prisoner] = in; ++g_captorWaited;
+        DebugLog("[PRISON] captor waits: " + who + " - no copy of the captor is here yet");
+        return;
+    }
+    const bool wrote = t != 0 && CaptorEngineWrite(c, t);
+    void* const active = CaptorActiveOf(c);
+    const bool slotWrote = slot >= 0 && CaptorSlotWrite(CaptorMemoryOf(active), slot);
+    if (wrote) ++g_captorWritten;
+    if (slotWrote) ++g_captorSlotWritten;
+    if (slot >= 0)
+    {
+        g_captorHold.insert(in.prisoner);
+        if (StoreCaptorAdd(CaptorPlatoonOf(active), slot, captormem::kTravelMask) != 0) StoreMarkSquadDirtyByUid(in.prisoner, kHbCauseSquad);   /* new in the squad's record: written at its next turn, not at the 30 s floor */
+    }
+    if ((t != 0 && !wrote) || (slot >= 0 && !slotWrote)) ++g_captorWriteFailed;
+    DebugLog(std::string("[PRISON] captor ") + (wrote ? "accepted and written: " : t == 0 ? "accepted, his copy is not here: " : "accepted, NOT written (the engine's writer faulted or is not in the address table): ") + who + " slot=" + CapN(slot)
+             + (slot < 0 ? " (no player's character: no slot entry)" : slotWrote ? " (slot entry written)" : " (slot entry NOT written)"));
+}
+/* the captors waited for: written once the copy stands here, let go after kCaptorWaitMs */
+void CaptorWaitStep()
+{
+    const DWORD now = ::GetTickCount();
+    for (std::map<unsigned int, CaptorIn>::iterator i = g_captorWait.begin(); i != g_captorWait.end(); )
+    {
+        const CaptorIn in = i->second;
+        const bool here = CaptorPersonHere(in.captor) != 0;
+        if (!here && now - in.at < captormem::kCaptorWaitMs) { ++i; continue; }
+        g_captorWait.erase(i++);
+        if (here) { CaptorWriteNow(in); continue; }
+        ++g_captorWriteFailed;
+        DebugLog("[PRISON] captor NOT written: prisoner uid=" + CapN(in.prisoner) + " captor uid=" + CapN(in.captor) + " - no copy of the captor came here");
+    }
+}
+} // namespace
+
+/* the caging game: the captor its engine wrote for this prisoner, for the message to his own game; 0 not known (or not this game's own) */
+unsigned int CaptorNoted(unsigned int prisoner)
+{
+    unsigned int captor = 0;
+    (void)captormem::RingNewest(&g_captorRing, prisoner, &captor, false);
+    return (captor != 0 && net::IsUidMine(captor)) ? captor : 0u;
+}
+/* a caging message went out with `captor` (0 none): his notes are done with. again: the same caging sent again - a line only when it names him */
+void CaptorSentSay(unsigned int prisoner, unsigned int captor, bool again)
+{
+    unsigned int was = 0;
+    const int got = captormem::RingNewest(&g_captorRing, prisoner, &was, captor != 0);
+    g_captorTally.Sent(captor != 0, again);
+    if (captor == 0 && again) return;
+    DebugLog("[PRISON] captor " + std::string(captor != 0 ? "noted and sent" : "NOT sent") + ": prisoner uid=" + CapN(prisoner) + " captor uid=" + CapN(captor != 0 ? captor : was)
+             + (captor != 0 ? (again ? " (with a caging sent again)" : "") : got == 0 ? " - no memory write was seen for him" : was == 0 ? " - the captor has no number" : " - the captor is not this game's own"));
+}
+/* the prisoner's own game, at the message: the captor it may believe, 0 none (the caging goes on without him) */
+unsigned int CaptorAccept(unsigned int prisoner, unsigned int captor, unsigned int fromPeer)
+{
+    const int d = captormem::CaptorDecide(prisoner, captor, captor != 0 && net::UidOwnedByPeer(captor, fromPeer));
+    if (d == captormem::kCaptorOk) { ++g_captorAccepted; return captor; }
+    if (d == captormem::kCaptorNone) { ++g_captorUnnamed; return 0; }   /* the message names nobody: nothing to refuse */
+    ++g_captorRefused;
+    DebugLog("[PRISON] captor refused: prisoner uid=" + CapN(prisoner) + " captor uid=" + CapN(captor) + " - " + captormem::CaptorWhy(d));
+    return 0;
+}
+void CaptorWriteQueue(unsigned int prisoner, unsigned int captor)
+{
+    if (prisoner == 0 || captor == 0 || g_captorIn.size() >= 64) return;
+    g_captorWait.erase(prisoner);   /* the newest captor counts */
+    for (size_t i = 0; i < g_captorIn.size(); ++i) if (g_captorIn[i].prisoner == prisoner) { g_captorIn[i].captor = captor; return; }
+    CaptorIn in; in.prisoner = prisoner; in.captor = captor; in.at = ::GetTickCount();
+    g_captorIn.push_back(in);
+}
+void CaptorSeenHere(unsigned int uid, bool taken)
+{
+    if (uid == 0) return;
+    int& w = g_captorSeen[uid];
+    if (taken) w = 2; else if (w == 0) w = 1;
+}
+/* before another player's talk with this game's own `npcUid` starts here */
+void CaptorTalkStarts(unsigned int npcUid, unsigned int talkerUid)
+{
+    ::Character* const c = net::IsUidMine(npcUid) ? CaptorPersonHere(npcUid) : 0;
+    ::Character* const t = CaptorPersonHere(talkerUid);
+    void* const active = (c != 0) ? CaptorActiveOf(c) : 0;
+    void* const memory = CaptorMemoryOf(active);
+    const int slot = net::OwnerPlayerSlotOf(talkerUid);
+    if (t == 0 || memory == 0 || slot < 0 || StoreMySlot() < 0 || EngineWritesBlocked()) return;
+    captormem::Slots now;
+    CaptorRestore(active, memory, &now);
+    if (now.empty()) return;
+    g_captorHold.insert(npcUid);
+    if (now.find(slot) != now.end() && CopyIsPlayerCharacter(talkerUid) == 1 && CaptorEngineWrite(c, t)) CaptorAgainSay(0, npcUid, slot, 1, talkerUid);
+}
+/* the safe point (combat.cpp), the AI worker paused: nothing to do unless a captor was told or is waited for, or somebody appeared or was taken over */
+void CaptorDrain()
+{
+    if (g_captorIn.empty() && g_captorSeen.empty() && g_captorWait.empty()) return;
+    if (EngineWritesBlocked() || StoreMySlot() < 0) return;   /* kept until the world stands and this game's slot is known */
+    std::vector<CaptorIn> work;
+    work.swap(g_captorIn);
+    for (size_t i = 0; i < work.size(); ++i) CaptorWriteNow(work[i]);
+    CaptorWaitStep();
+    std::map<void*, int> done;
+    for (int n = 0; n < kCaptorSeenPerDrain && !g_captorSeen.empty(); ++n)
+    {
+        const std::map<unsigned int, int>::iterator it = g_captorSeen.begin();
+        const unsigned int uid = it->first;
+        const int why = it->second;
+        g_captorSeen.erase(it);
+        if (net::IsUidMine(uid)) CaptorOwnSeen(uid, why, &done); else CaptorOtherSeen(uid);
+    }
+}
+void CaptorWorldGone()
+{
+    captormem::RingClear(&g_captorRing);
+    g_captorIn.clear(); g_captorWait.clear(); g_captorSeen.clear(); g_captorHold.clear();
+}
+/* store.cpp, at a record's write: what an awake squad's memory says by itself - this game's own player, under his world slot */
+void CaptorSlotsOfActive(const void* active, captormem::Slots* out)
+{
+    out->clear();
+    if (active != 0) CaptorSlotsOf(CaptorMemoryOf(active), out, true);
+}
+std::string CaptorReportText()
+{
+    return " captor[noted,sent,notSent,accepted,unnamed,refused,waited,written,writeFailed,slotWritten,againTalk,againAppeared,againTaken,restored,holdNow]=" + CapN((long long)g_captorNoted) + "," + CapN(g_captorTally.with)
+         + "," + CapN(g_captorTally.without) + "," + CapN(g_captorAccepted) + "," + CapN(g_captorUnnamed) + "," + CapN(g_captorRefused) + "," + CapN(g_captorWaited) + "," + CapN(g_captorWritten) + "," + CapN(g_captorWriteFailed) + "," + CapN(g_captorSlotWritten)
+         + "," + CapN(g_captorAgain[0]) + "," + CapN(g_captorAgain[1]) + "," + CapN(g_captorAgain[2]) + "," + CapN(g_captorRestored) + "," + CapN((long long)g_captorHold.size());
+}
+
+#ifdef SW_DEV_BUILD
+int LeverNameUid(const std::string& w, unsigned int* uid, std::string* label);   /* items.cpp - TEST-ONLY: uid | name:<N> | made:<label> */
+/* TEST-ONLY lever `memtest <person> <about> <tag>` (command_channel.cpp), MAIN THREAD, on the game that runs <person>: the engine's own
+   long-term memory writer (PlatoonMemoryNote) with that pair and tag. 1 intruder, 3 freed me, 4 thief, 5 captor. */
+std::string MemTestCommand(const std::string& person, const std::string& about, int tag)
+{
+    unsigned int uid[2] = { 0, 0 };
+    const std::string* const word[2] = { &person, &about };
+    for (int k = 0; k < 2; ++k)
+    {
+        std::string why;
+        const int n = LeverNameUid(*word[k], &uid[k], &why);
+        if (n < 0) return "error memtest: " + why;
+        if (n == 0) uid[k] = (unsigned int)strtoul(word[k]->c_str(), 0, 10);
+    }
+    if (tag < 1 || tag > 16) return "error memtest <person> <about> <tag 1..16>";
+    ::Character* const w = net::IsUidMine(uid[0]) ? FindSpawned(uid[0]) : 0;
+    ::Character* const t = FindSpawned(uid[1]);
+    char b[200];
+    if (kCaughtMemRva == 0 || w == 0 || t == 0 || EngineWritesBlocked())
+    {
+        std::sprintf(b, "error memtest: person uid=%u %s, about uid=%u %s", uid[0], w != 0 ? "is run here" : "is not run by this game", uid[1], t != 0 ? "is here" : "is not here");
+        return b;
+    }
+    const int ok = CaughtCallMemPod((CaughtMemFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kCaughtMemRva), w, t, tag);
+    std::sprintf(b, "[CRIME] memtest (TEST) person uid=%u about uid=%u tag=%d %s", uid[0], uid[1], tag, ok ? "written" : "FAULTED");
+    DebugLog(std::string(b));
+    return std::string(ok ? "ok " : "error ") + b;
+}
+static int CaptorSquadNumbersPod(const void* c, int* num)   /* the two numbers of the person's squad in the engine's key (0x670DB0) */
+{
+    __try { num[0] = *(const int*)((const char*)c + 0x64); num[1] = *(const int*)((const char*)c + 0x68); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* TEST-ONLY lever `memtest <person> <about> show`, MAIN THREAD, on the game that runs <person>: what his squad's long-term memory holds about
+   <about> under the engine's own key (tags as bits: bit 5 captor), every player's entry in it by world slot, and what the squad's record
+   of this world carries or this game was told (record= - the only slots believed). Reads only. */
+std::string MemShowCommand(const std::string& person, const std::string& about)
+{
+    unsigned int uid[2] = { 0, 0 };
+    const std::string* const word[2] = { &person, &about };
+    for (int k = 0; k < 2; ++k)
+    {
+        std::string why;
+        const int n = LeverNameUid(*word[k], &uid[k], &why);
+        if (n < 0) return "error memtest: " + why;
+        if (n == 0) uid[k] = (unsigned int)strtoul(word[k]->c_str(), 0, 10);
+    }
+    ::Character* const w = net::IsUidMine(uid[0]) ? CaptorPersonHere(uid[0]) : 0;
+    ::Character* const t = CaptorPersonHere(uid[1]);
+    void* const active = (w != 0) ? CaptorActiveOf(w) : 0;
+    MemRowPod rows[256];
+    const int n = CaptorWalkPod(CaptorMemoryOf(active), 0, rows, 256);
+    if (t == 0 || n < 0) return "error memtest show: person uid=" + CapN(uid[0]) + (n < 0 ? " has no readable squad memory here" : "") + ", about uid=" + CapN(uid[1]) + (t != 0 ? " is here" : " is not here");
+    ::Faction* f = 0;
+    int num[2] = { 0, 0 };
+    if (CrFactionOf(t, &f) != 1 || f == 0 || CaptorSquadNumbersPod(t, num) == 0) return "error memtest show: about uid=" + CapN(uid[1]) + " does not read";
+    const captormem::Key key = IsPlayerFaction(f) ? captormem::OwnPlayerKey() : captormem::Key(captormem::kKeyType, (unsigned int)num[0], (unsigned int)num[1], 0, 0);
+    std::string about2 = "none", slots;
+    for (int i = 0; i < n && i < 256; ++i)
+    {
+        const captormem::Key k = CaptorRowKey(rows[i]);
+        char b[80];
+        if (captormem::KeySame(k, key)) { std::sprintf(b, "long=0x%X short=0x%X", rows[i].longTags, rows[i].shortTags); about2 = b; }
+        const int slot = captormem::SlotOfKey(k, StoreMySlot());
+        if (slot >= 0) { std::sprintf(b, "%s%d%s:0x%X", slots.empty() ? "" : ",", slot, k.c == 0 ? "(own)" : "", rows[i].longTags); slots += b; }
+    }
+    captormem::Slots rec;
+    std::string wid;
+    (void)StoreCaptorSlots(CaptorPlatoonOf(active), &wid, &rec);
+    const std::string line = "[CRIME] memtest show (TEST) person uid=" + CapN(uid[0]) + " squad=" + wid + " about uid=" + CapN(uid[1]) + " remembers=" + about2
+                             + " captorOfHis=" + (about2.find("long=") == 0 && (strtoul(about2.c_str() + 5, 0, 16) & captormem::kTravelMask) != 0 ? "1" : "0")
+                             + " slotEntries=" + (slots.empty() ? std::string("none") : slots) + " record='" + captormem::Encode(rec) + "' entries=" + CapN(n);
+    DebugLog(line);
+    return "ok " + line;
+}
+#endif
 
 // PROBE-START: P158
 /* PROBE P158 (T-921): the crime state and bounty list of `c` as text, by the POD reads BountySample already makes (MAIN THREAD).

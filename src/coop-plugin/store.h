@@ -221,6 +221,9 @@ std::string StoreTestCommand(const std::string& arg);   /* TEST-ONLY (storetest 
 std::string StorePersonTripCommand(const std::string& arg);   /* TEST-ONLY (persontrip verb), main thread: persontrip check <worldId> - an awake group saved, cut, assembled again and compared */
 std::string DialoguePauseTestCommand(const std::string& arg);   /* TEST-ONLY (talkpause verb), main thread: talkpause on|off - a conversation window pauses the game as in single player */
 void NoteTownPeople(const std::string& worldId, const std::string& town);   /* main thread: a received note names its home town ("" = none) */
+int StoreCaptorSlots(void* platoon, std::string* wid, std::map<int, unsigned int>* out);   /* MAIN THREAD: the players the squad's record of this world names as its people's captor (captormem.h), and those told since the world was loaded (StoreCaptorAdd), by world slot; how many. *wid the id its record is kept by */
+int StoreCaptorAdd(void* platoon, int slot, unsigned int tags);   /* MAIN THREAD: this game was told that the player of this slot caged one of the squad's people; 1 = new, its record does not say so yet */
+std::string StoreCaptorReportText();
 std::string StoreWorldIdOf(void* platoon);   /* P4p: the group's id string (Platoon+0x78), "" if unreadable */
 /* T-1429 s17 (src/common/uidkeep.h): the uid the squad's record here lists for a member handle (serial, type), 0 none; *listRead
    1 read / 0 no record or list / -1 unread, *writer uidkeep::WriterVerdict for the squad, *wid its id, *keySerial / *keyType the
@@ -1041,6 +1044,11 @@ int StoreSaveAtLoadSquadsRead(int* awake, int* read, int* unreadable);
 // engine's function not called), 3 save refused by the folder redirect (not called), -2 that hook is not installed (not called),
 // -1 no SaveManager. MAIN THREAD.
 int StoreHandKey(void* saveMgr, int load);
+#ifdef SW_DEV_BUILD
+// TEST-ONLY (DEV build, `handkey import <save folder>`): an import request posted from a running world, as Kenshi's import window posts it. 1 posted,
+// 0 a request is pending, -1 no SaveManager, -2 the load hook is not installed, -3 the post did not take, -4 no such save. MAIN THREAD.
+int StoreHandImport(void* saveMgr, const std::string& name);
+#endif
 // 1 = the save left the request pump, the SaveFileSystem copy finished and <slot>\quick.save exists; 2 = finished but no
 // quick.save (failed); 0 running; -1 unreadable. -2 from StoreRequestTestSave = the save hook is not installed.
 int StoreTestSaveDone(const void* saveMgr, const std::string& name, std::string* dirOut, unsigned long long notBeforeFt = 0);   /* mmo4 fold: notBeforeFt (a FILETIME, 0 = unchecked) - 3 = quick.save exists but is older than that (2 s slack) */

@@ -3,7 +3,8 @@
  *
  * The list is the S1 fingerprint's own rows (settings.cpp ComputeFingerprint): the active mods in load order as
  * "name|version|crc", and the plugin DLLs named in the available mods' RE_Kenshi.json, sorted, as "dll|crc" - the
- * co-op mod itself left out (its compatibility is the protocol number). It travels at the end of the store HELLO
+ * co-op mod itself left out (its compatibility is the protocol number). One of Kenshi's own four data files that is changed, or that its
+ * game cannot judge, is a row at the start of the active mods (basefiles.h). It travels at the end of the store HELLO
  * (store protocol 46). The notebook keeps the world's copy in the world's folder (mods.txt), and a HELLO whose list
  * differs is refused with kRefuseMods (storelink.h), the world's list riding in the REFUSE - so the refused game can
  * name what differs, in words a player can act on, on its own title screen.
@@ -41,7 +42,14 @@ struct ModList
     std::string hash;                   /* the S1 fingerprint, 16 hex - logged, not compared (the rows are) */
     std::vector<std::string> active;    /* "name|version|crc", load order */
     std::vector<std::string> plugins;   /* "dll|crc", sorted */
-    ModList() : known(0) {}
+    /* THE MOD FILES READ IN FULL: "<the mod's row of active>|<checksum of its whole .mod file>". The checksum in the row itself is of the
+       file's size and its first and last 64 KB, which the game can read while it waits; this one is read by a worker (settings.cpp) and may
+       come later than the list. A mod with no value on either side is compared by its row alone. */
+    std::vector<std::string> whole;
+    /* a world's list only (mods.txt): */
+    int oldForm;    /* made before Kenshi's own files and whole mod files were looked at: neither is compared with it (ModListLearn, ModListAsked) */
+    int learned;    /* what the old form lacked was added by the world server, not by an admin's YES: a difference in it is told, never refused (ModListLetIn) */
+    ModList() : known(0), oldForm(0), learned(0) {}
 };
 
 inline void ModPutU32(std::vector<char>* o, unsigned int v) { char b[4]; std::memcpy(b, &v, 4); o->insert(o->end(), b, b + 4); }
@@ -66,17 +74,26 @@ inline bool ModGetStr(const std::vector<char>& p, size_t* at, std::string* s)
     return true;
 }
 
-/* APPENDS {u32 known, str hash, u32 nActive, nActive x str, u32 nPlugins, nPlugins x str} (str = u32 length + bytes). */
+inline void ModPutRows(std::vector<char>* o, const std::vector<std::string>& v)
+{
+    const size_t n = v.size() > kModRowsMax ? (size_t)kModRowsMax : v.size();
+    ModPutU32(o, (unsigned int)n);
+    for (size_t i = 0; i < n; ++i) ModPutStr(o, v[i]);
+}
+inline bool ModGetRows(const std::vector<char>& p, size_t* at, std::vector<std::string>* v)
+{
+    unsigned int n = 0;
+    if (!ModGetU32(p, at, &n) || n > kModRowsMax) return false;
+    for (unsigned int i = 0; i < n; ++i) { std::string s; if (!ModGetStr(p, at, &s)) return false; v->push_back(s); }
+    return true;
+}
+const unsigned int kModKnown = 1u, kModOldForm = 2u, kModLearned = 4u;   /* the first word */
+/* APPENDS {u32 flags, str hash, u32 nActive, nActive x str, u32 nPlugins, nPlugins x str, u32 nWhole, nWhole x str} (str = u32 length + bytes). */
 inline void ModListEncode(const ModList& m, std::vector<char>* out)
 {
-    ModPutU32(out, m.known ? 1u : 0u);
+    ModPutU32(out, (m.known ? kModKnown : 0u) | (m.oldForm ? kModOldForm : 0u) | (m.learned ? kModLearned : 0u));
     ModPutStr(out, m.hash);
-    const size_t na = m.active.size() > kModRowsMax ? (size_t)kModRowsMax : m.active.size();
-    ModPutU32(out, (unsigned int)na);
-    for (size_t i = 0; i < na; ++i) ModPutStr(out, m.active[i]);
-    const size_t np = m.plugins.size() > kModRowsMax ? (size_t)kModRowsMax : m.plugins.size();
-    ModPutU32(out, (unsigned int)np);
-    for (size_t i = 0; i < np; ++i) ModPutStr(out, m.plugins[i]);
+    ModPutRows(out, m.active); ModPutRows(out, m.plugins); ModPutRows(out, m.whole);
 }
 
 /* Reads one list at *at and moves *at past it. False - and *m empty with known 0, *at unmoved - for an absent or
@@ -86,12 +103,10 @@ inline bool ModListDecode(const std::vector<char>& p, size_t* at, ModList* m)
     *m = ModList();
     ModList r;
     size_t k = *at;
-    unsigned int known = 0, na = 0, np = 0;
-    if (!ModGetU32(p, &k, &known) || !ModGetStr(p, &k, &r.hash) || !ModGetU32(p, &k, &na) || na > kModRowsMax) return false;
-    for (unsigned int i = 0; i < na; ++i) { std::string s; if (!ModGetStr(p, &k, &s)) return false; r.active.push_back(s); }
-    if (!ModGetU32(p, &k, &np) || np > kModRowsMax) return false;
-    for (unsigned int i = 0; i < np; ++i) { std::string s; if (!ModGetStr(p, &k, &s)) return false; r.plugins.push_back(s); }
-    r.known = known ? 1 : 0;
+    unsigned int flags = 0;
+    if (!ModGetU32(p, &k, &flags) || (flags & ~(kModKnown | kModOldForm | kModLearned)) != 0 || !ModGetStr(p, &k, &r.hash)) return false;
+    if (!ModGetRows(p, &k, &r.active) || !ModGetRows(p, &k, &r.plugins) || !ModGetRows(p, &k, &r.whole)) return false;
+    r.known = (flags & kModKnown) ? 1 : 0; r.oldForm = (flags & kModOldForm) ? 1 : 0; r.learned = (flags & kModLearned) ? 1 : 0;
     *m = r; *at = k;
     return true;
 }
@@ -106,13 +121,100 @@ inline bool ModRowComparable(const std::string& row)
     const std::string c = row.substr(k + 1);
     return !(c.empty() || c == "-1" || c == "?");
 }
-/* EXACT: the same mods, the same versions and files, the same load order, the same plugin DLLs - and every row readable. */
+inline std::string ModRowName(const std::string& row);     /* below */
+inline std::string ModLowerAscii(const std::string& s);   /* below */
+/* KENSHI'S OWN FOUR DATA FILES, in the order the game loads them (basefiles.h makes their rows). Such a row says "-1" when its game
+   cannot judge the file: it could not be read, or its original is not known in that game's version. A game whose file is the
+   original has no row for it. */
+const size_t kBaseFileCount = 4;
+const char* const kBaseFileNames[kBaseFileCount] = { "gamedata.base", "Newwworld.mod", "Dialogue.mod", "rebirth.mod" };
+/* a row of the list that is one of the four files, not a mod */
+inline int ModRowIsBaseFile(const std::string& row)
+{
+    const std::string name = ModLowerAscii(ModRowName(row));
+    for (size_t i = 0; i < kBaseFileCount; ++i) if (name == ModLowerAscii(kBaseFileNames[i])) return 1;
+    return 0;
+}
+/* A FILE OF THE FOUR THAT EITHER SIDE CANNOT JUDGE IS NOT COMPARED: nobody is turned away or told of a difference over a file whose
+   state one side does not know. Unlike a mod's unreadable row, which stays a difference that is let in and named: a player chose their
+   mods, not these files. The compares below all judge the four files by ModBaseDiff, which keeps to it, so the door, the notices, the
+   mods question and the MODS tab agree. Here for the log: returns 1 and the files' names, lower case, when there are any. */
+inline int ModBaseSkips(const ModList& a, const ModList& b, std::vector<std::string>* names)
+{
+    names->clear();
+    for (int side = 0; side < 2; ++side)
+    {
+        const std::vector<std::string>& v = side ? b.active : a.active;
+        for (size_t i = 0; i < v.size(); ++i)
+        {
+            if (ModRowComparable(v[i]) || !ModRowIsBaseFile(v[i])) continue;
+            const std::string name = ModLowerAscii(ModRowName(v[i]));
+            if (std::find(names->begin(), names->end(), name) == names->end()) names->push_back(name);
+        }
+    }
+    return names->empty() ? 0 : 1;
+}
+/* the list's mods, without rows of Kenshi's own files */
+inline ModList ModListModsOnly(const ModList& m)
+{
+    ModList r(m);
+    r.active.clear();
+    for (size_t i = 0; i < m.active.size(); ++i) if (!ModRowIsBaseFile(m.active[i])) r.active.push_back(m.active[i]);
+    return r;
+}
+/* how many mods the rows are: Kenshi's own files are none */
+inline size_t ModRowsCounted(const std::vector<std::string>& rows)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < rows.size(); ++i) if (!ModRowIsBaseFile(rows[i])) ++n;
+    return n;
+}
+/* A mod file read in full while Steam or an editor may write it (it is open to them): the values count only when its size and the time of
+   its last write are the same before and after the read. */
+inline int ModFileUnchanged(unsigned long long size0, unsigned long long wrote0, unsigned long long size1, unsigned long long wrote1) { return (size0 == size1 && wrote0 == wrote1) ? 1 : 0; }
+/* a mod's row of `whole`, or "": the row's own checksum is made at another moment than the whole file's, so the whole one counts only
+   beside a row that is of the same file - ofRow is the row's checksum as made from the file the whole one was read from */
+inline std::string ModWholeRow(const std::string& row, const std::string& ofRow, const std::string& whole)
+{
+    return (ModRowComparable(row) && row.compare(row.rfind('|') + 1, std::string::npos, ofRow) == 0) ? row + "|" + whole : std::string();
+}
+/* The whole values in the greeting: only of a game that has them and is at the title screen. A game whose world runs joined already, and is
+   greeting again because its link was lost: what only its whole files show must not turn it away now, so they follow as MOD_WHOLE. */
+inline int ModsWholeInGreeting(int ready, int worldRunning) { return (ready && !worldRunning) ? 1 : 0; }
+inline ModList ModListForGreeting(const ModList& mine, int wholeToo) { ModList r(mine); if (!wholeToo) r.whole.clear(); return r; }
+/* MOD_WHOLE at the world server: one counts per connection; before = how many came on it already */
+enum ModWholeTakeVerdict { kMwtIgnore = 0, kMwtRefuse = 1, kMwtTake = 2 };
+inline int ModWholeTake(unsigned int before, int admitted, int reads) { return before != 0 ? kMwtIgnore : (admitted && reads) ? kMwtTake : kMwtRefuse; }
+/* The mods whose rows are the same and whose files, read in full, are not. */
+inline void ModWholeDiff(const ModList& a, const ModList& b, std::vector<std::string>* names)
+{
+    for (size_t i = 0; i < a.whole.size(); ++i)
+    {
+        const std::string& w = a.whole[i];
+        if (i < b.whole.size() && b.whole[i] == w) continue;   /* the usual case: the same list on both sides */
+        const size_t row = w.rfind('|');
+        if (row == std::string::npos) continue;
+        for (size_t j = 0; j < b.whole.size(); ++j)
+        {
+            if (b.whole[j].rfind('|') != row || b.whole[j].compare(0, row, w, 0, row) != 0) continue;
+            if (b.whole[j] != w) names->push_back(w.substr(0, w.find('|')));
+            break;
+        }
+    }
+}
+inline int ModBaseDiffers(const ModList& world, const ModList& mine);   /* below */
+/* EXACT: the same mods, the same versions and files, the same load order, the same plugin DLLs - and every row readable. Kenshi's own
+   files are compared by name, wherever in a hand-edited list their rows stand (ModBaseDiff). */
 inline bool ModListSame(const ModList& a, const ModList& b)
 {
+    if (ModRowsCounted(a.active) != a.active.size() || ModRowsCounted(b.active) != b.active.size())
+        return !ModBaseDiffers(a, b) && ModListSame(ModListModsOnly(a), ModListModsOnly(b));
     if (a.active != b.active || a.plugins != b.plugins) return false;
     for (size_t i = 0; i < a.active.size(); ++i) if (!ModRowComparable(a.active[i])) return false;
     for (size_t i = 0; i < a.plugins.size(); ++i) if (!ModRowComparable(a.plugins[i])) return false;
-    return true;
+    std::vector<std::string> whole;
+    ModWholeDiff(a, b, &whole);
+    return whole.empty();
 }
 
 /* T-1634 review fold: THE PLUGIN DLL LIST COULD NOT BE READ AT ALL (GameWorld+0x568 unreadable). settings.cpp puts this one row in the
@@ -135,6 +237,9 @@ struct ModDiff
     int orderDiffers;                   /* the same active mods in another load order */
     std::vector<std::string> unreadable;   /* T-247 fold (1680 notice): a slot or a file one side could not read - a placeholder row's own
                                               words "(unreadable mod N)", or the mod whose file could not be read; never missing / extra */
+    /* Kenshi's own files, never among the mods above (ModBaseDiff): */
+    std::vector<std::string> baseMine;    /* changed in this game, not in the world's list */
+    std::vector<std::string> baseWorld;   /* changed in the world's list; this game's is the original, or changed another way */
     ModDiff() : orderDiffers(0) {}
 };
 inline bool ModRowPlaceholder(const std::string& row);                          /* below (T-247 review fold FIX 3) */
@@ -198,9 +303,40 @@ inline void ModDiffRows(const std::vector<std::string>& world, const std::vector
         if (ModIndexOfName(world, ModRowName(mine[i])) < 0) d->extra.push_back(ModRowName(mine[i]));
     }
 }
-/* What differs: the WORLD's list against THIS game's. A plugin is named by its DLL. */
+/* What differs in Kenshi's own files; one that a side cannot judge is left out (ModBaseSkips), and all of them with a world's list of the
+   old form. A file changed on both sides, each in its own way, is the world's: putting the original back would not make this game match,
+   the world's file would. */
+inline void ModBaseDiff(const ModList& world, const ModList& mine, ModDiff* d)
+{
+    if (world.oldForm || mine.oldForm) return;
+    for (size_t f = 0; f < kBaseFileCount; ++f)
+    {
+        std::string row[2];
+        for (int side = 0; side < 2; ++side)
+        {
+            const std::vector<std::string>& v = side ? mine.active : world.active;
+            for (size_t i = 0; i < v.size() && row[side].empty(); ++i) if (ModLowerAscii(ModRowName(v[i])) == ModLowerAscii(kBaseFileNames[f])) row[side] = ModLowerAscii(v[i]);
+        }
+        if (row[0] == row[1] || (!row[0].empty() && !ModRowComparable(row[0])) || (!row[1].empty() && !ModRowComparable(row[1]))) continue;
+        (row[0].empty() ? d->baseMine : d->baseWorld).push_back(kBaseFileNames[f]);
+    }
+}
+inline int ModBaseDiffers(const ModList& world, const ModList& mine)
+{
+    ModDiff d;
+    ModBaseDiff(world, mine, &d);
+    return (d.baseMine.empty() && d.baseWorld.empty()) ? 0 : 1;
+}
+/* What differs: the WORLD's list against THIS game's. A plugin is named by its DLL. Kenshi's own files are told apart from the mods:
+   the mods are compared as if neither list held a row of theirs. */
 inline ModDiff ModListDiff(const ModList& world, const ModList& mine)
 {
+    if (ModRowsCounted(world.active) != world.active.size() || ModRowsCounted(mine.active) != mine.active.size())
+    {
+        ModDiff m = ModListDiff(ModListModsOnly(world), ModListModsOnly(mine));
+        ModBaseDiff(world, mine, &m);
+        return m;
+    }
     ModDiff d;
     ModDiffRows(world.active, mine.active, &d);
     if (ModPluginsUnread(world.plugins) || ModPluginsUnread(mine.plugins)) ModAddOnce(&d.unreadable, ModRowName(kModPluginsUnreadRow));   /* no DLL is named: none was read on that side */
@@ -216,6 +352,9 @@ inline ModDiff ModListDiff(const ModList& world, const ModList& mine)
         for (size_t i = 0; i < d.changed.size(); ++i) ModAddOnce(&d.unreadable, d.changed[i]);
         d.missing.clear(); d.extra.clear(); d.changed.clear(); d.orderDiffers = 0;
     }
+    std::vector<std::string> whole;
+    ModWholeDiff(world, mine, &whole);
+    for (size_t i = 0; i < whole.size(); ++i) ModAddOnce(&d.changed, whole[i]);
     return d;
 }
 
@@ -228,11 +367,22 @@ inline std::string ModNames(const std::vector<std::string>& v, size_t cap)
     return s;
 }
 
+/* THE WORDS FOR KENSHI'S OWN FILES (owner 2298 a, word for word): "" when they are the same. A file is in one sentence only. */
+inline std::string ModBaseText(const ModDiff& d, size_t cap = kNamesInHeadline)
+{
+    std::string s;
+    if (!d.baseMine.empty()) s = "Your Kenshi's own files are changed: " + ModNames(d.baseMine, cap) + ".";
+    if (!d.baseWorld.empty()) s += std::string(s.empty() ? "" : " ") + "This world uses changed Kenshi files: " + ModNames(d.baseWorld, cap) + ".";
+    return s;
+}
+/* do the mods themselves differ? (what could not be read is no such difference) */
+inline bool ModsDiffer(const ModDiff& d) { return !d.changed.empty() || !d.missing.empty() || !d.extra.empty() || d.orderDiffers != 0; }
+
 /* T-247 (the approved page, version 3 section 4): THE SENTENCE A GAME TURNED AWAY UNDER "Rejected" READS, on the title screen in the
    MODS DON'T MATCH box. Missing and extra mods are named as the let-in notice names them; a different version is never named (only
    "don't match"); the same mods in another order is its own sentence. */
 const char* const kModsRefuseHead = "This world only accepts players whose mods match the world's";
-inline std::string ModRefusalText(const ModDiff& d)
+inline std::string ModRefusalModsText(const ModDiff& d)
 {
     std::vector<std::string> parts;
     if (d.changed.empty())
@@ -246,8 +396,15 @@ inline std::string ModRefusalText(const ModDiff& d)
     for (size_t i = 0; i < parts.size(); ++i) s += (i ? "; " : " ") + parts[i];
     return s + ".";
 }
+/* ... and Kenshi's own files: after the mods' sentence, or alone when nothing else turned the game away */
+inline std::string ModRefusalText(const ModDiff& d)
+{
+    const std::string base = ModBaseText(d);
+    if (base.empty()) return ModRefusalModsText(d);
+    return ModsDiffer(d) ? ModRefusalModsText(d) + " " + base : base;
+}
 
-/* THE DETAIL LINE: every kind, its count and up to kNamesInDetail names. Both logs (words1: the notice's second
+/* THE DETAIL LINE: every kind, its count and up to kNamesInDetail names, then Kenshi's own files in the player's words. Both logs (words1: the notice's second
    paragraph is ModDetailPlayerText below). */
 inline std::string ModDetailText(const ModDiff& d)
 {
@@ -265,7 +422,8 @@ inline std::string ModDetailText(const ModDiff& d)
         std::sprintf(b, " | could not be read (%u): ", (unsigned int)d.unreadable.size()); s += b;
         s += ModNames(d.unreadable, kNamesInDetail);
     }
-    return s;
+    const std::string base = ModBaseText(d, kNamesInDetail);
+    return base.empty() ? s : s + " | " + base;
 }
 
 /* words1 (owner wording audit 2026-09-27, section 10): the notice's second paragraph in the player's words - one line per
@@ -382,6 +540,11 @@ inline int ModPluginsOnlyUnreadable(const std::vector<std::string>& a, const std
 inline int ModListDiffersOnlyUnreadable(const ModList& world, const ModList& mine)
 {
     if (!world.known || !mine.known) return 0;
+    if (ModRowsCounted(world.active) != world.active.size() || ModRowsCounted(mine.active) != mine.active.size())   /* a slot that could not be read is a mod's: it never stands in for one of Kenshi's own files */
+        return (!ModBaseDiffers(world, mine) && ModListDiffersOnlyUnreadable(ModListModsOnly(world), ModListModsOnly(mine))) ? 1 : 0;
+    std::vector<std::string> whole;
+    ModWholeDiff(world, mine, &whole);
+    if (!whole.empty()) return 0;
     int any = 0;
     if (ModRowsHavePlaceholder(world.active) || ModRowsHavePlaceholder(mine.active))
     {   /* T-247 review fold (FIX 3): a placeholder on either side is "unreadable", never a real missing / extra mod */
@@ -391,19 +554,94 @@ inline int ModListDiffersOnlyUnreadable(const ModList& world, const ModList& min
     if (!ModRowsOnlyUnreadable(world.active, mine.active, &any) || !ModPluginsOnlyUnreadable(world.plugins, mine.plugins, &any)) return 0;
     return any;
 }
+/* THE WORLD'S LIST AND WHAT IT DID NOT ALWAYS HOLD. A mods.txt of the old form (no form= line) was made before Kenshi's own files and whole
+   mod files were looked at. Everybody is judged by it as before, and it takes the new form without anybody being asked or turned away:
+   - an admin (the host is one) whose game matches it, with Kenshi's own files unchanged, gives it what it lacks (ModListLearn, by the world
+     server). Nobody said YES to that, so a difference seen only by what it learned is told and never refused (ModListLetIn);
+   - an admin whose own Kenshi files are changed is asked the mods question about them (ModListAsked). Until a YES the old form stays;
+   - a YES writes a list of the new form, and all of it is enforced. */
+/* the part of a list (the world's own or a game's) that counts for a refusal: all of it, or without what the world's list learned */
+inline ModList ModListEnforced(const ModList& world, const ModList& m)
+{
+    if (!world.learned) return m;
+    ModList r(ModListModsOnly(m));
+    r.whole.clear();
+    return r;
+}
+/* what a game is turned away for: a difference seen only by what the list learned is no reason and is not named as one */
+inline ModDiff ModRefusalDiff(const ModList& world, const ModList& mine) { return ModListDiff(ModListEnforced(world, world), ModListEnforced(world, mine)); }
+/* a game that differs from the list and is let in under Rejected all the same: only files one side could not read differ (1680), or only
+   what the list learned */
+inline int ModListLetIn(const ModList& world, const ModList& mine)
+{
+    if (!world.known || !mine.known) return 0;
+    if (!world.learned) return ModListDiffersOnlyUnreadable(world, mine);
+    const ModList w(ModListEnforced(world, world)), m(ModListEnforced(world, mine));
+    return (ModListSame(w, m) || ModListDiffersOnlyUnreadable(w, m)) ? 1 : 0;
+}
+/* the list an admin is compared with and asked about: one of the old form is of a world of unchanged Kenshi files */
+inline ModList ModListAsked(const ModList& world)
+{
+    if (!world.oldForm) return world;
+    ModList r(ModListModsOnly(world));
+    r.oldForm = 0;
+    return r;
+}
+/* An admin's game matches the world's list: the list takes from it what it lacks. 1 = the list is another one now and is to be written.
+   setter: the list was set by this player - only they fill in a list that an admin said YES to before all of their files were read, since
+   what it holds is enforced; a learned list takes a missing value from any admin. A value that is there is never replaced. */
+inline int ModListLearn(ModList* world, const ModList& mine, int setter)
+{
+    if (!world->known || !mine.known || !ModListSame(ModListAsked(*world), mine)) return 0;
+    int news = 0;
+    if (world->oldForm)
+    {
+        ModList r(ModListAsked(*world));
+        for (size_t i = mine.active.size(); i-- > 0; ) if (ModRowIsBaseFile(mine.active[i])) r.active.insert(r.active.begin(), mine.active[i]);   /* "-1": this game cannot judge the file, so it stays unchecked. A release that knows no such rows (0.5.2) takes each for a mod and refuses everybody */
+        r.learned = 1;
+        *world = r;
+        news = 1;
+    }
+    if (!world->learned && !setter) return news;
+    for (size_t i = 0; i < mine.whole.size() && world->whole.size() < kModRowsMax; ++i)
+    {
+        const size_t row = mine.whole[i].rfind('|');
+        int have = 0;
+        for (size_t j = 0; j < world->whole.size() && !have; ++j) have = (world->whole[j].rfind('|') == row && world->whole[j].compare(0, row, mine.whole[i], 0, row) == 0) ? 1 : 0;
+        if (have || std::find(world->active.begin(), world->active.end(), mine.whole[i].substr(0, row)) == world->active.end()) continue;
+        world->whole.push_back(mine.whole[i]);
+        news = 1;
+    }
+    return news;
+}
+/* how many mod files the world's list holds in full and this game has not said */
+inline size_t ModWholeUnsaid(const ModList& world, const ModList& mine)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < world.whole.size(); ++i)
+    {
+        const size_t row = world.whole[i].rfind('|');
+        int said = 0;
+        for (size_t j = 0; j < mine.whole.size() && !said; ++j) said = (mine.whole[j].rfind('|') == row && mine.whole[j].compare(0, row, world.whole[i], 0, row) == 0) ? 1 : 0;
+        if (!said) ++n;
+    }
+    return n;
+}
 /* T-247 review fold (FIX 3): a list USE MY MODS may make the world's - read whole, no active slot unreadable (a placeholder row) and the
    plugin DLLs read (T-1634). A list with one would become a world's list no game can match (decision 1698's sentence answers it, 1699's
-   log line names the part). */
+   log line names the part). An unjudged row of Kenshi's own files does not count against it: it is written as it is, and the world then
+   does not check that file. The world's earlier row for it is not kept: it would turn players away over a file the setter's game knows
+   nothing about, though they asked for their own list. */
 inline int ModListReadableWhole(const ModList& m) { return (m.known && !ModRowsHavePlaceholder(m.active) && !ModPluginsUnread(m.plugins)) ? 1 : 0; }
 /* THE DECISION AT A GREETING. listKnown = this game read its own list; haveList = the world has a list (mods.txt read, known=1 -
    a list of no mods included); provenAdmin = the owner or a listed admin proven at its door; sameAsList = ModListSame;
-   onlyUnreadable = ModListDiffersOnlyUnreadable; policy = DIFFERENT MODS. */
-inline int ModsHelloDecideWorld(int listKnown, int haveList, int provenAdmin, int sameAsList, int onlyUnreadable, int policy)
+   letIn = ModListLetIn; policy = DIFFERENT MODS. */
+inline int ModsHelloDecideWorld(int listKnown, int haveList, int provenAdmin, int sameAsList, int letIn, int policy)
 {
     if (!haveList) return kModsHelloNoList;
     if (!listKnown) return policy == kModsMismatchWarn ? kModsHelloAdmitUnreadable : (provenAdmin ? kModsHelloAdmitAdmin : kModsHelloRefuseUnreadable);
     if (sameAsList) return kModsHelloMatch;
-    if (policy == kModsMismatchWarn || onlyUnreadable) return kModsHelloAdmitDiffers;
+    if (policy == kModsMismatchWarn || letIn) return kModsHelloAdmitDiffers;
     return provenAdmin ? kModsHelloAdmitAdmin : kModsHelloRefuseDiffers;
 }
 /* T-246 fold (review item 7): the "differs, let in" line and modsAdmittedDiffers count only a game actually admitted (after
@@ -462,14 +700,17 @@ inline std::string ModWarnNamed(const ModDiff& d)
     for (size_t i = 0; i < parts.size(); ++i) s += (i ? "; " : " ") + parts[i];
     return s + ".";
 }
-inline std::string ModWarnText(const ModDiff& d)
+/* What a notice, the admin's notice and the mods question open with: the mods' sentence when there is anything to say of them, then
+   Kenshi's own files. sayOrder: the same mods in another order have a sentence of their own. */
+inline std::string ModWarnOpening(const ModDiff& d, int sayOrder)
 {
-    const std::string tail(" You can play, but some things may look or work differently for you.");
-    const std::string named = ModWarnNamed(d);
-    if (!named.empty()) return named + tail;
-    if (d.changed.empty() && d.missing.empty() && d.extra.empty() && d.unreadable.empty() && d.orderDiffers) return "Your mods are the same as the world's but in a different order." + tail;
-    return ModWarnPlainText();   /* nothing could be named */
+    const std::string base = ModBaseText(d);
+    if (!base.empty() && !ModsDiffer(d) && d.unreadable.empty()) return base;
+    std::string s = ModWarnNamed(d);
+    if (s.empty()) s = (sayOrder && d.orderDiffers && d.changed.empty()) ? "Your mods are the same as the world's but in a different order." : "Your mods don't match the world's.";
+    return base.empty() ? s : s + " " + base;
 }
+inline std::string ModWarnText(const ModDiff& d) { return ModWarnOpening(d, 1) + " You can play, but some things may look or work differently for you."; }
 /* T-246 fold (owner 201): the notice for a WELCOME that says "let in, differs" - plain when this game's own list could not be
    read or the notebook sent no list to compare with. */
 inline std::string ModWarnNoticeText(int ownKnown, int haveWorld, const ModDiff& d)
@@ -565,7 +806,9 @@ inline int ModsNoticeShown(ModsNoticeState* s, int built, unsigned int now, int 
 }
 
 /* THE WORLD'S mods.txt: "known=1", "hash=..", "by=<who set it>", "at=<YYYY-MM-DD>", then one "a=<row>" per active mod and one
-   "p=<row>" per plugin DLL. A row holding a line break is not written (a mod name never holds one). known=1 with no rows is a list of
+   "p=<row>" per plugin DLL. "form=2" (no such line = the old form), "learned=1" and one "w=<row>|<checksum>" per mod file read in full are of
+   the new form; a build that does not know them passes over them and writes the old form - but it takes an a= row of Kenshi's own files
+   for a mod, and so refuses every game under Rejected while one stands there. A row holding a line break is not written (a mod name never holds one). known=1 with no rows is a list of
    no mods - never the same as no file. */
 inline std::string ModsOneLine(const std::string& s) { std::string o; for (size_t i = 0; i < s.size(); ++i) o += (s[i] == '\r' || s[i] == '\n') ? ' ' : s[i]; return o; }
 inline std::string ModListToText(const ModList& m, const std::string& by, const std::string& at)
@@ -575,10 +818,14 @@ inline std::string ModListToText(const ModList& m, const std::string& by, const 
     s += "hash=" + m.hash + "\n";
     if (!by.empty()) s += "by=" + ModsOneLine(by) + "\n";
     if (!at.empty()) s += "at=" + ModsOneLine(at) + "\n";
+    if (!m.oldForm) s += "form=2\n";
+    if (m.learned) s += "learned=1\n";
     for (size_t i = 0; i < m.active.size(); ++i)
         if (m.active[i].find_first_of("\r\n") == std::string::npos) s += "a=" + m.active[i] + "\n";
     for (size_t i = 0; i < m.plugins.size(); ++i)
         if (m.plugins[i].find_first_of("\r\n") == std::string::npos) s += "p=" + m.plugins[i] + "\n";
+    for (size_t i = 0; i < m.whole.size(); ++i)
+        if (m.whole[i].find_first_of("\r\n") == std::string::npos) s += "w=" + m.whole[i] + "\n";
     return s;
 }
 /* the UTF-8 byte-order mark some text editors put at a file's start: 3 bytes to pass over, else 0 */
@@ -591,6 +838,8 @@ inline bool ModListFromText(const std::string& t, ModList* m, std::string* by = 
     if (by) by->clear();
     if (at) at->clear();
     ModList r;
+    r.oldForm = 1;
+    std::vector<std::string> whole;
     std::string rb, ra;
     int sawKnown = 0;
     size_t pos = ModsBomLen(t);
@@ -608,8 +857,14 @@ inline bool ModListFromText(const std::string& t, ModList* m, std::string* by = 
         else if (line.compare(0, 3, "at=") == 0) ra = line.substr(3);
         else if (line.compare(0, 2, "a=") == 0) { if (r.active.size() < kModRowsMax) r.active.push_back(line.substr(2)); }
         else if (line.compare(0, 2, "p=") == 0) { if (r.plugins.size() < kModRowsMax) r.plugins.push_back(line.substr(2)); }
+        else if (line == "form=2") r.oldForm = 0;
+        else if (line == "learned=1") r.learned = 1;
+        else if (line.compare(0, 2, "w=") == 0) { if (whole.size() < kModRowsMax) whole.push_back(line.substr(2)); }
     }
     if (!sawKnown || !r.known) return false;
+    if (r.oldForm) r.learned = 0;
+    else for (size_t i = 0; i < whole.size(); ++i)   /* a value counts only beside its mod's row: a row changed by hand leaves the old one behind */
+        if (ModRowComparable(whole[i]) && std::find(r.active.begin(), r.active.end(), whole[i].substr(0, whole[i].rfind('|'))) != r.active.end()) r.whole.push_back(whole[i]);
     *m = r;
     if (by) *by = rb;
     if (at) *at = ra;
@@ -638,12 +893,17 @@ inline int ModsTellAdminOf(int haveList, int held, const std::string& bad)
 }
 /* WHAT THE ASKER OF USE MY MODS WAS SHOWN, sent with the request: "none", "unreadable", or "list-" and a number made of every row. The world
    server makes the same of the file as it is then and writes only when the two are equal, so nobody replaces a list they were not shown.
-   Made of the list's wire form, so a row cut there is the same on both sides; who set the list and when is no part of it. */
+   Made of the list's wire form, so a row cut there is the same on both sides; who set the list and when is no part of it. Nor is what a
+   list takes by itself (ModListLearn): a list that does so while its question is up is still the one the player was shown. */
 inline std::string ModsShownOf(int haveList, int unreadable, const ModList& list)
 {
     if (!haveList) return unreadable ? "unreadable" : "none";
+    const ModList all(ModListAsked(list));
+    ModList rows(all);
+    rows.learned = 0; rows.whole.clear(); rows.active.clear();
+    for (size_t i = 0; i < all.active.size(); ++i) if (!ModRowIsBaseFile(all.active[i]) || ModRowComparable(all.active[i])) rows.active.push_back(all.active[i]);
     std::vector<char> b;
-    ModListEncode(list, &b);
+    ModListEncode(rows, &b);
     unsigned long long h = 14695981039346656037ULL;   /* FNV-1a, 64 bits */
     for (size_t i = 0; i < b.size(); ++i) { h ^= (unsigned long long)(unsigned char)b[i]; h *= 1099511628211ULL; }
     char c[32]; std::sprintf(c, "list-%016llx", h);
@@ -667,15 +927,19 @@ inline std::string ModsDateShown(const std::string& at)
 /* section 5: an admin or the owner let in under Rejected with mods that differ */
 inline std::string ModAdminLetInText(const ModDiff& d, int ownKnown)
 {
-    const std::string named = ownKnown ? ModWarnNamed(d) : std::string();
-    return (named.empty() ? std::string("Your mods don't match the world's.") : named)
+    return (ownKnown ? ModWarnOpening(d, 0) : std::string("Your mods don't match the world's."))
          + " You got in as an admin. Change the world's list in GAME OPTIONS > MODS.";
 }
 /* section 3: an admin joining a world with no list, once, whose own list cannot be read whole - any other admin is asked (T-1634, owner 2178) */
 inline std::string ModNoListAdminText() { return "This world has no mod list yet, so mods aren't checked. Set it in GAME OPTIONS > MODS."; }
 /* the question's first line in a world whose list cannot be read; shown in that box only */
 inline std::string ModListUnreadableText() { return "This world's mod list can't be read, so mods aren't checked."; }
-/* section 7 (version 2 section 5): the world's list changed while this game plays - told once */
+/* section 7 (version 2 section 5): the world's list changed while this game plays - told once. Also a difference found while it plays, when its
+   mod files had not all been read at its greeting. The last sentence only where the next join is refused: policy = ModsNextJoinPolicy. */
+inline int ModsNextJoinPolicy(int policy, int admin, const ModList& world, const ModList& mine)
+{
+    return (policy == kModsMismatchRefuse && !admin && !ModListLetIn(world, mine)) ? (int)kModsMismatchRefuse : (int)kModsMismatchWarn;
+}
 inline std::string ModChangedMatchText(const std::string& by) { return "The world's mod list was changed by " + (by.empty() ? std::string("an admin") : by) + ". Your mods match."; }
 inline std::string ModChangedDiffersText(const ModDiff& d, int ownKnown, int policy)
 {
@@ -703,7 +967,7 @@ struct ModsAskFacts
     ModsAskFacts() : what(kMwChange), standingKnown(0), admin(0), ticked(0), asked(0), ownWhole(0), worldKnown(0), haveList(0), same(0), editorOpen(0) {}
 };
 enum ModsAskVerdict { kMqWait = 0, kMqNothing = 1, kMqNotice = 2, kMqAskDiffers = 3, kMqAskNoList = 4, kMqAskUnreadable = 5 };
-/* YES must leave this game matching the list it set: a row whose file could not be read matches nothing, its own copy included */
+/* YES must leave this game matching the list it set: a mod's row whose file could not be read matches nothing, its own copy included */
 inline int ModListEveryRowRead(const ModList& m) { return (ModListReadableWhole(m) && ModListSame(m, m)) ? 1 : 0; }
 inline int ModsAskDecide(const ModsAskFacts& f)
 {
@@ -781,9 +1045,8 @@ inline ModsAskWords ModsAskWordsOf(int verdict, const ModDiff& d)
         w.line2 = "Use your mods as the world's list?";
         return w;
     }
-    const std::string named = ModWarnNamed(d);
     w.title = kModsWarnTitle;
-    w.line1 = named.empty() ? std::string("Your mods don't match the world's.") : named;
+    w.line1 = ModWarnOpening(d, 0);
     w.line2 = "Replace the world's mod list with yours?";
     return w;
 }
@@ -879,7 +1142,7 @@ inline std::string ModsUnreadablePartsText(const ModsReadFacts& f)
 inline std::string ModsUseRefusedLine(const ModsReadFacts& f) { return "[MODS] USE MY MODS refused: own mod list unreadable (" + ModsUnreadablePartsText(f) + ")"; }
 /* the same mods in another order and nothing else - the refusal's and the MODS tab's own sentence, and where T-1375's PUT MY MODS IN THE
    WORLD'S ORDER button goes (modorder.h; on the MODS DON'T MATCH box - ui.cpp) */
-inline bool ModsOrderOnly(const ModDiff& d) { return d.changed.empty() && d.missing.empty() && d.extra.empty() && d.unreadable.empty() && d.orderDiffers; }
+inline bool ModsOrderOnly(const ModDiff& d) { return d.changed.empty() && d.missing.empty() && d.extra.empty() && d.unreadable.empty() && d.baseMine.empty() && d.baseWorld.empty() && d.orderDiffers; }
 /* the MODS tab's lines: " - " drawn as an em dash (U+2014 is inside the fonts' 8127-8217 range, panelstatus.h's note on kenshi_fonts.xml);
    the page's '>' in "GAME OPTIONS > MODS" stays ASCII (U+203A is outside that range) */
 const char* const kModsDash = " \xE2\x80\x94 ";
@@ -894,8 +1157,8 @@ inline std::string ModsWorldLine(int haveList, const ModList& w, const std::stri
         tail = std::string(kModsDash) + "set by " + who;
         if (!at.empty()) tail += ", " + ModsDateShown(at);
     }
-    if (w.active.empty() && w.plugins.empty()) return "World's mods: no mods" + tail;
-    char b[64]; std::sprintf(b, "World's mods: %u mods, %u plugins", (unsigned)w.active.size(), (unsigned)w.plugins.size());
+    if (ModRowsCounted(w.active) == 0 && w.plugins.empty()) return "World's mods: no mods" + tail;
+    char b[64]; std::sprintf(b, "World's mods: %u mods, %u plugins", (unsigned)ModRowsCounted(w.active), (unsigned)w.plugins.size());
     return b + tail;
 }
 inline std::string ModsYourLine(int haveList, const ModList& w, const ModList& mine)
@@ -904,6 +1167,12 @@ inline std::string ModsYourLine(int haveList, const ModList& w, const ModList& m
     if (!mine.known) return "Your mods: differ";
     if (ModListSame(w, mine)) return "Your mods: match";
     const ModDiff d = ModListDiff(w, mine);
+    if (!ModsDiffer(d) && d.unreadable.empty() && !(d.baseMine.empty() && d.baseWorld.empty()))
+    {   /* the mods match, so "Your mods: differ" would be untrue. One line that does not wrap: one sentence, two names (panelfit.h kLayOptionsWorld) */
+        ModDiff one(d);
+        if (!one.baseWorld.empty()) one.baseMine.clear();
+        return ModBaseText(one, 2);
+    }
     if (ModsOrderOnly(d)) return "Your mods: same mods, different order";   /* T-1375 (built separately) puts its PUT MY MODS IN THE WORLD'S ORDER button under this line */
     std::vector<std::string> parts;
     if (d.changed.empty())

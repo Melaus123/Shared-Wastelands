@@ -14,6 +14,7 @@
 // stealing from the other) is not sent - decision 4 is the user's.
 #pragma once
 
+#include <map>
 #include <string>
 
 #include "../common/bountywire.h"   /* crime5: coopbounty::BountyList */
@@ -25,6 +26,25 @@ namespace coop {
 // MAIN THREAD, from the command-channel pump (~4 Hz). The owner's sender: each owned, announced character's crime fields
 // are sampled (at most kCrimeScanPerTick a call) and a change goes out as MSG_CRIME. Does nothing while EngineWritesBlocked().
 void CrimeTick();
+#ifdef SW_DEV_BUILD
+std::string MemTestCommand(const std::string& person, const std::string& about, int tag);   /* TEST-ONLY: the lever `memtest` */
+std::string MemShowCommand(const std::string& person, const std::string& about);   /* TEST-ONLY: `memtest <person> <about> show` */
+#endif
+
+// WHO CAGED A PRISONER (src/common/captormem.h), MAIN THREAD. CaptorNoted: the captor the caging game's engine wrote into its copy's memory, for
+// the caging message (0 not known); CaptorSentSay: that message went out. The prisoner's own game judges him by the sender (0 refused) and writes him into the prisoner's memory at
+// the safe point (CaptorDrain, combat.cpp). CaptorSeenHere: a character's row was made here, or this game now runs him (taken: from
+// another game). CaptorTalkStarts: just before another player's talk with this game's own character starts.
+unsigned int CaptorNoted(unsigned int prisoner);
+void CaptorSentSay(unsigned int prisoner, unsigned int captor, bool again);
+unsigned int CaptorAccept(unsigned int prisoner, unsigned int captor, unsigned int fromPeer);
+void CaptorWriteQueue(unsigned int prisoner, unsigned int captor);
+void CaptorSeenHere(unsigned int uid, bool taken);
+void CaptorTalkStarts(unsigned int npcUid, unsigned int talkerUid);
+void CaptorDrain();
+void CaptorWorldGone();
+void CaptorSlotsOfActive(const void* active, std::map<int, unsigned int>* out);   // an awake squad (ActivePlatoon): what its memory says by itself (this game's own player), by world slot
+std::string CaptorReportText();
 
 // T-1442 step 5 (F1453 design A): MAIN THREAD, every frame. The characters the setCrime detour noted (any thread) are decided at
 // the next main-thread frame with the sampler's own per-character decision and sent if changed. The note is made before setCrime's

@@ -110,7 +110,7 @@ inline int OwnerSame(unsigned int npcUid, int mineThen, int mineNow) { return (n
 
 /* What the main thread does with the queued talk at a safe point. emptyMs = the slot's clock after EmptySince; windowEmpty =
    the window shows nothing (TkWindowDlg 0); npcHere / talkerHere = the character, re-found by its id, still exists, the NPC
-   alive and conscious; npcBusy = the NPC is in a conversation (its own, or one this game marked); ownerSame = OwnerSame.
+   alive and conscious; npcBusy = the NPC is in a player's talk (its event 1, or one this game marked); ownerSame = OwnerSame.
    The 30 s count only while the window is empty: a conversation of any length waits. Wrap-safe. */
 const int kResendWait = 0, kResendNow = 1, kResendDropOld = 2, kResendDropGone = 3, kResendDropOwner = 4;
 inline int ResendStep(int queued, unsigned int nowMs, unsigned int emptyMs, int windowEmpty, int npcHere, int talkerHere, int npcBusy,

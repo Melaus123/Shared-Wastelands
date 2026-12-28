@@ -27,6 +27,9 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#ifdef SW_DEV_BUILD
+#include "third_party/minhook/src/hde/hde64.h"   /* instruction lengths, for the TEST LEVER that plays another mod */
+#endif
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls - the executable and the address tables */
 
 #include <cstdio>
@@ -50,7 +53,7 @@ namespace {
 const int kMaxRegs = kAddrMaxRegs;
 typedef AddrSlot RegSlot;   /* gog1 fold 2: addrtable.h's POD, so AddrSettleSlots binds and clears these very slots */
 RegSlot g_regs[kMaxRegs];
-unsigned char g_regUse[kMaxRegs];   /* rk1: beside g_regs[i] - 1 = kAddrUseCallOnly, 0 = strict (zero-initialised: strict) */
+unsigned char g_regUse[kMaxRegs];   /* rk1: beside g_regs[i] - 1 = kAddrUseCallOnly, 2 = kAddrUseCaller, 0 = strict (zero-initialised: strict) */
 int     g_regCount = 0;
 int     g_regOverflow = 0;
 
@@ -71,13 +74,35 @@ long long g_hookedAccepted = 0;   /* addrHookedAccepted - rk1: a call-only row h
 long long g_hookedChained = 0;    /* addrHookedChained  - T-1447: a row this mod does more than call, at a game function's start,
                                      another mod's jump on it, the rest matching: accepted - our hook goes on top (not in
                                      addrHookedAccepted, addrMismatch nor addrLooksHooked) */
-/* T-1447: the rows accepted chained - where, the bytes the gate accepted (for AddrChainedCheck) and the module named. One
-   per such row, sized at the table load (written only inside AddrInit, before any hook exists). */
-struct ChainedRow { unsigned long long abs; const char* name; int nbytes; unsigned char got[kAddrBytesMax]; std::string module; };
+/* The rows accepted chained: where, the bytes expected there (got: what the gate accepted, then what our own hook left), the module named;
+   and for the watch after our hook is in (AddrHookWatch): the other mod's bytes, the game's own bytes, and what was said. way: our own jump
+   to the other mod's code (AddrChainedWayOn), 0 when the hook library's copy needs none. One per such row, sized at the table load; the list
+   is written only inside AddrInit, before any hook exists, then got / hooked by the hook's installer and other / said by the main thread. */
+struct ChainedRow
+{
+    unsigned long long abs; const char* name; int nbytes; unsigned char got[kAddrBytesMax]; std::string module;
+    unsigned char before[kAddrBytesMax], game[kAddrBytesMax]; int gameN; void* way; volatile LONG hooked; int other, said;
+    ChainedRow() : abs(0), name(0), nbytes(0), gameN(0), way(0), hooked(0), other(0), said(0)
+    { std::memset(got, 0, sizeof got); std::memset(before, 0, sizeof before); std::memset(game, 0, sizeof game); }
+};
 std::vector<ChainedRow> g_chained;
+unsigned char* g_wayPage = 0;     /* our own jumps to other mods' code, 16 bytes each; one is written before the hook that uses it exists and never changed */
+int g_wayUsed = 0;
+int g_offByMod = 0;               /* 1 = the start check refused this game only because of another mod's changes; written once inside AddrInit */
+volatile LONG g_hookLost = 0;     /* 1 = a hook of ours on top of another mod's jump was found erased (AddrHookWatch); stays 1 */
 long long g_bindMissing = 0;      /* addrBindMissing    - a registered name the table does not carry */
 long long g_optMissed   = 0;      /* addrOptionalMissed - T-1453 / T-294: optional rows not found or failing their check; each
                                      one's feature is off (its slots 0), the mod runs; NOT in addrMismatch */
+/* rows whose bytes differ in the running game, asked again with the game's file (AskFile): the file has the table's bytes there /
+   the file differs / the file could not be read; and of the first, those accepted by the shape of the other mod's jump (each also in
+   addrHookedAccepted or addrHookedChained). All 0 when every row matched: then the file is not opened at all. */
+long long g_fileRight = 0, g_fileDiffers = 0, g_fileUnread = 0, g_fileAccepted = 0;
+long long g_modRefused = 0;       /* required rows (each also in addrMismatch) refused although the game's file has the table's bytes: another mod changed the running game */
+unsigned char g_rowUsable[kAddrMaxEntries];   /* beside g_entries[i]: 1 = the start check accepted the row (matching, or another mod's
+                                                 jump it allows) - written once inside AddrInit; AddrEntryUsable answers it */
+std::string g_exePath;            /* the game's executable file (UTF-8) and its first 64 KB, kept for reads of single rows from the file */
+std::vector<unsigned char> g_exeHead;
+int g_exeSame = -1;               /* 1 = that file is the one the running game was loaded from (FileIsRunning), 0 = not, -1 = not asked yet */
 std::string g_optMissedNames;     /* "<row> (<feature>)", comma-separated - the start-up summary names them */
 long long g_badLines    = 0;
 std::string g_firstMismatch;      /* the FIRST mismatching entry, named - a refusal that names nothing is not a measurement */
@@ -165,9 +190,39 @@ int ReadWholeFile(const std::string& path, std::string* out)
     return 1;
 }
 
+/* 1 when the file at the game's path is the one the running game was loaded from: the header in memory against the file's (AddrFileIsRunning).
+   Asked once, by the first read of a row from the file. */
+int FileIsRunning()
+{
+    if (g_exeSame >= 0) return g_exeSame;
+    unsigned char live[0x1000];
+    unsigned int lt = 0, ls = 0, ft = 0, fs = 0;
+    g_exeSame = (!g_exeHead.empty() && ReadBytesPod((const void*)Base(), live, (unsigned int)sizeof live) && AddrReadPeHeader(live, sizeof live, &lt, &ls)
+                 && AddrReadPeHeader(&g_exeHead[0], g_exeHead.size(), &ft, &fs) && AddrFileIsRunning(lt, ls, ft, fs) != 0) ? 1 : 0;
+    if (g_exeSame == 0)
+        ErrorLog("[ADDR] the game's file is not the one this game was started from (memory: built " + H(lt) + " size " + H(ls) + ", file: built " + H(ft)
+                 + " size " + H(fs) + ") - it is not asked about any row");
+    return g_exeSame;
+}
+
+/* n bytes the game's FILE holds for the address `rva`, through `f` (opened on the first use, closed with its owner). 1, or 0 when they
+   are not stored in the file, could not be read, or the file is not the running game's. *imageBase (may be 0): the base the file's own pointers are written for. */
+int FileBytes(std::ifstream* f, unsigned long long rva, unsigned char* out, int n, unsigned long long* imageBase)
+{
+    unsigned long long off = 0;
+    if (g_exeHead.empty() || n <= 0 || rva > 0xFFFFFFFFull || FileIsRunning() == 0
+        || AddrFileOffset(&g_exeHead[0], (unsigned int)g_exeHead.size(), (unsigned int)rva, (unsigned int)n, &off, imageBase) == 0) return 0;
+    if (!f->is_open()) f->open(U8W(g_exePath.c_str()).c_str(), std::ios::binary);   /* UTF-8, opened through the wide name */
+    if (!f->is_open()) return 0;
+    f->clear();
+    f->seekg((std::streamoff)off, std::ios::beg);
+    f->read((char*)out, n);
+    return f->gcount() == (std::streamsize)n ? 1 : 0;
+}
+
 /* rk1: 1 when EVERY registration of `name` is kAddrUseCallOnly - and there is at least one, and none was lost to a
    registry overflow (an unregistered row may still be read through Rva(name), whose use nobody declared). T-1447: 2 when
-   any one is not call-only (accepted only at a game function's start, AddrForeignVerdict). 0 otherwise. */
+   any one is not call-only (accepted only at a game function's start, AddrForeignVerdict), 3 when any one is kAddrUseCaller. 0 otherwise. */
 int RowUse(const char* name)
 {
     unsigned char uses[kMaxRegs];
@@ -202,6 +257,26 @@ int IsFunctionStartPod(uintptr_t base, unsigned long rva)
         return (lo < count && f[lo].BeginAddress == rva) ? 1 : 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+/* Where `rva` lies in the game's function table (AddrPlaceIn). A listed piece that only continues another function (its unwind data
+   says so, flag 4 of its first byte) is a place inside a function, not a start. kPlaceUnknown when the table cannot be read. */
+int PlacePod(uintptr_t base, unsigned int rva)
+{
+    __try
+    {
+        const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+        const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(base + (uintptr_t)dos->e_lfanew);
+        const IMAGE_DATA_DIRECTORY* d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+        if (d->VirtualAddress == 0) return kPlaceUnknown;
+        const AddrFuncSpan* f = (const AddrFuncSpan*)(base + (uintptr_t)d->VirtualAddress);
+        unsigned int at = 0;
+        const int place = AddrPlaceIn(f, (unsigned int)(d->Size / sizeof(AddrFuncSpan)), rva, &at);
+        if (place != kPlaceStart) return place;
+        if ((f[at].unwind & 1u) != 0) return kPlaceInside;
+        return (((*(const unsigned char*)(base + (uintptr_t)f[at].unwind)) >> 3) & 4) != 0 ? kPlaceInside : kPlaceStart;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return kPlaceUnknown; }
 }
 
 unsigned long long ImageSizePod(uintptr_t base)
@@ -276,8 +351,11 @@ std::string ForeignJumpModule(uintptr_t site, std::string* how)
 /* Returns 1 matched, 0 mismatched, -1 not applicable (a writable global), 2 ACCEPTED HOOKED (rk1): a code row whose
    first instruction another mod replaced with its 5-byte jump, every later byte matching, and callOnly != 0 (every
    registration of the row only calls it - RowUse; on both roads since T-1476). Fills `detail` on a mismatch
-   with what was EXPECTED and what was THERE - the inputs, not only the answer - and on an accepted row with both. */
-int VerifyEntry(uintptr_t base, const AddrEntry& e, int callOnly /* T-1447: the row's use (RowUse): 0 none, 1 call-only, 2 any other */, std::string* detail)
+   with what was EXPECTED and what was THERE - the inputs, not only the answer - and on an accepted row with both. A mismatch that
+   starts with a jump gets a sentence about it: into *jumpNote when that is given (the gate, which asks the file next), else at the
+   end of `detail`. */
+int VerifyEntry(uintptr_t base, const AddrEntry& e, int callOnly /* T-1447: the row's use (RowUse): 0 none, 1 call-only, 2 any other */, std::string* detail,
+                std::string* jumpNote = 0)
 {
     if (e.kind == kAddrVar) return -1;
 
@@ -330,15 +408,97 @@ int VerifyEntry(uintptr_t base, const AddrEntry& e, int callOnly /* T-1447: the 
             if (atEntry != 0 && (got[0] == 0xE9 || got[0] == 0xEB || got[0] == 0xFF || got[0] == 0x68))
             {
                 ++g_hookedFirst;
-                *detail += " - and the first byte is a jump, so this address is most likely ALREADY HOOKED by"
-                           " another mod rather than being a different game build";
-                *detail += std::string("; refused: ") + AddrWhyText(why)
+                std::string* const said = jumpNote != 0 ? jumpNote : detail;
+                *said += " - and the first byte is a jump, so this address is most likely ALREADY HOOKED by"
+                         " another mod rather than being a different game build";
+                *said += std::string("; refused: ") + AddrWhyText(why)
                          + (outside != 0 ? " (the jump leads to " : " (the jump leads to rva/address ") + H(dest) + ")";
             }
             return 0;
         }
         return 1;
     }
+}
+
+/* A ROW THAT FAILED ITS CHECK, ASKED AGAIN WITH THE GAME'S FILE (AddrInitBody only; never when every row matched). The file has the
+   table's bytes there: the table is right for this game and another mod changed the running game - the change is judged by its shape
+   (src/common/addrhooked.h AddrChange). The file differs or could not be read: the refusal stands. Returns 2 accepted (*keep = how
+   many bytes at the row's address the acceptance rests on: the row's own, or the whole jump when that is longer), else 0; `detail` then
+   says which of the three it was. jumpNote: VerifyEntry's sentence about a jump, kept unless the file is right. */
+int AskFile(std::ifstream* f, uintptr_t base, const AddrEntry& e, int use, const std::string& jumpNote, std::string* detail, int* keep)
+{
+    unsigned char file[kAddrBytesMax], live[kAddrBytesMax];
+    unsigned long long imageBase = 0, dest = 0;
+    const int n = e.kind == kAddrPtr ? 8 : e.nbytes;
+    if (n <= 0 || n > kAddrBytesMax || !FileBytes(f, e.verifyAt, file, n, &imageBase))
+    {
+        ++g_fileUnread;
+        *detail += jumpNote + "; the game's file could not be read there, so whether the file itself differs is not known";
+        return 0;
+    }
+    int right = 0;
+    if (e.kind == kAddrPtr)
+    {
+        unsigned long long v = 0;
+        std::memcpy(&v, file, 8);
+        right = v == imageBase + (unsigned long long)e.ptrRva ? 1 : 0;
+    }
+    else right = AddrBytesMatch(e, file) != 0 ? 1 : 0;
+    if (right == 0)
+    {
+        ++g_fileDiffers;
+        *detail += jumpNote + "; THE GAME'S FILE ITSELF DIFFERS there (it holds " + Hex(file, n) + "): not the game build these numbers are for";
+        return 0;
+    }
+    ++g_fileRight;
+    const uintptr_t at = base + (uintptr_t)e.verifyAt;
+    const int nlive = ReadBytesPod((const void*)at, live, kAddrBytesMax) ? kAddrBytesMax : 0;
+    const int atEntry = (e.kind == kAddrCode && e.verifyAt == e.rva) ? 1 : 0;
+    const int outside = nlive != 0 ? ForeignJumpOutside(base, at, live, nlive, &dest) : 0;
+    AddrChange ch;
+    ch.fileRight = 1;
+    ch.place = atEntry != 0 ? PlacePod(base, e.rva) : kPlaceInside;
+    ch.live = live;
+    ch.nlive = nlive;
+    ch.pointerNear = nlive != 0 ? AddrPointerNear(live, nlive) : 0;
+    int why = kWhyNotEntry;
+    const int ok = (atEntry != 0 && nlive != 0
+                    && AddrForeignVerdict(e.bytes, live, e.nbytes, atEntry, use, ch.place == kPlaceStart ? 1 : 0, outside, &why, &ch) == kHookAccepted) ? 1 : 0;
+    const int len = nlive != 0 ? AddrJumpWholeLen(live, nlive) : 0;
+    *detail += "; the game's file HAS the table's bytes there, so another mod changed the running game";
+    if (ok != 0)
+    {
+        ++g_fileAccepted;
+        *keep = len > e.nbytes ? len : e.nbytes;
+        *detail += std::string(": accepted by the jump's form, ") + AddrJumpFormName(len)
+                 + (ch.place == kPlaceTiny ? ", at a small function" : ", at a function's start");
+        return 2;
+    }
+    *detail += std::string("; refused: ") + AddrWhyText(nlive != 0 ? why : kWhyUnknownShape);
+    if (len != 0)
+    {
+        std::string how;
+        const std::string mod = ForeignJumpModule(at, &how);
+        *detail += " (its jump goes to " + mod + "; " + how + ")";
+    }
+    return 0;
+}
+
+/* A WHOLE JUMP OF OUR OWN to `dest`, for a hook on top of a jump the hook library's copy would keep reading the function for (addrhooked.h
+   AddrJumpNeedsOwnWay): FF 25 0 + address, 14 bytes, in memory of ours. 0 when there is no memory. AddrInit only. */
+void* OwnWay(unsigned long long dest)
+{
+    if (g_wayPage == 0 || g_wayUsed >= 0x1000 / 16)
+    {
+        g_wayPage = (unsigned char*)::VirtualAlloc(0, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        g_wayUsed = 0;
+        if (g_wayPage == 0) return 0;
+    }
+    unsigned char* const p = g_wayPage + 16 * g_wayUsed++;
+    p[0] = 0xFF; p[1] = 0x25; p[2] = p[3] = p[4] = p[5] = 0;
+    std::memcpy(p + 6, &dest, 8);
+    ::FlushInstructionCache(::GetCurrentProcess(), p, 16);
+    return p;
 }
 
 /* T-1453 / T-294 (owner 1823 a, 'make sure the log reports it'): one line per optional row missed, counted for the summary
@@ -422,16 +582,247 @@ void TitleByPattern(const char* why)
                " above is the only place it is said.");
 }
 
+#ifdef SW_DEV_BUILD
+/* TEST LEVER KENSHI_SW_TEST_ADDR_CHANGE=<row>:<shape>[;<row>:<shape>...] (the TEST build's only; set by the bench only): this game
+   plays another mod BEFORE the start check. Each named function gets a jump of that shape at its start to a small piece of code outside
+   the game's image that counts the call, runs the whole instructions the jump replaced and jumps back behind them - so the game runs on
+   unchanged and the log can tell how often the way was taken. Shapes:
+     e9      E9 rel32 (5 bytes), the rest of a cut instruction left as it is;   e9pad  the same, the rest filled with 0x90
+     ff25    FF 25 0 + address (14 bytes);     movrax  48 B8 imm64 FF E0 (12 bytes);     ff25d  FF 25 [rip+d] (6 bytes), the rest
+             of a cut instruction filled with 0x90
+     restore FF 25 0 + address (14 bytes) to a piece that puts the function's own 16 bytes back, calls it, and writes its jump again: every
+             call erases whatever was put on top of the jump (one call at a time; for a function the main thread calls)
+     call    for a return-address row: the CALL before that address is pointed at a piece that counts and goes on to the call's own target
+   A row is left alone, with a line that says why, when the set does not carry it, it is not that kind of row, or an instruction to be
+   moved depends on its own place or ends the function. One [ADDR] TEST LEVER line per entry. */
+struct TestChange { std::string row, shape; volatile LONG64* count; };
+std::vector<TestChange> g_testChanges;
+const int kTestSlot = 64, kTestMax = 32;   /* bytes per piece of code, pieces per page; the counters and pointers lie on a second page */
+const int kTestRestoreAt = 0x800, kTestRestoreSlot = 256, kTestRestoreMax = 8;   /* `restore` pieces are longer: on the first page behind the others, their data at +0x200 of the second */
+int g_testRestores = 0;
+unsigned char* g_testPage = 0;
+
+unsigned char* TestPageNear(uintptr_t base)   /* two pages below the game's image, within a 5-byte jump of all of its code */
+{
+    uintptr_t a;
+    for (a = (base & ~(uintptr_t)0xFFFF) - 0x10000; a > 0x10000 && base - a < 0x3F000000; a -= 0x10000)
+    {
+        void* p = ::VirtualAlloc((void*)a, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (p != 0) return (unsigned char*)p;
+    }
+    return 0;
+}
+void TestPut32(unsigned char* p, long long v) { const int d = (int)v; std::memcpy(p, &d, 4); }
+void TestPutJump14(unsigned char* p, unsigned long long to)
+{
+    p[0] = 0xFF; p[1] = 0x25; p[2] = p[3] = p[4] = p[5] = 0;
+    std::memcpy(p + 6, &to, 8);
+}
+/* how many bytes of whole instructions at `site` cover `need`; 0 with *why when one of them cannot run at another place */
+int TestWholeInstructions(const unsigned char* site, int need, const char** why)
+{
+    int at = 0;
+    while (at < need)
+    {
+        hde64s hs;
+        const unsigned int len = hde64_disasm(site + at, &hs);
+        if ((hs.flags & F_ERROR) != 0 || len == 0) { *why = "an instruction there could not be read"; return 0; }
+        if ((hs.flags & F_RELATIVE) != 0 || ((hs.flags & F_MODRM) != 0 && (hs.modrm & 0xC7) == 0x05))
+        { *why = "an instruction there names a place relative to itself"; return 0; }
+        if (hs.opcode == 0xC3 || hs.opcode == 0xC2 || hs.opcode == 0xCC || (hs.opcode == 0xFF && ((hs.modrm >> 3) & 7) >= 2 && ((hs.modrm >> 3) & 7) <= 5))
+        { *why = "the function ends or calls on within the bytes the jump needs"; return 0; }
+        at += (int)len;
+    }
+    return at;
+}
+/* shape `restore`: its piece of code. rax, r10, r11 and xmm5 carry no argument and no result, so nothing is saved for the function; the
+   caller's return address waits in the data while the function runs, and a second thread waits at the lock. */
+void TestPutRestore(unsigned char* site, unsigned char* code, unsigned char* data, const unsigned char* game, const unsigned char* jump)
+{
+    int at = 0, back = 0;
+    unsigned char* const lock = data; unsigned char* const from = data + 8; unsigned char* const own = data + 16; unsigned char* const jmp16 = data + 32;
+    const unsigned long long s = (unsigned long long)(uintptr_t)site;
+    std::memset(data, 0, 16);
+    std::memcpy(own, game, 16);
+    std::memcpy(jmp16, jump, 16);
+#define SW_B(b) std::memcpy(code + at, b, sizeof(b) - 1); at += (int)sizeof(b) - 1
+#define SW_D(p, after) TestPut32(code + at, (long long)((intptr_t)(p) - (intptr_t)(code + at + 4 + (after)))); at += 4
+    SW_B("\xB8\x01\x00\x00\x00");                          /* mov eax, 1 */
+    SW_B("\x87\x05"); SW_D(lock, 0);                       /* xchg [lock], eax */
+    SW_B("\x85\xC0\x74\x04\xF3\x90\xEB");                 /* test eax, eax / jz +4 / pause / jmp back to the first */
+    code[at] = (unsigned char)(0 - (at + 1)); ++at;
+    SW_B("\x41\x5B");                                      /* pop r11: the caller's return address */
+    SW_B("\x4C\x89\x1D"); SW_D(from, 0);                   /* mov [from], r11 */
+    SW_B("\x4C\x8D\x1D"); back = at; at += 4;              /* lea r11, [after the call] */
+    SW_B("\x41\x53");                                      /* push r11 */
+    SW_B("\x49\xBA"); std::memcpy(code + at, &s, 8); at += 8;   /* mov r10, site */
+    SW_B("\x0F\x10\x2D"); SW_D(own, 0);                    /* movups xmm5, [the function's own bytes] */
+    SW_B("\x41\x0F\x11\x2A\x41\xFF\xE2");                 /* movups [r10], xmm5 / jmp r10 */
+    TestPut32(code + back, (long long)(at - (back + 4)));
+    SW_B("\x4C\x8B\x1D"); SW_D(from, 0);                   /* mov r11, [from] */
+    SW_B("\x49\xBA"); std::memcpy(code + at, &s, 8); at += 8;
+    SW_B("\x0F\x10\x2D"); SW_D(jmp16, 0);                  /* movups xmm5, [the jump] */
+    SW_B("\x41\x0F\x11\x2A");                             /* movups [r10], xmm5 */
+    SW_B("\xC7\x05"); SW_D(lock, 4); SW_B("\x00\x00\x00\x00");   /* mov dword [lock], 0 */
+    SW_B("\x41\xFF\xE3");                                 /* jmp r11 */
+#undef SW_B
+#undef SW_D
+}
+/* 1 = the change is in the running game */
+int TestChangeOne(const AddrEntry& e, const std::string& shape, int slot, const char** why)
+{
+    unsigned char* const site = (unsigned char*)(Base() + (uintptr_t)e.verifyAt);
+    unsigned char* const code = g_testPage + slot * kTestSlot;
+    volatile LONG64* const count = (volatile LONG64*)(g_testPage + 0x1000 + slot * 16);
+    unsigned long long* const pointer = (unsigned long long*)(g_testPage + 0x1000 + slot * 16 + 8);
+    unsigned char now[32], put[32];
+    int len = 0, i;
+    if (!ReadBytesPod(site, now, sizeof now)) { *why = "its bytes could not be read"; return 0; }
+    code[0] = 0xF0; code[1] = 0x48; code[2] = 0xFF; code[3] = 0x05;   /* lock inc qword [rip+d]: the counter */
+    TestPut32(code + 4, (long long)((intptr_t)count - (intptr_t)(code + 8)));
+    if (shape == "call")
+    {
+        const int back = (int)(e.rva - e.verifyAt);   /* the return address, counted from the row's checked bytes */
+        if (e.kind != kAddrRet || back < 5 || back > (int)sizeof(now)) { *why = "it is not a return address with its call in the checked bytes"; return 0; }
+        const unsigned char* const c5 = now + back - 5;
+        const unsigned char* const c6 = back >= 6 ? now + back - 6 : c5;
+        if (c5[0] == 0xE8)
+        {
+            int rel = 0;
+            std::memcpy(&rel, c5 + 1, 4);
+            TestPutJump14(code + 8, (unsigned long long)((intptr_t)(site + back) + rel));
+            len = 5;
+        }
+        else if (back >= 6 && c6[0] == 0xFF && (c6[1] & 0xF8) == 0x90 && (c6[1] & 7) != 4)   /* call [reg+d32] -> jmp [reg+d32] */
+        {
+            std::memcpy(code + 8, c6, 6);
+            code[9] = (unsigned char)(c6[1] + 0x10);
+            len = 6;
+        }
+        else { *why = "the call before it is not a form this lever moves"; return 0; }
+        unsigned char* const at = site + back - len;
+        put[0] = 0x90;                                    /* a 6-byte call: one empty byte first, so the return address stays the row's */
+        put[len - 5] = 0xE8;
+        TestPut32(put + len - 4, (long long)((intptr_t)code - (intptr_t)(site + back)));
+        DWORD was = 0, ignored = 0;
+        if (!::VirtualProtect(at, (SIZE_T)len, PAGE_EXECUTE_READWRITE, &was)) { *why = "the code could not be made writable"; return 0; }
+        std::memcpy(at, put, (size_t)len);
+        ::VirtualProtect(at, (SIZE_T)len, was, &ignored);
+        ::FlushInstructionCache(::GetCurrentProcess(), at, (SIZE_T)len);
+        return 1;
+    }
+    if (shape == "restore")
+    {
+        if (e.kind != kAddrCode || e.verifyAt != e.rva) { *why = "it is not a function row checked at its own address"; return 0; }
+        if (g_testRestores >= kTestRestoreMax) { *why = "more restore entries than the lever holds"; return 0; }
+        unsigned char* const big = g_testPage + kTestRestoreAt + g_testRestores * kTestRestoreSlot;
+        std::memcpy(put, now, 16);
+        TestPutJump14(put, (unsigned long long)(uintptr_t)code);
+        TestPutJump14(code + 8, (unsigned long long)(uintptr_t)big);   /* behind the counter */
+        TestPutRestore(site, big, g_testPage + 0x1200 + g_testRestores * 64, now, put);
+        DWORD was = 0;
+        if (!::VirtualProtect(site, 16, PAGE_EXECUTE_READWRITE, &was)) { *why = "the code could not be made writable"; return 0; }   /* it stays writable: the piece writes there at each call */
+        std::memcpy(site, put, 16);
+        ::FlushInstructionCache(::GetCurrentProcess(), site, 16);
+        ++g_testRestores;
+        return 1;
+    }
+    len = (shape == "e9" || shape == "e9pad") ? 5 : shape == "ff25" ? 14 : shape == "ff25d" ? 6 : shape == "movrax" ? 12 : 0;
+    if (len == 0) { *why = "the shape is not e9, e9pad, ff25, ff25d, movrax, restore or call"; return 0; }
+    if (e.kind != kAddrCode || e.verifyAt != e.rva) { *why = "it is not a function row checked at its own address"; return 0; }
+    const int whole = TestWholeInstructions(now, len, why);
+    if (whole == 0) return 0;
+    std::memcpy(code + 8, now, (size_t)whole);
+    TestPutJump14(code + 8 + whole, (unsigned long long)(uintptr_t)(site + whole));
+    std::memcpy(put, now, sizeof put);
+    if (len == 5) { put[0] = 0xE9; TestPut32(put + 1, (long long)((intptr_t)code - (intptr_t)(site + 5))); }
+    else if (len == 14) TestPutJump14(put, (unsigned long long)(uintptr_t)code);
+    else if (len == 6)
+    {
+        *pointer = (unsigned long long)(uintptr_t)code;
+        put[0] = 0xFF; put[1] = 0x25;
+        TestPut32(put + 2, (long long)((intptr_t)pointer - (intptr_t)(site + 6)));
+    }
+    else
+    {
+        const unsigned long long to = (unsigned long long)(uintptr_t)code;
+        put[0] = 0x48; put[1] = 0xB8;
+        std::memcpy(put + 2, &to, 8);
+        put[10] = 0xFF; put[11] = 0xE0;
+    }
+    if (shape == "e9pad" || shape == "ff25d") for (i = len; i < whole; ++i) put[i] = 0x90;
+    DWORD was = 0, ignored = 0;
+    if (!::VirtualProtect(site, (SIZE_T)whole, PAGE_EXECUTE_READWRITE, &was)) { *why = "the code could not be made writable"; return 0; }
+    std::memcpy(site, put, (size_t)whole);
+    ::VirtualProtect(site, (SIZE_T)whole, was, &ignored);
+    ::FlushInstructionCache(::GetCurrentProcess(), site, (SIZE_T)whole);
+    return 1;
+}
+void TestChangeRows()
+{
+    char lv[1024];
+    const DWORD ln = ::GetEnvironmentVariableA("KENSHI_SW_TEST_ADDR_CHANGE", lv, (DWORD)sizeof(lv));
+    if (ln == 0) return;
+    if (ln >= (DWORD)sizeof(lv)) { ErrorLog("[ADDR] TEST LEVER: KENSHI_SW_TEST_ADDR_CHANGE is too long - nothing changed"); return; }
+    g_testPage = TestPageNear(Base());
+    if (g_testPage == 0) { ErrorLog("[ADDR] TEST LEVER: KENSHI_SW_TEST_ADDR_CHANGE found no memory near the game - nothing changed"); return; }
+    DWORD was = 0;
+    if (!::VirtualProtect(g_testPage, 0x1000, PAGE_EXECUTE_READWRITE, &was)) { ErrorLog("[ADDR] TEST LEVER: KENSHI_SW_TEST_ADDR_CHANGE: its memory could not be made executable - nothing changed"); return; }
+    const std::string all(lv);
+    size_t p = 0;
+    int slot = 0;
+    while (p < all.size())
+    {
+        size_t q = all.find(';', p);
+        if (q == std::string::npos) q = all.size();
+        const std::string one = all.substr(p, q - p);
+        p = q + 1;
+        if (one.empty()) continue;
+        const size_t c = one.find(':');
+        TestChange t;
+        t.row = one.substr(0, c);
+        t.shape = c == std::string::npos ? std::string() : one.substr(c + 1);
+        t.count = (volatile LONG64*)(g_testPage + 0x1000 + slot * 16);
+        const char* why = "";
+        const AddrEntry* e = AddrFind(g_entries, g_entryCount, t.row.c_str());
+        int ok = 0;
+        if (slot >= kTestMax) why = "more entries than the lever holds";
+        else if (e == 0 || e->missed != 0) why = "it names no row of this set";
+        else ok = TestChangeOne(*e, t.shape, slot, &why);
+        const std::string line = "[ADDR] TEST LEVER KENSHI_SW_TEST_ADDR_CHANGE: row " + t.row + " shape " + t.shape
+            + (ok != 0 ? ": changed as another mod would, at rva " + H(e->rva) + ", its code at " + H((unsigned long long)(uintptr_t)(g_testPage + slot * kTestSlot))
+                       : std::string(": NOT changed - ") + why);
+        if (ok == 0) { ErrorLog(line); continue; }
+        DebugLog(line);
+        g_testChanges.push_back(t);
+        ++slot;
+    }
+    DWORD ignored = 0;
+    ::VirtualProtect(g_testPage, 0x1000, PAGE_EXECUTE_READ, &ignored);
+    ::FlushInstructionCache(::GetCurrentProcess(), g_testPage, 0x1000);
+}
+#endif   /* SW_DEV_BUILD - TEST LEVER KENSHI_SW_TEST_ADDR_CHANGE */
+
 }   /* anonymous namespace */
 
 namespace coop {
+
+#ifdef SW_DEV_BUILD
+void AddrTestChangeLines(const char* when)
+{
+    size_t i;
+    for (i = 0; i < g_testChanges.size(); ++i)
+        DebugLog("[ADDR] TEST LEVER KENSHI_SW_TEST_ADDR_CHANGE at " + std::string(when) + ": row " + g_testChanges[i].row + " shape " + g_testChanges[i].shape
+                 + " calls through the other mod's jump=" + N((long long)::InterlockedCompareExchange64(g_testChanges[i].count, 0, 0)));
+}
+#endif
 
 AddrReg::AddrReg(const char* name, unsigned long long* slot, int use)
 {
     if (g_regCount >= kMaxRegs) { ++g_regOverflow; return; }
     g_regs[g_regCount].name = name;
     g_regs[g_regCount].slot = slot;
-    g_regUse[g_regCount] = (unsigned char)(use == kAddrUseCallOnly ? kHookUseCallOnly : 0);   /* rk1: anything else is strict */
+    g_regUse[g_regCount] = (unsigned char)(use == kAddrUseCallOnly ? kHookUseCallOnly : use == kAddrUseCaller ? kHookUseCaller : 0);   /* rk1: anything else is strict */
     ++g_regCount;
 }
 
@@ -440,6 +831,10 @@ int AddrOk() { return (int)::InterlockedCompareExchange(&g_ok, 0, 0); }
 /* mig3 (RE_Kenshi migration stage 3) - see addresses.h. */
 static unsigned long long kGameWorldPtrRva = 0; static AddrReg kGameWorldPtrRva_reg("GameWorldGlobal", &kGameWorldPtrRva);   /* Steam_1.0.65 0x21330B0 */
 static unsigned long long kOptionsPtrRva = 0; static AddrReg kOptionsPtrRva_reg("OptionsHolderGlobal", &kOptionsPtrRva);   /* Steam_1.0.65 0x2132440 */
+
+/* two required rows nothing in this mod reads, calls, hooks or writes: declared call-only, so another mod's jump on them does not switch the mod off */
+static unsigned long long kPlayStumbleRva = 0; static AddrReg kPlayStumbleRva_reg("AnimationClass_playStumble", &kPlayStumbleRva, kAddrUseCallOnly);   /* Steam_1.0.65 0x51FA00 */
+static unsigned long long kPlayMoveByNameRva = 0; static AddrReg kPlayMoveByNameRva_reg("AnimClassBase_playMoveByName", &kPlayMoveByNameRva, kAddrUseCallOnly);   /* Steam_1.0.65 0x5B6D70 */
 
 unsigned long long AddrAbs(unsigned long long rva) { return rva == 0 ? 0ull : (unsigned long long)Base() + rva; }
 unsigned long long AddrTextEnd()
@@ -481,6 +876,32 @@ const char* AddrHookRefusedAt(unsigned long long target)
     return AddrUsesAllCallOnly(uses, n) != 0 ? (first != 0 ? first : "?") : 0;
 }
 
+/* see addresses.h. The answers are written once inside AddrInit, before any hook exists. */
+int AddrEntryUsable(unsigned long long rva)
+{
+    int i;
+    if (rva == 0 || AddrOk() == 0) return 0;
+    for (i = 0; i < g_entryCount; ++i)
+        if (g_entries[i].kind == kAddrCode && g_entries[i].missed == 0 && (unsigned long long)g_entries[i].rva == rva && g_rowUsable[i] != 0) return 1;
+    return 0;
+}
+
+int AddrGameCode(unsigned long long rva, unsigned char* out, int n)
+{
+    unsigned char start[kAddrJumpMax];
+    unsigned long long dest = 0;
+    if (rva == 0 || out == 0 || n <= 0) return 0;
+    const uintptr_t base = Base(), at = base + (uintptr_t)rva;
+    if (!ReadBytesPod((const void*)at, out, (unsigned int)n)) return 0;
+    if (!ReadBytesPod((const void*)at, start, kAddrJumpMax) || ForeignJumpOutside(base, at, start, kAddrJumpMax, &dest) == 0) return 1;
+    try
+    {
+        std::ifstream f;
+        return FileBytes(&f, rva, out, n, 0);
+    }
+    catch (...) { return 0; }
+}
+
 /* T-1447 - see addresses.h. The list is written once inside AddrInit, before any hook exists. */
 int AddrChainedCheck(unsigned long long target, const char** row)
 {
@@ -503,7 +924,69 @@ void AddrChainedHooked(unsigned long long target)
     size_t i;
     for (i = 0; i < g_chained.size(); ++i)
         if (g_chained[i].abs == target)
+        {
             ReadBytesPod((const void*)(uintptr_t)target, g_chained[i].got, (unsigned int)g_chained[i].nbytes);
+            ::InterlockedExchange(&g_chained[i].hooked, 1);   /* last: the watch reads got only after it */
+        }
+}
+
+void* AddrChainedWayOn(unsigned long long target)
+{
+    size_t i;
+    for (i = 0; i < g_chained.size(); ++i)
+        if (g_chained[i].abs == target) return g_chained[i].hooked == 0 ? g_chained[i].way : 0;   /* a second hook of ours there goes on to our first one */
+    return 0;
+}
+
+int AddrOffForMod() { return (g_offByMod != 0 || AddrHookLost() != 0) ? 1 : 0; }
+int AddrHookLost() { return (int)::InterlockedCompareExchange(&g_hookLost, 0, 0); }
+
+/* see addresses.h. MAIN THREAD. */
+int AddrHookWatch(int atTitle, int atOnce)
+{
+    static DWORD s_at = 0;
+    if (g_chained.empty()) return 0;
+    static int s_worldSaid = 0;   /* 1 = a line written in a running world says it */
+    const DWORD t = ::GetTickCount();
+    if (atOnce == 0 && s_at != 0 && (DWORD)(t - s_at) < 1000) return AddrHookLost();
+    s_at = t != 0 ? t : 1;
+    size_t i;
+    for (i = 0; i < g_chained.size(); ++i)
+    {
+        ChainedRow& c = g_chained[i];
+        unsigned char now[kAddrBytesMax];
+        if (c.said == 2 || ::InterlockedCompareExchange(&c.hooked, 0, 0) == 0) continue;
+        if (!ReadBytesPod((const void*)(uintptr_t)c.abs, now, (unsigned int)c.nbytes)) continue;
+        const int is = AddrHookNow(c.before, c.got, now, c.nbytes, c.game, c.gameN);
+        if (is == kHookOurs) { c.other = 0; continue; }
+        const std::string row = std::string("[HOOK] row ") + c.name + ": ";
+        if (is == kHookOther)
+        {
+            if (c.said != 0 || ++c.other < 2) continue;   /* seen twice, a second apart: not a write caught half done */
+            c.said = 1;
+            std::string how;
+            const std::string mod = ForeignJumpModule((uintptr_t)c.abs, &how);
+            DebugLog(row + "something else now stands where our hook was put on top of " + c.module + "'s jump (it goes to " + mod + "; " + how
+                     + "; bytes " + Hex(now, c.nbytes) + ") - left as it is");
+            continue;
+        }
+        c.said = 2;
+        ::InterlockedExchange(&g_hookLost, 1);
+        if (atTitle == 0) s_worldSaid = 1;
+        ErrorLog(row + "OUR HOOK IS GONE " + (atTitle != 0 ? "at the title screen" : "in a running world") + " - "
+                 + (is == kHookOldBack ? "the other mod's own jump stands there again" : "the game's own code stands there again") + " (the jump was "
+                 + c.module + "'s; bytes " + Hex(now, c.nbytes) + "). "
+                 + (atTitle != 0 ? "Multiplayer is switched off until Kenshi is restarted: the MULTIPLAYER button is greyed."
+                                 : "This mod no longer sees that function being used, so in a multiplayer world this game can go apart from the other"
+                                   " players' games; nothing is shown on screen."));
+    }
+    if (atTitle == 0 && s_worldSaid == 0 && AddrHookLost() != 0)   /* found at the title screen while a load was already under way */
+    {
+        s_worldSaid = 1;
+        ErrorLog("[HOOK] a world runs although a hook of ours is gone since the title screen (the line above names it): the load was already under way."
+                 " In a multiplayer world this game can go apart from the other players' games; nothing is shown on screen.");
+    }
+    return AddrHookLost();
 }
 
 const char* AddrChainedModule(unsigned long long target)
@@ -644,6 +1127,14 @@ static int AddrTestFailRow(const std::string& row, bool byPattern)
 }
 #endif   /* SW_DEV_BUILD - T-1457 TEST LEVER */
 
+/* What the game's file said about the rows that failed their check, for the summary lines; "" when none did. */
+static std::string FileAskedWords()
+{
+    if (g_fileRight + g_fileDiffers + g_fileUnread == 0) return std::string();
+    return " addrFileRight=" + N(g_fileRight) + " addrFileDiffers=" + N(g_fileDiffers) + " addrFileUnread=" + N(g_fileUnread)
+         + " addrFileAccepted=" + N(g_fileAccepted);
+}
+
 static int AddrInitBody()
 {
     std::string exe, text;
@@ -674,6 +1165,8 @@ static int AddrInitBody()
         return 0;
     }
 
+    g_exePath = exe;
+    g_exeHead = head;
     g_fingerprint = AddrFingerprint(tds, soi,
                                     coopstore::Crc32(&head[0], head.size()),
                                     (unsigned int)(fileSize & 0xFFFFFFFFull));
@@ -736,11 +1229,15 @@ static int AddrInitBody()
             ErrorLog("[ADDR] TEST LEVER: KENSHI_SW_TEST_ADDR_FAIL is longer than a row name - nothing changed");
     }
 #endif   /* SW_DEV_BUILD - T-1457 TEST LEVER */
+#ifdef SW_DEV_BUILD
+    TestChangeRows();   /* TEST LEVER KENSHI_SW_TEST_ADDR_CHANGE: another mod's jumps, in place before the check below */
+#endif
 
     {
         const uintptr_t base = Base();
         long long refusedRows = 0;   /* T-1476 review: every refused required row gets its own line, the first kRefusedLogMax */
         const long long kRefusedLogMax = 16;
+        std::ifstream exeFile;   /* the game's file, opened by AskFile at the first row that fails its check, closed after the last */
         for (i = 0; i < g_entryCount; ++i)
         {
             if (g_entries[i].missed != 0) continue;   /* T-1453: an optional row the signature search missed (logged there) */
@@ -751,9 +1248,15 @@ static int AddrInitBody()
                use decides, exactly as on the table road (T-1447). Before, the signature road kept every row strict and
                RE_Kenshi's jump on the call-only SoundPostEvent refused every GOG game. Every other check is unchanged. */
             const int use = AddrGateUse(RowUse(g_entries[i].name));   /* T-1447: 0 strict, 1 call-only, 2 hooks, may chain; both roads */
-            const int v = VerifyEntry(base, g_entries[i], use, &detail);
+            std::string jumpNote;
+            const long long looksHooked = g_hookedFirst, unreadable = g_unreadable, fileRight = g_fileRight;
+            int v = VerifyEntry(base, g_entries[i], use, &detail, &jumpNote);
             if (v < 0) { ++g_varEntries; continue; }
             ++g_checked;
+            int byFile = 0, keep = g_entries[i].nbytes;
+            if (v == 0) v = byFile = AskFile(&exeFile, base, g_entries[i], use, jumpNote, &detail, &keep);
+            if (byFile != 0) { g_hookedFirst = looksHooked; g_unreadable = unreadable; }   /* accepted: not one of the failures these count */
+            g_rowUsable[i] = v != 0 ? 1 : 0;
             if (v == 2 && use == 2)
             {
                 /* T-1447: a row we HOOK, another mod hooked first - our hook goes on top (AddHook re-reads these bytes first,
@@ -762,10 +1265,12 @@ static int AddrInitBody()
                 ChainedRow cr;
                 cr.abs = (unsigned long long)at;
                 cr.name = g_entries[i].name;
-                cr.nbytes = g_entries[i].nbytes;
+                cr.nbytes = keep;   /* the row's bytes, or the other mod's whole jump when that is longer */
                 if (!ReadBytesPod((const void*)at, cr.got, (unsigned int)cr.nbytes))
                 {
+                    g_rowUsable[i] = 0;
                     ++g_mismatch;
+                    ++g_modRefused;
                     if (g_firstMismatch.empty())
                         g_firstMismatch = std::string(g_entries[i].name) + ": another mod's jump at a game function's start,"
                                           " but its bytes could not be read again to keep them - " + detail;
@@ -775,6 +1280,15 @@ static int AddrInitBody()
                                  " bytes could not be read again to keep them - " + detail);
                     continue;
                 }
+                std::memcpy(cr.before, cr.got, sizeof cr.before);
+                std::memcpy(cr.game, g_entries[i].bytes, sizeof cr.game);
+                cr.gameN = g_entries[i].nbytes;
+                if (AddrJumpNeedsOwnWay(cr.got, cr.nbytes) != 0)
+                {
+                    unsigned long long dest = 0;
+                    if (ForeignJumpOutside(base, at, cr.got, cr.nbytes, &dest) != 0) cr.way = OwnWay(dest);
+                    if (cr.way == 0) ErrorLog(std::string("[ADDR] ") + g_entries[i].name + ": no memory for our own jump to the other mod's code - our hook there keeps reading that mod's jump");
+                }
                 std::string how;
                 const std::string mod = ForeignJumpModule(at, &how);
                 cr.module = mod;
@@ -782,14 +1296,14 @@ static int AddrInitBody()
                 g_chained.push_back(cr);
                 ++g_hookedChained;
                 DebugLog(std::string("[ADDR] ") + g_entries[i].name + " (rva " + H(g_entries[i].rva) + ") starts with another"
-                         " mod's jump to " + mod + " - our hook is chained on top (hooks, may chain) [" + how + "; " + detail + "]");   /* a row we only read at its start: its own check skips that one hook, logged there */
+                         " mod's jump to " + mod + " - our hook is chained on top (hooks, may chain) [" + how + "; " + detail + "]");   /* a row this mod only asks about: AddrEntryUsable answers 1 for it */
                 continue;
             }
             if (v == 2)
             {
                 ++g_hookedAccepted;
                 DebugLog(std::string("[ADDR] ") + g_entries[i].name + " (rva " + H(g_entries[i].rva) + ") starts with another"
-                         " mod's jump (hooked); the rest of its bytes match and this mod only calls it, so it is accepted ("
+                         " mod's jump (hooked); " + (byFile != 0 ? "" : "the rest of its bytes match and ") + "this mod only calls it, so it is accepted ("
                          + detail + ")");
             }
             if (v == 0)
@@ -802,6 +1316,7 @@ static int AddrInitBody()
                     continue;
                 }
                 ++g_mismatch;
+                if (g_fileRight != fileRight) ++g_modRefused;
                 if (g_firstMismatch.empty())
                     g_firstMismatch = std::string(g_entries[i].name) + " (" + AddrKindName(g_entries[i].kind)
                                     + ", rva " + H(g_entries[i].rva) + "): " + detail;
@@ -831,12 +1346,13 @@ static int AddrInitBody()
     if (!settled)
     {
         g_why = "the address table '" + g_tablePath + "' does not describe this process";
-        SetCaption("MOD DISABLED: unsupported game version");
+        g_offByMod = AddrOffByMod(g_mismatch, g_modRefused, missing, (long long)g_regOverflow);
+        SetCaption(g_offByMod != 0 ? "MOD DISABLED: another mod changed the running game" : "MOD DISABLED: unsupported game version");
         ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". addrTableLoaded=1 addrEntriesChecked="
                  + N(g_checked) + " addrMismatch=" + N(g_mismatch) + " addrVarEntries=" + N(g_varEntries)
                  + " addrBindMissing=" + N(g_bindMissing) + " addrUnreadable=" + N(g_unreadable)
                  + " addrLooksHooked=" + N(g_hookedFirst) + " addrHookedAccepted=" + N(g_hookedAccepted)
-                 + " addrHookedChained=" + N(g_hookedChained) + " addrRegOverflow=" + N(g_regOverflow)
+                 + " addrHookedChained=" + N(g_hookedChained) + " addrRegOverflow=" + N(g_regOverflow) + FileAskedWords()
                  + ". FIRST MISMATCH: " + g_firstMismatch
                  + ". Nothing was hooked and no link was opened; Kenshi runs exactly as it does without this mod.");
         if (byPattern)
@@ -861,7 +1377,7 @@ static int AddrInitBody()
              + ", addrTableLoaded=1 addrEntriesChecked=" + N(g_checked) + " addrMismatch=0 addrVarEntries="
              + N(g_varEntries) + " addrHookedAccepted=" + N(g_hookedAccepted) + " addrHookedChained=" + N(g_hookedChained)
              + " addrBound=" + N(g_regCount) + " addrOptionalMissed=" + N(g_optMissed)
-             + (g_optMissed != 0 ? " (features off: " + g_optMissedNames + ")" : std::string(""))
+             + (g_optMissed != 0 ? " (features off: " + g_optMissedNames + ")" : std::string("")) + FileAskedWords()
              + " from '" + g_tablePath + "'."
              " addrVarEntries are writable globals - they have no constant bytes to compare and are NOT part of"
              " addrEntriesChecked; they ride on the other entries and on the fingerprint (build/prep-p8h.md).");
@@ -919,9 +1435,19 @@ std::string AddrReportToken()
       << ",bindMissing=" << g_bindMissing
       << ",optMissed=" << g_optMissed   /* T-1453: optional rows missed, their features off */
       << ",bound=" << g_regCount
-      << ",badLines=" << g_badLines
+      << (AddrHookLost() != 0 ? ",hookLost=1" : "")
+      << ",badLines=" << g_badLines;
+    if (g_fileRight + g_fileDiffers + g_fileUnread != 0)
+        o << ",fileRight=" << g_fileRight << ",fileDiffers=" << g_fileDiffers << ",fileUnread=" << g_fileUnread << ",fileAccepted=" << g_fileAccepted;
+    o
       << ",fp=" << g_fingerprint
       << "]";
+#ifdef SW_DEV_BUILD
+    size_t i;
+    for (i = 0; i < g_testChanges.size(); ++i)
+        o << (i == 0 ? " addrChanged[" : ",") << g_testChanges[i].row << ":" << g_testChanges[i].shape << "=" << (long long)::InterlockedCompareExchange64(g_testChanges[i].count, 0, 0)
+          << (i + 1 == g_testChanges.size() ? "]" : "");
+#endif
     return o.str();
 }
 

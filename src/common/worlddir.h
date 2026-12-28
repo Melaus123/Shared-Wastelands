@@ -258,7 +258,7 @@ inline bool DisplayNameOk(const std::string& name, std::string* why)
 /* ================= THE WORLD TABLE (the Host screen's list) =================
    world.txt line:   v1<TAB><name as typed><TAB><created, unix seconds>
    player-name line: <32-hex player id><TAB><display name>        (a later line for the same id wins)
-   last played:      unix seconds as decimal text (the caller picks the source: newest save, else clock.txt time) */
+   last played:      unix seconds as decimal text (WorldFolderPlayed) */
 
 /* Unix seconds as decimal text: 1..18 digits, else 0 (unknown). */
 inline long long WorldDecimal(const std::string& t)
@@ -813,6 +813,34 @@ struct WorldFolderInput
     std::string              lastPlayed;   /* unix seconds as text ("" = unknown) */
     std::vector<std::string> playerLines;  /* its player-name lines */
 };
+
+/* WHEN A WORLD WAS LAST PLAYED, read from a few files asked for by name: a world folder can hold tens of thousands of records, and
+   listing them all takes seconds. The world server writes its log all the time it runs, and at every reset, rename and load of a save;
+   clock.txt and slots.txt while it runs; world.txt with a new world, a rename, a reset and a loaded save; server-refused.txt when it
+   will not start. HOST writes rules.txt just before it starts the world server. */
+const char* const kWorldPlayedFile[] = { swnames::kServerLog, "coop-store.log" /* the log's name in an old world */, "clock.txt", "slots.txt",
+                                         "server-refused.txt", "rules.txt", "world.txt" };
+const size_t kWorldPlayedFileCount = sizeof(kWorldPlayedFile) / sizeof(kWorldPlayedFile[0]);
+/* *newest = the newest write time (unix seconds, 0 = none) of those files, *fresh = 1 when the folder holds no file but world.txt.
+   disk.FileTime(name, &t): is that file there, and its time; disk.ListAll(&newest, &others): every file of the folder - the newest time
+   and how many are not world.txt. The listing is asked for only when none of the files but world.txt is there; true = it was. */
+template <class Disk> inline bool WorldFolderPlayed(Disk& disk, long long* newest, int* fresh)
+{
+    bool other = false;
+    *newest = 0; *fresh = 0;
+    for (size_t i = 0; i < kWorldPlayedFileCount; ++i)
+    {
+        long long t = 0;
+        if (!disk.FileTime(kWorldPlayedFile[i], &t)) continue;
+        if (t > *newest) *newest = t;
+        if (std::string(kWorldPlayedFile[i]) != "world.txt") other = true;
+    }
+    if (other) return false;
+    int others = 0;
+    disk.ListAll(newest, &others);
+    *fresh = others == 0 ? 1 : 0;
+    return true;
+}
 
 struct WorldRow
 {

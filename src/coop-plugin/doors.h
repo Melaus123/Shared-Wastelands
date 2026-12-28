@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 #include <set>
+namespace housein { struct Doors; }   /* ../common/housein.h */
 namespace wayout { struct Spot; struct Door; struct Doors; }   /* ../common/wayout.h */
 namespace coop {
 
@@ -152,6 +153,8 @@ int DoorsLockShuts(void* door);
 // MAIN THREAD (wayout.cpp, /unstuck): the shut doors and gates this game's player may not open now (PolicyDoorOpenRefused, asked as the
 // open asks it) of one of the nine areas round `at` (0..8), within wayout::kWide, added to the list. 0 = no door can be refused now.
 int DoorsLockedIn(const wayout::Spot& at, int area, wayout::Doors* list);
+// MAIN THREAD (housein.cpp): the house's own doors as they stand on this screen, counted.
+void DoorsOfHouse(void* house, housein::Doors* d);
 // MAIN THREAD: 1 = every one of these listed doors still stands, is shut and is refused to this game's player now. A door is read only
 // after the engine's own list of loaded buildings still names its house and the house still lists the door.
 int DoorsStillHold(const wayout::Door* doors, int count);

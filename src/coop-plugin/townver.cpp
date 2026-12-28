@@ -20,7 +20,9 @@
 // THREAD. Everything here runs on the MAIN THREAD or not at all; each entry checks the store's main thread id and, off it, runs the
 // engine's function untouched (counted townOv offThread). ONE EXCEPTION (T-1498 class fix, F2223 A): isTrue OUTSIDE the chooser
 // (TvOutsideIsTrue) runs on whatever thread asks - it reads only the any-thread snapshot of the world's values and calls only the
-// engine's own read-only relation tests, and writes nothing (tvOut[...] counts, interlocked).
+// engine's own relation tests and isTrue itself. It writes no query and no table of named characters (tvOut[...] counts, interlocked).
+// A relation test is not a pure read: where a faction has no row yet for the player faction asked about, the engine's look-up
+// (0x6B4910) adds one with default values, as it does under isTrue for this game's own player.
 //
 // THE CHOOSER DETOUR (TownVerChoose), cooptv::TvChooseMode decides what it does:
 //   1. the stored record for this placed town differs from the town -> Town::notifyRepopulation with the stored version (the town's
@@ -80,6 +82,7 @@
 #include "addresses.h"
 #include "hooks.h"
 #include "playerfaction.h"
+#include "spawn.h"        /* FindSpawnedUid - the talker's uid in a standing check's line */
 #include "worldstate.h"   /* T-1498 (F2215 A): WsWorldValue / WsWorldValuesIn - the world's value per named character */
 #include "coop_log.h"
 #include "game/GameWorld.h"
@@ -87,6 +90,8 @@
 
 #include <Windows.h>
 #include <intrin.h>   /* T-1498 class fix: _ReturnAddress - which engine caller asks isTrue */
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include <set>
 #include <sstream>
@@ -499,57 +504,88 @@ int TvWorldAnswer(void* q, int ask, char* answer)
 
 /* T-1498 CLASS FIX (F2223 design A) - isTrue OUTSIDE THE TOWN CHOOSER (raid start check, squad chooser, dialogue conditions, every
    other caller, on ANY thread): the named-character terms from the world's values (worldstate.cpp WsWorldSnapGet, the any-thread
-   snapshot); held -> the ally / enemy terms judged READ-ONLY as the engine judges them (decomp_9a6f30:39-73: per entry the engine's
+   snapshot); held -> the ally / enemy terms judged as the engine judges them, the query only read (decomp_9a6f30:39-73: per entry the engine's
    own tests on the entry's faction relations +0x78 against THIS game's player faction PlayerInterface+0x2A0 - FactionRelations
    0x6B22E0 "is ally" for the ally list, 0x6B2380 "treats as enemy" for the enemy list - each must equal the entry's expected byte);
    the query object is never written (TvIsTrueStripped's emptying is main-thread-only and stays inside the chooser). Before the
    download, an unread query, no named-character term or a named character without a world row: the engine's road (counted).
    cooptv::TvOutsideAnswer is the rule. Owner choices assumed (decisions 1934 / 1935): dialogue conditions follow the world like every
-   other caller; ally / enemy terms here stay this game's own (owner 260 applies inside the chooser only). */
+   other caller; owner 260 applies inside the chooser only.
+   WHOSE STANDING. The ally / enemy terms are judged against this game's own player - for raids, squads, this game's own talks and a talk
+   between two NPCs. Only while this thread tests a line for another player's character (g_tvTalkerTls, set by speech.cpp
+   LineTestEngine; owner decision 2292) are they judged against that player's faction: this game holds that player's standing in each
+   faction's relations beside its own player's. The engine's road is then judged in two parts (TvEngineRoad, cooptv::TvTalkerAnswer): a
+   failing standing answers 0; a holding one leaves the named-character terms to the engine, asked on a copy of the query without the
+   two standing lists. What cannot be read keeps the engine's answer (counted). */
 unsigned long long kTvIsAllyRva = 0;    coop::AddrReg kTvIsAllyRva_reg("FactionRelations_isAlly", &kTvIsAllyRva, coop::kAddrUseCallOnly);                 /* Steam_1.0.65 0x6B22E0, Steam_1.0.68 0x6B2630 */
 unsigned long long kTvIsEnemyRva = 0;   coop::AddrReg kTvIsEnemyRva_reg("FactionRelations_treatsAsEnemy", &kTvIsEnemyRva, coop::kAddrUseCallOnly);   /* Steam_1.0.65 0x6B2380, Steam_1.0.68 0x6B26D0 */
 unsigned long long kTvPlayerIfaceRva = 0; coop::AddrReg kTvPlayerIfaceRva_reg("PlayerInterfaceGlobal", &kTvPlayerIfaceRva);                         /* a POINTER VARIABLE; Steam_1.0.65 0x2133630 */
-typedef char (*TvIsAllyFn)(void* relations, void* playerFaction, void* a3, void* a4);
-typedef char (*TvIsEnemyFn)(void* relations, void* playerFaction);
 /* per caller class (cooptv::kTvCallRaidStart / kTvCallRaidFinder / kTvCallOther), ANY THREAD (interlocked): [0] asked (a query with a
    named-character term) [1] answered (from the world) [2] differed (the world answer is not the engine's) [3] beforeDownload [4] unreadable
    (the query, a standing term or the player faction unread) [5] noRow (a named character without a world row) [6] noNpcTerm (no
    named-character term at all: the engine, not counted in asked) */
 volatile LONG64 g_tvOut[cooptv::kTvCallClasses][7];
 volatile LONG g_tvOutLogBudget = 40;
-/* 1 = read; *held = the ally / enemy terms all hold for this game's player faction (1 when there are none). No write anywhere. */
-int TvStandingHoldPod(void* q, void* a3, void* a4, int* held)
+/* world states with an ally / enemy term, asked for another player's character, ANY THREAD (interlocked): [0] asked [1] answered (by the
+   talker's standing) [2] differed (this game's own player's standing would have answered otherwise) [3] engineNamed (the named-character
+   terms asked of the engine alone) [4] unreadable (the engine's answer kept) */
+volatile LONG64 g_tvOutTalker[5];
+DWORD g_tvTalkerTls = TLS_OUT_OF_INDEXES;   /* per thread: the TvTalker of the line test running now, 0 none (TlsAlloc, not __declspec(thread): this DLL is loaded after the process started) */
+const coop::TvTalker* TvTalkerNow() { return g_tvTalkerTls != TLS_OUT_OF_INDEXES ? (const coop::TvTalker*)::TlsGetValue(g_tvTalkerTls) : 0; }
+/* One world state judged for the talker tk: w = the answer (kTvOutEngine: not read), engine = the answer by this game's own player. ANY
+   THREAD: FindSpawnedUid is address compares, DebugLog takes the log's own lock. */
+void TvTalkerNote(const coop::TvTalker* tk, int engine, int w)
 {
-    const TvIsAllyFn isAlly = kTvIsAllyRva != 0 ? (TvIsAllyFn)(uintptr_t)coop::AddrAbs(kTvIsAllyRva) : 0;
-    const TvIsEnemyFn isEnemy = kTvIsEnemyRva != 0 ? (TvIsEnemyFn)(uintptr_t)coop::AddrAbs(kTvIsEnemyRva) : 0;
+    ::InterlockedIncrement64(&g_tvOutTalker[0]);
+    if (w == cooptv::kTvOutEngine) { ::InterlockedIncrement64(&g_tvOutTalker[4]); return; }
+    ::InterlockedIncrement64(&g_tvOutTalker[1]);
+    if (engine == w) return;
+    const LONG64 n = ::InterlockedIncrement64(&g_tvOutTalker[2]);
+    if (n > 20 && n % 100 != 0) return;   /* the first 20, then every 100th */
+    const unsigned int uid = coop::FindSpawnedUid(tk->who);
+    char u[16]; std::sprintf(u, "%u", uid);
+    char b[160];
+    std::sprintf(b, "[TALK] standing check uid=%s engine=%d answered=%d (the talker's own standing decides)", uid != 0 ? u : "?", engine, w);
+    DebugLog(b);
+}
+/* The query's named-character terms alone, as the engine judges them (cooptv::TvNamedAlone: asked on a copy, so the engine's own object
+   stays untouched on any thread). 1 / 0, -1 a read faulted. */
+int TvNamedAlonePod(void* q, void* a2, void* a3, void* a4)
+{
+    __try { return cooptv::TvNamedAlone(q, orig_tvIsTrue, a2, a3, a4); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* 1 = read; *held = the ally / enemy terms all hold for the faction `fac`, 0 = this game's player faction (1 when there are none). The query is
+   not written; a listed faction with no relation row for that player gets the engine's default one from the engine's own test (0x6B4910). */
+int TvStandingHoldPod(void* q, void* a3, void* a4, void* fac, int* held)
+{
+    const cooptv::TvIsAllyFn isAlly = kTvIsAllyRva != 0 ? (cooptv::TvIsAllyFn)(uintptr_t)coop::AddrAbs(kTvIsAllyRva) : 0;
+    const cooptv::TvIsEnemyFn isEnemy = kTvIsEnemyRva != 0 ? (cooptv::TvIsEnemyFn)(uintptr_t)coop::AddrAbs(kTvIsEnemyRva) : 0;
     const unsigned long long ifaceAt = kTvPlayerIfaceRva != 0 ? coop::AddrAbs(kTvPlayerIfaceRva) : 0;
     __try
     {
-        *held = 1;
-        const unsigned long long nAlly = *(unsigned long long*)((char*)q + 0xE0), nEnemy = *(unsigned long long*)((char*)q + 0x120);
-        if (nAlly == 0 && nEnemy == 0) return 1;
-        if (isAlly == 0 || isEnemy == 0 || ifaceAt == 0) return 0;
-        void* iface = *(void**)(uintptr_t)ifaceAt;
-        if (iface == 0) return 0;
-        void* pf = *(void**)((char*)iface + 0x2A0);   /* the engine reads the same pointer (decomp_9a6f30: DAT_142133630 + 0x2a0) */
-        for (int l = 0; l < 2; ++l)
+        void* pf = fac;
+        if (pf == 0 && ifaceAt != 0)
         {
-            const size_t base = (l == 0) ? 0xD8 : 0x118;   /* bucket count; element count +8, buckets +0x20 */
-            if (*(unsigned long long*)((char*)q + base + 8) == 0) continue;
-            void** buckets = *(void***)((char*)q + base + 0x20);
-            if (buckets == 0) return 0;
-            int n = 0;
-            for (void** node = (void**)buckets[*(unsigned long long*)((char*)q + base)]; node != 0; node = (void**)node[0])
-            {
-                if (++n > 256) return 0;
-                void* rel = *(void**)((char*)node[2] + 0x78);
-                const char got = (l == 0) ? isAlly(rel, pf, a3, a4) : isEnemy(rel, pf);
-                if (got != *(char*)(node + 3)) { *held = 0; return 1; }   /* the engine returns 0 at the first mismatch */
-            }
+            void* iface = *(void**)(uintptr_t)ifaceAt;
+            if (iface != 0) pf = *(void**)((char*)iface + 0x2A0);   /* the engine reads the same pointer (decomp_9a6f30: DAT_142133630 + 0x2a0) */
         }
-        return 1;
+        return cooptv::TvStandingWalk(q, pf, isAlly, isEnemy, a3, a4, held);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* The engine's own answer; for a talker (tk, 0 none) the ally / enemy terms by the talker's faction instead and, with `named`, the
+   named-character terms still by the engine. */
+char TvEngineRoad(void* q, void* a2, void* a3, void* a4, const coop::TvTalker* tk, int named)
+{
+    const char e = orig_tvIsTrue(q, a2, a3, a4);
+    if (tk == 0) return e;
+    int held = 0, names = 1;
+    if (!TvStandingHoldPod(q, a3, a4, tk->fac, &held)) held = -1;
+    if (held == 1 && named) { ::InterlockedIncrement64(&g_tvOutTalker[3]); names = TvNamedAlonePod(q, a2, a3, a4); }
+    const int w = cooptv::TvTalkerAnswer(held, names);
+    TvTalkerNote(tk, e != 0 ? 1 : 0, w);
+    return w == cooptv::kTvOutEngine ? e : (char)w;
 }
 char TvOutsideIsTrue(void* q, void* a2, void* a3, void* a4, const void* ret)
 {
@@ -557,27 +593,43 @@ char TvOutsideIsTrue(void* q, void* a2, void* a3, void* a4, const void* ret)
     volatile LONG64* c = g_tvOut[cls];
     unsigned long long npc = 0, standing = 0;
     if (q == 0 || !TvQueryCountsPod(q, &npc, &standing)) { ::InterlockedIncrement64(&c[4]); return orig_tvIsTrue(q, a2, a3, a4); }
-    if (npc == 0) { ::InterlockedIncrement64(&c[6]); return orig_tvIsTrue(q, a2, a3, a4); }
+    const coop::TvTalker* const tk = standing != 0 ? TvTalkerNow() : 0;   /* 0: nobody's standing is asked, or this game's own player's */
+    if (npc == 0) { ::InterlockedIncrement64(&c[6]); return TvEngineRoad(q, a2, a3, a4, tk, 0); }
     ::InterlockedIncrement64(&c[0]);
-    if (!coop::WsWorldSnapIn()) { ::InterlockedIncrement64(&c[3]); return orig_tvIsTrue(q, a2, a3, a4); }
+    if (!coop::WsWorldSnapIn()) { ::InterlockedIncrement64(&c[3]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }
     TvNpcPod pod;
-    if (!TvNpcTermsPod(q, &pod) || pod.n == 0) { ::InterlockedIncrement64(&c[4]); return orig_tvIsTrue(q, a2, a3, a4); }
+    if (!TvNpcTermsPod(q, &pod) || pod.n == 0) { ::InterlockedIncrement64(&c[4]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }
     cooptv::TvNpcTerm terms[kTvNpcMax]; int hasRow[kTvNpcMax];
     for (int i = 0; i < pod.n; ++i)
     {
         int st = 1, pi = 0;
         const int has = coop::WsWorldSnapGet(pod.gd[i], &st, &pi);
-        if (has < 0) { ::InterlockedIncrement64(&c[3]); return orig_tvIsTrue(q, a2, a3, a4); }   /* the snapshot went out meanwhile (a teardown) */
+        if (has < 0) { ::InterlockedIncrement64(&c[3]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }   /* the snapshot went out meanwhile (a teardown) */
         terms[i].isList = pod.isList[i]; terms[i].wanted = pod.wanted[i]; terms[i].state = st; terms[i].playerInvolved = pi; hasRow[i] = has;
     }
+    int rows = 1;
+    for (int i = 0; i < pod.n; ++i) if (!hasRow[i]) rows = 0;
+    if (tk != 0 && !rows) { ::InterlockedIncrement64(&c[5]); return TvEngineRoad(q, a2, a3, a4, tk, 1); }   /* the talker's standing is read there, once */
     int standHeld = 1;
-    if (cooptv::TvNpcTermsHold(terms, (size_t)pod.n, pod.playerFlag) && standing != 0 && !TvStandingHoldPod(q, a3, a4, &standHeld))
-    { ::InterlockedIncrement64(&c[4]); return orig_tvIsTrue(q, a2, a3, a4); }
+    const int named = cooptv::TvNpcTermsHold(terms, (size_t)pod.n, pod.playerFlag);
+    if (named && standing != 0 && !TvStandingHoldPod(q, a3, a4, tk != 0 ? tk->fac : 0, &standHeld))
+    {
+        ::InterlockedIncrement64(&c[4]);
+        if (tk != 0) TvTalkerNote(tk, 0, cooptv::kTvOutEngine);
+        return orig_tvIsTrue(q, a2, a3, a4);
+    }
     const int w = cooptv::TvOutsideAnswer(1, terms, hasRow, (size_t)pod.n, pod.playerFlag, standHeld);
     if (w == cooptv::kTvOutEngine) { ::InterlockedIncrement64(&c[5]); return orig_tvIsTrue(q, a2, a3, a4); }
     ::InterlockedIncrement64(&c[1]);
+    int own = w;   /* the world's named characters with this game's own player's standing: what a talker's standing is compared with */
+    if (tk != 0)
+    {
+        int ownHeld = 1;
+        if (named && TvStandingHoldPod(q, a3, a4, 0, &ownHeld)) own = ownHeld;
+        TvTalkerNote(tk, own, w);
+    }
     const char e = orig_tvIsTrue(q, a2, a3, a4);   /* the engine's own answer, as the engine would have read it here: for `differed` and the line only */
-    if ((e != 0 ? 1 : 0) != w)
+    if ((e != 0 ? 1 : 0) != own)
     {
         ::InterlockedIncrement64(&c[2]);
         const LONG left = ::InterlockedDecrement(&g_tvOutLogBudget);
@@ -592,7 +644,7 @@ char TvOutsideIsTrue(void* q, void* a2, void* a3, void* a4, const void* ret)
                 sid[63] = 0;
                 terms_s += " sid=" + std::string(sid[0] ? sid : "?") + " world=" + TvN(terms[i].state) + (onMain ? " own=" + TvN(coop::WsOwnStateOf(pod.gd[i])) : std::string(""));
             }
-            DebugLog("[TOWNOV] world-value answer (outside the chooser): caller=" + std::string(cooptv::TvCallName(cls)) + terms_s + " engine=" + TvN(e != 0 ? 1 : 0) + " -> " + (w ? "true" : "false")
+            DebugLog("[TOWNOV] world-value answer (outside the chooser): caller=" + std::string(cooptv::TvCallName(cls)) + terms_s + " engine=" + TvN(e != 0 ? 1 : 0) + " -> " + (own ? "true" : "false")
                      + (onMain ? "" : " (off the main thread)") + (left == 0 ? " (line cap reached - tvOut differed counts the rest)" : ""));
         }
     }
@@ -815,8 +867,18 @@ namespace coop {
 void TownVerInstall()
 {
     if (TvNotify() == 0) ErrorLog("[TOWNOV] Town_setVersion is not in the address table - town versions run as the engine alone");
+    if (g_tvTalkerTls == TLS_OUT_OF_INDEXES) g_tvTalkerTls = ::TlsAlloc();   /* before the hook that reads it */
+    if (g_tvTalkerTls == TLS_OUT_OF_INDEXES) ErrorLog("[TOWNOV] TlsAlloc failed - in a talk with another player's character this game's own standing decides the lines");
     TvHook(kTvHoldsRva, (void*)&detour_tvIsTrue, (void**)&orig_tvIsTrue, "WorldEventStateQuery::isTrue");
     TvHook(kTvFillRva, (void*)&detour_tvSetupFrom, (void**)&orig_tvSetupFrom, "WorldEventStateQueryList::setupFrom");
+}
+
+const TvTalker* TownVerTalkerSet(const TvTalker* t)
+{
+    if (g_tvTalkerTls == TLS_OUT_OF_INDEXES) return 0;
+    const TvTalker* const prev = (const TvTalker*)::TlsGetValue(g_tvTalkerTls);
+    if (prev != t) ::TlsSetValue(g_tvTalkerTls, (LPVOID)t);
+    return prev;
 }
 
 bool TownVerChoose(void* zm, void* town, TvChooserFn orig)
@@ -1227,6 +1289,8 @@ std::string TownVerReportToken()
         o << " tvOut." << cooptv::TvCallName(k) << "[asked,answered,differed,beforeDownload,unreadable,noRow,noNpcTerm]=";
         for (int j = 0; j < 7; ++j) o << (j ? "," : "") << (long long)::InterlockedCompareExchange64(&g_tvOut[k][j], 0, 0);
     }
+    o << " tvOut.talker[asked,answered,differed,engineNamed,unreadable]=";   /* another player's standing in a talk (g_tvOutTalker) */
+    for (int j = 0; j < 5; ++j) o << (j ? "," : "") << (long long)::InterlockedCompareExchange64(&g_tvOutTalker[j], 0, 0);
     o << "]";
     return o.str();
 }

@@ -73,6 +73,7 @@
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
 namespace coop { void CopyTownListChanged(); }   /* items.h */
+namespace coop { void BuildOutpostTownGone(const void* town); }   /* build.h */
 static swlogbudget::Gate s_rlCfLoadStarts;   /* [CAMP] load start area */
 
 namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); void CampHomeGone(const std::string& campKey); void CampHomesOffList(); void CampOwedKeysChanged(); std::string CtxCampHomeToken(); }   /* spawn.cpp (spawn.h): the groups owed their home camp */
@@ -81,6 +82,7 @@ namespace coop { std::string GroundAroundSay(float x, float z, float r, int sx, 
 namespace coop { void GroundDiffDue(int sx, int sy, int reason); }   /* items.cpp (items.h): the holder's shared-ground compare asked for an area (any thread) */
 namespace coop { void GroundCampLaid(int sx, int sy, const int* townWords, int noFile); void GroundCampLaidEnd(int sx, int sy); int GroundNestHere(int sx, int sy); }   /* items.cpp (items.h): a camp step of this load made its town's loose items in the area / the area was unloaded (MAIN THREAD) */
 namespace coop { int BdBuildingSetTownPod(void* b, void* t, int* cycle); int BdBuildingTopLevelPod(void* b); std::string BdTownName(void* t); int CampPiecePlayerOwned(void* b); int BdBuildingTownHandPod(void* b, int* hand); int BdTownOfWordsPod(const int* hand, void** town); int BdTownReadPod(void* t, float* pos, int* hand, void** faction); }   /* build.cpp (namespace coop): the engine's set-town road for a standing building (town words, floor store, inside pieces, power), its top level, a town's name, a piece's own stored town words (+0x1D8), the town those words name, a town's own words - T-1429 F1648 re-link, F1659 B1 (never the engine's nearest-town name lookup) */
+namespace coop { int CampGiveBackAsk(void* b, void* campTown, void* linkTown); int CampGiveBackDo(void* b, void* campTown, int moveTown); std::string CampGiveBackCounts(); int CampNamedGivenBack(void* b); int CampTemplateLays(const std::string& tpl, void* town, std::set<std::string>* out); void* CampTownOwnerPod(void* town); int CampTownWordsPutPod(void* b, const int* w); }   /* build.cpp: a camp's piece the load gave a player - camplaid::CampGiveBack asked of it, and given back */
 namespace coop { void* CampPieceMake(const std::string& sid, const float* pos, const float* rot, void* town, void* nest, int fact, int* why, int* inside); int CampPieceOrientPod(void* b, float* q); void CampPieceMakeCounts(long long* oldGuess, long long* oldGuessInside, long long* nestUnread); void* LayoutOuterBuilding(void* piece); }   /* build.cpp: a camp piece made as the camp maker makes one; a piece's orientation (T-1429 camp note design) */   /* items.cpp (items.h), T-1429 s15: the ground around a camp, for log lines (MAIN THREAD) */
 
 namespace {
@@ -257,6 +259,8 @@ int CnEntryThisLoad(const std::string& zone, int x, int y)
 long long g_cnReads = 0, g_cnReadsFound = 0, g_cnReadsOff = 0, g_cnReadBad = 0, g_cnSaved = 0, g_cnSaveFail = 0, g_cnOver = 0, g_cnLayerYou = 0, g_cnLayerOther = 0, g_cnLayerNone = 0;
 int g_cnLineBudget = 200;
 long long g_clNoteHad = 0, g_clLaid = 0, g_clOwed = 0, g_clNoKey = 0, g_clMarkWrites = 0, g_clMarkTaken = 0, g_clMarkRefused = 0, g_clMarkArrived = 0, g_clMarkBad = 0, g_clMarkNotSent = 0, g_clToWriteDropped = 0, g_clCapped = 0;
+long long g_clPieceCut = 0;   /* camp pieces left out of a list: more than one camp's list holds */
+unsigned int g_clTestCap = 0;   /* TEST-ONLY lever camplist (DEV build): the pieces a list this game writes may hold; 0 = off, the real limit */
 long long g_clApplyEntries = 0, g_clApplyMade = 0, g_clApplyFail = 0, g_clApplySkipped = 0, g_clPieceUnread = 0;
 const float kCpPieceNearLog = 250.0f;   /* the step line's 'now within' count only - no decision reads it (design b) */
 volatile LONG g_cpDebrisOffMain = 0;       /* furniture steps on another thread (the engine's point kept) */
@@ -609,7 +613,7 @@ int CpContentSectorPod(void* content, int* sx, int* sy)
 /* T-1429 A1: the camp pieces (not destroyed) standing within kCpPieceNearLog of a point (the step line only), over every loaded area (a camp can straddle
    two); fills g_cpBldBuf. Returns the count, -1 = the walk was cut or did not read. `furthest` = the furthest counted piece; `pieces` =
    every camp piece within kCpPieceWide (the 'ran' line's before / after difference, so a new piece beyond the near distance is seen). MAIN THREAD. */
-const float kCpPieceWide = 2000.0f;
+const float kCpPieceWide = camplaid::kCampLaidReach;
 int CpPiecesNear(float px, float pz, float* furthest, std::set<void*>* pieces)
 {
     int trunc = 0;
@@ -1052,8 +1056,8 @@ void ClWriteNow(const std::string& id)
     if (k.inflight && camplaid::CampLaidCoversKeys(k.sent, w->second)) return;   /* the write in flight carries them all */
     camplaid::CampLaidRec base;
     if (k.inflight) base = k.sent; else if (k.haveAcc) base = k.acc;
-    camplaid::CampLaidRec r; int capped = 0;
-    const int added = camplaid::CampLaidWithEntries(base, w->second, &r, &capped);
+    camplaid::CampLaidRec r; int capped = 0; long long cutPieces = 0;
+    const int added = camplaid::CampLaidWithEntries(base, w->second, &r, &capped, &cutPieces, g_clTestCap != 0 ? g_clTestCap : camplaid::kClPieceMax);
     g_clCapped += capped;
     if (added == 0) { g_clToWrite.erase(w); return; }   /* nothing new fits: the stored record stands */
     const int me = coop::StoreMySlot();
@@ -1067,6 +1071,12 @@ void ClWriteNow(const std::string& id)
         return;
     }
     { ClOut o; o.stamp = stamp; o.rec = r; k.out[r.generation] = o; }   /* F1627 item 4: each write out by its own generation */
+    if (cutPieces != 0)
+    {
+        g_clPieceCut += cutPieces;
+        CpKeepSay("camp pieces write " + id + ": " + CpN(cutPieces) + " pieces CUT - a camp's list holds " + CpN((long long)(g_clTestCap != 0 ? g_clTestCap : camplaid::kClPieceMax))
+                  + (g_clTestCap != 0 ? " (TEST-ONLY lever camplist)" : "") + "; they stand here, no list names them (pieceCut=" + CpN(g_clPieceCut) + ")");
+    }
     k.inflight = 1; k.stamp = stamp; k.sent = r; k.haveSent = 1; if (r.generation > k.hiSent) k.hiSent = r.generation; ++g_clMarkWrites; if (piped) ++g_cfWritePiped;
     std::string ks;
     for (std::map<std::string, std::vector<camplaid::CampPiece> >::const_iterator i = w->second.begin(); i != w->second.end(); ++i) ks += (ks.empty() ? "" : ", ") + i->first + " (" + CpN((long long)i->second.size()) + " pieces)";
@@ -1092,6 +1102,8 @@ void ClWriteNow(const std::string& id)
 int g_rlRetryDue = 0;
 long long g_rlPasses = 0, g_rlMoved = 0, g_rlRight = 0, g_rlNotFound = 0, g_rlInside = 0, g_rlInsideOther = 0, g_rlFault = 0, g_rlWaitTown = 0, g_rlLeft = 0, g_rlUnmarked = 0, g_rlLinesCut = 0;
 long long g_rlWaitPieces = 0, g_rlReadCut = 0, g_rlPlayerOwned = 0;   /* F1654 items 2 / 3 / NIT */
+std::set<int> g_rlAgainSq;   /* squares (x * 64 + y) whose camps are passed again at the next tick: a record gave a piece there back to its camp (CampRelinkOwed) */
+long long g_rlGiven = 0, g_rlKept = 0;   /* camp pieces given back to their camp; pieces at a camp piece's spot kept as the player's */
 long long g_rlUnread = 0, g_rlWaitFault = 0, g_rlGaveUp = 0, g_rlSqRetry = 0;   /* F1659 B1 / N1 / N1 / S1 */
 std::map<std::string, int> g_rlFaultTries;   /* zone|key -> this world's passes with a faulted move or an unread piece (F1659 N1) */
 std::set<std::string> g_rlGaveUpSaid;   /* zone|key given up and said, this world (F1659 N1: said once) */
@@ -1108,11 +1120,14 @@ void RlSay(const std::string& s)
     if (d != kLogGateWrite) ++g_rlLinesCut;
     if (d == kLogGateWrite) DebugLog("[CAMP] " + s); else if (d == kLogGateRecord) HeldLineKeep("[CAMP] " + s);
 }
+std::set<int> g_rlUnDue, g_rlUnWait;   /* RlUnlisted: squares (x * 64 + y) to pass / waiting for a camp's town */
+long long g_rlUnGiven = 0, g_rlUnNowhere = 0, g_rlUnKept = 0, g_rlUnSeveral = 0, g_rlUnFault = 0;
 std::string RlCounts()
 {
     return "campRelink[passes,moved,right,notFound,inside,insideOther,fault,waitTown,left,unmarked,linesCut,waitPieces,readCut,playerOwned,linkUnread,waitFault,gaveUp,sqRetry]=" + CpN(g_rlPasses) + "," + CpN(g_rlMoved) + "," + CpN(g_rlRight) + "," + CpN(g_rlNotFound)
            + "," + CpN(g_rlInside) + "," + CpN(g_rlInsideOther) + "," + CpN(g_rlFault) + "," + CpN(g_rlWaitTown) + "," + CpN(g_rlLeft) + "," + CpN(g_rlUnmarked) + "," + CpN(g_rlLinesCut)
-           + "," + CpN(g_rlWaitPieces) + "," + CpN(g_rlReadCut) + "," + CpN(g_rlPlayerOwned) + "," + CpN(g_rlUnread) + "," + CpN(g_rlWaitFault) + "," + CpN(g_rlGaveUp) + "," + CpN(g_rlSqRetry);
+           + "," + CpN(g_rlWaitPieces) + "," + CpN(g_rlReadCut) + "," + CpN(g_rlPlayerOwned) + "," + CpN(g_rlUnread) + "," + CpN(g_rlWaitFault) + "," + CpN(g_rlGaveUp) + "," + CpN(g_rlSqRetry)
+           + " campGive[given,kept]=" + CpN(g_rlGiven) + "," + CpN(g_rlKept) + " campUnlisted[given,nowhere,kept,several,fault]=" + CpN(g_rlUnGiven) + "," + CpN(g_rlUnNowhere) + "," + CpN(g_rlUnKept) + "," + CpN(g_rlUnSeveral) + "," + CpN(g_rlUnFault) + " " + coop::CampGiveBackCounts();
 }
 void RlForgetSaid(const std::string& zone) { const std::string pre = zone + "|"; for (std::map<std::string, std::string>::iterator i = g_rlLastSaid.lower_bound(pre); i != g_rlLastSaid.end() && i->first.compare(0, pre.size(), pre) == 0; ) g_rlLastSaid.erase(i++); }   /* a new load says its keys again */
 /* the loaded buildings of one square with their objects - record id and position (as CpLoadedOfSector) */
@@ -1152,14 +1167,15 @@ void RlArea(const std::string& id, const char* why)
     std::map<int, int> cutOf;
     std::string per;
     int keysDone = 0, keysWait = 0, said = 0;
-    long long aMoved = 0, aRight = 0, aNf = 0, aLeft = 0, aUnread = 0;
+    long long aMoved = 0, aRight = 0, aNf = 0, aLeft = 0, aUnread = 0, aGiven = 0, aKept = 0;
     for (size_t i = 0; i < pick.size(); ++i)
     {
         const camplaid::CampLaidEntry& e = acc.laid[pick[i]];
         void* town = CpTownOfKeyPart(camplaid::CampLaidKeyTown(e.key));
         long long moved = 0, right = 0, nf = 0, in = 0, inOther = 0, fault = 0, unmarked = 0, left = 0, owned = 0, unread = 0;
+        long long given = 0, kept = 0, keptBy[camplaid::kGbCount] = { 0, 0, 0, 0, 0, 0, 0 };
         int readCut = 0;
-        std::string from;
+        std::string from, givenFrom;
         std::set<int> missSq;   /* F1659 S1: the squares of the pieces not found */
         int th[5] = { 0, 0, 0, 0, 0 }, townRead = 0;   /* F1659 B1: this game's camp town of K, its own words (all five, exact) */
         if (town != 0) { float tpos[3] = { 0.0f, 0.0f, 0.0f }; void* tfac = 0; townRead = coop::BdTownReadPod(town, tpos, th, &tfac); }
@@ -1193,6 +1209,16 @@ void RlArea(const std::string& id, const char* why)
                 const int d = camplaid::CampRelinkPieceOfLink(b != 0 ? 1 : 0, link, pOwned, top != 0 ? 1 : 0);   /* a fault on top (-1) is tried: the set-town road reports it */
                 if (d == camplaid::kRlNotFound) { ++nf; if (sk >= 0) missSq.insert(sk); continue; }
                 if (d == camplaid::kRlUnread) { ++unread; continue; }   /* F1659 B1: not moved, not 'right' - the key waits */
+                const int gb = coop::CampGiveBackAsk(b, town, link == camplaid::kRlLinkOther ? was : 0);   /* a player's, or in a player's outpost: the camp's again unless a player made or bought it */
+                if (gb == camplaid::kGbGive)
+                {
+                    const std::string wasTown = link == camplaid::kRlLinkRight ? std::string("its own camp") : was != 0 ? coop::BdTownName(was) : std::string("no town");
+                    if (coop::CampGiveBackDo(b, town, link != camplaid::kRlLinkRight ? 1 : 0) == 0) { ++fault; continue; }
+                    ++given;
+                    if (givenFrom.empty()) givenFrom = wasTown;
+                    continue;
+                }
+                if (gb != camplaid::kGbNone) { ++kept; ++keptBy[gb]; }
                 if (d == camplaid::kRlRight) { ++right; continue; }
                 if (d == camplaid::kRlLeave) { ++left; if (pOwned) ++owned; continue; }
                 if (d == camplaid::kRlInside) { insideObjs.push_back(b); continue; }
@@ -1229,29 +1255,125 @@ void RlArea(const std::string& id, const char* why)
             if (g_rlWait[id].insert(e.key).second) { if (st == camplaid::kRlKeyWaitTown) ++g_rlWaitTown; else if (st == camplaid::kRlKeyWaitFault) ++g_rlWaitFault; else ++g_rlWaitPieces; }
             if (st == camplaid::kRlKeyWaitPieces) for (std::set<int>::const_iterator q = missSq.begin(); q != missSq.end(); ++q) g_rlWaitSq[*q].insert(id);   /* F1659 S1: passed again when that square loads */
         }
-        g_rlMoved += moved; g_rlRight += right; g_rlNotFound += nf; g_rlInside += in; g_rlInsideOther += inOther; g_rlFault += fault; g_rlUnmarked += unmarked; g_rlLeft += left; g_rlPlayerOwned += owned; g_rlUnread += unread;
-        aMoved += moved; aRight += right; aNf += nf; aLeft += left; aUnread += unread;
+        g_rlMoved += moved; g_rlRight += right; g_rlNotFound += nf; g_rlInside += in; g_rlInsideOther += inOther; g_rlFault += fault; g_rlUnmarked += unmarked; g_rlLeft += left; g_rlPlayerOwned += owned; g_rlUnread += unread; g_rlGiven += given; g_rlKept += kept;
+        aMoved += moved; aRight += right; aNf += nf; aLeft += left; aUnread += unread; aGiven += given; aKept += kept;
         const std::string stText = st == camplaid::kRlKeyDone ? std::string("settled") : st == camplaid::kRlKeyWaitTown ? std::string("WAITS for this game's town of it (not here yet)")
             : st == camplaid::kRlKeyWaitFault ? "WAITS - a move faulted or a piece's town words did not read (pass " + CpN((long long)triesBefore + 1) + " of " + CpN((long long)camplaid::kRlFaultTriesMax) + " in this world) - passed again at the next event"
             : st == camplaid::kRlKeyGaveUp ? "GAVE UP - a move faulted or a piece's town words did not read on " + CpN((long long)camplaid::kRlFaultTriesMax) + " passes in this world (settled for this load; said once)"
             : std::string("WAITS for its pieces (not all found here, or the building read was cut) - passed again at the next event (and when a missing piece's square loads)");
         const std::string seg = town == 0 ? (" key '" + e.key + "' " + stText + ";")
             : (" key '" + e.key + "' -> '" + coop::BdTownName(town) + "': moved " + CpN(moved) + (from.empty() ? std::string() : " (from '" + from + "')") + ", already right " + CpN(right) + ", not found " + CpN(nf)
-               + ", left in another town " + CpN(left) + (owned ? " (" + CpN(owned) + " a player's)" : std::string()) + ", inside " + CpN(in) + (inOther ? " (+" + CpN(inOther) + " inside a building of another town)" : std::string())
+               + ", left in another town " + CpN(left) + (owned ? " (" + CpN(owned) + " a player's)" : std::string())
+               + (given ? ", given back to the camp " + CpN(given) + " (from '" + givenFrom + "')" : std::string())
+               + (kept ? ", kept as the player's " + CpN(kept) + " (no camp mark " + CpN(keptBy[camplaid::kGbKeepUnmarked]) + ", inside a building " + CpN(keptBy[camplaid::kGbKeepInside]) + ", a house with an inside " + CpN(keptBy[camplaid::kGbKeepHasInside])
+                         + ", placed by a player " + CpN(keptBy[camplaid::kGbKeepPlaced]) + ", not read " + CpN(keptBy[camplaid::kGbKeepUnread]) + ")" : std::string())
+               + ", inside " + CpN(in) + (inOther ? " (+" + CpN(inOther) + " inside a building of another town)" : std::string())
                + (fault ? ", faulted " + CpN(fault) : std::string()) + (unread ? ", town words not read " + CpN(unread) : std::string()) + (unmarked ? ", " + CpN(unmarked) + " without the camp mark" : std::string()) + (readCut ? ", the building read was cut" : std::string())
                + " of " + CpN((long long)e.pieces.size()) + " - " + stText + ";");
-        const std::string sig = CpN((long long)st) + "/" + CpN(nf) + "/" + CpN(readCut) + "/" + CpN(fu);
-        const int sayKey = st == camplaid::kRlKeyGaveUp ? (g_rlGaveUpSaid.insert(lk).second ? 1 : 0) : ((moved != 0 || fault != 0 || g_rlLastSaid[lk] != sig) ? 1 : 0);   /* F1659 N1: a give-up is said once a world */
+        const std::string sig = CpN((long long)st) + "/" + CpN(nf) + "/" + CpN(readCut) + "/" + CpN(fu) + "/" + CpN(kept);
+        const int sayKey = st == camplaid::kRlKeyGaveUp ? (g_rlGaveUpSaid.insert(lk).second ? 1 : 0) : ((moved != 0 || given != 0 || fault != 0 || g_rlLastSaid[lk] != sig) ? 1 : 0);   /* F1659 N1: a give-up is said once a world */
         if (sayKey) { g_rlLastSaid[lk] = sig; per += seg; said = 1; }   /* a pass that changes nothing for a key says nothing */
     }
-    if (aMoved != 0 || aRight != 0 || aLeft != 0) ++g_rlPasses;
+    if (aMoved != 0 || aRight != 0 || aLeft != 0 || aGiven != 0) ++g_rlPasses;
     if (!said) return;
     RlSay("camp re-link area " + zone + " at " + why + " (holder now " + (holds == 1 ? "this game" : holds == 0 ? "another game" : "not known") + "): " + CpN((long long)keysDone) + " keys settled, " + CpN((long long)keysWait) + " waiting -"
-          + per + " totals moved " + CpN(aMoved) + " / already right " + CpN(aRight) + " / not found " + CpN(aNf) + " / left in another town " + CpN(aLeft) + " / town words not read " + CpN(aUnread) + " (design B, each piece judged by its stored town words; " + RlCounts() + ")");
+          + per + " totals moved " + CpN(aMoved) + " / already right " + CpN(aRight) + " / not found " + CpN(aNf) + " / left in another town " + CpN(aLeft) + " / given back " + CpN(aGiven) + " / kept as the player's " + CpN(aKept) + " / town words not read " + CpN(aUnread) + " (design B, each piece judged by its stored town words; " + RlCounts() + ")");
+}
+/* ---- A CAMP'S PIECES NO LIST NAMES (camplaid.h CampCouldHaveLaid / CampUnlistedOf) ----
+   One square's pass, once when the square is loaded here with its file read, again when a record with a cut list arrives, a record gives a
+   piece back, or a camp's town comes that it waits for. Only pieces a player holds are looked at: the same questions and the same give-back as a
+   listed piece's (CampGiveBackAsk / CampGiveBackDo), so nothing a player placed or bought moves. MAIN THREAD. */
+struct RlCut { std::string key; float x, z; std::set<std::string> lays; void* town; };
+/* the entries with a cut list, and every listed piece, of the records whose camps can have pieces in square (sx, sy) */
+void RlCutsNear(int sx, int sy, std::vector<RlCut>* cuts, std::vector<const camplaid::CampPiece*>* listed)
+{
+    for (int d = 0; d < 9; ++d)
+    {
+        const std::string id = camplaid::MakeCampLaidId(sx + d % 3 - 1, sy + d / 3 - 1);
+        const std::map<std::string, ClKeep>::const_iterator m = id.empty() ? g_clMark.end() : g_clMark.find(id);
+        if (m == g_clMark.end() || !m->second.haveAcc) continue;
+        const camplaid::CampLaidRec& acc = m->second.acc;
+        for (size_t i = 0; i < acc.laid.size(); ++i)
+        {
+            const camplaid::CampLaidEntry& e = acc.laid[i];
+            for (size_t j = 0; j < e.pieces.size(); ++j) listed->push_back(&e.pieces[j]);
+            RlCut c;
+            c.key = e.key; c.town = 0;
+            if (camplaid::CampListCut(e.pieces.size(), g_clTestCap) == 0 || camplaid::CampLaidSecond(acc, i) != 0 || camplaid::CampLaidKeyPoint(e.key, &c.x, &c.z) == 0) continue;
+            c.town = CpTownOfKeyPart(camplaid::CampLaidKeyTown(e.key));
+            if (coop::CampTemplateLays(camplaid::CampLaidKeyTemplate(e.key), c.town, &c.lays) <= 0) continue;
+            cuts->push_back(c);
+        }
+    }
+}
+/* 1 = a piece waits for a camp's town */
+int RlUnlisted(int sq)
+{
+    const int sx = sq / 64, sy = sq % 64;
+    if (coop::RoleIsSingle() || coop::ZoneLoadedSectorTri(sx, sy) != 1) return 0;
+    std::vector<RlCut> cuts;
+    std::vector<const camplaid::CampPiece*> listed;
+    RlCutsNear(sx, sy, &cuts, &listed);
+    if (cuts.empty()) return 0;
+    std::vector<CpLoadedO> here;
+    CpLoadedObjOfSector(sx, sy, &here);
+    long long given = 0, nowhere = 0, kept = 0, several = 0, waits = 0, fault = 0;
+    std::string to;
+    for (size_t q = 0; q < here.size(); ++q)
+    {
+        const CpLoadedO& o = here[q];
+        int fits = 0, townsHere = 0;
+        std::set<void*> owners;
+        void* camp = 0;
+        for (size_t i = 0; i < cuts.size(); ++i)
+        {
+            if (camplaid::CampCouldHaveLaid(1, camplaid::CampLaysOf((int)cuts[i].lays.count(o.sid), cuts[i].town != 0 ? 1 : 0), o.p[0] - cuts[i].x, o.p[2] - cuts[i].z) == 0) continue;
+            ++fits;
+            if (cuts[i].town == 0) continue;
+            ++townsHere; owners.insert(coop::CampTownOwnerPod(cuts[i].town));
+            if (camp == 0) camp = cuts[i].town;
+        }
+        if (fits == 0) continue;
+        int mark = 0, dead = 0, inList = 0;
+        if (!CpPiecePod(o.b, &mark, &dead) || dead) continue;
+        for (size_t j = 0; j < listed.size() && inList == 0; ++j) inList = camplaid::CampPieceDuplicate(listed[j]->sid == o.sid ? 1 : 0, o.p[0] - listed[j]->x, o.p[1] - listed[j]->y, o.p[2] - listed[j]->z);
+        if (inList != 0 || (mark == 0 && coop::CampNamedGivenBack(o.b) == 0)) continue;   /* the camp's own pass has it; a player's own furniture of a kind camps have too */
+        int ph[5] = { 0, 0, 0, 0, 0 };
+        void* was = 0;
+        const int kind = coop::BdBuildingTownHandPod(o.b, ph) != 0 ? coop::BdTownOfWordsPod(ph, &was) : -1;
+        const int gb = coop::CampGiveBackAsk(o.b, camp, (kind == 2 || kind == 3) ? was : 0);
+        if (gb == camplaid::kGbNone) continue;
+        const int un = camplaid::CampUnlistedOf(fits, townsHere, (int)owners.size());
+        if (un == camplaid::kUnWait) { ++waits; continue; }
+        if (gb != camplaid::kGbGive) { ++kept; continue; }
+        if (un == camplaid::kUnSeveral) { ++several; continue; }
+        const int move = un == camplaid::kUnNowhere ? (kind == 1 ? 0 : 2) : (kind == 3 && was == camp ? 0 : 1);
+        if (coop::CampGiveBackDo(o.b, camp, move) == 0) { ++fault; continue; }
+        if (un == camplaid::kUnNowhere) { ++nowhere; continue; }
+        ++given;
+        const std::string tn = coop::BdTownName(camp);
+        if (to.find("'" + tn + "'") == std::string::npos) to += (to.empty() ? "'" : ", '") + tn + "'";
+    }
+    g_rlUnGiven += given; g_rlUnNowhere += nowhere; g_rlUnKept += kept; g_rlUnSeveral += several; g_rlUnFault += fault;
+    const std::string zone = CpZoneId(sx, sy), sig = CpN(kept) + "/" + CpN(several) + "/" + CpN(waits) + "/" + CpN(fault);
+    std::string& saidNow = g_rlLastSaid[zone + "|no list"];
+    if (given != 0 || nowhere != 0 || (sig != saidNow && sig != "0/0/0/0"))
+        RlSay("camp pieces no list names, area " + zone + ": given back to their camp " + CpN(given) + (given ? " (" + to + ")" : std::string()) + ", to their camps' faction in 'Nowhere' " + CpN(nowhere)
+              + " (more than one camp of one faction could have laid them), kept as the player's " + CpN(kept) + ", left - camps of different factions could have laid them " + CpN(several)
+              + ", waiting for a camp's town " + CpN(waits) + ", faulted " + CpN(fault) + " - " + CpN((long long)cuts.size()) + " cut lists near; " + RlCounts());
+    saidNow = sig;
+    return waits != 0 ? 1 : 0;
+}
+void RlUnlistedDrain()
+{
+    std::set<int> due;
+    due.swap(g_rlUnDue);
+    for (std::set<int>::const_iterator q = due.begin(); q != due.end(); ++q) if (RlUnlisted(*q) != 0) g_rlUnWait.insert(*q);
 }
 /* the keys waiting for their town or their pieces are tried again (an event: this game's camp town built, its camps matched to the list, a camp step ran) */
 void RlWaitRetry(const char* why)
 {
+    g_rlUnDue.insert(g_rlUnWait.begin(), g_rlUnWait.end()); g_rlUnWait.clear();
     if (g_rlWait.empty()) return;
     std::vector<std::string> ids;
     for (std::map<std::string, std::set<std::string> >::const_iterator w = g_rlWait.begin(); w != g_rlWait.end(); ++w) ids.push_back(w->first);
@@ -1268,6 +1390,26 @@ void RlSquareLoaded(int sx, int sy, const std::string& except)
     g_rlWaitSq.erase(w);   /* a key still waiting after this pass is listed again by its pass */
     for (std::set<std::string>::const_iterator i = ids.begin(); i != ids.end(); ++i)
         if (*i != except && g_rlWait.count(*i) != 0) { ++g_rlSqRetry; RlArea(*i, "a square of its pieces loaded here (its area file read)"); }
+}
+/* a removal mark that names a give-back met a piece here that is not the camp's yet: the camps with pieces in its square are passed again
+   (their keys may be settled for this load); a key whose town is not here waits for it as ever */
+void RlAgainDrain()
+{
+    std::set<std::string> ids;
+    for (std::set<int>::const_iterator q = g_rlAgainSq.begin(); q != g_rlAgainSq.end(); ++q)
+    {
+        const std::map<int, std::set<std::string> >::const_iterator ix = g_clSqIdx.find(*q);
+        if (ix != g_clSqIdx.end()) ids.insert(ix->second.begin(), ix->second.end());
+    }
+    g_rlUnDue.insert(g_rlAgainSq.begin(), g_rlAgainSq.end());
+    g_rlAgainSq.clear();
+    for (std::set<std::string>::const_iterator i = ids.begin(); i != ids.end(); ++i)
+    {
+        int sx = -1, sy = -1;
+        if (camplaid::CampLaidIdParse(*i, &sx, &sy) == 0) continue;
+        g_rlDone.erase(CpZoneId(sx, sy));
+        RlArea(*i, "a record gives a piece of it back");
+    }
 }
 struct ClSqItem { std::string rid; int entry; void* town; int cx, cy, here; };   /* T-1429 F1671: one entry ready in a square's apply (its record, town, record square, pieces here) */
 /* T-1429 F1671 THE PER-SQUARE APPLY (MAIN THREAD, the square loaded here with its area file read - the apply loop's gate): `id` names the
@@ -1292,6 +1434,7 @@ int ClApplySquare(const std::string& id, int* settledHere)
     const int sq = camplaid::CampSqKey(qx, qy);
     const std::string zone = CpZoneId(qx, qy);
     RlArea(id, "the area's pieces loaded (its record applied here)");   /* T-1429 F1648: the entries the note had came with the area file - re-linked to this game's town */
+    g_rlUnDue.insert(sq);
     const std::map<int, std::set<std::string> >::const_iterator ix = g_clSqIdx.find(sq);
     if (ix == g_clSqIdx.end()) return 0;
     std::set<std::string> note;
@@ -1800,6 +1943,27 @@ void* detour_cpSpawn(void* self, void* gd, void* pos, unsigned long long p4, voi
     }
     return r;
 }
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever camplink (policy.h): while on, a camp's piece is written into the area's file with the town link another game's numbering
+   leaves. The save asks 'needs saving' of each piece and writes it right after, all on this thread: the words are changed there and put back
+   when the area's save returns, or unwinds (store.cpp detour_saveLevelData). MAIN THREAD. */
+int g_lfOn = 0, g_lfSaving = 0;
+struct LfWords { int w[5]; };
+std::map<void*, LfWords> g_lfPut;
+long long g_lfNoTown = 0, g_lfFault = 0, g_lfWritten = 0, g_lfPutBack = 0;
+void LfPiece(void* b)
+{
+    if (g_lfOn == 0 || g_lfSaving == 0 || g_lfPut.count(b) != 0) return;
+    LfWords was; int f[5]; void* t = 0;
+    if (coop::BdBuildingTownHandPod(b, was.w) == 0) { ++g_lfFault; return; }
+    unsigned int step = 0;
+    int kind = 1;
+    for (; step < 8 && kind != 0; ++step) { if (camplaid::CampForeignWords(was.w, step, f) == 0) { ++g_lfNoTown; return; } kind = coop::BdTownOfWordsPod(f, &t); }
+    if (kind != 0) { ++g_lfFault; return; }
+    g_lfPut[b] = was;
+    if (coop::CampTownWordsPutPod(b, f) == 0) ++g_lfFault;
+}
+#endif
 /* T-1429 A1 (campgame.h CampPieceSaveAnswer) - the buildings' 'needs saving' check 0x54F690: the engine's answer first; in an area save
    a camp piece that is not destroyed answers 'yes' too. Any thread (an area save may run off the main thread): the totals are
    interlocked; the per-save count (CampAreaSaveEnd's line) is the main thread's. */
@@ -1824,6 +1988,9 @@ unsigned long long detour_cpNeedsSave(void* bld, void* name)
     if (!CpPiecePod(bld, &camp, &dead) || !camp || !CpNameEmptyPod(name, &empty) || !empty) return r;
     const int engine = (r & 0xFFULL) != 0 ? 1 : 0;
     const int onMain = CpOnMain() ? 1 : 0;
+#ifdef SW_DEV_BUILD
+    if (engine || campg::CampPieceSaveAnswer(1, empty, camp, dead, engine) != 0) LfPiece(bld);
+#endif
     if (engine) { ::InterlockedIncrement64(&g_cpSaveEngineYes); if (onMain) ++g_cpSaveEngineYesMain; return r; }
     if (campg::CampPieceSaveAnswer(1, empty, camp, dead, engine) == 0) { ::InterlockedIncrement64(&g_cpSaveDestroyed); if (onMain) ++g_cpSaveDestroyedMain; return r; }
     ::InterlockedIncrement64(&g_cpSaveYes); if (onMain) ++g_cpSaveYesMain;
@@ -2158,6 +2325,7 @@ void detour_cpDestroy(void* list, void* town)
             if (g_cpGoneQ.size() < kCpGoneCap) g_cpGoneQ.push_back(g); else ++g_cpGoneOver;
         }
     }
+    coop::BuildOutpostTownGone(town);   /* the conversation conditions' table of outposts lets go of it */
     orig_cpDestroy(list, town);
     coop::CopyTownListChanged();   /* T-1301: no copy keeps a town that is off the list */
 }
@@ -2565,6 +2733,9 @@ void CampLaidArrive(const std::string& id, const std::vector<char>& bytes)
         std::set<int> sqs;
         camplaid::CampLaidSquaresOf(r, &sqs);
         camplaid::CampLaidIndexAdd(&g_clSqIdx, id, r);
+        int cutLists = 0;
+        for (size_t i = 0; i < r.laid.size(); ++i) cutLists += camplaid::CampListCut(r.laid[i].pieces.size(), g_clTestCap);
+        if (cutLists != 0) for (int d9 = 0; d9 < 9; ++d9) { const int uq = camplaid::CampSqKey(sx + d9 % 3 - 1, sy + d9 / 3 - 1); if (uq >= 0) g_rlUnDue.insert(uq); }
         for (std::set<int>::const_iterator q = sqs.begin(); q != sqs.end(); ++q) { const std::string qid = camplaid::MakeCampLaidId(*q / 64, *q % 64); if (!qid.empty()) g_clApplyDue.insert(qid); }
     }
     {   /* F1617 item 1: a kept step whose key the record carries ends - the layer's pieces are here (applied once the area is loaded) */
@@ -2640,8 +2811,47 @@ int CampOnStop(int step, int area, std::string* said)
     return (m != g_clMark.end() && m->second.inflight != 0 && camplaid::CampLaidFind(m->second.sent, key) >= 0) ? 1 : 0;
 }
 #endif
+#ifdef SW_DEV_BUILD
+/* see camp.h: the words camplink changed for this save are the pieces' own again */
+void CampLinkPutBack(void* content)
+{
+    if (!CpOnMain() || g_lfSaving == 0) return;
+    g_lfSaving = 0;
+    if (g_lfPut.empty()) return;
+    long long n = 0, bad = 0;
+    for (std::map<void*, LfWords>::const_iterator i = g_lfPut.begin(); i != g_lfPut.end(); ++i)
+    {
+        int now[5] = { 0, 0, 0, 0, 0 };
+        if (coop::CampTownWordsPutPod(i->first, i->second.w) != 0 && coop::BdBuildingTownHandPod(i->first, now) != 0 && std::memcmp(now, i->second.w, sizeof now) == 0) ++n; else ++bad;
+    }
+    g_lfWritten += (long long)g_lfPut.size(); g_lfPutBack += n; g_lfFault += bad;
+    int sx = -1, sy = -1;
+    if (!CpContentSectorPod(content, &sx, &sy)) { sx = -1; sy = -1; }
+    DebugLog("[CAMP] camplink foreign: area " + CpN(sx) + "." + CpN(sy) + ": " + CpN((long long)g_lfPut.size()) + " camp pieces written with a town link no game here has; put back on the standing pieces " + CpN(n)
+             + (bad ? " - NOT put back " + CpN(bad) : std::string()) + "; campLink[written,putBack,fault,noTown]=" + CpN(g_lfWritten) + "," + CpN(g_lfPutBack) + "," + CpN(g_lfFault) + "," + CpN(g_lfNoTown));
+    g_lfPut.clear();
+}
+int CampLinkLever(int set)
+{
+    if (set == 0 || set == 1) g_lfOn = set;
+    DebugLog(std::string("[CAMP] camplink foreign ") + (g_lfOn != 0 ? "on: TEST-ONLY - a camp's pieces are written into the area's file with a town link no game here has" : "off (normal)")
+             + "; campLink[written,putBack,fault,noTown]=" + CpN(g_lfWritten) + "," + CpN(g_lfPutBack) + "," + CpN(g_lfFault) + "," + CpN(g_lfNoTown));
+    return g_lfOn;
+}
+int CampListLever(int cap)
+{
+    if (cap >= 0) g_clTestCap = (unsigned int)cap;
+    DebugLog(std::string("[CAMP] camplist cap ") + (g_clTestCap != 0 ? CpN((long long)g_clTestCap) + ": TEST-ONLY - a camp's list written here is cut at that many pieces, and a list of that many counts as cut" : std::string("off (normal)"))
+             + "; pieceCut=" + CpN(g_clPieceCut));
+    return (int)g_clTestCap;
+}
+#endif
 /* T-1429 A1: see camp.h */
-void CampAreaSaveBegin() { if (!CpOnMain()) return; g_cpSaveYesMain = 0; g_cpSaveDestroyedMain = 0; g_cpSaveEngineYesMain = 0; g_cpWhySlotMain = 0; g_cpWhyEntryMain = 0; g_cpWhyBothMain = 0; g_cpWhyUnreadMain = 0; }
+void CampAreaSaveBegin() { if (!CpOnMain()) return;
+#ifdef SW_DEV_BUILD
+    g_lfSaving = 1; g_lfPut.clear();
+#endif
+    g_cpSaveYesMain = 0; g_cpSaveDestroyedMain = 0; g_cpSaveEngineYesMain = 0; g_cpWhySlotMain = 0; g_cpWhyEntryMain = 0; g_cpWhyBothMain = 0; g_cpWhyUnreadMain = 0; }
 void CampAreaSaveEnd(void* content)
 {
     if (!CpOnMain() || g_cpKeepOn == 0) return;
@@ -2770,6 +2980,7 @@ void CampArrive(const std::vector<char>& payload)
     }
 }
 
+void CampRelinkOwed(int sq) { if (sq >= 0 && CpOnMain()) g_rlAgainSq.insert(sq); }   /* build.cpp CampRecordOver */
 void CampWorldLoadBegan()
 {
     if (!CpOnMain() || g_cpLockReady == 0) return;
@@ -2793,7 +3004,7 @@ void CampWorldTeardown()
     g_cpRemoveQ.clear(); g_cpMatchBuilds.clear();   /* ... and so do the removals and the builds a match queued */
     CpGoingSet();
     g_clMark.clear(); g_clToWrite.clear(); g_clApplyDue.clear(); g_clSqIdx.clear(); g_clWaitTown.clear(); g_clWaitTownSaid.clear(); g_clWaitNest.clear(); g_ciGoneSaid.clear(); g_ciTownStepSeq.clear();
-    g_rlDone.clear(); g_rlWait.clear(); g_rlLastSaid.clear(); g_rlRetryDue = 0; g_rlFaultTries.clear(); g_rlGaveUpSaid.clear(); g_rlWaitSq.clear();   /* F1659 N1 / S1: the retry bound and the square index are the world's */   /* F1654 NIT: the line cap starts again with each world */   /* T-1429 F1648: the re-link is the world's */   /* T-1429 camp note design: the camp pieces records and notes are the world's */
+    g_rlDone.clear(); g_rlWait.clear(); g_rlLastSaid.clear(); g_rlRetryDue = 0; g_rlFaultTries.clear(); g_rlGaveUpSaid.clear(); g_rlWaitSq.clear(); g_rlAgainSq.clear(); g_rlUnDue.clear(); g_rlUnWait.clear();   /* F1659 N1 / S1: the retry bound and the square index are the world's */   /* F1654 NIT: the line cap starts again with each world */   /* T-1429 F1648: the re-link is the world's */   /* T-1429 camp note design: the camp pieces records and notes are the world's */
     g_ckKept.clear(); g_ckLooseMade.clear(); g_cpUnsaved.clear();   /* F1617: the kept steps and the unsaved pieces name the world that is going */
     if (g_cnLockReady != 0) { CnLocked n; g_cnNote.clear(); g_cnLayerWaiting.clear(); g_cnLayerAtLoad.clear(); g_cnReadSince.clear(); g_cnReadGen.clear(); }
     CpLocked l; g_cpDestroyedQ.clear(); g_cpDestroyedOver = 0;
@@ -2860,6 +3071,8 @@ void CampTick()
         if (sqApplied && !g_clWaitNest.empty()) { g_clApplyDue.insert(g_clWaitNest.begin(), g_clWaitNest.end()); g_clWaitNest.clear(); }   /* F1753: as the town wait below */
         if (sqApplied && !g_clWaitTown.empty()) { g_clApplyDue.insert(g_clWaitTown.begin(), g_clWaitTown.end()); g_clWaitTown.clear(); }   /* T-1429 F1671: a square with records settled here (a record's own square may be loaded now) - squares waiting are tried at the next tick (a waiting square never sets it: no loop) */
         if (g_rlRetryDue) { g_rlRetryDue = 0; RlWaitRetry("a camp step of this game (its town is set up here)"); }   /* T-1429 F1648 */
+        if (!g_rlAgainSq.empty()) RlAgainDrain();
+        if (!g_rlUnDue.empty()) RlUnlistedDrain();
         /* F1617 item 4: a 'not the holder' refusal's write goes again at the world server's HELD (CampAreaHeld) - no map polling, no timer */
         if (!g_ckKept.empty() && !coop::RoleIsSingle() && coop::StoreCampLinkUp())
         {   /* F1627 items 2 / 5: a loaded area's kept steps run once the live fact makes this game its layer (camplaid.h CampLayerAtStep): its
@@ -3152,7 +3365,7 @@ std::string CampReportToken()
            + " campNote[noteHad,laid,owed,noKey,reads,readsFound,readsOff,readBad,saved,saveFail,over,layerYou,layerOther,layerNone]=" + CpN(g_clNoteHad) + "," + CpN(g_clLaid) + "," + CpN(g_clOwed)
              + "," + CpN(g_clNoKey) + "," + CpN(g_cnReads) + "," + CpN(g_cnReadsFound) + "," + CpN(g_cnReadsOff) + "," + CpN(g_cnReadBad) + "," + CpN(g_cnSaved) + "," + CpN(g_cnSaveFail) + "," + CpN(g_cnOver)
              + "," + CpN(g_cnLayerYou) + "," + CpN(g_cnLayerOther) + "," + CpN(g_cnLayerNone)
-           + " campPieces[writes,taken,refused,arrived,bad,notSent,dropped,capped,pieceUnread,applyEntries,applyMade,applyFail,applySkipped]=" + CpN(g_clMarkWrites) + "," + CpN(g_clMarkTaken) + "," + CpN(g_clMarkRefused)
+           + " campPieceCut=" + CpN(g_clPieceCut) + " campPieces[writes,taken,refused,arrived,bad,notSent,dropped,capped,pieceUnread,applyEntries,applyMade,applyFail,applySkipped]=" + CpN(g_clMarkWrites) + "," + CpN(g_clMarkTaken) + "," + CpN(g_clMarkRefused)
              + "," + CpN(g_clMarkArrived) + "," + CpN(g_clMarkBad) + "," + CpN(g_clMarkNotSent) + "," + CpN(g_clToWriteDropped) + "," + CpN(g_clCapped) + "," + CpN(g_clPieceUnread)
              + "," + CpN(g_clApplyEntries) + "," + CpN(g_clApplyMade) + "," + CpN(g_clApplyFail) + "," + CpN(g_clApplySkipped)
            + " campFold[lateLayer,selfLayer,askCleared,noAnswerOwed,waitTown,outOfBound,inside,nestMissing,unreadZeroed,offMainZeroed,held]=" + CpN(g_cfLateLayer) + "," + CpN(g_cfSelfLayer) + "," + CpN(g_cfAskCleared)

@@ -116,6 +116,7 @@
 #include "orphanhold.h"   /* T-306 (owner decision 226; fold 1): when an orphaned zone tick sends its player sector as unknown */
 #include "gamelink.h"   /* link1 (T416): the game link's ENet timeouts and the joiner's re-dial */
 #include "talkwire.h"    /* P26 stages 1-3: the MSG_TALK payload */
+#include "talktown.h"    /* whose outposts and room a talk's conditions are about */
 #include "talkcursor.h"  /* T-737: the talk cursor's decisions */
 #include "hirewire.h"    /* recruit1 */
 #include "paritywire.h"  /* par1 */
@@ -273,6 +274,7 @@
 #include "squadorigin.h"  /* a squad's origin slot: its number's block, or for a save squad the game that runs it now */
 #include "numberblock.h"  /* T-642: where a faction's squad counter stands in this game's number block */
 
+#include "captormem.h"   /* who caged a prisoner, as the engine remembers it, on every game */
 #include <cstdio>
 #include <limits>   /* par24 */
 #include <algorithm>   /* par24 */
@@ -294,6 +296,7 @@
 #include "setupstock.h"   /* a shop's set-up restock and a keeper's unknown money when the counters hold the world server's stock */
 #include "windowbound.h"   /* T-986 (drift bound): the native combat window's distance bound */
 #include "lookchange.h"   /* T-1556: an owner's look changed after its first send is sent again */
+#include "bodymatch.h"   /* does the body drawn fit the race and sex on record */
 #include "townmove.h"   /* T-924 fault 2: a teammate's outpost copy moved to the sent centre */
 #include "squadsplit.h"   /* T-948 b: a squad of copies is not split; a copy is not moved to a new squad */
 #include "sameidpair.h"   /* T-1097: one live platoon per world squad id - the same-id copy yield, its twin step and the pair guard */
@@ -555,6 +558,7 @@ void t_t1457_report_road();
 void t_rk1_addr_hooked_call_only_verdict();
 void t_rk1_addr_uses_all_call_only();
 void t_t1447_addr_hook_chain();
+void t_t1725_changed_row_verdict(); void t_t1725_place_and_file(); void t_t1725_wiring(); void t_t1725_caller_rows(); void t_t1725_hook_stays(); void t_t1729_off_by_mod();   /* a row another mod changed, judged by the game's file and the jump's form (addrhooked.h AddrChange) */
 void t_t1476_sig_road_declared_use();   /* T-1476 (F2011, owner 1876): the signature road applies each row's declared use */
 void t_addr_signatures_resolve_every_kind_and_refuse_anything_less();
 void t_addr_fingerprint_is_the_four_numbers_and_a_bad_header_writes_nothing();
@@ -830,6 +834,10 @@ void t_t1242_books_owed();
 void t_t1242_books_wiring();
 void t_t1145_bounty_cond();
 void t_t1145_bounty_wiring();
+void t_t1726_sent_replies();
+void t_t1726_sent_replies_wiring();
+void t_t1727_long_lists(); void t_t1727_query(); void t_t1727_talker_standing(); void t_t1727_wiring();   /* suite_part7.cpp: long reply lists; whose standing decides a line */
+void t_t1730_town_rules(); void t_t1730_best_level(); void t_t1730_recruit(); void t_t1730_recruit_listing(); void t_t1730_best_not_known(); void t_t1730_town_gone(); void t_t1730_levers(); void t_t1730_wiring();   /* suite_part7.cpp: whose outposts and room a talk's conditions are about */
 void t_p25f2_click_event_and_not_started_why();
 void t_t719_copy_own_end_action_every_branch();
 void t_t1053_copy_line_refused_decision_and_order();
@@ -1588,6 +1596,19 @@ void t_pausemenu_single_player_wiring();
 void t_pausemenu_hosting_row();
 void t_pausemenu_multiplayer_row();
 void t_pausemenu_save_game_row();
+void t_pausemenu_foreign_none_is_todays();
+void t_pausemenu_foreign_below_resume();
+void t_pausemenu_foreign_between_rows();
+void t_pausemenu_foreign_before_record();
+void t_pausemenu_foreign_hosting_leaves();
+void t_pausemenu_foreign_put_back();
+void t_pausemenu_foreign_side_buttons();
+void t_pausemenu_foreign_far();
+void t_pausemenu_foreign_checked_each_frame();
+void t_pausemenu_foreign_720();
+void t_pausemenu_foreign_twice_moves_nothing();
+void t_pausemenu_foreign_wiring();
+void t_import_refused_in_a_running_world();
 void t_worldsaveui_words();
 void t_worldsaveui_outcomes();
 void t_worldsaveui_presses();
@@ -2856,8 +2877,22 @@ void t_t1709_slowest_says_who(); void t_t1709_no_press_no_name(); void t_t1709_v
 void t_worldsave_names_notes(); void t_worldsave_list_prune(); void t_worldsave_file_rules(); void t_worldsave_while_running(); void t_worldsave_killed(); void t_worldsave_faults(); void t_worldsave_load(); void t_worldsave_load_killed(); void t_worldsave_load_halfway(); void t_worldsave_stage_mark(); void t_worldsave_prev_pair(); void t_worldsave_load_flushed(); void t_worldsave_repair_unread(); void t_worldsave_no_links_room(); void t_worldsave_money_hold(); void t_worldsave_rename(); void t_worldsave_merges(); void t_worldsave_wentback(); void t_worldsave_wiring(); void t_worldsave_sliced(); void t_worldsave_one_road();
 void t_t1718_rows(); void t_t1718_press(); void t_t1718_open_letter(); void t_t1718_wiring();   /* suite_part8.cpp: Chat and Name tags on Kenshi's Controls page */
 void t_t1724_marks(); void t_t1724_server_order(); void t_t1724_files_wire_reset(); void t_t1724_stays(); void t_t1724_list_ids(); void t_t1724_gun_parts(); void t_t1724_old_save(); void t_t1724_leaver(); void t_t1724_walk(); void t_t1724_game();   /* suite_part8.cpp: one base, one outpost for a faction */
+void t_t1358_tell_reply(); void t_t1358_tell_line(); void t_t1358_tell_after(); void t_t1358_tell_wiring();   /* suite_part8.cpp: a mirrored talk's reply and closing line are told to other mods */
 void t_t1714_kick_ban_rules(); void t_t1714_kick_ban_wiring();   /* suite_part8.cpp: an admin's KICK and BAN in the PLAYERS tab */
 void t_wentback_decide(); void t_wentback_holds(); void t_wentback_save_squads(); void t_wentback_paths(); void t_wentback_gate(); void t_wentback_crew(); void t_wentback_box(); void t_wentback_wiring();   /* suite_part8.cpp: the join into a world that went back to an earlier save */
+void t_swingat_note(); void t_swingat_choice(); void t_swingat_copy(); void t_swingat_wiring();   /* suite_part8.cpp: whom an own swing is at, as the other games are told */
+void t_t1177_captor_wire(); void t_t1177_captor_ring(); void t_t1177_captor_keys(); void t_t1177_captor_text(); void t_t1177_captor_record(); void t_t1177_captor_late(); void t_t1177_captor_world(); void t_t1177_captor_moves(); void t_t1177_captor_wiring();   /* suite_part8.cpp: a prisoner run by another game knows who caged him */
+void t_basefiles_unchanged(); void t_basefiles_changed(); void t_basefiles_unknown_version(); void t_basefiles_unread(); void t_basefiles_old_world(); void t_basefiles_words(); void t_basefiles_wiring();   /* suite_part8.cpp: Kenshi's own four data files in the same-mods check */
+void t_modwhole_compare(); void t_modwhole_old_form(); void t_modwhole_late(); void t_modwhole_shown(); void t_modwhole_hand_edit(); void t_modwhole_same_file(); void t_modwhole_redial(); void t_modwhole_refusal(); void t_modwhole_wiring();   /* suite_part8.cpp: the mod files read in full, and a world's list of the old form (modlist.h) */
+void t_modinput_words(); void t_modinput_press(); void t_modinput_imports(); void t_modinput_wiring();   /* suite_part8.cpp: the TEST-ONLY modkeys lever */
+void t_worldplayed_named(); void t_worldplayed_listed(); void t_worldplayed_wiring();   /* suite_part8.cpp: when a world was last played, read by name */
+void t_talkvisit_site(); void t_talkvisit_choice(); void t_talkvisit_wiring(); void t_raidrec_lists();   /* suite_part8.cpp: whose outpost a talk's visit or attack comes to */
+void t_campowner_rule(); void t_campowner_record(); void t_campowner_mark(); void t_campowner_near(); void t_campowner_reset(); void t_campowner_pick(); void t_campowner_list(); void t_campowner_unlisted(); void t_campowner_swapped(); void t_campowner_levers(); void t_campowner_wiring();   /* suite_part8.cpp: a camp's piece that loads as a player's is given back, a player's own piece stays */
+/* suite_part8.cpp: a house a character does not get into, and the Havok.log lines of a report */
+void t_housein_walk(); void t_housein_caps(); void t_housein_why(); void t_housein_line(); void t_housein_wiring(); void t_havoklines_pick(); void t_havoklines_paths(); void t_havoklines_budget();
+void t_matehouse_food_town();   /* suite_part8.cpp: a teammate's house in an NPC town feeds this player's characters */
+void t_areawait_burst(); void t_areawait_two_ring(); void t_areawait_three_ring(); void t_areawait_stale(); void t_areawait_reask(); void t_areawait_pass(); void t_areawait_alone(); void t_areawait_settle(); void t_areawait_write_write(); void t_areawait_write_lease(); void t_areawait_round_settle(); void t_areawait_round_healthy(); void t_areawait_first_ask(); void t_areawait_claim(); void t_areawait_marks(); void t_areawait_diverged_relink(); void t_areawait_wiring();   /* suite_part8.cpp: two games loading at one moment never wait for each other for ever */
+void t_bodymatch_files(); void t_bodymatch_shared_names(); void t_bodymatch_mod_races(); void t_bodymatch_cannot_tell(); void t_bodymatch_states(); void t_bodymatch_lines(); void t_bodymatch_wiring();   /* suite_part8.cpp: a person drawn as another race or sex than recorded is written in the log */
 }   /* namespace suite */
 
 #endif

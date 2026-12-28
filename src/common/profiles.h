@@ -817,6 +817,16 @@ inline bool OpenSaveIsDecidedFolder(bool openRead, const std::string& openName, 
    while the connection is down, and is never decided in single player). Blocked only with the title DOWN in a multiplayer world: at
    the title the mod drives its own loads and new game, and an unreadable title blocks nothing. */
 inline bool HandSaveBlockedDecide(int titleUp, bool mpFolder) { return titleUp == 0 && mpFolder; }
+/* A request found at the engine's request pump: true = refused, because it would replace a running multiplayer world (blocked =
+   HandSaveBlocked()) - a load, a new game, or an import (Kenshi's import window, which another mod's button may open there). The mod's
+   own three are posted with the title up, so they are not blocked. An import the pump let go there stays let go (importUnderWay): the
+   engine deletes the title first and may then ask for another frame with the same request still standing. */
+inline bool HandRequestRefused(int kind, bool blocked, bool importUnderWay)
+{
+    if (!blocked) return false;
+    if (kind == kProfReqImport) return !importUnderWay;
+    return kind == kProfReqLoad || kind == kProfReqNewGame;
+}
 /* RESET POPULATION (the Level Editor's button). ZoneManager's reset wipes the whole world and re-fills the nearest town: in a
    multiplayer world that deletes this player's own squad while the other players keep the old townspeople, so there it is
    refused (the original is not called); in single player it runs unchanged. mpWorld = HandSaveBlocked(), the same test the

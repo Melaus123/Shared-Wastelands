@@ -6,6 +6,10 @@
 #include "../common/modlist.h"   /* settings5 S5 */
 namespace coop {
 void SettingsTick();                 // MAIN THREAD, every frame: [SETTINGS]/[MODS] lines at the link-up edge and each world-live edge
+#ifdef SW_DEV_BUILD
+std::string SettingsBaseFileTest(const std::string& arg);   // TEST-ONLY (DEV build): `basefiletest changed|unreadable|unknown|off` - how this game's gamedata.base reads. MAIN THREAD
+std::string SettingsModWholeTest(const std::string& arg);   // TEST-ONLY (DEV build): `modwholetest differ <mod>|hold|go|old|new|load <n>|frames|off` - how this game's mod files read in full count. MAIN THREAD
+#endif
 std::string SettingsDumpCommand();   // the `settingsdump` verb: the S1 lines plus the S2 world-record line, on demand (read-only); returns the status text
 // settings2 S2 (docs/design-settings1.md sections 2, 3.1, 3.2; user 2026-09-26: the host may change them later).
 void InstallSettings();                                  // preload: the GameplayOptions::load 0x3EEDE0 post-hook
@@ -17,6 +21,8 @@ std::string SettingsAdvSetCommand(const std::string& key, const std::string& val
 std::string SettingsGtSetCommand(const std::string& key, const std::string& value);    // settings4 S4: the TEST-ONLY `gtset` verb (gt.* twin of advset)
 // settings5 S5 (design section 4): this game's mod list, the S1 fingerprint's rows, for the store HELLO. MAIN THREAD. Returns out->known.
 int SettingsModList(coopmods::ModList* out);
+int SettingsModWholeReady();    // 1 = the worker has read the mods' files in full, so the list carries their checksums (modlist.h ModList::whole). MAIN THREAD
+void SettingsModWholeStop();    // the game is quitting: that worker is told to stop and waited for, 2 s at most. MAIN THREAD
 int SettingsModListRead(coopmods::ModList* out);   /* the same list, read without sending it: the mods question on HOST GAME */
 /* T-247 (owner 1699): which part of the list SettingsModList last handed out could not be read (a refused USE MY MODS logs it) */
 coopmods::ModsReadFacts SettingsModsReadFacts();

@@ -112,6 +112,45 @@ void t_pp5_profile_save_folder()
         || SaveFolderRenameDecide("coop - Multiplayer - Scott 2x", "coop - Multiplayer - Scott", none) != kRenameDo) Fail("a name the rule never makes is renamed");
 }
 
+/* An import asked in a running multiplayer world is refused at the request pump as a load and a new game are; one let go at the title is
+   not, on the frames the engine still needs for it with the title gone. */
+void t_import_refused_in_a_running_world()
+{
+    using namespace coopprof;
+    const int kind[5] = { 0, 1, kProfReqLoad, kProfReqImport, kProfReqNewGame };
+    for (int i = 0; i < 5; ++i)
+        for (int under = 0; under < 2; ++under)
+        {
+            if (HandRequestRefused(kind[i], false, under != 0)) Fail("a request is refused at the title or in single player: " + I(kind[i]));
+            const bool want = kind[i] == kProfReqImport ? under == 0 : (kind[i] == kProfReqLoad || kind[i] == kProfReqNewGame);
+            if (HandRequestRefused(kind[i], true, under != 0) != want) Fail("a running multiplayer world, request " + I(kind[i]) + " under way " + I(under));
+        }
+    /* the wiring: decided before the engine's pump runs, the same words as a load, no carry of this player's ended by it */
+    std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    st.erase(std::remove(st.begin(), st.end(), '\r'), st.end());
+    const size_t b0 = st.find("void SaveRequestPumpBody(void* self, void* a2, void* a3, void* a4)\n{"), b1 = b0 == std::string::npos ? b0 : st.find("\n}\n", b0);
+    const std::string b = b1 == std::string::npos ? std::string() : st.substr(b0, b1 - b0);
+    const size_t off = b.find("if (reqCode != coopprof::kProfReqImport) g_importUnderWay = 0;"), ask = b.find("coopprof::HandRequestRefused(reqCode, HandSaveBlocked(), g_importUnderWay != 0)"),
+                 end = ask == std::string::npos ? ask : b.find("\n    }\n", ask), on = b.find("g_importUnderWay = 1;"), run = b.find("orig_saveRequestPump(self, a2, a3, a4);"),
+                 done = b.find("if (g_importUnderWay != 0 && SaveRequestCodePod(self) != coopprof::kProfReqImport) g_importUnderWay = 0;");
+    if (off == std::string::npos || ask == std::string::npos || end == std::string::npos || on == std::string::npos || run == std::string::npos || done == std::string::npos
+        || !(off < ask && ask < end && end < on && on < run && run < done)) { Fail("the import's refusal is not decided before the engine's pump, or an import under way is not known"); return; }
+    const std::string r = b.substr(ask, end - ask);
+    if (r.find("++g_handImportRefused;\n                const char* shown = ShowHandRefusedLine(kHandLoadRefusedText);") == std::string::npos
+        || r.find("ClearSaveRequestCodePod(self)") == std::string::npos || r.find("LoadingScreenOffPod()") == std::string::npos || r.find("return;") == std::string::npos)
+        Fail("a refused import is not cleared, said and its loading screen turned off");
+    if (r.find("ImportRefusedCleanup") != std::string::npos || r.find("ResetCarry") != std::string::npos) Fail("a refused foreign import ends this player's own carry");
+    const size_t said = b.find("else if (g_importStandsSaid == 0)", done), mark = said == std::string::npos ? said : b.find("g_importStandsSaid = 1;", said);
+    if (mark == std::string::npos || b.find("DebugLog(", mark) == std::string::npos || b.find("if (g_importUnderWay == 0) g_importStandsSaid = 0;", done) == std::string::npos)
+        Fail("an import that needs another frame is not said, once");
+    /* the lever that asks for one is in the test build only */
+    std::string cc = T313ReadFile("../coop-plugin/command_channel.cpp");
+    cc.erase(std::remove(cc.begin(), cc.end(), '\r'), cc.end());
+    const size_t lv = cc.find("if (which == \"import\")"), dv = lv == std::string::npos ? lv : cc.find("#ifdef SW_DEV_BUILD\n", lv), post = lv == std::string::npos ? lv : cc.find("coop::StoreHandImport(", lv),
+                 no = post == std::string::npos ? post : cc.find("#else\n            WriteStatus(\"error handkey import: TEST-ONLY lever - the test build only\");\n#endif\n", post);
+    if (no == std::string::npos || dv == std::string::npos || !(dv < post)) Fail("handkey import is in a player's build");
+}
+
 /* T-201 PP6': the one press - the automatic load's decision, the host's profile pick, PROFILES' main button, the load steps. */
 void t_pp6_one_press_load()
 {
@@ -1514,7 +1553,7 @@ void t_t247_world_list()
         playermods::World n; n.hasList = 0; n.flags = playermods::kFlagTellAdmin;
         if (playermods::NoticeOfWorld(n, diff) != ModNoListAdminText()) Fail("t247: an admin's no-list notice (the chat line of one whose own list cannot be read whole; what waits for the question, T-1634)");
         n.flags = 0; if (!playermods::NoticeOfWorld(n, diff).empty()) Fail("t247: a player who is not an admin is told nothing about no list");
-        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 231u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 216");
+        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 232u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 216");
     }
 }
 

@@ -1513,6 +1513,8 @@ bool CopyLineHandled(void* dlg, void* line, void* a3, void* a4)
 }
 void detour_doActions(void* dlg, void* line, void* a3, void* a4)
 {
+    if (TalkTellArrived(dlg, line)) return;   /* a line only told to the mods that listen to this function (speech.cpp THE TELL): it came, and nothing of it runs */
+    if (TalkTellLateCall(dlg, line)) return;   /* another mod took this line over when it was told and calls on only now: the NPC's game has gone on without it */
     if (coop::DlgSaidMarked(line)) DlgSaidAtMarkRead(dlg, line);   /* T-1516 review 2: a limited line the engine just marked - recorded with this conversation's hearer */
     const unsigned long mt = StoreMainThreadId();
     if (mt != 0 && ::GetCurrentThreadId() == mt)
@@ -2597,7 +2599,8 @@ int HireCallDoActions(void* dlg, void* line)
 /* talkprompt joinact (speech.cpp TkLeverDrain, MAIN THREAD, the K2 safe point): the engine's own Dialogue::_doActions through its
    ENTRY, so this file's detour (and with it HoldLine and the recruit detour) runs exactly as for a clicked reply's line - the call
    replyClicked(string) 0x683170 makes (Read decomp_683170:29). a3 / a4 go as 0, as HireCallDoActions. 1 ran, 0 the hook or its
-   address is missing, -1 the engine faulted (caught). */
+   address is missing, -1 the engine faulted (caught). speech.cpp THE TELL makes the same call: every mod that hooked the entry after this
+   one gets it first, this file's detour last, which then returns at once. */
 int HireCallDoActionsEntry(void* dlg, void* line)
 {
     if (g_doActionsHook != 1 || kDoActionsRva == 0) return 0;
@@ -2605,6 +2608,15 @@ int HireCallDoActionsEntry(void* dlg, void* line)
     __try { fn(dlg, line, 0, 0); return 1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
+
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY lever talkstand (speech.cpp TalkStandArm): a second hook laid over Dialogue::_doActions' entry, above this file's own. 1 laid, 0 not. */
+int HireStandInHook(void* detour, void** orig)
+{
+    if (g_doActionsHook != 1 || kDoActionsRva == 0) return 0;
+    return coop::AddHook((void*)(Base() + (uintptr_t)kDoActionsRva), detour, orig) == coop::SUCCESS ? 1 : 0;
+}
+#endif
 
 /* P26 stage 5 (speech.cpp TkApplyAct, MAIN THREAD): the OTHER game's NPC, in its conversation with this game's character, hires
    itself into this game's player's squad (DialogActionEnum 3 / 18). The SAME road a real hire reply here takes for a person the
@@ -2625,6 +2637,7 @@ int HireForTalk(unsigned int npcUid, unsigned int hirerUid, int price, int joinT
     if (g_pending.find(npcUid) == g_pending.end()) { *why = "the request did not go out (link down)"; return 0; }
     return 1;
 }
+int HiresUnderWay() { return (int)g_pending.size(); }
 
 /* T-980 (spawn.cpp ApplyRemotePrison, MAIN THREAD): the freer's game - the prisoner's owner asks it to hire the prisoner; queued for
    the safe point (a full queue answers at once). */

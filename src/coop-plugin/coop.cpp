@@ -47,6 +47,7 @@
 #include "tips.h"
 #include "teammap.h"     /* T-930: teammates' characters on the world map */
 #include "ping.h"        /* T-1393: pings */
+#include "modinput.h"    /* TEST-ONLY: ModInputTick */
 #include "money.h"       /* T-810: money between players */
 #include "admin.h"       /* the admin login and the admin commands */
 #include "kapi.h"        /* per-race rules: kenshi_api.cfg, the world's race.* options, the equip and XP hooks */
@@ -247,6 +248,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     coop::CommandChannelTick();
     coop::PerfLap(swperf::kCmd);   /* owner 2041: its tail (its parts lap inside it) */
     coop::CrashWatchTick();   /* T-1374: the main thread noted, the unhandled-exception filter set again at a world load; the DEV build's crashtest faults here (no __try of ours around it) */
+    if (!titleRuns) coop::AddrHookWatch(0, 0);   /* once a second: is every hook of ours on top of another mod's jump still there? Nothing to read when there is none */
     coop::SteamProbeTick();   /* the Steam relay status, polled here too while a save loaded before it settled; and every frame the host's Steam bridge (net/relay_bridge.cpp RelayBridgeTick) */
     coop::PerfLap(swperf::kSteam);
 
@@ -307,6 +309,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
 #ifdef SW_DEV_BUILD
     coop::BdEditorKeyTick();     /* T-1414 TEST-ONLY: an armed `editorkey` press - the close above acts on it the frame after */
     coop::BdBuildingClickTick(); /* TEST-ONLY: a `buildingclick` under way */
+    coop::ModInputTick();        /* TEST-ONLY: `modkeys` - the aim held, a press that ended logged */
     coop::HandClickTick();       /* T-1224 TEST-ONLY: a `handclick` under way */
     coop::BdNavKeyLeverTick();   /* T-1462 TEST-ONLY: an armed `editorkey rebuildnav` */
 #endif
@@ -506,6 +509,7 @@ static void detour_titleUpdate(TitleScreen* thisptr)
        CPU (F032), and this call creates ENet transports. It is above CommandChannelTick on purpose, so the pump
        below services the link it just opened in this same tick rather than the next one. Self-latched: it does
        its work once and returns immediately every frame after. */
+    coop::UiHookLostTick();   /* first: with a hook of ours erased by another mod no link is opened any more, and the MULTIPLAYER button is greyed */
     coop::ConfigTitleTick();
     coop::PingTitleTick();   /* T-1437: once - the Ping action in Kenshi's key list, its key from controls.cfg (none -> G) */
     coop::StoreUnfinishedDeletesFinish();   /* once, with the title screen up: deletes a stop left unfinished are finished (log lines only) */

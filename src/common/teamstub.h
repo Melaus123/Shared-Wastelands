@@ -102,6 +102,31 @@ inline int MateCellsHas(void* const volatile* cells, int cap, const void* fac)
     return 0;
 }
 
+/* A TEAMMATE'S HOUSE IN AN NPC TOWN. The engine lets a player's character eat in an NPC faction's town once that player's faction is in
+ * the town's set of factions living there (+0xE8): 'Getting food' (1.0.65 0x59B19A-0x59B21B / 1.0.68 0x59BC2A-0x59BCAB) puts it there
+ * itself when the town's faction is no player's, the eater's is, and the eater stands in a building whose faction is a player's. A
+ * teammate's house is held here under their stand-in faction, which is no player's to the engine. This step does the same for it: the
+ * EATER's faction joins the town. It stays there after the character has left the house, as it does for the house's owner.
+ * E, the engine's reads and its one write (policy.cpp MateHouseEngine; a stand-in in the tests):
+ *   void* EaterFaction(); void* TownFaction(); void* HouseFaction() (0 = the eater stands in no building); int IsPlayers(void* faction);
+ *   int TownHas(void* faction); void TownAdd(void* faction).
+ * With no teammate held nothing is read. A town of a player's or of a teammate's is left alone (the engine's own rule, and gate 2). */
+enum { kMateHouseNo = 0, kMateHouseAdded = 1, kMateHouseAlready = 2 };
+template <class E> inline int MateHouseTownStep(E& e, void* const volatile* mates, int cap)
+{
+    int held = 0;
+    for (int k = 0; k < cap; ++k) if (mates[k] != 0) held = 1;
+    if (held == 0) return kMateHouseNo;
+    void* const eater = e.EaterFaction();
+    if (eater == 0 || e.IsPlayers(eater) == 0) return kMateHouseNo;
+    void* const town = e.TownFaction();
+    if (town == 0 || e.IsPlayers(town) != 0 || MateCellsHas(mates, cap, town) != 0) return kMateHouseNo;
+    if (MateCellsHas(mates, cap, e.HouseFaction()) == 0) return kMateHouseNo;
+    if (e.TownHas(eater) != 0) return kMateHouseAlready;
+    e.TownAdd(eater);
+    return kMateHouseAdded;
+}
+
 /* T-1150 second gate: the engine's 'may this searcher use this building' owner filter (1.0.65 0x6207A0 / 1.0.68 0x621230) drops,
  * before the patched compare at 0x59A39A ever sees it, any other faction's building that has an inventory - a teammate's box too.
  * The answer the hooked filter gives: the engine's own when it keeps the building; otherwise kept only while the storage search's
@@ -328,11 +353,25 @@ const int kAssaultTownOrigLen = 10;
 /* A MODEL of the stub's rule for the tests: the plugin never calls this - the real gate is the machine-code stub Test8Patch builds
  * (coopcrime::SightStubBuild; its bytes for this site are checked in the offline tests).
  * The gate's answer with the stub: 'a player's town' when the town's faction has a PlayerInterface (this game's own player faction)
- * or is in the teammate cells (a stand-in of a player in this game's player's team); any other faction (an NPC's, a non-team
- * player's stand-in) as before */
+ * or is in the cells (AssaultCellsPick: a teammate's stand-in, or the owner of a town a live campaign goes to); any other faction (an
+ * NPC's, another player's stand-in) as before */
 inline int AssaultTownGate(int hasPlayerInterface, int teammateCell)
 {
     return (hasPlayerInterface != 0 || teammateCell != 0) ? 1 : 0;
+}
+/* whose stand-ins the gate's cells hold: the teammates (mates), then the owner of each town a live campaign of any game goes to -
+ * facs[k] a stand-in, facSlot[k] its player's slot, targets[] those owners' slots. A player outside the team is in only while such a
+ * campaign lives. out[] gets each once, at most cap; returns how many */
+inline int AssaultCellsPick(void* const* mates, int nm, void* const* facs, const int* facSlot, int nf, const int* targets, int nt, void** out, int cap)
+{
+    int n = 0;
+    for (int k = 0; k < nm && n < cap; ++k) if (mates[k] != 0 && MateCellsHas(out, n, mates[k]) == 0) out[n++] = mates[k];
+    for (int k = 0; k < nf && n < cap; ++k)
+    {
+        if (facs[k] == 0 || facSlot[k] < 0 || MateCellsHas(out, n, facs[k]) != 0) continue;
+        for (int t = 0; t < nt; ++t) if (targets[t] == facSlot[k]) { out[n++] = facs[k]; break; }
+    }
+    return n;
 }
 /* the team rule (team.cpp TeamSameAnyThread's own rule on its slot index): two different players' slots, both in the same team
  * (team number not 0); a slot of -1 is no player's (an NPC faction) */

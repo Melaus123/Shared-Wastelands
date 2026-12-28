@@ -953,9 +953,10 @@ inline std::string NoticeTitle(const std::string& text)
     { const std::string autoLoad("In multiplayer your game loads automatically."); if (text.compare(0, autoLoad.size(), autoLoad) == 0) return "CAN'T LOAD"; }
     std::string low(text);
     for (size_t i = 0; i < low.size(); ++i) if (low[i] >= 'A' && low[i] <= 'Z') low[i] = (char)(low[i] - 'A' + 'a');
-    { const std::string w1("Your mods don't match the world's"), w2("Your mods are the same as the world's"), w3("This world only accepts players whose mods match"), w4("This world only accepts players with its mods");   /* T-246 (owner 200): coopmods::ModWarnText; T-247: the world's, and the Rejected box */
+    { const std::string w1("Your mods don't match the world's"), w2("Your mods are the same as the world's"), w3("This world only accepts players whose mods match"), w4("This world only accepts players with its mods"),
+                      w5("Your Kenshi's own files are changed: "), w6("This world uses changed Kenshi files: ");   /* T-246 (owner 200): coopmods::ModWarnText; T-247: the world's, and the Rejected box */
       if (text.compare(0, w1.size(), w1) == 0 || text.compare(0, w2.size(), w2) == 0 || text.compare(0, w3.size(), w3) == 0
-          || text.compare(0, w4.size(), w4) == 0) return "MODS DON'T MATCH"; }   /* T-1631: w4 the Rejected box's shortened words */
+          || text.compare(0, w4.size(), w4) == 0 || text.compare(0, w5.size(), w5) == 0 || text.compare(0, w6.size(), w6) == 0) return "MODS DON'T MATCH"; }   /* T-1631: w4 the Rejected box's shortened words */
     if (low.compare(0, 12, "mod mismatch") == 0 || low.find("mods") != std::string::npos) return "MOD MISMATCH";   /* the refusal's words (T-247 path) */
     return "MULTIPLAYER";
 }

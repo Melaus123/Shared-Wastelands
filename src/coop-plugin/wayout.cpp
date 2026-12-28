@@ -45,6 +45,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <vector>
+#include <set>
 #include "wayout.h"
 #include "addresses.h"
 #include "coop_log.h"
@@ -79,6 +80,7 @@ const size_t kBodyKey = 0x14;         /* the face it stands on, -1 = off the map
 const size_t kNavWorld = 0x88, kNavOrigin = 0x1D8, kNavLock = 0x200;
 const size_t kWorldPieces = 0x20, kPiecesArr = 0x20, kPiecesCount = 0x28, kPieceSize = 0x30, kPieceUid = 0x1A0;
 const unsigned kLockHeld = 0x80000000u, kLockWanted = 0x00400000u;   /* either one makes a try for the lock fail */
+const int kOpenMark = 4;              /* a face's mark: an open door (wayout::kShutMark a shut one) */
 const size_t kPieceFaces = 0x18, kPieceMadeFaces = 0x118;
 const size_t kNavWaiting = 0x278, kNavJobs = 0x290, kJobsResults = 0xB8;
 
@@ -577,6 +579,138 @@ void WayOutTick()
     wayout::Now n = WoNow();
     if (n.same != 0 && g_woAsk.on && !g_woAsk.moving && !AdminOwnsCharacter(g_woWho)) n.same = 0;   /* /unstuck: no longer this player's */
     if (wayout::Step(&g_wo, &g_woEngine, n) != 0) WoOver();
+}
+
+/* ---- WHAT THE MAP HOLDS OF A HOUSE (housein.cpp) ---- */
+namespace {
+const int kHrFaces = 8192, kHrWalk = 4096;                 /* a piece's faces read, a walk's faces */
+const float kHrDoorPad = 30.0f, kHrFar = 3000.0f;          /* door faces are counted this far round the house's box; a piece whose first face is farther is another house's */
+/* from an inside face over the faces' links to open ground: 1 = there, 0 = no way, -1 = cannot tell (a face unread or too big, or the
+   walk's limit). shutStops: a face marked as a shut door is not entered. A door's faces may lie in either piece: the walk goes on over them */
+int HrWalkOut(const void* nav, int from, bool shutStops)
+{
+    std::vector<int> list(1, from);
+    std::set<int> seen;
+    seen.insert(from);
+    int unsure = 0;
+    wayout::Face f;
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (i >= (size_t)kHrWalk) return -1;
+        if (WoFacePod(nav, list[i], 0, &f) != wayout::kYes) { unsure = 1; continue; }
+        if (shutStops && f.mark == wayout::kShutMark) continue;
+        if (f.inside == 0 && f.mark != kOpenMark && f.mark != wayout::kShutMark) return 1;
+        if (f.cut != 0) unsure = 1;
+        for (int k = 0; k < f.links; ++k) if (f.link[k] != wayout::kNoPiece && seen.insert(f.link[k]).second) list.push_back(f.link[k]);
+    }
+    return unsure != 0 ? -1 : 0;
+}
+struct HrHouse { unsigned id; int in, faces, key, mark, over, beside; float best; };
+/* one building's piece: how many of its faces lie in the house's box, and its face at the goal */
+void HrInside(const void* nav, int place, unsigned id, int faces, const float* box, const wayout::Spot& goal, HrHouse* h)
+{
+    ::ZeroMemory(h, sizeof *h);
+    h->id = id; h->faces = faces; h->key = wayout::kNoPiece; h->mark = wayout::kMarkUnread; h->best = 1.0e9f;
+    int read = 0;
+    wayout::Face f;
+    wayout::Spot mid;
+    for (int k = 0; k < faces && k < kHrFaces; ++k)
+    {
+        float score = 0.0f, none = 0.0f;
+        if (WoFacePod(nav, wayout::FaceKey(place, k), 0, &f) != wayout::kYes || wayout::FaceMiddle(f, &mid) == 0) continue;
+        if (read == 0 && housein::BoxAway(box, mid.p) > kHrFar) return;
+        ++read;
+        if (housein::InBox(box, mid, 0.0f) != 0) ++h->in;
+        if (housein::FaceUnderGoal(f, goal, 0.0f, &none) != 0) h->over = 1;
+        if (housein::FaceUnderGoal(f, goal, housein::kOnFlat, &score) != 0) h->beside = 1;
+        if (score < h->best) { h->best = score; h->key = f.key; h->mark = f.mark; }
+    }
+    if (housein::PieceIsHouse(h->in, read) == 0) h->in = 0;
+}
+}   /* namespace */
+
+int WayOutHouseRead(void* character, const float* goalAt, const float* box, housein::MapRead* m)
+{
+    housein::MapClear(m);
+    WoEngine e;   /* its own: a search that runs is not touched */
+    e.who = character;
+    unsigned mark = 0, after = 0;
+    m->rest = e.Map(&mark);
+    if (e.nav == 0) return 0;
+    m->asked = 1;
+    if (m->rest != wayout::kYes) return 1;   /* nothing read now could be trusted */
+    wayout::Spot goal, at;
+    for (int i = 0; i < 3; ++i) goal.p[i] = goalAt[i];
+    int key = wayout::kNoPiece;
+    if (WoCharKeyPod(character, &key) != 0 && key != wayout::kNoPiece)
+    {
+        m->ownId = WoPieceIdPod(e.nav, key);
+        m->ownStands = m->ownId != 0 ? 1 : 0;
+        m->ownMark = WoMarkPod(e.nav, key);
+    }
+    HrHouse house;
+    ::ZeroMemory(&house, sizeof house);
+    int ground = 0;
+    const char* piece = 0;
+    unsigned id = 0;
+    int faces = 0;
+    wayout::Face f;
+    wayout::Spot mid;
+    const int n = WoPlacesPod(e.nav);
+    for (int pl = 0; pl < n && pl < 1024; ++pl)
+    {
+        if (WoPiecePod(e.nav, pl, &piece, &id, &faces) != 1) continue;
+        if (wayout::InsideId(id) != 0)
+        {
+            HrHouse h;
+            HrInside(e.nav, pl, id, faces, box, goal, &h);
+            if (h.in > house.in) house = h;
+            if (h.in == 0) continue;   /* another house's: its door faces are not this one's */
+        }
+        else if (wayout::AreaAway(id, goal) > housein::kNearHouse + box[3] + box[5]) continue;
+        for (int k = 0; k < faces && k < kHrFaces; ++k)
+        {
+            const int fk = wayout::FaceKey(pl, k);
+            if (WoFacePod(e.nav, fk, 0, &f) != wayout::kYes) continue;
+            float score = 0.0f;
+            const int door = (f.mark == kOpenMark || f.mark == wayout::kShutMark) ? 1 : 0;
+            if (door == 0 && f.inside == 0 && ground == 0 && housein::FaceUnderGoal(f, goal, 0.0f, &score) != 0) ground = 1;
+            if (door == 0 || wayout::FaceMiddle(f, &mid) == 0 || housein::InBox(box, mid, kHrDoorPad) == 0) continue;
+            if (f.mark == kOpenMark) ++m->doorOpen; else ++m->doorShut;
+        }
+    }
+    if (house.in > 0)
+    {
+        m->houseId = house.id; m->houseFaces = house.faces;
+        m->joined = HrWalkOut(e.nav, house.key, false);
+        m->passable = m->joined == 1 ? HrWalkOut(e.nav, house.key, true) : m->joined;
+        Ogre::Vector3 p;
+        if (m->ownStands != 0 && SafeReadPosition((::Character*)character, &p))
+        {
+            at.p[0] = p.x; at.p[1] = p.y; at.p[2] = p.z;
+            m->route = e.Route(house.key, at);
+        }
+    }
+    m->goalOn = house.over != 0 ? housein::kGoalHouse : (ground != 0 ? housein::kGoalOutdoors : (house.beside != 0 ? housein::kGoalHouse : housein::kGoalNone));
+    if (m->goalOn == housein::kGoalHouse) m->goalMark = house.mark;
+    WoRest rest(e.nav);
+    m->whole = (wayout::AtRest(&rest) == wayout::kYes && WoMapMarkPod(e.nav, &after) != 0 && after == mark) ? 1 : 0;
+    return 1;
+}
+int WayOutStandsInside(const void* character)
+{
+    int key = wayout::kNoPiece;
+    void* const nav = WoNavPod();
+    if (nav == 0 || WoCharKeyPod(character, &key) == 0 || key == wayout::kNoPiece) return -1;
+    const unsigned id = WoPieceIdPod(nav, key);
+    return id == 0 ? -1 : wayout::InsideId(id);
+}
+int WayOutHeldNow(const void* character)
+{
+    wayout::Held h;
+    ::ZeroMemory(&h, sizeof h);
+    if (WoHeldPod(character, &h) == 0) return -1;
+    return (h.captive != 0 || h.fight != 0 || h.out != 0 || h.carried != 0 || h.down != 0) ? 1 : 0;
 }
 
 #ifdef SW_DEV_BUILD

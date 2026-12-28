@@ -48,6 +48,7 @@ namespace coop { void HolderSafePointDrain(); }   /* store.cpp: a dismissed pers
 #include "../common/meleewire.h"   /* MSG_MELEE_DECIDED - the blow's record, and which game decides a blow */
 #include "../common/squadevent.h"  /* T-1429 (F2378 step 2): MeleeHitNotes - a hit on a member of a squad this game writes marks its record */
 #include "../common/swinggate.h"   /* the swing credit: a copy of another player's character swings only after its owner did */
+#include "../common/swingtarget.h"   /* whom an own swing is at, and whom its character fights, as the other games are told */
 #include "../common/shotgate.h"   /* a copy fires on its owner's word only; which game decides a bolt's hit */
 #include "../common/woundlist.h"   /* the open wounds: the one a look-only hit added is ended */
 #include "../common/handwire.h"   /* MSG_HAND: the owner's hand item, and the copy's draw / put-away decision */
@@ -7397,6 +7398,7 @@ static volatile LONG    g_sgLock = 0;
 static int              g_sgHook = 0;          /* 1 hooked, 0 AddHook failed, -1 no address for this game (the gate is off) */
 static volatile LONG    g_sgThread = 0;        /* the first thread that started an attack through the hook */
 static volatile LONG64  g_sgUnread = 0;        /* attack starts whose character could not be read - passed, never declined */
+static swingtarget::Store g_swingAt;           /* whom each own attack just started is at; read and written only under g_sgLock */
 static long long        g_sgEndSent = 0;       /* SWING_END sent: a swing of ours that sent SWING ended (main thread) */
 static long long        g_sgEndRecv = 0;       /* SWING_END received (main thread) */
 static unsigned long long (*orig_sgAttackStart)(void* state, void* target) = 0;
@@ -7431,9 +7433,11 @@ static ::Character* SgCharacterOf(void* state)
 // CombatClass's current target (+0x290, which is what AttackState's initialise passes, decomp_2b4ab0.txt:10). 0 when neither
 // reads or the target is no replicated character: such an attack matches only a credit whose owner swing named no target.
 // The engine's own fallback for a null argument (0x608DA0, a target choice) is not called from here: no engine call on this
-// thread. POD only, __try (C2712).
-static unsigned int SgTargetUid(void* state, void* target)
+// thread. After an attack start the engine accepted, +0x290 is the target it started with, its own choice included
+// (decomp_2b4530). SgTargetRead answers 1 when a target could be read. POD only, __try (C2712).
+static int SgTargetRead(void* state, void* target, unsigned int* uid)
 {
+    *uid = 0;
     __try
     {
         const void* t = target;
@@ -7442,9 +7446,17 @@ static unsigned int SgTargetUid(void* state, void* target)
             void* cc = *(void* const*)((const char*)state + 8);
             if (PlausibleObject(cc)) t = *(const void* const*)((const char*)cc + 0x290);
         }
-        return PlausibleObject(t) ? FindSpawnedUid(t) : 0;
+        if (!PlausibleObject(t)) return 0;
+        *uid = FindSpawnedUid(t);
+        return 1;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *uid = 0; return 0; }
+}
+static unsigned int SgTargetUid(void* state, void* target)
+{
+    unsigned int uid = 0;
+    SgTargetRead(state, target, &uid);
+    return uid;
 }
 
 // FIGHT PARITY, the attack move (see FIGHT PARITY above ApplyRemoteHit): each SWING carries the move its owner's swing started
@@ -7534,6 +7546,18 @@ static unsigned long long detour_sgAttackStart(void* state, void* target)
         SgUnlock();
     }
     if ((r & 0xFF) != 0 && uid != 0 && !mine && pc == 1) CopyReadyStart(FightPtrAt(state, 8), uid);   /* T-890: a copy's swing began here */
+    if ((r & 0xFF) != 0 && mine)
+    {   /* an own swing really started: whom it is at, for the SWING that CombatModeTick sends (swingtarget.h). The engine writes the
+           attack state only after this returns (decomp_60c620). */
+        unsigned int at = 0;
+        if (SgTargetRead(state, target, &at))
+        {
+            const void* const fight = FightPtrAt(state, 8);
+            SgLock();
+            swingtarget::Put(&g_swingAt, uid, fight, at, (unsigned int)::GetTickCount());
+            SgUnlock();
+        }
+    }
     if ((r & 0xFF) != 0 && uid != 0 && g_fight.accepted < fightlog::kCap)
     {
         /* a player character's swing really started: name the move initialiseAttack stored (its CombatClass is AttackState +8) */
@@ -7542,6 +7566,23 @@ static unsigned long long detour_sgAttackStart(void* state, void* target)
             FightNoteSwing(FightPtrAt(state, 8), uid, mine, (tgt != 0) ? tgt : SgTargetUid(state, target));
     }
     return r;
+}
+
+// MAIN THREAD (CombatModeTick): whom uid's swing, just seen on fight object cc, was started at (swingtarget.h Take).
+static bool SwingStartedAt(unsigned int uid, const void* cc, unsigned long lookedAt, unsigned int* target)
+{
+    SgLock();
+    const bool noted = swingtarget::Take(&g_swingAt, uid, cc, (unsigned int)lookedAt, target);
+    SgUnlock();
+    return noted;
+}
+
+// MAIN THREAD (CombatWorldTeardown): the notes name characters of the world being destroyed.
+static void SwingStartsForget()
+{
+    SgLock();
+    swingtarget::Clear(&g_swingAt);
+    SgUnlock();
 }
 
 // MAIN THREAD (ApplyRemoteSwing): the owner's game reports a real swing start of uid at targetUid with its attack move - one
@@ -8939,6 +8980,7 @@ struct CombatWatch
     // target that SWING named).
     int           swingEndOwed;
     unsigned int  swingEndTarget;
+    unsigned long stateLookedAt;   // OWNER SIDE: GetTickCount of the last look at the combat state (swingtarget.h Take)
 
     // P045 / T095 - IS THIS CHARACTER'S COMBAT STATE MACHINE BEING TICKED?
     //
@@ -9127,6 +9169,9 @@ long long g_cmPulseTick = 0;   // frame counter for the pulse cadence
 long long g_swSent            = 0;  // authority: transitions into the attack state, sent
 long long g_swSendNoTargetObj = 0;  // authority: in the attack state with NO resolvable target
 long long g_swSendNotReplicated = 0;// authority: target is a character we do not replicate (P-16)
+long long g_swSendItself      = 0;  // authority: the swing was started at the swinger itself - not sent
+long long g_swNamesItself     = 0;  // peer: a SWING naming the swinger itself as its target - ignored
+long long g_cmNamesItself     = 0;  // peer: a COMBATMODE naming the fighter itself as its target - its target is ignored
 long long g_swSendFailed      = 0;  // authority: transport refused
 long long g_swRecv          = 0;  // peer: messages received
 long long g_swDisabled      = 0;  // peer: arrived while `swingrepl off` - the A/B arm
@@ -9888,6 +9933,7 @@ void ResetCombatWatchRow(CombatWatch* w, unsigned int uid)
     w->swingIntentEnded = 0;
     w->swingEndOwed = 0;
     w->swingEndTarget = 0;
+    w->stateLookedAt = 0;
     w->swingWroteTick = 0;
     w->swingTarget    = 0;
     // P045 - reset here too, even though `g_cmWatch` starts zeroed and no slot is ever released,
@@ -12609,6 +12655,9 @@ void CombatModeTick()
                 if (mine && g_swingRepl && st == SWORD_SWING
                     && w->lastState != SWORD_SWING && w->lastState != -1)
                 {
+                    // The swing is at the character its attack was started with (swingtarget.h); the engine's current target is
+                    // asked when no start is noted for this swing.
+                    //
                     // F351 - RESOLVE THE TARGET THROUGH ITS HANDLE, not through the raw
                     // `currentTarget` pointer at +0x290. A `hand` is index+serial resolved by the
                     // engine's registry, so a target that has died resolves to null; a raw pointer
@@ -12616,11 +12665,18 @@ void CombatModeTick()
                     // would then hand a perfectly valid uid for the wrong character to the peer.
                     // The combat-mode send 140 lines below already did it this way - two
                     // mechanisms for one job in one function, and the new one was the unsafe one.
-                    unsigned int tgtUid = 0;
-                    hand t = cc->currentTarget();
-                    ::Character* tc = t.getCharacter();
-                    const bool haveTarget = PlausibleObject(tc);
-                    if (haveTarget) tgtUid = FindSpawnedUid(tc);
+                    // The note is a uid, so a target that has died since is one without a body here.
+                    unsigned int tgtUid = 0, startedAt = 0, nowAt = 0;
+                    const bool noted = SwingStartedAt(uid, (const void*)cc, w->stateLookedAt, &startedAt);
+                    bool haveTarget = false;
+                    if (!noted)
+                    {
+                        hand t = cc->currentTarget();
+                        ::Character* tc = t.getCharacter();
+                        haveTarget = PlausibleObject(tc);
+                        if (haveTarget) nowAt = FindSpawnedUid(tc);
+                    }
+                    const int at = swingtarget::SwingAt(uid, noted, startedAt, startedAt != 0 && FindSpawned(startedAt) != 0, haveTarget, nowAt, &tgtUid);
 
                     // Same bound as combat mode, and for the same reason (P-16): a puppet swinging
                     // at a world NPC would have the peer alone take the damage, because that
@@ -12631,9 +12687,11 @@ void CombatModeTick()
                     // target" is a bug signal; "the target is a character we do not replicate" is
                     // this bound working as designed. One counter for both would hide the first
                     // inside the second, and the first is precisely what a bad target read looks
-                    // like.
-                    if (!haveTarget)      ++g_swSendNoTargetObj;
-                    else if (tgtUid == 0) ++g_swSendNotReplicated;
+                    // like. A swing at the swinger itself is not sent, so it owes no SWING_END and
+                    // clears no waiting block pick.
+                    if (at == swingtarget::kNobody)             ++g_swSendNoTargetObj;
+                    else if (at == swingtarget::kNotReplicated) ++g_swSendNotReplicated;
+                    else if (at == swingtarget::kItself)        ++g_swSendItself;
                     else
                     {
                         // The attack move this swing started (initialiseAttack stored it at CombatClass +0x150), for
@@ -12660,6 +12718,7 @@ void CombatModeTick()
 
                 w->lastState = st;
             }
+            w->stateLookedAt = fwNow;
         }
 
         // ---- PEER SIDE: F233, the narrow fix -------------------------------------------
@@ -13078,12 +13137,16 @@ void CombatModeTick()
 
         // Resolve the target only while in combat: `currentTarget` builds a hand, and there
         // is no reason to pay for that every frame for every idle character.
+        // Never the character itself (swingtarget.h FightTarget): nobody then, or whom its running swing is at.
         unsigned int targetUid = 0;
         if (on)
         {
             hand t = cc->currentTarget();
             ::Character* tc = t.getCharacter();
-            if (PlausibleObject(tc)) targetUid = FindSpawnedUid(tc);
+            const bool haveTarget = PlausibleObject(tc);
+            if (haveTarget) targetUid = FindSpawnedUid(tc);
+            const unsigned int swingAt = w->swingEndOwed ? w->swingEndTarget : 0;
+            targetUid = swingtarget::FightTarget(uid, haveTarget, targetUid, swingAt, swingAt != 0 && FindSpawned(swingAt) != 0);
             if (targetUid != 0) g_fightTargetAt[targetUid] = fwNow;
         }
 
@@ -13132,7 +13195,7 @@ void CombatModeTick()
             ++g_cmNoTarget;
             /* T-879: the release build writes the first few in full, then one count line a minute (SW_QUIETLOG); DEV every line */
             SW_QUIETLOG(g_qM6NoTarget, "[COMBAT] combat mode NOT replicated", 0, 0, "[COMBAT] combat mode NOT replicated for uid=" + N3(uid)
-                     + " - its target is not a character we replicate. Sending it would let the"
+                     + " - its target is nobody, itself or not a character we replicate. Sending it would let the"
                        " peer swing at a world NPC and apply damage on one machine only"
                        ". Refused deliberately.");
             continue;
@@ -13403,6 +13466,9 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid, un
     // is (the making game's seat << 22) | a counter the notebook grants in blocks that never repeat for the seat
     // (src/common/uidlayout.h, uidblock.h), so two games cannot mint one uid; this test stays as the ownership rule.
     if (net::IsUidMine(uid)) { ++g_cmNotOurs; return; }
+    /* A fighter named as its own target fights somebody it names to nobody: the copy is left as it is (fightwish.h kWishUnknown) until
+       the owner's next word. */
+    if (on && swingtarget::NamesItself(uid, targetUid)) { ++g_cmNamesItself; targetUid = 0; }
     FwWord(uid, on, targetUid, number, from);
 }
 
@@ -13890,6 +13956,8 @@ static void FightCarryOut(unsigned int uid, bool on, unsigned int targetUid)
 void ApplyRemoteSwing(unsigned int uid, unsigned int targetUid, const char* move)
 {
     ++g_swRecv;
+    // A swing at the swinger itself gives no credit and no intent: the copy would aim its blow at itself.
+    if (swingtarget::NamesItself(uid, targetUid)) { ++g_swNamesItself; return; }
     // The owner's real swing: one swing credit for its copy here (the swing gate), holding the attack move it started,
     // whatever the intent below becomes.
     const int credited = net::IsUidMine(uid) ? 0 : SwingCreditAdd(uid, targetUid, move);
@@ -14164,14 +14232,15 @@ void ReportCombatMode()
              + " orderFailed=" + N3(g_cmOrderFailed)
              + " ordersCleared=" + N3(g_cmOrdersCleared)
              + " refusedNotOurs=" + N3(g_cmNotOurs)
+             + " namesItself=" + N3(g_cmNamesItself)
              + " combatPulses=" + N3(g_cmPulses)
              + " pulseEnabled=" + N3(g_combatPulse ? 1 : 0)
              + " ordersEnabled=" + N3(g_combatOrders ? 1 : 0));
 
     // P041 / F348. The arithmetic is closed on purpose so a reader can check it rather than trust
-    // it: sent + skipNoTarget + sendFailed = every transition into the attack state on the
+    // it: sent + skipNoTarget + sendTargetNotReplicated + sendAtItself + sendFailed = every transition into the attack state on the
     // authority, and recv = wrote + noChar + noCombat + noMode + noTarget + stumble + already
-    // + blocked + disabled, with wrote = LANDED + DECLINED + noWatch + rewrite once the verdicts
+    // + blocked + disabled + skipNotOurs + skipNamesItself, with wrote = LANDED + DECLINED + noWatch + rewrite once the verdicts
     // settle (the last two are writes that no verdict will ever score, and they are counted so the
     // identity closes instead of quietly failing to).
     // F354 - the two OUTSTANDING counts, without which neither identity can ever balance. An
@@ -14189,8 +14258,10 @@ void ReportCombatMode()
              + " swingSent=" + N3(g_swSent)
              + " sendNoTargetObj=" + N3(g_swSendNoTargetObj)
              + " sendTargetNotReplicated=" + N3(g_swSendNotReplicated)
+             + " sendAtItself=" + N3(g_swSendItself)
              + " sendFailed=" + N3(g_swSendFailed)
              + " swingRecv=" + N3(g_swRecv)
+             + " skipNamesItself=" + N3(g_swNamesItself)
              + " skipDisabled=" + N3(g_swDisabled)
              + " skipNotOurs=" + N3(g_swNotOurs)
              + " noChar=" + N3(g_swNoChar)
@@ -15323,6 +15394,7 @@ void CombatWorldTeardown()
 {
     ShotBoltsForget();   // the bolts' engine objects go with that world
     memset(&g_shotFirers, 0, sizeof(g_shotFirers));
+    SwingStartsForget();
     g_knockPendingCount = 0;   // K2 (review-k2 LOW): pending knocks name uids of the world being destroyed
     g_fwOwn.clear(); g_fwCopy.clear(); g_ncDriftClosedAt.clear(); g_fightTargetAt.clear();   // both sides' fight words name characters of that world; the clock keeps the numbers going up
     g_hdWant.clear();   // the copies' wanted hand items (MSG_HAND) name copies of the world being destroyed
@@ -16301,6 +16373,7 @@ void detour_tsRagdollUpdates(void* gameWorld)
     coop::BuildCopyDrain();   /* build1-b: the other game's PLACE -> a coop-peer copy (createBuilding, the Safe call recipe) */
     coop::CrimeApplyDrain();  // crime3: the other game's crimes written onto its copies - the same BountyManager calls
     coop::PrisonSafePointDrain();   // arrest2: setPrisonMode / isFreeSlot / the sentence, with the worker paused (engine read 1)
+    coop::CaptorDrain();            /* who caged a prisoner: his squad's long-term memory written (a tree the AI worker also writes), worker paused */
     coop::SlaveSafePointDrain();    /* slave1: the owner's slave state set on its copy (setSlaveAIJob touches the AI's job list) */
     coop::GoalRefillSafePointDrain();   /* T-918 fold 1: a taken character's default goal set (setupAI ends in the AI's own update step), worker paused */
     coop::CaptureSafePointDrain();  /* P11: MSG_CAPTURE / MSG_CAPTURE_PLACED on our own character, MSG_CAPTURE_DONE's items into our slaver */

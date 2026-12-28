@@ -93,7 +93,7 @@ static unsigned long long kAllyRets[2] = { 0, 0 };   /* stage 7/9: the address t
 static coop::AddrReg kAllyRet1_reg("AllyRet1", &kAllyRets[0]);
 static coop::AddrReg kAllyRet2_reg("AllyRet2", &kAllyRets[1]);
 /* P8a, folding F639 / review-p7y HIGH-3 - THE ALLOWLIST IS VERIFIED AT INSTALL, LIKE THE TWO PROLOGUES.
-   Both hooks in this file check their prologue bytes before AddHook and report installed / not-installed from
+   Both hooks in this file ask the start check's stored answer for their row before AddHook and report installed / not-installed from
    bytes read BACK; the allowlist got no such check, so if either call site moved - a different Kenshi build
    (Steam and non-Steam differ, which is why the fingerprint-table effort is on the board) or another mod
    rewriting getNearestEnemyInAttackZone / findMeleeOpponent - every ally call would fall to allyPassedThrough,
@@ -101,7 +101,7 @@ static coop::AddrReg kAllyRet2_reg("AllyRet2", &kAllyRets[1]);
    print.  The peace lever's COMBAT half would be off while a run's premise said it was on.
    THE CHECK: each return address is the instruction AFTER `call [rax+0x3F0]`, which is six bytes long, so the
    six bytes at kAllyRets[i] - 6 must be FF 90 F0 03 00 00.  Read through the same SEH-guarded ReadBytesPod the
-   prologue check uses. */
+   read-backs use. */
 const unsigned char kAllyCallBytes[6] = { 0xFF, 0x90, 0xF0, 0x03, 0x00, 0x00 };
 int g_allyRetVerified = -1;               /* -1 install not reached; otherwise how many of the sites matched */
 volatile LONG g_peaceAllowlistMissing = 0;   /* 1 = at least one site did NOT match: the combat half of the lever is OFF */
@@ -126,7 +126,7 @@ PlanEnemyFn orig_planEnemy = 0;
    on, dropped = of those, answered "no target", doubt = a faction would not read (the engine's answer stood) */
 unsigned long long kScoreRet = 0; static coop::AddrReg kScoreRet_reg("AI_scoreTargetAggrRet", &kScoreRet);
 unsigned long long kNeutralRet = 0; static coop::AddrReg kNeutralRet_reg("AI_findNeutralAggrRet", &kNeutralRet);
-int g_noTargetHook = -1;   /* -1 not reached (a players' build never places it), 0 NOT installed, 1 the prologue verified and patched */
+int g_noTargetHook = -1;   /* -1 not reached (a players' build never places it), 0 NOT installed, 1 its row accepted and patched */
 volatile LONG64 g_noTargetAsked = 0, g_noTargetDropped = 0, g_noTargetDoubt = 0;
 #ifdef SW_DEV_BUILD
 typedef char (*NoTargetFn)(void* self, void* who);
@@ -257,7 +257,7 @@ int TeamPairPod(void* self, void* who)
 }
 
 bool g_installed = false;
-int  g_enemyHook = -1, g_allyHook = -1, g_planHook = -1;     /* -1 install not reached, 0 NOT installed, 1 prologue verified and patched */
+int  g_enemyHook = -1, g_allyHook = -1, g_planHook = -1;     /* -1 install not reached, 0 NOT installed, 1 row accepted by the start check and patched */
 long long g_onEdges = 0, g_offEdges = 0, g_walks = 0, g_walkNoWorld = 0;
 
 template <class T> std::string S(const T& v) { std::ostringstream o; o << v; return o.str(); }
@@ -579,25 +579,24 @@ void InstallHooks()
         ErrorLog("[PEACE] TlsAlloc failed: peaceHostileSuppressedVsVanilla cannot be measured in this process"
                  " and will read 0 for a reason that is not 'nothing was flipped'. Read peaceVanillaProbeCalls"
                  " beside it - a 0 THERE says the probe never ran.");
-    /* The prologue bytes THIS patch was written against, read out of build/bin/kenshi_x64.exe on 2026-09-05
+    /* The game's own first bytes there, read out of build/bin/kenshi_x64.exe on 2026-09-05
        (that file is byte-identical to the running exe, so these are the bytes the game presents):
          0x79BDB0  48 89 74 24 18 48 89 7C 24 20 41 54 48 83 EC 20  mov [rsp+18],rsi / mov [rsp+20],rdi / push r12 / sub rsp,20
          0x791830  48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20     mov [rsp+10],rbp / mov [rsp+18],rsi / push rdi / sub rsp,20
        Both are ordinary non-relative frame setups of more than five bytes, so MinHook can relocate them.
-       A function whose prologue does not verify is LEFT ALONE and its absence is STATED: an unhooked lever is a
+       Each is hooked only when the start check accepted its row (addresses.h AddrEntryUsable: the table's bytes there, or
+       another mod's jump our hook can go on top of). A function it did not accept is LEFT ALONE and its absence is STATED: an unhooked lever is a
        run that still fights, which is visible; a hook placed on the wrong bytes is arbitrary code (F020/F038).
        Installed / not-installed is reported from the bytes READ BACK, never from what AddHook returned - the
        E30-3 case where AddHook said SUCCESS and patched nothing. */
-    const unsigned char sigEnemy[10] = { 0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7C,0x24,0x20 };
-    const unsigned char sigAlly[10]  = { 0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18 };
     unsigned char pre[16], post[16];
     const uintptr_t aEnemy = base + kIsEnemyRva, aAlly = base + kIsAllyRva;
 
-    if (ReadBytesPod((const void*)aEnemy, pre, 16) == 0 || std::memcmp(pre, sigEnemy, 10) != 0)
+    if (coop::AddrEntryUsable(kIsEnemyRva) == 0 || ReadBytesPod((const void*)aEnemy, pre, 16) == 0)
     {
         g_enemyHook = 0;
-        ErrorLog("[PEACE] isEnemyOf hook=NOT-INSTALLED at rva 0x79BDB0: the prologue is not the"
-                 " 48 89 74 24 18 48 89 7C 24 20 this build was read against, so that address is not"
+        ErrorLog("[PEACE] isEnemyOf hook=NOT-INSTALLED at rva 0x79BDB0: the start check did not"
+                 " accept this address row, so that address is not"
                  " Character::isEnemyOf here. The lever will NOT stop anyone treating the players as enemies.");
     }
     else
@@ -605,11 +604,11 @@ void InstallHooks()
         coop::AddHook((void*)aEnemy, (void*)&detour_isEnemy, (void**)&orig_isEnemy);
         g_enemyHook = (ReadBytesPod((const void*)aEnemy, post, 16) != 0 && std::memcmp(pre, post, 8) != 0) ? 1 : 0;
     }
-    if (ReadBytesPod((const void*)aAlly, pre, 16) == 0 || std::memcmp(pre, sigAlly, 10) != 0)
+    if (coop::AddrEntryUsable(kIsAllyRva) == 0 || ReadBytesPod((const void*)aAlly, pre, 16) == 0)
     {
         g_allyHook = 0;
-        ErrorLog("[PEACE] isAllyOf hook=NOT-INSTALLED at rva 0x791830: the prologue is not the"
-                 " 48 89 6C 24 10 48 89 74 24 18 this build was read against. Two combat consumers pick by"
+        ErrorLog("[PEACE] isAllyOf hook=NOT-INSTALLED at rva 0x791830: the start check did not"
+                 " accept this address row. Two combat consumers pick by"
                  " NOT-ALLY rather than by IS-ENEMY, so with this hook missing the lever is INCOMPLETE even if"
                  " the treatsAsEnemy hook armed.");
     }
@@ -618,19 +617,18 @@ void InstallHooks()
         coop::AddHook((void*)aAlly, (void*)&detour_isAlly, (void**)&orig_isAlly);
         g_allyHook = (ReadBytesPod((const void*)aAlly, post, 16) != 0 && std::memcmp(pre, post, 8) != 0) ? 1 : 0;
     }
-    /* T-1194: the third hook, the planner's attack test, beside the two above and under the same prologue rule. Read 2026-11-04 out
+    /* T-1194: the third hook, the planner's attack test, beside the two above and under the same rule. Read 2026-11-04 out
        of build/bin/kenshi_x64.exe (1.0.65 0x5993A0) and kenshi_x64_vanilla.exe (1.0.68 0x599E30), the same bytes in both:
          48 89 5C 24 08  mov [rsp+8],rbx / 57 push rdi / 48 83 EC 20 sub rsp,20 / 48 8B B9 70 01 00 00 mov rdi,[rcx+170h]
        ten bytes of ordinary non-relative frame setup before the first read, and the body (to 0x5993F8) never jumps back into
        them, so MinHook can relocate them. */
     {
-        const unsigned char sigPlan[10] = { 0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20 };
         const uintptr_t aPlan = base + kPlanEnemyRva;
-        if (kPlanEnemyRva == 0 || ReadBytesPod((const void*)aPlan, pre, 16) == 0 || std::memcmp(pre, sigPlan, 10) != 0)
+        if (coop::AddrEntryUsable(kPlanEnemyRva) == 0 || ReadBytesPod((const void*)aPlan, pre, 16) == 0)
         {
             g_planHook = 0;
-            ErrorLog("[PEACE] treatsAsEnemy (planner) hook=NOT-INSTALLED at row AI_treatsAsEnemy: the prologue is not the"
-                     " 48 89 5C 24 08 57 48 83 EC 20 this build was read against. An attack ordered by another road (a"
+            ErrorLog("[PEACE] treatsAsEnemy (planner) hook=NOT-INSTALLED at row AI_treatsAsEnemy: the start check did not"
+                     " accept it. An attack ordered by another road (a"
                      " bandit's conversation) will still be carried out under peace.");
         }
         else
@@ -640,20 +638,19 @@ void InstallHooks()
         }
     }
 #ifdef SW_DEV_BUILD
-    /* T-1537: the fourth hook, the target searches' question, under the same prologue rule:
+    /* T-1537: the fourth hook, the target searches' question, under the same rule:
          48 89 74 24 10  mov [rsp+10h],rsi / 57 push rdi / 48 83 EC 40 sub rsp,40 - ten bytes of plain frame setup, 1.0.65 and 1.0.68 alike */
     {
-        const unsigned char sigNo[10] = { 0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x40 };
         const uintptr_t aNo = base + kNoTargetRva;
         g_noTargetHook = 0;
-        if (kNoTargetRva != 0 && kScoreRet != 0 && kNeutralRet != 0 && ReadBytesPod((const void*)aNo, pre, 16) != 0 && std::memcmp(pre, sigNo, 10) == 0)
+        if (kScoreRet != 0 && kNeutralRet != 0 && coop::AddrEntryUsable(kNoTargetRva) != 0 && ReadBytesPod((const void*)aNo, pre, 16) != 0)
         {
             coop::AddHook((void*)aNo, (void*)&detour_noTarget, (void**)&orig_noTarget);
             g_noTargetHook = (ReadBytesPod((const void*)aNo, post, 16) != 0 && std::memcmp(pre, post, 8) != 0) ? 1 : 0;
         }
         if (g_noTargetHook != 1)
             ErrorLog("[PEACE] the target searches' hook=NOT-INSTALLED (row Character_dontAggravate, AI_scoreTargetAggrRet or AI_findNeutralAggrRet"
-                     " missing, or other bytes there): a creature whose goal is to attack others can still pick a player under peace.");
+                     " missing, or not accepted by the start check): a creature whose goal is to attack others can still pick a player under peace.");
     }
 #endif
     /* P8a (F639): verify the two call sites before anything claims the allowlist is armed. */
@@ -692,7 +689,7 @@ void InstallHooks()
              + " isAllyOf 0x791830=" + S((long long)g_allyHook)
              + " treatsAsEnemy(planner) 0x5993A0=" + S((long long)g_planHook)
              + " noTarget(searches, TEST build only) 0x855AD0=" + S((long long)g_noTargetHook)
-             + " (1 = the prologue matched the bytes this patch was read against AND the bytes changed after"
+             + " (1 = the start check accepted the row AND the bytes changed after"
                " AddHook; 0 = NOT installed). The lever is OFF by default and the detours pass every call"
                " straight to the engine until the peace verb turns it on.");
 }

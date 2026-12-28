@@ -140,7 +140,9 @@ const char* FsRedirect(unsigned long long rva, int thing)
     if (th[0] == 0xE9) { int r2 = 0; std::memcpy(&r2, th + 1, 4); body = target + 5 + (intptr_t)r2; }
     static const unsigned char kHead[6] = { 0x48, 0x83, 0xEC, 0x28, 0xFF, 0x15 };
     static const unsigned char kTail[12] = { 0x66, 0x0F, 0x6E, 0xC0, 0xF3, 0x0F, 0xE6, 0xC0, 0xF2, 0x0F, 0x59, 0x05 };
-    if (FsReadPod(body, h, 22) == 0 || std::memcmp(h, kHead, 6) != 0 || std::memcmp(h + 10, kTail, 12) != 0) return "the call's target is not the engine's random function (another mod?)";
+    /* the game's own bytes there (addresses.h AddrGameCode): the function has no address row, its bytes name it; it is only called, so
+       another mod's hook on it changes nothing here */
+    if (coop::AddrGameCode((unsigned long long)(body - (uintptr_t)::GetModuleHandleA(0)), h, 22) == 0 || std::memcmp(h, kHead, 6) != 0 || std::memcmp(h + 10, kTail, 12) != 0) return "the call's target is not the engine's random function (another mod?)";
     if (g_fsDraw != 0 && (uintptr_t)g_fsDraw != target) return "the call's target is another function than the first one's";
     if (FsMakePage(site) == 0) return "no page for the jump within reach";
     const long long d = (long long)(intptr_t)(g_fsPage + (thing != 0 ? kStubThing : kStubContainer)) - (long long)(intptr_t)(site + 5);
